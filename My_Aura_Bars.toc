@@ -1,7 +1,7 @@
 ## Interface: 120100, 120105, 120107, 120200
-## Title: |cff4fc3f7My|r Aura Bars
-## Notes: Copies the Cooldown Manager's Tracked Bars into your own styled, stacked bars. /mab
-## Version: 1.37.3
+## Title: |cff4fc3f7Nairod|rCDM
+## Notes: Companion to Blizzard's Cooldown Manager (CDM): restyles its tracked bars into your own stacked bars and icons, plus totems, resource bars and castbars. Mirrors the CDM, doesn't replace it: keep the Cooldown Manager enabled. /mab
+## Version: 1.37.5
 ## SavedVariables: MyAuraBarsDB
 ## OptionalDeps: LibSharedMedia-3.0, SharedMedia
 

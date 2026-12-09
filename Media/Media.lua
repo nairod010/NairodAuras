@@ -136,7 +136,7 @@ end
 -- where a font / texture comes from, for the picker and its search
 function M.Source(kind, name)
     if Find(M.BUILTIN[kind], name) then return "Game" end
-    if Find(M.OWN[kind], name) then return "My Aura Bars" end
+    if Find(M.OWN[kind], name) then return "NairodCDM" end
     local path = Find(Extra(kind), name)
     if not path then
         local lib = LSM()
@@ -144,7 +144,7 @@ function M.Source(kind, name)
         path = hash and hash[name]
     end
     local from = M.AddonOf(path)
-    if from == ADDON then return "My Aura Bars" end
+    if from == ADDON then return "NairodCDM" end
     return from or (type(path) == "string" and path:lower():find("^fonts") and "Game") or "Shared"
 end
 

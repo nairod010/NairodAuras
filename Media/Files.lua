@@ -1,4 +1,4 @@
--- My Aura Bars: shared media.
+-- NairodCDM: shared media.
 --
 -- Fonts and bar textures that come with the addon. To add your own:
 --   1. Copy the file into Media\Fonts (.ttf / .otf) or Media\Textures (.tga / .blp / .png).
@@ -10,7 +10,7 @@
 --
 -- Everything listed here is also offered to other addons through
 -- LibSharedMedia when one of them loads it, and media other addons
--- register there show up in My Aura Bars' menus too.
+-- register there show up in NairodCDM's menus too.
 local _, NS = ...
 
 NS.MEDIA_FILES = {

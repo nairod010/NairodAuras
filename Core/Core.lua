@@ -1,7 +1,7 @@
 -- Core: saved settings, per-spec bar lists, events and the slash command.
 local ADDON, NS = ...
 
-NS.TITLE = "|cff4fc3f7My Aura Bars|r"
+NS.TITLE = "|cff4fc3f7NairodCDM|r"
 
 function NS.Print(...)
     print(NS.TITLE .. ":", ...)
@@ -72,8 +72,8 @@ NS.DEFAULTS = {
         growV = "DOWN",         -- icon rows: "DOWN" | "UP" (columns: icons "DOWN" | "UP" | "CENTER")
         -- iconFlow = "COLUMN": icons in columns instead of rows (Data.lua NS.IconLayout)
         iconSwipe = true,
-        -- buffs' swipe starts clear and darkens as the buff runs out (the
-        -- Cooldown widget's reverse); cooldowns and debuffs start dark
+        -- buffs' and debuffs' swipe starts clear and darkens as the aura runs
+        -- out (the Cooldown widget's reverse); cooldowns, items and totems start dark
         buffSwipeReverse = true,
         iconTimeText = true,
         iconDesaturate = true,

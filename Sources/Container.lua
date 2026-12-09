@@ -311,13 +311,7 @@ local function NewEffect(owner)
     e.dotsA:SetAllPoints(e.root)
     e.dotsB = CreateFrame("Frame", nil, e.root)
     e.dotsB:SetAllPoints(e.root)
-    e.dashes = {}
-    for i = 1, K.DASHES do
-        local holder = (i % 2 == 1) and e.dotsA or e.dotsB
-        local t = holder:CreateTexture(nil, "OVERLAY", nil, 7)
-        t:SetTexture(WHITE)
-        e.dashes[i] = t
-    end
+    e.dashes = {}      -- the dash textures are made when "dots" is first picked (EnsureDashes)
     e.flash = CreateFrame("Frame", nil, e.root)
     e.flash:SetAllPoints(e.root)
     e.flashTex = e.flash:CreateTexture(nil, "OVERLAY", nil, 6)
@@ -341,14 +335,17 @@ local function NewEffect(owner)
     flip:SetFlipBookFrameHeight(0)
     flip:SetDuration(1)
 
-    -- (a failure here must never stop the bars from being built)
-    local okAnts, ants = pcall(NewAnts, e.root)
-    if okAnts then e.pixel = ants else geterrorhandler()(ants) end
-    e.spark = NewPath(e.root, true)
     -- nothing shows until a look is picked (StyleEffect)
-    for _, f in ipairs({ e.border, e.dotsA, e.dotsB, e.flash, e.proc, e.spark.frame }) do f:Hide() end
-    if e.pixel then e.pixel.frame:Hide() end
+    for _, f in ipairs({ e.border, e.dotsA, e.dotsB, e.flash, e.proc }) do f:Hide() end
 
+    -- The pixel glow (e.pixel) and the autocast shine (e.spark) are the heavy
+    -- parts (a sparkle path is 60 textures and ~180 animations): they are made
+    -- by EnsurePixel / EnsureSpark the first time StyleEffect picks that look.
+    -- Only the animations of e.anims are handed to the aura button when the
+    -- owner registers them (AddPandemicActiveAnimation / AddAuraShownAnimation,
+    -- Blizzard_CustomAuraButton.lua:276-337); the sparkle's are registered
+    -- later through e.register, which the owner sets.
+    e.owner = owner
     e.anims = {
         Pulse(e.border, 1, 0.25, 0.45),
         Pulse(e.dotsA, 1, 0.1, 0.3),
@@ -356,14 +353,106 @@ local function NewEffect(owner)
         Pulse(e.flash, 0, 0.55, 0.35),
         procAg,
     }
-    -- The pixel glow's scrolling is NOT in e.anims: those are handed to the
-    -- aura button (AddPandemicActiveAnimation / AddAuraShownAnimation),
-    -- whose validator rejects animations declared in an XML template
-    -- (GetForbiddenObjectTable error) and would lock the strips' texture
-    -- coordinates. It just loops on its own; showing the effect shows it.
-    if e.pixel and e.pixel.ag then pcall(e.pixel.ag.Play, e.pixel.ag) end
-    for _, m in ipairs(e.spark.marks) do e.anims[#e.anims + 1] = m.ag end
     return e
+end
+
+-- Lazy parts. Creating them needs addon code to touch the effect's frames, which
+-- the game locks together with the aura button while auras are secret: so it
+-- happens out of combat only (or on a plain frame, e.free: the options
+-- preview). A refusal or combat defers it: nothing shows until the next
+-- restyle (K.pending / K.ovlStyle: RunPending), a real error falls back to the
+-- plain border once, and is reported.
+local function Deferred()
+    K.pending = K.pending or true
+    K.ovlStyle = true
+end
+
+local function CanBuild(e)
+    return e.free or not InCombatLockdown()
+end
+
+-- true | nil, "defer" | nil, "fail"
+local function Failed(e, flag, err)
+    if K.Refused(err) then return nil, "defer" end
+    e[flag] = true
+    geterrorhandler()(err)
+    return nil, "fail"
+end
+
+-- how many dashes LayDashes wants for a w x h frame (before the K.DASHES cap)
+local function DashCount(w, h)
+    local step, len = 10, 6
+    local n = 0
+    if w >= len then n = n + 2 * (math.floor((w - len) / step) + 1) end
+    local span = h - len - step * 2
+    if span >= 0 then n = n + 2 * (math.floor(span / step) + 1) end
+    return n
+end
+
+-- Only as many dash textures as the size needs, up to K.DASHES; they go into the
+-- two holder frames made with the effect (their blink animations are the ones
+-- already registered, so nothing new is handed to the button).
+local function EnsureDashes(e, need)
+    need = math.min(K.DASHES, math.max(0, need or K.DASHES))
+    if #e.dashes >= need then return true end
+    if e.dashFail then return nil, "fail" end
+    if not CanBuild(e) then return nil, "defer" end
+    local ok, err = pcall(function()
+        for i = #e.dashes + 1, need do
+            local holder = (i % 2 == 1) and e.dotsA or e.dotsB
+            local t = holder:CreateTexture(nil, "OVERLAY", nil, 7)
+            t:SetTexture(WHITE)
+            e.dashes[i] = t
+        end
+    end)
+    if not ok then return Failed(e, "dashFail", err) end
+    return true
+end
+
+-- The pixel glow strips (not registered with the button: see StyleEffect's
+-- caller comments; it just loops on its own, showing the effect shows it).
+local function EnsurePixel(e)
+    if e.pixel then return true end
+    if e.pixelFail then return nil, "fail" end
+    if not CanBuild(e) then return nil, "defer" end
+    local ok, ants = pcall(NewAnts, e.root)
+    if not ok then return Failed(e, "pixelFail", ants) end
+    ants.frame:Hide()
+    if ants.ag then pcall(ants.ag.Play, ants.ag) end
+    e.pixel = ants
+    return true
+end
+
+-- The autocast shine: built whole (frames, textures and animations all exist
+-- before the button validates them), then each lap's animation group is
+-- registered through e.register. Once registered, a group can't gain
+-- animations (Blizzard_AuraContainerUtil.lua:386-394), so nothing is added later.
+local function EnsureSpark(e)
+    if not e.spark then
+        if e.sparkFail then return nil, "fail" end
+        if not CanBuild(e) then return nil, "defer" end
+        local ok, path = pcall(NewPath, e.root, true)
+        if not ok then return Failed(e, "sparkFail", path) end
+        path.frame:Hide()
+        e.spark, e.sparkRegistered = path, 0
+    end
+    local marks = e.spark.marks
+    if e.sparkRegistered >= #marks then return true end
+    if not CanBuild(e) then return nil, "defer" end
+    local ok, err = pcall(function()
+        while e.sparkRegistered < #marks do
+            local ag = marks[e.sparkRegistered + 1].ag
+            if e.register then e.register(ag) end
+            e.sparkRegistered = e.sparkRegistered + 1
+            e.anims[#e.anims + 1] = ag
+        end
+    end)
+    if not ok then return Failed(e, "sparkFail", err) end
+    -- a plain frame (the preview) plays its animations itself
+    if e.free then
+        for i = 1, #marks do pcall(marks[i].ag.Play, marks[i].ag) end
+    end
+    return true
 end
 
 -- Dashes around the edge: length 6, gap 4, the given thickness.
@@ -397,15 +486,29 @@ end
 local function StyleEffect(e, look, c, t, w, h, level, lines, length, lap, track)
     if level then e.root:SetFrameLevel(level) end
     look = look or "border"
-    if look == "pixel" and not e.pixel then look = "border" end
     t = math.max(1, t or 2)
+    -- the heavy looks are made on first use; not ready: draw the border when it
+    -- can't be made at all, else nothing until the next out-of-combat restyle
+    local ready, why = true, nil
+    if look == "pixel" then
+        ready, why = EnsurePixel(e)
+    elseif look == "sparkle" then
+        ready, why = EnsureSpark(e)
+    elseif look == "dots" then
+        ready, why = EnsureDashes(e, DashCount(w, h))
+    end
+    if not ready then
+        if why == "defer" then Deferred() end
+        look = (why == "fail") and "border" or nil
+    end
     e.border:SetShown(look == "border")
     e.dotsA:SetShown(look == "dots")
     e.dotsB:SetShown(look == "dots")
     e.flash:SetShown(look == "flash")
     e.proc:SetShown(look == "proc")
     if e.pixel then e.pixel.frame:SetShown(look == "pixel") end
-    e.spark.frame:SetShown(look == "sparkle")
+    if e.spark then e.spark.frame:SetShown(look == "sparkle") end
+    if not look then return end
     if look == "proc" then
         -- the proc art reaches past the button, as on the action bars
         e.procTex:SetSize(w * 1.4, h * 1.4)
@@ -470,21 +573,71 @@ function K.ApplyLook(e, kind, w, h, level, cfg)
 end
 
 -- shared with the options window's preview
-K.NewEffect = NewEffect
+-- (the preview draws on a plain frame: its effects may build parts in combat)
+function K.NewEffect(owner)
+    local e = NewEffect(owner)
+    e.free = true
+    return e
+end
 K.StyleEffect = StyleEffect
 K.GroupSize = GroupSize
 
+-- Registered with the aura button when the effect is made
+-- (Blizzard_CustomAuraButton.lua:257-299; the button validates that every
+-- object is its descendant and then locks it, and refuses calls while it is
+-- locked): so the effect is made only for a bar that has the pandemic effect
+-- on (EnsurePandemic), from initializeFrame or an out-of-combat restyle.
+-- The effect is made once and kept (p.panE); only the registration is retried
+-- after a refusal (p.panRegion, p.panTodo = animation groups not yet handed
+-- over), so a long lockout never orphans a fresh set of frames.
 local function BuildPandemic(button, p)
-    local e = NewEffect(button)
-    p.panE, p.pan = e, e.root
-    button:AddPandemicRegion(e.root)
-    for _, ag in ipairs(e.anims) do button:AddPandemicActiveAnimation(ag) end
+    if not p.panE then
+        local e = NewEffect(button)
+        e.register = function(ag) button:AddPandemicActiveAnimation(ag) end
+        e.root:SetAlpha(0)       -- invisible until it is fully registered
+        p.panE, p.pan = e, e.root
+        p.panTodo = {}
+        for i, ag in ipairs(e.anims) do p.panTodo[i] = ag end
+    end
+    if not p.panRegion then
+        button:AddPandemicRegion(p.panE.root)
+        p.panRegion = true
+    end
+    while #p.panTodo > 0 do
+        button:AddPandemicActiveAnimation(p.panTodo[1])
+        table.remove(p.panTodo, 1)
+    end
+    p.panReady = true
+end
+
+-- true when p.panE is built and registered. A refusal (combat, or the button
+-- locked while auras are secret) retries the missing registration at the next
+-- restyle; any other error is reported once and the bar goes without the effect.
+local function EnsurePandemic(button, p)
+    if p.panReady then return true end
+    if p.panBroken then return false end
+    if InCombatLockdown() then
+        Deferred()
+        return false
+    end
+    local ok, err = pcall(BuildPandemic, button, p)
+    if ok then return true end
+    if K.Refused(err) then
+        Deferred()
+    else
+        p.panBroken = true
+        geterrorhandler()(err)
+    end
+    return false
 end
 
 local function StylePandemic(p, cfg)
-    if not (p.panE and p.pan) then return end
-    local s = NS.StyleOf(p.gid)
     local on = cfg and cfg.pandemic == true
+    if not p.panReady then
+        -- an effect nobody uses is never made
+        if not on then return end
+        if not EnsurePandemic(p.f, p) then return end
+    end
     p.pan:SetAlpha(on and 1 or 0)
     if not on then return end
     local w, h = GroupSize(p.gid)
@@ -538,12 +691,8 @@ local function Build(button, key, gid)
     BindTime(button, p, NS.StyleOf(gid).timeFormat or "dec1")
     button:SetApplicationCount(p.stk)
     button:SetDurationCooldown(p.cd)
-    -- the pandemic effect is optional extra: a failure there keeps the bar
-    local okPan, err = pcall(BuildPandemic, button, p)
-    if not okPan then
-        p.pan, p.panE = nil, nil
-        geterrorhandler()(err)
-    end
+    -- the pandemic effect is optional extra, made by the first style that wants
+    -- it (StylePandemic: K.StyleButton below), so a bar without it costs nothing
     K.parts[button] = p
     K.StyleButton(button, p, true)
 end
@@ -589,6 +738,14 @@ function K.StyleButton(button, p, force)
         local fmt = NS.StyleOf(p.gid).timeFormat or "dec1"
         if p.timeFmt ~= fmt then BindTime(button, p, fmt) end
         NS.Display.StyleParts(p)
+        -- Every aura here (buff or debuff) is a timer that runs out, so its icon
+        -- swipe starts clear and darkens as it runs down (the "reverse" look),
+        -- unlike a cooldown icon; the "Buffs: swipe starts clear" style option
+        -- still turns it off. Set after StyleParts, which only reverses buffs.
+        -- Plain widget setting on our own cooldown, no aura data is read.
+        if p.cd then
+            pcall(p.cd.SetReverse, p.cd, NS.StyleOf(p.gid).buffSwipeReverse ~= false)
+        end
         StylePandemic(p, cfg)
     end)
     if not ok then
@@ -991,6 +1148,11 @@ function INIT.glow(button, box, key, e)
     local p = { key = key }
     if button.EnableMouse then button:EnableMouse(false) end
     p.effect = NewEffect(button)
+    -- the sparkle's animations join later, once that look is first used
+    p.effect.register = function(ag)
+        ag:Play()
+        button:AddAuraShownAnimation(ag)
+    end
     for _, ag in ipairs(p.effect.anims) do
         ag:Play()
         -- restarted each time the aura appears

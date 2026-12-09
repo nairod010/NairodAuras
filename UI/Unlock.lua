@@ -1040,7 +1040,7 @@ local function BuildToolbar()
     toolbar:SetPoint("TOP", UIParent, "TOP", 0, -6)
     UI.Tex(toolbar, "BACKGROUND", { 0.05, 0.06, 0.07, 0.95 }):SetAllPoints()
     UI.Outline(toolbar, { C.accent[1], C.accent[2], C.accent[3], 0.5 })
-    local title = UI.Text(toolbar, "My Aura Bars  ·  Unlock", 13, C.accent)
+    local title = UI.Text(toolbar, "NairodCDM  ·  Unlock", 13, C.accent)
     title:SetPoint("LEFT", 14, 0)
 
     local x = 200

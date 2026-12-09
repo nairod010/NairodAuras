@@ -31,6 +31,7 @@ O.auraTab = "general"
 
 local win, body
 local pages, tabSets = {}, {}
+local builders = {}     -- page id -> function building it; run once, on the page's first view
 local header = {}
 
 ----------------------------------------------------------------------------
@@ -271,9 +272,36 @@ local function ResolvePage(id)
 end
 O.ResolvePage = ResolvePage
 
+-- Pages are built when first shown (the first /mab only builds the window and
+-- the page it opens on). true when the page exists afterwards.
+local function EnsurePage(id)
+    if pages[id] then return true end
+    local build = builders[id]
+    if not build then return false end
+    builders[id] = nil
+    build()
+    return pages[id] ~= nil
+end
+
+-- the search index must list every setting: build whatever is still missing,
+-- then put the entries back in page order (the order the pages used to be built in)
+local PAGE_RANK = { castbars = 1, bars = 2, icons = 3, resources = 4, power = 5, aura = 6, add = 7, profiles = 8, general = 9 }
+local function EnsureAllPages()
+    if next(builders) == nil then return end
+    for id in pairs(PAGE_RANK) do EnsurePage(id) end
+    local idx = UI.index
+    for i, e in ipairs(idx) do e.seq = i end
+    table.sort(idx, function(a, b)
+        local ra, rb = PAGE_RANK[a.page] or 99, PAGE_RANK[b.page] or 99
+        if ra ~= rb then return ra < rb end
+        return a.seq < b.seq
+    end)
+end
+
 function O.ShowPage(id)
     id = ResolvePage(id)
     O.page = id
+    EnsurePage(id)
     for pid, pg in pairs(pages) do pg.frame:SetShown(pid == id) end
     UI.RefreshAll()
 end
@@ -563,7 +591,7 @@ end
 
 local function RefreshTabs(id)
     local set = tabSets[id]
-    if not (set and pages[id].frame:IsShown()) then return end
+    if not (set and pages[id] and pages[id].frame:IsShown()) then return end
     -- the aura page shows no tab while no aura is picked
     if id == "aura" and not Sel() then
         for _, holder in pairs(set.holders) do holder:Hide() end
@@ -2068,7 +2096,7 @@ local function BuildDisplayPage(kind)
     else
         f:Section("Icon")
         f:Row("Swipe while recovering", Toggle(StyleGet("iconSwipe"), StyleSet("iconSwipe")))
-        f:Row("Buffs: swipe starts clear", Toggle(StyleGet("buffSwipeReverse"), StyleSet("buffSwipeReverse")),
+        f:Row("Buffs and debuffs: swipe starts clear", Toggle(StyleGet("buffSwipeReverse"), StyleSet("buffSwipeReverse")),
             function() return Style().iconSwipe ~= false end)
         f:Row("Grey while on cooldown", Toggle(StyleGet("iconDesaturate"), StyleSet("iconDesaturate")))
     end
@@ -2527,13 +2555,6 @@ local function BuildCastbarsPage()
     end
 end
 
-local function BuildGroupPage()
-    BuildCastbarsPage()
-    BuildDisplayPage("bars")
-    BuildDisplayPage("icons")
-    BuildResourceGroupPage()
-    BuildPowerPage()
-end
 
 local function BuildProfilesPage()
     local p = NewPage("profiles", "Profiles",
@@ -2974,8 +2995,11 @@ local function BuildSearch(parent)
         end)
         buttons[i] = b
     end
+    -- the index is filled as pages are built: build the rest when the search starts
+    box.eb:HookScript("OnEditFocusGained", EnsureAllPages)
     box.eb:SetScript("OnTextChanged", function(e)
         local q = e:GetText():lower()
+        if #q >= 2 then EnsureAllPages() end
         hint:SetShown(q == "")
         if #q < 2 then results:Hide() return end
         local n = 0
@@ -3068,7 +3092,7 @@ local function Build()
     sideLine:SetPoint("TOPRIGHT")
     sideLine:SetPoint("BOTTOMRIGHT")
     sideLine:SetWidth(1)
-    -- the name: a mark of three bars, then "My Aura Bars"
+    -- the name: a mark of three bars, then "NairodCDM"
     local mark = CreateFrame("Frame", nil, side)
     mark:SetSize(20, 18)
     mark:SetPoint("TOPLEFT", 18, -22)
@@ -3078,7 +3102,7 @@ local function Build()
         b:SetPoint("TOPLEFT", 0, -(i - 1) * 7)
         b:SetAlpha(1 - (i - 1) * 0.28)
     end
-    local logo = UI.Text(side, "|cff4fc3f7My|r Aura Bars", 19, C.text)
+    local logo = UI.Text(side, "|cff4fc3f7Nairod|rCDM", 19, C.text)
     logo:SetPoint("LEFT", mark, "RIGHT", 9, 0)
     local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")
     local ver = UI.Text(side, "v" .. tostring(version or "?"), 10, C.faint)
@@ -3271,18 +3295,27 @@ local function Build()
     body:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -2)
     body:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", 0, 2)
 
-    BuildGroupPage()
-    BuildAuraPage()
-    BuildAddPage()
-    BuildProfilesPage()
-    BuildGeneralPage()
+    -- the pages are built on first view (O.ShowPage / EnsurePage)
+    builders.castbars = BuildCastbarsPage
+    builders.bars = function() BuildDisplayPage("bars") end
+    builders.icons = function() BuildDisplayPage("icons") end
+    builders.resources = BuildResourceGroupPage
+    builders.power = BuildPowerPage
+    builders.aura = BuildAuraPage
+    builders.add = BuildAddPage
+    builders.profiles = BuildProfilesPage
+    builders.general = BuildGeneralPage
 
     UI.onRefresh = function()
         if not win:IsShown() then return end
         if O.selected and not NS.BarList(Spec())[O.selected] then O.selected = nil end
         CurrentGroup()
         if not pages[O.page] then
-            O.page = ResolvePage(O.page)
+            if not builders[O.page] then O.page = ResolvePage(O.page) end   -- "group" -> Bar / Icon groups
+            local first = #UI.refreshers + 1
+            EnsurePage(O.page)
+            -- a page built now missed this pass: refresh just its widgets
+            for i = first, #UI.refreshers do UI.refreshers[i]() end
             for pid, pgx in pairs(pages) do pgx.frame:SetShown(pid == O.page) end
         end
         local pg = pages[O.page]

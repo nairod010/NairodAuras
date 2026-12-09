@@ -117,7 +117,7 @@ end
 function P.Decode(text)
     text = (text or ""):gsub("%s", "")
     if text == "" then return nil, "empty" end
-    if text:sub(1, #P.PREFIX) ~= P.PREFIX then return nil, "This isn't a My Aura Bars export string." end
+    if text:sub(1, #P.PREFIX) ~= P.PREFIX then return nil, "This isn't a NairodCDM export string." end
     local U = C_EncodingUtil
     local method = Enum.CompressionMethod and Enum.CompressionMethod.Deflate
     local ok, t = pcall(function()
@@ -125,7 +125,7 @@ function P.Decode(text)
     end)
     if not ok or type(t) ~= "table" then return nil, "The string is damaged or incomplete: copy it again, all of it." end
     if t.addon ~= "MyAuraBars" or type(t.v) ~= "number" or t.v > VERSION then
-        return nil, "It was made by a newer version of My Aura Bars: update the addon."
+        return nil, "It was made by a newer version of NairodCDM: update the addon."
     end
     if t.kind == "profile" then
         if type(t.data) ~= "table" then return nil, "The string is damaged." end
