@@ -1,0 +1,24 @@
+# Editor and tool settings
+.vscode/
+.idea/
+.claude/
+*.code-workspace
+
+# Built packages and archives (make_zip.ps1 output, old installs)
+--Install/
+*.zip
+*.rar
+*.7z
+
+# Scratch and backup files
+*.bak
+*.tmp
+*.log
+*.orig
+scratch/
+_scratch/
+
+# OS files
+Thumbs.db
+desktop.ini
+.DS_Store
