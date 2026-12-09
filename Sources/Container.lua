@@ -737,31 +737,6 @@ local function KnownName(cfg)
     return shared
 end
 
--- Our own names are written once more a moment after the buttons exist, when
--- fonts and frames have settled: one pending pass at most, apart from any
--- restyle (no signature change, no K.pending). While locked it waits for
--- RunPending (K.nameLate).
-local nameDue = false
-local function WriteNames()
-    nameDue = false
-    if K.Locked() then
-        K.nameLate = true
-        return
-    end
-    K.nameLate = false
-    for _, p in pairs(K.parts) do
-        if p.ownName then
-            local ok, err = pcall(p.name.SetText, p.name, p.ownName)
-            p.nameErr = (not ok) and tostring(err) or nil
-        end
-    end
-end
-local function ScheduleNames()
-    if nameDue then return end
-    nameDue = true
-    C_Timer.After(2, WriteNames)
-end
-
 -- The aura's own name, or ours in its place: a custom label, which Bar:Style
 -- writes; or a name we know without the game (one spell ID, or several IDs that
 -- share one name), so it never waits for the game to fill it in. Everything
@@ -770,16 +745,15 @@ local function BindName(button, p, cfg)
     local custom = cfg and cfg.label and cfg.label ~= ""
     local own, unresolved
     if not custom then own, unresolved = KnownName(cfg) end
-    -- the text we write ourselves: Bar:Style / StyleIcon write it again at every
-    -- restyle, like a custom label (the game's name is not ours to write)
+    -- the text we write ourselves: Bar:Style / StyleIcon write it, after the
+    -- font, width and anchors are set (a text written before them is laid out
+    -- with nothing, and the same text written again later is not laid out again)
     p.ownName = own
-    if own then ScheduleNames() end
     if custom or own then
         if p.nameBound then
             button:ClearSpellName()
             p.nameBound = false
         end
-        if own then p.name:SetText(own) end
         p.nameTries = nil
         return
     end
@@ -937,11 +911,6 @@ function K.StyleButton(button, p, force, sig)
     local lvl, scale = Env(button)
     if sig and lvl and p.sig == sig and p.sigLvl == lvl and p.sigScale == scale then
         K.stat.skipped = K.stat.skipped + 1
-        -- the name we own is cheap to write again, and must never stay empty
-        if p.ownName and not InCombatLockdown() then
-            local okN, errN = pcall(p.name.SetText, p.name, p.ownName)
-            p.nameErr = (not okN) and tostring(errN) or nil
-        end
         return
     end
     -- not remembered as done until it finished without error or deferral
@@ -1245,6 +1214,69 @@ function K.Refresh(unit)
     end
 end
 
+-- One full layout of every button after the first world entry of a game start
+-- or /reload, once things have settled (T-49): the buttons are first styled
+-- while the client is still loading, and a name laid out then can stay blank
+-- while later restyles skip (same signature). The signatures are forgotten
+-- (what a config change does) and our own names are blanked first, so the
+-- write that follows is a real change. Out of combat only; while locked it
+-- waits for RunPending (K.relayoutLate).
+local RELAYOUT_TRIES = 3
+function K.Relayout()
+    -- not before the bars are built either (a /reload in combat builds them at
+    -- combat end): the 10 s ticker looks at relayoutLate again
+    if K.Locked() or not (NS.Display and NS.Display.built) then
+        K.relayoutLate = true
+        return
+    end
+    K.relayoutLate = false
+    K.relayoutRan = (K.relayoutRan or 0) + 1
+    for _, p in pairs(K.parts) do
+        -- a button that shows no bar now (a spare, or another spec's) is not
+        -- restyled, so it is not blanked either
+        if K.cfgOf[p.key] then
+            p.sig = nil
+            if p.ownName then pcall(p.name.SetText, p.name, "") end
+        end
+    end
+    K.StyleAll()
+    -- the overlay buttons are in K.parts too: their names were blanked above and
+    -- only their own restyle writes them back
+    K.StyleOverlays()
+    -- and the placement, as every config change ends with it (re-anchors the
+    -- containers and sets their alpha)
+    local okL, errL = pcall(NS.Display.Layout)
+    if not okL then geterrorhandler()(errL) end
+    -- safety net: a name that has text but no width was not drawn
+    C_Timer.After(1.5, K.CheckNames)
+end
+
+-- Only plain values are compared: our own text is a saved setting, and a
+-- secret width or text (the game's name) is never looked at.
+function K.CheckNames()
+    if K.Locked() then return end
+    local bad = false
+    for _, p in pairs(K.parts) do
+        local own = p.ownName
+        if own and K.cfgOf[p.key] then
+            local ok, t, w, a = pcall(function()
+                return p.name:GetText(), p.name:GetStringWidth(), p.name:GetAlpha()
+            end)
+            -- a name should be there only where the layout shows it (an icon
+            -- group may hide it: alpha 0); then it is bad when blank or not drawn
+            if ok and not (issecretvalue and (issecretvalue(t) or issecretvalue(w) or issecretvalue(a)))
+                and a > 0 and ((t == own and w == 0) or t == nil or t == "") then
+                bad = true
+                break
+            end
+        end
+    end
+    if not bad then return end
+    if (K.relayoutRetries or 0) >= RELAYOUT_TRIES then return end
+    K.relayoutRetries = (K.relayoutRetries or 0) + 1
+    K.Relayout()
+end
+
 -- A rebuild or restyle asked for while locked runs when combat ends or the
 -- restriction (key, encounter...) lifts; the restriction event comes just
 -- before a lock starts or after it ends, so look again a moment later.
@@ -1260,17 +1292,24 @@ local function RunPending()
         NS.Display.Layout()
     end
     if K.ovlStyle and not K.Locked() then K.StyleOverlays() end
-    if K.nameLate and not K.Locked() then WriteNames() end
+    if K.relayoutLate and not K.Locked() then K.Relayout() end
 end
 
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("PLAYER_TARGET_CHANGED")
+ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("ADDON_RESTRICTION_STATE_CHANGED") then
     ev:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
 end
-ev:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_TARGET_CHANGED" then
+ev:SetScript("OnEvent", function(_, event, isLogin, isReload)
+    if event == "PLAYER_ENTERING_WORLD" then
+        -- once per session: the first world entry (login or /reload), not zoning
+        if (isLogin or isReload) and not K.relayoutScheduled then
+            K.relayoutScheduled = true
+            C_Timer.After(2.5, K.Relayout)
+        end
+    elseif event == "PLAYER_TARGET_CHANGED" then
         K.Refresh("target")
     elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
         C_Timer.After(0.5, RunPending)
@@ -1282,12 +1321,14 @@ end)
 -- and, while something waits out of combat (a key or an encounter keeps
 -- the buttons locked), try again every 10 seconds
 C_Timer.NewTicker(10, function()
-    if (K.pending == true or K.ovlStyle) and not InCombatLockdown() then RunPending() end
+    if (K.pending == true or K.ovlStyle or K.relayoutLate) and not InCombatLockdown() then RunPending() end
 end)
 
 -- /mab debug lines
 function K.Describe()
     local out = { ("aura container: %s%s"):format(tostring(K.ok), K.why and (" (" .. K.why .. ")") or "") }
+    out[#out + 1] = ("  name pass: scheduled=%s, ran=%d, retries=%d, late=%s"):format(
+        tostring(K.relayoutScheduled == true), K.relayoutRan or 0, K.relayoutRetries or 0, tostring(K.relayoutLate == true))
     for _, box in ipairs(EachBox()) do
         local shown = 0
         local live, idle = {}, {}      -- name lines of bars showing now / of the rest
@@ -1327,11 +1368,11 @@ function K.Describe()
                     return state, p.name:IsShown(), p.name:IsVisible(), p.name:GetAlpha(),
                         p.name:GetStringWidth(), p.name:GetWidth(), (p.name:GetFont())
                 end)
-                local line = ("    name %s: %s, own=%s, bound=%s, text=%s, shown=%s, visible=%s, alpha=%s, strW=%s, w=%s, err=%s, font=%s"):format(
+                local line = ("    name %s: %s, own=%s, bound=%s, text=%s, shown=%s, visible=%s, alpha=%s, strW=%s, w=%s, font=%s"):format(
                     key, tostring(p.cfg and p.cfg.name or "?"), tostring(p.ownName ~= nil), tostring(p.nameBound == true),
                     okN and text or "?", okN and Plain(nShown) or "?", okN and Plain(nVisible) or "?",
                     okN and Plain(nAlpha) or "?", okN and Plain(strW) or "?", okN and Plain(boxW) or "?",
-                    tostring(p.nameErr), okN and Plain(font) or "?")
+                    okN and Plain(font) or "?")
                 local list = pickShown and live or idle
                 list[#list + 1] = line
             end
