@@ -365,6 +365,9 @@ end
 local function Deferred()
     K.pending = K.pending or true
     K.ovlStyle = true
+    -- K.StyleButton compares this before and after: a styling that deferred
+    -- something is never remembered as done
+    K.deferred = (K.deferred or 0) + 1
 end
 
 local function CanBuild(e)
@@ -723,8 +726,123 @@ function K.Refused(err)
     return type(err) == "string" and (err:find("forbidden", 1, true) or err:find("bad self", 1, true)) ~= nil
 end
 
+----------------------------------------------------------------------------
+-- Style a button once, skip it while nothing that shapes its look changed.
+-- A button's "signature" is a string of everything its styling reads: only
+-- saved settings, our own sizes and resolved media paths, never aura data.
+-- It is compared by content (a changed number anywhere in the bar's config or
+-- the group's whole style differs), so no hand-picked field list can go stale.
+-- A shared bar (a link reading through its metatable) is followed to the real
+-- bar first (ButtonSig).
+----------------------------------------------------------------------------
+K.stat = { styled = 0, skipped = 0 }
+function K.ResetStats() K.stat.styled, K.stat.skipped = 0, 0 end
+
+-- stable text for a settings value (keys sorted, depth limited)
+local keyOrder = function(a, b)
+    local ta, tb = type(a), type(b)
+    if ta ~= tb then return ta < tb end
+    if ta == "number" or ta == "string" then return a < b end
+    return tostring(a) < tostring(b)
+end
+local function Ser(v, out, depth)
+    if issecretvalue and issecretvalue(v) then out[#out + 1] = "?" return end
+    local t = type(v)
+    if t == "table" then
+        if depth > 8 then out[#out + 1] = "~" return end
+        local keys, n = {}, 0
+        for k in pairs(v) do n = n + 1; keys[n] = k end
+        table.sort(keys, keyOrder)
+        out[#out + 1] = "{"
+        for i = 1, n do
+            local k = keys[i]
+            out[#out + 1] = tostring(k)
+            out[#out + 1] = "="
+            Ser(v[k], out, depth + 1)
+            out[#out + 1] = ","
+        end
+        out[#out + 1] = "}"
+    elseif t == "string" then
+        out[#out + 1] = #v .. ":" .. v
+    elseif t == "number" or t == "boolean" then
+        out[#out + 1] = tostring(v)
+    else
+        out[#out + 1] = t
+    end
+end
+local function Text(v)
+    local out = {}
+    Ser(v, out, 0)
+    return table.concat(out)
+end
+
+-- one pass (K.StyleAll, or configuring the groups) computes each part once
+local pass
+
+-- what is global to every button
+local function GlobalSig()
+    if pass and pass.glob then return pass.glob end
+    local pw, ph
+    if GetPhysicalScreenSize then pw, ph = GetPhysicalScreenSize() end
+    local s = table.concat({
+        tostring(NS.PixelSize(UIParent)), tostring(UIParent:GetEffectiveScale()),
+        tostring(pw), tostring(ph), tostring(STANDARD_TEXT_FONT),
+        Text(NS.db.textLayout), Text(NS.db.pandemicLook), Text(NS.db.glowLook),
+    }, "|")
+    if pass then pass.glob = s end
+    return s
+end
+
+-- a group's whole style and the media files its names resolve to now
+local function GroupSig(gid)
+    if pass and pass.grp[gid] then return pass.grp[gid] end
+    local st = NS.StyleOf(gid)
+    local M = NS.Media
+    local s = table.concat({
+        Text(st), tostring(M.Fetch("font", st.font)), tostring(M.Fetch("statusbar", st.texture)),
+        tostring(M.Fetch("statusbar", st.bgTexture)), GlobalSig(),
+    }, "|")
+    if pass then pass.grp[gid] = s end
+    return s
+end
+
+-- nil when it can't be worked out: the button is then styled every time
+local function ButtonSig(gid, cfg)
+    local ok, s = pcall(function()
+        -- a bar shared between specs is a link: a table holding only ref and
+        -- group, reading everything else through its metatable (pairs would not
+        -- see that). Take the real bar, plus the link's own group.
+        local mt = getmetatable(cfg)
+        local real = mt and mt.shared or cfg
+        return GroupSig(gid) .. "|" .. tostring(rawget(cfg, "group")) .. "|" .. Text(real)
+    end)
+    if ok then return s end
+    NS.Error("container signature", s)
+    return nil
+end
+
+local function LayoutSig(gid, i)
+    local ok, s = pcall(function() return GroupSig(gid) .. "|" .. i end)
+    return ok and s or nil
+end
+
+local function BeginPass() pass = { grp = {} } end
+local function EndPass() pass = nil end
+
+-- the button's own surroundings (not saved settings): its parent's frame level
+-- and its effective scale, both plain numbers; nil when not readable
+local function Env(button)
+    local ok, lvl, scale = pcall(function()
+        local par = button:GetParent()
+        return par and par:GetFrameLevel() or 0, button:GetEffectiveScale()
+    end)
+    if not ok or issecretvalue and (issecretvalue(lvl) or issecretvalue(scale)) then return nil end
+    return lvl, scale
+end
+
 -- force: styling from initializeFrame (allowed before the lock applies)
-function K.StyleButton(button, p, force)
+-- sig: the button's signature, when the caller has it already
+function K.StyleButton(button, p, force, sig)
     local cfg = K.cfgOf[p.key]
     if not cfg then return end
     if not force and K.Locked() then
@@ -732,6 +850,16 @@ function K.StyleButton(button, p, force)
         return
     end
     p.cfg = cfg
+    if p.overlay then sig = nil else sig = sig or ButtonSig(p.gid, cfg) end
+    local lvl, scale = Env(button)
+    if sig and lvl and p.sig == sig and p.sigLvl == lvl and p.sigScale == scale then
+        K.stat.skipped = K.stat.skipped + 1
+        return
+    end
+    -- not remembered as done until it finished without error or deferral
+    p.sig = nil
+    local deferredBefore = K.deferred or 0
+    K.stat.styled = K.stat.styled + 1
     local ok, err = pcall(function()
         BindName(button, p, cfg)
         -- the timer text format changed: hand the text over again
@@ -744,12 +872,15 @@ function K.StyleButton(button, p, force)
         -- still turns it off. Set after StyleParts, which only reverses buffs.
         -- Plain widget setting on our own cooldown, no aura data is read.
         if p.cd then
-            pcall(p.cd.SetReverse, p.cd, NS.StyleOf(p.gid).buffSwipeReverse ~= false)
+            local okR, errR = pcall(p.cd.SetReverse, p.cd, NS.StyleOf(p.gid).buffSwipeReverse ~= false)
+            if not okR and K.Refused(errR) then Deferred() end
         end
         StylePandemic(p, cfg)
     end)
     if not ok then
         if K.Refused(err) then K.pending = K.pending or true else geterrorhandler()(err) end
+    elseif sig and lvl and (K.deferred or 0) == deferredBefore then
+        p.sig, p.sigLvl, p.sigScale = sig, lvl, scale
     end
 end
 
@@ -847,10 +978,12 @@ end
 local function Configure(box, list)
     local f, gid, unit = box.frame, box.gid, box.unit
     ApplyFlow(f, NS.StyleOf(gid))
+    box.lsig = box.lsig or {}
     for i, cfg in ipairs(list) do
         local key = Key(gid, unit, i)
         K.cfgOf[key] = cfg
         local opts = GroupOptions(gid, unit, i, cfg)
+        box.lsig[key] = nil
         if i > box.made then
             f:AddAuraGroup(key, Filter(unit, cfg), opts)
             box.made = i
@@ -860,6 +993,8 @@ local function Configure(box, list)
             f:SetAuraGroupLayout(key, opts.layout)
             f:SetAuraGroupEnabled(key, true)
         end
+        -- the layout just given: K.StyleAll need not set it again
+        box.lsig[key] = LayoutSig(gid, i)
     end
     -- groups are never removed (Blizzard keeps their frames); spare ones sleep
     for i = #list + 1, box.made do
@@ -889,17 +1024,20 @@ function K.Apply(lists)
         end
     end
     -- configure every container, emptying those nothing wants any more
+    BeginPass()
     for _, box in ipairs(EachBox()) do
         local units = NS.IsLiveGroup(box.gid) and lists[box.gid]
         local list = units and units[box.unit] or {}
         local ok, res = pcall(Configure, box, list)
         if not ok then
+            EndPass()
             geterrorhandler()(res)
             K.ok = false
             K.why = tostring(res)
             return false
         end
     end
+    EndPass()
     K.StyleAll()
     return true
 end
@@ -910,24 +1048,38 @@ function K.StyleAll()
         K.pending = K.pending or true
         return
     end
-    for _, box in ipairs(EachBox()) do
-        if NS.IsLiveGroup(box.gid) then
-            local okFlow, err = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid))
-            if not okFlow then geterrorhandler()(err) end
-            for i = 1, box.used do
-                local key = Key(box.gid, box.unit, i)
-                local cfg = K.cfgOf[key]
-                if cfg then
-                    pcall(box.frame.SetAuraGroupLayout, box.frame, key, GroupOptions(box.gid, box.unit, i, cfg).layout)
-                    for n = 1, box.frame:GetAuraGroupFrameCount(key) do
-                        local button = box.frame:GetAuraGroupFrame(key, n)
-                        local p = button and K.parts[button]
-                        if p then K.StyleButton(button, p) end
+    BeginPass()
+    local ok, err = pcall(function()
+        for _, box in ipairs(EachBox()) do
+            if NS.IsLiveGroup(box.gid) then
+                local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid))
+                if not okFlow then geterrorhandler()(errFlow) end
+                box.lsig = box.lsig or {}
+                for i = 1, box.used do
+                    local key = Key(box.gid, box.unit, i)
+                    local cfg = K.cfgOf[key]
+                    if cfg then
+                        -- the group's layout only depends on its style: set again
+                        -- only when that changed (or the last setting failed)
+                        local lsig = LayoutSig(box.gid, i)
+                        if not (lsig and box.lsig[key] == lsig) then
+                            local okL = pcall(box.frame.SetAuraGroupLayout, box.frame, key, GroupOptions(box.gid, box.unit, i, cfg).layout)
+                            box.lsig[key] = okL and lsig or nil
+                        end
+                        -- one signature per aura group, shared by its buttons
+                        local sig = ButtonSig(box.gid, cfg)
+                        for n = 1, box.frame:GetAuraGroupFrameCount(key) do
+                            local button = box.frame:GetAuraGroupFrame(key, n)
+                            local p = button and K.parts[button]
+                            if p then K.StyleButton(button, p, nil, sig) end
+                        end
                     end
                 end
             end
         end
-    end
+    end)
+    EndPass()
+    if not ok then geterrorhandler()(err) end
 end
 
 -- Place one bar group's containers in its stack after `slot` rows of our
@@ -1220,6 +1372,9 @@ function STYLE.full(button, p, e, force)
     local o = e.bar
     p.gid = o.gid
     K.cfgOf[p.key] = e.cfg
+    -- laid over one of our own bars (its geometry is not in the signature):
+    -- always styled in full
+    p.overlay = true
     K.StyleButton(button, p, force)
     button:ClearAllPoints()
     button:SetAllPoints(o.f)

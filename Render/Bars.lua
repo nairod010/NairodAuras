@@ -1083,7 +1083,11 @@ function D.ApplyPositions()
     NS.Resources.ApplyPositions()
 end
 
-function D.StyleAll()
+-- rebuilding (only RebuildBody says so): the bars were styled by Bind a moment
+-- ago and the overlays are restyled by ApplyOverlays right after, so those two
+-- are left out; any other caller restyles everything. The aura buttons skip
+-- themselves while unchanged (Container.lua).
+function D.StyleAll(rebuilding)
     for gid, G in pairs(D.groups) do
         local g = Live(gid) and NS.Group(gid)
         if g then
@@ -1096,10 +1100,13 @@ function D.StyleAll()
             G.label:SetText(("%s: drag to move, right-click to lock"):format(g.name))
         end
     end
-    for _, o in ipairs(D.objs) do o:Style() end
+    for _, o in ipairs(D.objs) do
+        if not (rebuilding == true and o.freshStyled) then o:Style() end
+        o.freshStyled = nil
+    end
     if NS.Containers.ok then
         NS.Containers.StyleAll()
-        NS.Containers.StyleOverlays()
+        if rebuilding ~= true then NS.Containers.StyleOverlays() end
     end
     D.Layout()
 end
@@ -1197,8 +1204,17 @@ do
     end)
 end
 
+-- /mab perf asks the game's profiler for a snapshot at each step of a rebuild
+-- (C_AddOnProfiler.AddMeasuredCallEvent records only inside a MeasureCall and
+-- does nothing otherwise)
+local AddMark = C_AddOnProfiler and C_AddOnProfiler.AddMeasuredCallEvent
+local function Mark(name)
+    if AddMark then AddMark(name) end
+end
+
 -- The bars and groups are made here with the layout held (see D.Layout): every
 -- step below only marks it, D.Rebuild runs it once afterwards.
+
 local function RebuildBody()
     for _, o in ipairs(D.objs) do
         o:Release()
@@ -1224,7 +1240,8 @@ local function RebuildBody()
         o.alwaysShow = not o.resource and useContainer and cfg.showMissing == true
             and (cfg.source == "player" or cfg.source == "target") or nil
         -- one broken bar is reported but never stops the rest from being made
-        xpcall(o.Bind, geterrorhandler(), o, cfg)
+        -- Bind styles the bar once; D.StyleAll(true) then leaves it alone
+        o.freshStyled = xpcall(o.Bind, geterrorhandler(), o, cfg) or nil
         -- enabled, and its talent condition (if any) met
         o.loaded = cfg.enabled and NS.Talents.Pass(cfg) and NS.IsLiveGroup(NS.GroupOf(cfg)) or false
         if o.loaded and o.resource then
@@ -1251,6 +1268,7 @@ local function RebuildBody()
             end
         end
     end
+    Mark("bind bars")
     if useContainer and not NS.Containers.Apply(lists) then
         -- the container refused: these bars fall back to direct lookups
         for _, o in ipairs(D.objs) do
@@ -1261,7 +1279,9 @@ local function RebuildBody()
         end
         NS.Print("Blizzard's aura container is unavailable (" .. tostring(NS.Containers.why) .. "); debuffs only show out of combat.")
     end
-    D.StyleAll()
+    Mark("containers")
+    D.StyleAll(true)
+    Mark("style")
     -- auras laid over our bars by the game: another aura's stacks, the live
     -- aura over a greyed copy, a glow while some aura is up
     if useContainer then
@@ -1293,12 +1313,14 @@ local function RebuildBody()
         end
         NS.Containers.ApplyOverlays(overlays)
     end
+    Mark("overlays")
     NS.Mirror.Sync()
     NS.Auras.UpdateAll()
     NS.Cooldowns.UpdateAll()
     NS.Totems.Sync()
     NS.Items.UpdateAll()
     D.UpdatePreview()
+    Mark("sources")
 end
 
 -- Ends a hold. The outermost one runs what was marked: one layout (a light one
@@ -1320,6 +1342,7 @@ function D.Rebuild()
     D.built = true
     for _, gid in ipairs(NS.GroupIDs()) do D.Group(gid) end
     D.ApplyPositions()      -- before the hold: resource bars hanging from a group need it placed
+    Mark("positions")
 
     hold = hold + 1
     -- whatever fails in the body is reported (/mab debug and the error handler)
@@ -1330,6 +1353,7 @@ function D.Rebuild()
         return geterrorhandler()(e)
     end)
     local done = ReleaseLayout()
+    Mark("final layout")
     if not (ok and done) then return end
     -- these read the finished layout (group boxes and their sizes)
     -- groups added / removed while unlocked get / lose their mover
