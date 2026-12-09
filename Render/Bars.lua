@@ -55,8 +55,10 @@ function Bar:SetActive(on)
     if self.active == on then return end
     self.active = on
     self.spark:SetShown(on and S(self).spark and not Icons(self))
-    -- options-window preview bars live outside the display's layout
-    if not self.preview then D.Layout() end
+    -- options-window preview bars live outside the display's layout. A bar
+    -- starting or ending changes who takes a slot, never where a group sits
+    -- (a group's box follows its loaded bars), so the light layout is enough.
+    if not self.preview then D.Layout(true) end
 end
 
 -- the clock drives the time text (and the fill for plain times) each frame
@@ -868,7 +870,21 @@ end
 -- a group of the spec being played (other specs' groups are kept, not shown)
 local function Live(gid) return NS.IsLiveGroup(gid) end
 
-function D.Layout()
+-- While D.Rebuild runs, layouts and group placements are only marked (every
+-- bar's first SetActive would run a full layout); the rebuild runs one at its
+-- end (D.Rebuild / ReleaseLayout). hold counts nested rebuilds; the marks say
+-- what is owed: a layout, and whether it must place the groups too.
+local hold, layoutDue, placeDue = 0, false, false
+
+-- light = true: only who takes a slot (bars starting / ending); the groups are
+-- not placed again. Anything else (style, position, scale, preview, containers,
+-- a rebuild) asks for the full layout, which also places the groups.
+function D.Layout(light)
+    if hold > 0 then
+        layoutDue = true
+        if not light then placeDue = true end
+        return
+    end
     -- first who takes a slot in each group (centred icon rows need the count),
     -- then where each one goes
     local placed = {}
@@ -919,7 +935,7 @@ function D.Layout()
         end
     end
     -- the group boxes follow their content
-    D.PlaceGroups()
+    if not light then D.PlaceGroups() end
 end
 
 -- Sub-pixel alignment. Icon and bar sizes are whole screen pixels, but where a
@@ -1000,6 +1016,7 @@ end
 -- Place every group, the ones hanging from another group after it, so the
 -- sub-pixel shift of a group is measured from where its parent finally is.
 function D.PlaceGroups()
+    if hold > 0 then placeDue = true return end   -- a rebuild runs: placed once at its end
     local list = {}
     for gid in pairs(D.groups) do list[#list + 1] = gid end
     local depth = {}
@@ -1180,14 +1197,9 @@ do
     end)
 end
 
-function D.Rebuild()
-    -- early in the login the game may not know the spec yet: wait for it,
-    -- or a phantom "spec 0" would take over the groups
-    if not D.ready or not NS.SpecReady() then return end
-    D.built = true
-    for _, gid in ipairs(NS.GroupIDs()) do D.Group(gid) end
-    D.ApplyPositions()
-
+-- The bars and groups are made here with the layout held (see D.Layout): every
+-- step below only marks it, D.Rebuild runs it once afterwards.
+local function RebuildBody()
     for _, o in ipairs(D.objs) do
         o:Release()
         D.pool[#D.pool + 1] = o
@@ -1287,6 +1299,39 @@ function D.Rebuild()
     NS.Totems.Sync()
     NS.Items.UpdateAll()
     D.UpdatePreview()
+end
+
+-- Ends a hold. The outermost one runs what was marked: one layout (a light one
+-- only if nothing asked for the full one), or just the group placement.
+-- Returns true when no rebuild is running any more.
+local function ReleaseLayout()
+    if hold > 0 then hold = hold - 1 end
+    if hold > 0 then return false end
+    local layout, place = layoutDue, placeDue
+    layoutDue, placeDue = false, false
+    if layout then D.Layout(not place) elseif place then D.PlaceGroups() end
+    return true
+end
+
+function D.Rebuild()
+    -- early in the login the game may not know the spec yet: wait for it,
+    -- or a phantom "spec 0" would take over the groups
+    if not D.ready or not NS.SpecReady() then return end
+    D.built = true
+    for _, gid in ipairs(NS.GroupIDs()) do D.Group(gid) end
+    D.ApplyPositions()      -- before the hold: resource bars hanging from a group need it placed
+
+    hold = hold + 1
+    -- whatever fails in the body is reported (/mab debug and the error handler)
+    -- and the hold is released below all the same: a stuck hold would stop
+    -- every layout for good
+    local ok, err = xpcall(RebuildBody, function(e)
+        NS.Error("rebuild", e)
+        return geterrorhandler()(e)
+    end)
+    local done = ReleaseLayout()
+    if not (ok and done) then return end
+    -- these read the finished layout (group boxes and their sizes)
     -- groups added / removed while unlocked get / lose their mover
     if NS.Unlock.active then NS.Unlock.Refresh() end
     -- groups matching their anchor's width re-fit (their aura count may have changed)
@@ -1358,8 +1403,12 @@ function D.RefreshIcons()
 end
 local iconEvents = CreateFrame("Frame")
 for _, ev in ipairs({ "SPELL_UPDATE_ICON", "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED", "SPELLS_CHANGED",
-    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "PLAYER_SPECIALIZATION_CHANGED", "UNIT_PET" }) do
+    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED" }) do
     pcall(iconEvents.RegisterEvent, iconEvents, ev)   -- an event this client lacks is skipped
+end
+-- only the player's own: other units' pets and specs (raids) don't change our icons
+for _, ev in ipairs({ "PLAYER_SPECIALIZATION_CHANGED", "UNIT_PET" }) do
+    pcall(iconEvents.RegisterUnitEvent, iconEvents, ev, "player")
 end
 iconEvents:SetScript("OnEvent", function(_, ev, unit)
     if ev == "UNIT_PET" and unit ~= "player" then return end

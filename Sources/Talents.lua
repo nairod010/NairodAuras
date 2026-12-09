@@ -122,7 +122,10 @@ end
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "PLAYER_TALENT_UPDATE", "ACTIVE_COMBAT_CONFIG_CHANGED",
     "TRAIT_NODE_CHANGED", "PLAYER_SPECIALIZATION_CHANGED", "PLAYER_REGEN_ENABLED" }) do
-    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then ev:RegisterEvent(e) end
+    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
+        -- only our own spec change matters: other players' don't wake us
+        if e == "PLAYER_SPECIALIZATION_CHANGED" then ev:RegisterUnitEvent(e, "player") else ev:RegisterEvent(e) end
+    end
 end
 ev:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_ENABLED" then

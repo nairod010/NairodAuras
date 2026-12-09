@@ -206,3 +206,84 @@ function P.Start()
 end
 
 NS.Probe = P.Start
+
+-- /mab perf: times our own rebuild and layout passes with the game's profiler
+-- (C_AddOnProfiler.MeasureCall(func, ...) -> results, ...; results has
+-- elapsedMilliseconds and allocatedBytes / deallocatedBytes) and prints the
+-- addon's profiler totals. Nothing runs until the command is used.
+local RUNS = 5
+local BUDGET_MS = 60       -- stop repeating a pass once one run took this long
+
+local function Ms(v) return string.format("%.2f", v or 0) end
+
+-- runs fn up to RUNS times; returns { first, sum, max, n, kb } or nil on error
+local function Measure(name, fn)
+    local first, sum, max, n, bytes = nil, 0, 0, 0, 0
+    for _ = 1, RUNS do
+        local ok, res = pcall(C_AddOnProfiler.MeasureCall, fn)
+        if not ok or type(res) ~= "table" then
+            NS.Error("perf " .. name, ok and "no result" or res)
+            break
+        end
+        local ms = res.elapsedMilliseconds or 0
+        first = first or ms
+        sum, n = sum + ms, n + 1
+        if ms > max then max = ms end
+        bytes = bytes + ((res.allocatedBytes or 0) - (res.deallocatedBytes or 0))
+        if ms >= BUDGET_MS then break end
+    end
+    if n == 0 then return nil end
+    return { first = first, avg = sum / n, max = max, n = n, kb = bytes / n / 1024 }
+end
+
+function NS.Perf()
+    local print = NS.Print
+    if InCombatLockdown() then
+        print("perf: try again after combat.")
+        return
+    end
+    if not (NS.Display and NS.Display.built) then
+        print("perf: the bars are not built yet, try again in a moment.")
+        return
+    end
+    local M = C_AddOnProfiler and C_AddOnProfiler.MeasureCall
+    if not M then
+        print("perf: C_AddOnProfiler.MeasureCall is not available in this client.")
+        return
+    end
+    -- looked up now, so a later replacement of these functions is measured
+    local passes = {
+        { "Display.Rebuild", function() NS.Display.Rebuild() end },
+        { "Display.Layout", function() NS.Display.Layout() end },
+        { "Resources.Layout", function() NS.Resources.Layout() end },
+    }
+    print("perf (first / avg / max ms, avg KB kept per call):")
+    for _, p in ipairs(passes) do
+        local r = Measure(p[1], p[2])
+        if r then
+            print(string.format("  %s: %s / %s / %s ms, %+.1f KB, %d runs",
+                p[1], Ms(r.first), Ms(r.avg), Ms(r.max), r.kb, r.n))
+        else
+            print("  " .. p[1] .. ": failed (see /mab debug)")
+        end
+    end
+
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "?"
+    local bars = NS.Display.objs and #NS.Display.objs or 0
+    print("version " .. tostring(version) .. ", bars loaded " .. bars)
+    local E = Enum and Enum.AddOnProfilerMetric
+    if not (E and C_AddOnProfiler.GetAddOnMetric) then return end
+    local function Metric(m)
+        local ok, v = pcall(C_AddOnProfiler.GetAddOnMetric, ADDON, m)
+        if ok and type(v) == "number" and not issecret(v) then return v end
+        return nil
+    end
+    local avg, peak = Metric(E.SessionAverageTime), Metric(E.PeakTime)
+    print(string.format("session: avg %s ms, peak %s ms", avg and Ms(avg) or "?", peak and Ms(peak) or "?"))
+    local c = {}
+    for _, k in ipairs({ "CountTimeOver1Ms", "CountTimeOver5Ms", "CountTimeOver10Ms",
+        "CountTimeOver50Ms", "CountTimeOver100Ms" }) do
+        c[#c + 1] = tostring(Metric(E[k]) or "?")
+    end
+    print("frames over 1 / 5 / 10 / 50 / 100 ms: " .. table.concat(c, " / "))
+end

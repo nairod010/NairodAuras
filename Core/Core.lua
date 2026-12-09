@@ -461,6 +461,9 @@ SlashCmdList.MYAURABARS = function(msg)
         NS.Debug()
     elseif msg == "probe" then
         NS.Probe()
+    elseif msg == "perf" then
+        -- times our rebuild and layout passes (out of combat); see Debug/Probe.lua
+        NS.Perf()
     elseif msg == "docs" then
         NS.ProbeTool.SaveDocs()
     elseif msg == "trace" then

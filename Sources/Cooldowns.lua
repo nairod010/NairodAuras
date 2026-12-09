@@ -133,7 +133,10 @@ local ev = CreateFrame("Frame")
 -- pet abilities report their cooldowns with the pet bar's events
 for _, e in ipairs({ "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
     "PET_BAR_UPDATE_COOLDOWN", "PET_BAR_UPDATE", "UNIT_PET" }) do
-    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then ev:RegisterEvent(e) end
+    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
+        -- only our own pet matters: other players' pets don't wake us
+        if e == "UNIT_PET" then ev:RegisterUnitEvent(e, "player") else ev:RegisterEvent(e) end
+    end
 end
 ev:SetScript("OnEvent", function()
     if #C.bars > 0 then C.UpdateAll() end

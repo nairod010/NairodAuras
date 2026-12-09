@@ -514,7 +514,10 @@ function R.Init()
     ev:RegisterEvent("PLAYER_REGEN_DISABLED")
     ev:RegisterEvent("PLAYER_REGEN_ENABLED")
     ev:RegisterEvent("PLAYER_TARGET_CHANGED")
-    ev:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+    -- only our own spec change matters: other players' don't wake us
+    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("PLAYER_SPECIALIZATION_CHANGED") then
+        ev:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
+    end
     ev:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
     ev:RegisterEvent("PLAYER_ENTERING_WORLD")
     ev:RegisterEvent("UI_SCALE_CHANGED")
