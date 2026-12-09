@@ -919,7 +919,36 @@ function D.Layout()
         end
     end
     -- the group boxes follow their content
-    for gid in pairs(D.groups) do D.PlaceGroup(gid) end
+    D.PlaceGroups()
+end
+
+-- Sub-pixel alignment. Icon and bar sizes are whole screen pixels, but where a
+-- group sits is not: a saved offset is whole UI units (a pixel is ~0.8 of one),
+-- and a centred row has its edges on half pixels when its width is odd. Where an
+-- edge falls on a pixel tie, a button's border line and its icon (an exact
+-- pixel further in) can round in opposite directions and leave a 1 px gap.
+-- So the group's reference point (the corner the icons / bars hang from) is
+-- moved, at runtime only, to a quarter of a pixel past a pixel line, on both
+-- axes. Everything hanging from it is a whole number of pixels away, so every
+-- edge then sits at .25 or .75: a quarter pixel from any tie, whether the game
+-- rounds to nearest or down. Returns the shift in UI units of the anchor.
+local SNAP_FRAC = 0.25
+local function PlainNum(v) return type(v) == "number" and not (issecretvalue and issecretvalue(v)) end
+local function SubPixelShift(ref, corner)
+    local ok, l, r, t, b = pcall(function() return ref:GetLeft(), ref:GetRight(), ref:GetTop(), ref:GetBottom() end)
+    -- not laid out yet, or secret (anchored to a frame whose position is secret): leave it
+    if not (ok and PlainNum(l) and PlainNum(r) and PlainNum(t) and PlainNum(b)) then return 0, 0 end
+    local px = NS.PixelSize(ref)
+    if not (PlainNum(px) and px > 0) then return 0, 0 end
+    local function Need(v)
+        local d = SNAP_FRAC - (v / px) % 1
+        d = (d - math.floor(d + 0.5)) * px
+        return math.abs(d) < px * 0.001 and 0 or d
+    end
+    -- the point the icons hang from: a corner, a side's middle, or the middle of an edge
+    local x = corner:find("LEFT", 1, true) and l or (corner:find("RIGHT", 1, true) and r or (l + r) / 2)
+    local y = corner:find("TOP", 1, true) and t or (corner:find("BOTTOM", 1, true) and b or (t + b) / 2)
+    return Need(x), Need(y)
 end
 
 -- Size a group's box to what the group covers, and tie box and anchor
@@ -927,6 +956,8 @@ end
 --   pos.box: the box is placed (its point = the whole group's point), the
 --            anchor (first bar / icon) hangs in the box's corner;
 --   older positions: the anchor is placed, the box hangs from it.
+-- The saved position is never changed: every call starts from it again, then
+-- adds the sub-pixel shift (SubPixelShift) to the placed frame.
 function D.PlaceGroup(gid)
     local G, g = D.groups[gid], Live(gid) and NS.Group(gid)
     if not G then return end
@@ -935,15 +966,49 @@ function D.PlaceGroup(gid)
     local w, h, corner = NS.Unlock.Extent(gid)
     if corner == "" then corner = "TOP" end
     G.box:SetSize(math.max(1, w), math.max(1, h))
+    local placed
     if g.pos and g.pos.box then
+        placed = G.box
         NS.Unlock.ApplyPos(G.box, g.pos)
         G.anchor:ClearAllPoints()
         G.anchor:SetPoint(corner, G.box, corner, 0, 0)
     else
+        placed = G.anchor
         NS.Unlock.ApplyPos(G.anchor, g.pos)
         G.box:ClearAllPoints()
         G.box:SetPoint(corner, G.anchor, corner, 0, 0)
     end
+    local dx, dy = SubPixelShift(G.anchor, corner)
+    if dx ~= 0 or dy ~= 0 then NS.Unlock.ApplyPos(placed, g.pos, dx, dy) end
+end
+
+-- How many group-to-group hops separate a group from the screen or a game frame.
+-- A chain through a resource / cast bar ("group:res:...", not a group here) stops
+-- the count there; the placement that follows once those bars are final
+-- (Castbars' CB.ApplyPositions calls D.PlaceGroups) measures from settled parents.
+local function Depth(gid)
+    local n, g = 0, NS.Group(gid)
+    while g and g.pos and type(g.pos.relTo) == "string" and n < 8 do
+        local other = g.pos.relTo:match("^group:(.+)$")
+        if not other then break end
+        n = n + 1
+        g = NS.Group(other)
+    end
+    return n
+end
+
+-- Place every group, the ones hanging from another group after it, so the
+-- sub-pixel shift of a group is measured from where its parent finally is.
+function D.PlaceGroups()
+    local list = {}
+    for gid in pairs(D.groups) do list[#list + 1] = gid end
+    local depth = {}
+    for _, gid in ipairs(list) do depth[gid] = Depth(gid) end
+    table.sort(list, function(a, b)
+        if depth[a] ~= depth[b] then return depth[a] < depth[b] end
+        return tostring(a) < tostring(b)
+    end)
+    for _, gid in ipairs(list) do D.PlaceGroup(gid) end
 end
 
 -- Where icon number `slot` (from 0) of `total` in a group sits: rows of
@@ -995,8 +1060,8 @@ function D.ApplyPositions()
         local g = Live(gid) and NS.Group(gid)
         G.anchor:SetShown(g and true or false)
         G.mover:Hide()          -- unlock mode (Unlock.lua) draws the movers now
-        D.PlaceGroup(gid)
     end
+    D.PlaceGroups()
     -- resource bars may hang from a group
     NS.Resources.ApplyPositions()
 end

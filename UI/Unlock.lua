@@ -128,12 +128,15 @@ function U.RelName(relTo)
     return relTo
 end
 
-function U.ApplyPos(anchor, pos)
+-- dx, dy: a runtime shift added to the saved offsets (Render/Bars.lua
+-- PlaceGroup's sub-pixel alignment); never stored in pos
+function U.ApplyPos(anchor, pos, dx, dy)
     local point = pos.point or "CENTER"
     local rel = U.Resolve(pos.relTo, pos)
+    local x, y = (pos.x or 0) + (dx or 0), (pos.y or 0) + (dy or 0)
     anchor:ClearAllPoints()
-    local ok = pcall(anchor.SetPoint, anchor, point, rel, pos.relPoint or point, pos.x or 0, pos.y or 0)
-    if not ok then anchor:SetPoint(point, UIParent, point, pos.x or 0, pos.y or 0) end
+    local ok = pcall(anchor.SetPoint, anchor, point, rel, pos.relPoint or point, x, y)
+    if not ok then anchor:SetPoint(point, UIParent, point, x, y) end
 end
 
 -- a frame's point in UIParent units

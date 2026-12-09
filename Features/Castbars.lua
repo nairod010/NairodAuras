@@ -883,6 +883,9 @@ end
 function CB.ApplyPositions()
     if C.anchor then NS.Unlock.ApplyPos(C.anchor, CB.CastPos()) end
     if G.anchor then NS.Unlock.ApplyPos(G.anchor, DB().gcd.pos) end
+    -- groups may hang from these bars, so their pixel alignment is measured
+    -- again once the bars are final
+    if NS.Display and NS.Display.built then NS.Display.PlaceGroups() end
 end
 
 function CB.Layout()
