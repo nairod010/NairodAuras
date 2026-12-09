@@ -519,7 +519,11 @@ function Bar:StyleIcon(s)
     self.name:SetAlpha(TL.name.show and 1 or 0)
     if TL.name.show then
         self.name:Show()
-        if cfg and cfg.label and cfg.label ~= "" then self.name:SetText(cfg.label) end
+        if cfg and cfg.label and cfg.label ~= "" then
+            self.name:SetText(cfg.label)
+        elseif self.ownName then
+            self.name:SetText(self.ownName)   -- an aura button's name we write ourselves (Container.lua)
+        end
     end
     if self.ready then self.time:SetText("") end
     self:Grey(self.ready == false)
@@ -760,7 +764,11 @@ function Bar:Style()
     -- a long name stops short of the bar's end rather than running over it
     self.name:SetWidth(math.max(20, s.width - (s.showIcon and ih or 0) - (s.showTime and 44 or 10)))
     self.name:SetShown(s.showName)
-    if cfg.label and cfg.label ~= "" then self.name:SetText(cfg.label) end
+    if cfg.label and cfg.label ~= "" then
+        self.name:SetText(cfg.label)
+    elseif self.ownName then
+        self.name:SetText(self.ownName)       -- an aura button's name we write ourselves (Container.lua)
+    end
     self:ApplyGrey()
 end
 

@@ -700,15 +700,96 @@ local function Build(button, key, gid)
     K.StyleButton(button, p, true)
 end
 
--- The aura's own name, or the bar's custom one in its place.
+-- a spell's name as plain text, nil while the game can't tell
+local function SpellNameOf(id)
+    if not (C_Spell and C_Spell.GetSpellName) then return nil end
+    local ok, n = pcall(C_Spell.GetSpellName, id)
+    if ok and not (issecretvalue and issecretvalue(n)) and type(n) == "string" and n ~= "" then return n end
+    return nil
+end
+
+-- The name of a bar, known without the game's help: the bar's own name, else
+-- the spell's. One spell ID: its name. Several IDs (often variants of one
+-- spell): the one name they all share; if two IDs have different names the game's
+-- name stays (nil). Second result true while a name can't be found yet.
+local function KnownName(cfg)
+    if not cfg then return nil end
+    local ids = cfg.spellIDs
+    if type(ids) ~= "table" or #ids == 0 then ids = { cfg.spellID } end
+    for _, id in ipairs(ids) do
+        if type(id) ~= "number" then return nil end
+    end
+    local own = cfg.name
+    if #ids == 1 and type(own) == "string" and own ~= "" then return own end
+    local shared, missing
+    for _, id in ipairs(ids) do
+        local n = SpellNameOf(id)
+        if n == nil then
+            missing = true
+        elseif shared == nil then
+            shared = n
+        elseif shared ~= n then
+            return nil            -- really different names: the game's one
+        end
+    end
+    if missing then return nil, true end
+    if type(own) == "string" and own ~= "" then return own end
+    return shared
+end
+
+-- Our own names are written once more a moment after the buttons exist, when
+-- fonts and frames have settled: one pending pass at most, apart from any
+-- restyle (no signature change, no K.pending). While locked it waits for
+-- RunPending (K.nameLate).
+local nameDue = false
+local function WriteNames()
+    nameDue = false
+    if K.Locked() then
+        K.nameLate = true
+        return
+    end
+    K.nameLate = false
+    for _, p in pairs(K.parts) do
+        if p.ownName then
+            local ok, err = pcall(p.name.SetText, p.name, p.ownName)
+            p.nameErr = (not ok) and tostring(err) or nil
+        end
+    end
+end
+local function ScheduleNames()
+    if nameDue then return end
+    nameDue = true
+    C_Timer.After(2, WriteNames)
+end
+
+-- The aura's own name, or ours in its place: a custom label, which Bar:Style
+-- writes; or a name we know without the game (one spell ID, or several IDs that
+-- share one name), so it never waits for the game to fill it in. Everything
+-- here is a saved setting or a plain spell name.
 local function BindName(button, p, cfg)
     local custom = cfg and cfg.label and cfg.label ~= ""
-    if custom then
+    local own, unresolved
+    if not custom then own, unresolved = KnownName(cfg) end
+    -- the text we write ourselves: Bar:Style / StyleIcon write it again at every
+    -- restyle, like a custom label (the game's name is not ours to write)
+    p.ownName = own
+    if own then ScheduleNames() end
+    if custom or own then
         if p.nameBound then
             button:ClearSpellName()
             p.nameBound = false
         end
-    elseif not p.nameBound then
+        if own then p.name:SetText(own) end
+        p.nameTries = nil
+        return
+    end
+    if unresolved then
+        -- the spell's data may not be loaded yet: ask again at the next restyle
+        -- (a few times), the game's own name meanwhile
+        p.nameTries = (p.nameTries or 0) + 1
+        if p.nameTries <= 3 then Deferred() end
+    end
+    if not p.nameBound then
         button:SetSpellName(p.name)
         p.nameBound = true
     end
@@ -849,11 +930,18 @@ function K.StyleButton(button, p, force, sig)
         K.pending = K.pending or true
         return
     end
+    -- another bar on this button: its name lookup starts afresh
+    if p.cfg ~= cfg then p.nameTries = nil end
     p.cfg = cfg
     if p.overlay then sig = nil else sig = sig or ButtonSig(p.gid, cfg) end
     local lvl, scale = Env(button)
     if sig and lvl and p.sig == sig and p.sigLvl == lvl and p.sigScale == scale then
         K.stat.skipped = K.stat.skipped + 1
+        -- the name we own is cheap to write again, and must never stay empty
+        if p.ownName and not InCombatLockdown() then
+            local okN, errN = pcall(p.name.SetText, p.name, p.ownName)
+            p.nameErr = (not okN) and tostring(errN) or nil
+        end
         return
     end
     -- not remembered as done until it finished without error or deferral
@@ -1172,6 +1260,7 @@ local function RunPending()
         NS.Display.Layout()
     end
     if K.ovlStyle and not K.Locked() then K.StyleOverlays() end
+    if K.nameLate and not K.Locked() then WriteNames() end
 end
 
 local ev = CreateFrame("Frame")
@@ -1201,18 +1290,58 @@ function K.Describe()
     local out = { ("aura container: %s%s"):format(tostring(K.ok), K.why and (" (" .. K.why .. ")") or "") }
     for _, box in ipairs(EachBox()) do
         local shown = 0
+        local live, idle = {}, {}      -- name lines of bars showing now / of the rest
+        local function Plain(v)
+            if issecretvalue and issecretvalue(v) then return "secret" end
+            return tostring(v)
+        end
         for i = 1, box.used do
             local key = Key(box.gid, box.unit, i)
+            -- the game picks which of a group's buttons carries the aura: look at
+            -- the one showing, else at the first
+            local pick, pickShown
             for n = 1, box.frame:GetAuraGroupFrameCount(key) do
                 local b = box.frame:GetAuraGroupFrame(key, n)
                 -- a button's shown state is secret in combat
                 local okS, on = pcall(function() return b and b:IsShown() end)
-                if okS and not (issecretvalue and issecretvalue(on)) and on then shown = shown + 1 end
+                local isOn = okS and not (issecretvalue and issecretvalue(on)) and on == true
+                if isOn then shown = shown + 1 end
+                if b and K.parts[b] and (isOn and not pickShown or not pick) then
+                    pick, pickShown = b, isOn
+                end
+            end
+            local p = pick and K.parts[pick]
+            if p then
+                -- name state of that button: our text is a plain saved setting, so
+                -- it may be compared once it is known not to be secret
+                local okN, text, nShown, nVisible, nAlpha, strW, boxW, font = pcall(function()
+                    local t = p.name:GetText()
+                    local state = "ok"
+                    if issecretvalue and issecretvalue(t) then
+                        state = "secret"
+                    elseif t == nil or t == "" then
+                        state = "empty"
+                    elseif p.ownName and t ~= p.ownName then
+                        state = "other"
+                    end
+                    return state, p.name:IsShown(), p.name:IsVisible(), p.name:GetAlpha(),
+                        p.name:GetStringWidth(), p.name:GetWidth(), (p.name:GetFont())
+                end)
+                local line = ("    name %s: %s, own=%s, bound=%s, text=%s, shown=%s, visible=%s, alpha=%s, strW=%s, w=%s, err=%s, font=%s"):format(
+                    key, tostring(p.cfg and p.cfg.name or "?"), tostring(p.ownName ~= nil), tostring(p.nameBound == true),
+                    okN and text or "?", okN and Plain(nShown) or "?", okN and Plain(nVisible) or "?",
+                    okN and Plain(nAlpha) or "?", okN and Plain(strW) or "?", okN and Plain(boxW) or "?",
+                    tostring(p.nameErr), okN and Plain(font) or "?")
+                local list = pickShown and live or idle
+                list[#list + 1] = line
             end
         end
         local g = NS.Group(box.gid)
         out[#out + 1] = ("  %s / %s: %d bars configured, %d showing now"):format(g and g.name or "(deleted)",
             box.unit, box.used, shown)
+        -- bars showing first; the rest only when none shows (and a few at most)
+        local list = #live > 0 and live or idle
+        for i = 1, math.min(#list, 6) do out[#out + 1] = list[i] end
     end
     return out
 end
