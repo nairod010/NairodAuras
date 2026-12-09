@@ -8,7 +8,9 @@
     .\make_zip.ps1 -Install retail,ptr      also copy the addon into those game folders
                                             (retail, ptr, xptr, beta, ...: the _name_ folders)
 
-  Left out: editor settings (.vscode), zips, this script and other dev files.
+  Left out: editor and tool settings (.vscode, .idea, .claude), git, the working
+  copies (.work), scratch folders, old installs (--Install), zips, this script and
+  other dev files.
 #>
 param(
     [string]$OutDir = [Environment]::GetFolderPath('Desktop'),
@@ -28,7 +30,7 @@ $version = (Select-String -Path $toc -Pattern '^##\s*Version:\s*(.+)$' | Select-
 if (-not $version) { $version = 'dev' }
 
 # what goes in
-$skipDirs  = @('.vscode', '.git', '.idea')
+$skipDirs  = @('.vscode', '.git', '.idea', '.claude', '.work', 'scratch', '_scratch', '--Install')
 $skipExt   = @('.zip', '.ps1', '.py', '.bak', '.tmp')
 $files = Get-ChildItem -Path $src -Recurse -File | Where-Object {
     $rel = $_.FullName.Substring($src.Length + 1)
