@@ -4,6 +4,9 @@
 .claude/
 *.code-workspace
 
+# Separate working copies, one per fix (git worktrees)
+.work/
+
 # Built packages and archives (make_zip.ps1 output, old installs)
 --Install/
 *.zip
