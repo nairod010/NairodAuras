@@ -20,6 +20,29 @@ C.KINDS = {
     { key = "utility", enum = "Utility", fallback = 1, viewer = "UtilityCooldownViewer", title = "Utility cooldowns", cooldown = true },
 }
 
+-- Added in 12.2.0.71330. None is drawn by a viewer of its own: they are pools in
+-- the Cooldown Manager's settings (Equipment / Any-spec tabs) whose entries only
+-- show up in a viewer once the player moves them into Essential / Utility /
+-- Tracked Buffs / Tracked Bars (those lists then carry them too). Rows are
+-- added only when the client knows the enum (older clients skip them quietly).
+--   cooldown = true : cooldown-like (an item slot / item / spell cooldown)
+--   aura = true     : aura-like (a proc buff on the player)
+--   groupBuff = true: no cooldown IDs: C_CooldownViewer.GetGroupBuffItems
+--   section         : heading for the picker
+local NEW_KINDS = {
+    { key = "equipActive", enum = "EquipSlotEssential", fallback = 7, title = "Equipped items: on use", cooldown = true, section = "Equipment" },
+    { key = "equipPassive", enum = "EquipSlotTracked", fallback = 8, title = "Equipped items: procs", aura = true, section = "Equipment" },
+    { key = "anyActive", enum = "SpecAgnosticEssential", fallback = 5, title = "Any spec: potions and stones", cooldown = true, section = "Any spec" },
+    { key = "anyPassive", enum = "SpecAgnosticTracked", fallback = 6, title = "Any spec: buffs", aura = true, section = "Any spec" },
+    { key = "groupBuffs", enum = "GroupBuff", fallback = 4, title = "Group buffs", aura = true, groupBuff = true, section = "Group buffs" },
+}
+do
+    local E = Enum and Enum.CooldownViewerCategory
+    for _, k in ipairs(NEW_KINDS) do
+        if type(E) == "table" and type(E[k.enum]) == "number" then C.KINDS[#C.KINDS + 1] = k end
+    end
+end
+
 local function CategoryValue(kind)
     local E = Enum and Enum.CooldownViewerCategory
     local v = E and E[kind.enum]
@@ -59,7 +82,30 @@ function C.IsHarmful(id)
     return ok and Readable(v) and v == true
 end
 
+-- Spell-category entries (potions, healthstones: one shared cooldown for a
+-- whole kind of item), as the Manager's own table has them
+-- (CooldownViewerItemData.lua spellCategoryMetadataLookup). item = a fixed item
+-- the bar can follow; none for potions (any potion of the kind starts the cooldown).
+local SPELL_CATEGORIES = {
+    [4] = { name = COOLDOWN_VIEWER_TOOLTIP_POTION_COMBAT_TITLE or "Combat potion", icon = "Interface/ICONS/INV_POTION_114" },
+    [30] = { name = COOLDOWN_VIEWER_TOOLTIP_POTION_HEALTH_TITLE or "Health potion", icon = "Interface/ICONS/INV_POTION_54" },
+    [1711] = { name = COOLDOWN_VIEWER_TOOLTIP_POTION_HEALTHSTONE_TITLE or "Healthstone", icon = "Interface/ICONS/Warlock_ Healthstone", item = 5512 },
+    [2566] = { name = COOLDOWN_VIEWER_TOOLTIP_POTION_DEMONIC_HEALTHSTONE_TITLE or "Demonic Healthstone", icon = "Interface/ICONS/Warlock_ Bloodstone", item = 224464 },
+}
+
+-- an equipment slot's label: Trinket 1 / 2, else the worn item's name
+local function SlotLabel(slot)
+    local label = NS.Items and NS.Items.SLOTS and NS.Items.SLOTS[slot]
+    if label then return label end
+    local id = GetInventoryItemID("player", slot)
+    local ok, n = pcall(C_Item.GetItemNameByID, id or 0)
+    if ok and Readable(n) and type(n) == "string" and n ~= "" then return n end
+    return "Slot " .. slot
+end
+
 -- One entry from its cooldown info. nil when the info can't be read plainly.
+-- Equipment cooldown entries carry `slot`; a healthstone carries `itemID`; both
+-- are followed by the "item" source. `cooldownLike` says a cooldown bar fits.
 function C.Entry(cooldownID)
     local CV = C_CooldownViewer
     if not (CV and CV.GetCooldownViewerCooldownInfo) then return nil end
@@ -82,7 +128,24 @@ function C.Entry(cooldownID)
     if type(linked) == "table" and Readable(linked) then
         for _, v in ipairs(linked) do Take(v) end
     end
-    if #ids == 0 then return nil end
+    -- helper entries the Manager itself hides from view
+    local invisible = info.isInvisible
+    if Readable(invisible) and invisible == true then return nil end
+
+    -- equipment and any-spec entries (12.2.0.71330)
+    local slot = PlainNumber(info.equipSlot)
+    local catID = PlainNumber(info.spellCategoryID)
+    local E = (Enum and Enum.CooldownViewerCategory) or {}
+    local cat = info.category
+    -- cooldown-like when its own category is a cooldown one (an equipment /
+    -- any-spec entry can only ever be moved among those, never to an aura list)
+    local active = Readable(cat) and type(cat) == "number" and
+        (cat == E.Essential or cat == E.Utility or cat == E.EquipSlotEssential or cat == E.SpecAgnosticEssential)
+    local meta = catID and SPELL_CATEGORIES[catID]
+    local itemID = active and meta and meta.item or nil
+    -- nothing to follow: an aura entry needs spell IDs; a cooldown one a spell,
+    -- an equipment slot or a known item
+    if #ids == 0 and not (active and (slot or itemID)) then return nil end
 
     local harmful = false
     for _, id in ipairs(ids) do
@@ -91,6 +154,16 @@ function C.Entry(cooldownID)
             break
         end
     end
+    local name, icon
+    if active and slot then
+        name, icon = SlotLabel(slot), GetInventoryItemTexture("player", slot)
+    elseif meta then
+        name, icon = meta.name, meta.icon
+    end
+    if ids[1] then
+        name = name or C.SpellName(ids[1]) or ("Spell " .. ids[1])
+        icon = icon or C.SpellIcon(ids[1])
+    end
     local known = info.isKnown
     return {
         id = cooldownID,
@@ -98,16 +171,24 @@ function C.Entry(cooldownID)
         castID = PlainNumber(info.spellID) or ids[1],
         spellID = ids[1],
         spellIDs = ids,
-        name = C.SpellName(ids[1]) or ("Spell " .. ids[1]),
-        icon = C.SpellIcon(ids[1]) or 134400,
+        name = name or ("Entry " .. cooldownID),
+        icon = icon or 134400,
         harmful = harmful,
         known = not Readable(known) or known ~= false,
+        cooldownLike = active == true,
+        -- an equipment cooldown follows the slot (whatever is worn there)
+        slot = active and slot or nil,
+        itemID = itemID,
+        equipSlot = slot,
+        buffSlot = PlainNumber(info.buffSlot),
+        catID = catID,
     }
 end
 
 -- The entries a viewer draws now, in its order (it reflects the player's own
 -- arrangement); nil when it has none to read.
 local function FromViewer(viewerName)
+    if not viewerName then return nil end        -- the pools have no viewer of their own
     local v = _G[viewerName]
     if not (C.CanTouch(v) and v.GetChildren) then return nil end
     local found = {}
@@ -147,24 +228,86 @@ local function FromCategory(kind)
     return ids
 end
 
+-- Group buffs (raid buffs like Arcane Intellect) are not cooldown entries: they
+-- come from C_CooldownViewer.GetGroupBuffItems as { spellID (the persisted key,
+-- shared by every rank), displaySpellID, name, iconID, flags, isKnown }. No
+-- cooldownID, so the entry has no `id`; it is an aura on the player, put up by
+-- someone else (so a bar made from it must not be "only mine").
+local function GroupBuffEntries()
+    local CV = C_CooldownViewer
+    if not (CV and CV.GetGroupBuffItems) then return {} end
+    local ok, items = pcall(CV.GetGroupBuffItems)
+    if not ok or type(items) ~= "table" or not Readable(items) then return {} end
+    local hide = Enum and Enum.GroupBuffItemFlags and Enum.GroupBuffItemFlags.HideByDefault
+    local out, dup = {}, {}
+    for _, it in ipairs(items) do
+        local sid = type(it) == "table" and Readable(it) and PlainNumber(it.spellID)
+        if sid and not dup[sid] then
+            dup[sid] = true
+            local ids = { sid }
+            local disp = PlainNumber(it.displaySpellID)
+            if disp and disp ~= sid then ids[2] = disp end
+            local nm = it.name
+            local flags = PlainNumber(it.flags) or 0
+            local known = it.isKnown
+            out[#out + 1] = {
+                groupBuff = true,
+                castID = sid,
+                spellID = disp or sid,
+                spellIDs = ids,
+                name = (Readable(nm) and type(nm) == "string" and nm ~= "" and nm) or C.SpellName(disp or sid) or ("Spell " .. sid),
+                icon = PlainNumber(it.iconID) or C.SpellIcon(disp or sid) or 134400,
+                harmful = false,
+                -- every group buff is listed, as Blizzard's own list does: a
+                -- warrior wants to track Arcane Intellect, a spell they can't cast
+                known = true,
+                unlearned = Readable(known) and known == false,
+                hiddenByDefault = hide ~= nil and bit.band(flags, hide) ~= 0,
+            }
+        end
+    end
+    return out
+end
+
 C.cache, C.cacheAt, C.why = nil, 0, nil
 function C.Dirty() C.cacheAt = 0 end
 
--- { bars = {entry...}, buffs = {entry...} }, and why it may be short.
+-- one empty list per kind (callers index lists[kind.key] and lists.bars)
+local function EmptyLists()
+    local out = { bars = {}, buffs = {} }
+    for _, kind in ipairs(C.KINDS) do out[kind.key] = out[kind.key] or {} end
+    return out
+end
+
+-- { bars = {entry...}, buffs = {entry...}, essential, utility, and a list per
+-- new kind (equipActive, equipPassive, anyActive, anyPassive, groupBuffs) },
+-- and why it may be short. A cooldown entry shows once: in the first list that
+-- has it (the four viewer lists come first, so an equipment item the player moved
+-- into Essential isn't repeated under "Equipped items").
 function C.Lists()
     local now = GetTime()
     if C.cache and (InCombatLockdown() or now - C.cacheAt < 1) then return C.cache, C.why end
-    if InCombatLockdown() then return { bars = {}, buffs = {} }, "in combat" end
+    if InCombatLockdown() then return EmptyLists(), "in combat" end
     local CV = C_CooldownViewer
-    if not CV then return { bars = {}, buffs = {} }, "no Cooldown Manager" end
-    local out = {}
+    if not CV then return EmptyLists(), "no Cooldown Manager" end
+    local out, taken = {}, {}
     for _, kind in ipairs(C.KINDS) do
         local list, dup = {}, {}
-        for _, id in ipairs(FromViewer(kind.viewer) or FromCategory(kind)) do
-            local e = not dup[id] and C.Entry(id)
-            if e and e.known then
-                dup[id] = true
-                list[#list + 1] = e
+        if kind.groupBuff then
+            for _, e in ipairs(GroupBuffEntries()) do
+                if not dup[e.castID] then
+                    dup[e.castID] = true
+                    list[#list + 1] = e
+                end
+            end
+        else
+            for _, id in ipairs(FromViewer(kind.viewer) or FromCategory(kind)) do
+                local e = not dup[id] and not taken[id] and C.Entry(id)
+                if e and e.known then
+                    dup[id] = true
+                    taken[id] = true
+                    list[#list + 1] = e
+                end
             end
         end
         out[kind.key] = list
@@ -208,7 +351,16 @@ end
 --      game's defaults).
 -- Returns entries and the layout's name (or "defaults"), or nil + why.
 
+-- every cooldown-ID category the Manager's data provider sorts (its own
+-- cooldownCategories list), the 12.2.0.71330 ones only where the client has them
 local VISIBLE = { "Essential", "Utility", "TrackedBuff", "TrackedBar" }
+local ENUM_FALLBACK = { Essential = 0, Utility = 1, TrackedBuff = 2, TrackedBar = 3 }
+for _, k in ipairs(C.KINDS) do
+    if not k.groupBuff and ENUM_FALLBACK[k.enum] == nil then
+        ENUM_FALLBACK[k.enum] = k.fallback
+        VISIBLE[#VISIBLE + 1] = k.enum
+    end
+end
 
 local function SpecLayout()
     local S = CooldownViewerSettings
@@ -239,6 +391,14 @@ function C.Available(key)
     local kind
     for _, k in ipairs(C.KINDS) do if k.key == key then kind = k end end
     if not kind then return nil, "unknown list" end
+    -- group buffs have no layout or order: the game's list as it is
+    if kind.groupBuff then
+        local list = {}
+        for _, e in ipairs(GroupBuffEntries()) do
+            list[#list + 1] = e
+        end
+        return list, "defaults"
+    end
     local CV = C_CooldownViewer
     if not (CV and CV.GetCooldownViewerCategorySet and CV.GetCooldownViewerCooldownInfo) then return nil, "no Cooldown Manager" end
     local E = Enum.CooldownViewerCategory or {}
@@ -248,11 +408,17 @@ function C.Available(key)
         [E.Essential or 0] = E.HiddenActive or -1, [E.Utility or 1] = E.HiddenActive or -1,
         [E.TrackedBuff or 2] = E.HiddenPassive or -2, [E.TrackedBar or 3] = E.HiddenPassive or -2,
     }
+    -- the equipment / any-spec pools hide into themselves (the data provider's
+    -- cooldownCategoryToHiddenCategoryMapping)
+    for _, name in ipairs(VISIBLE) do
+        local v = E[name]
+        if type(v) == "number" and hiddenOf[v] == nil then hiddenOf[v] = v end
+    end
 
     -- 1. every entry of the four headings, under its default heading
     local catOf, defaults = {}, {}
     for _, name in ipairs(VISIBLE) do
-        local cat = CategoryValue({ enum = name, fallback = ({ Essential = 0, Utility = 1, TrackedBuff = 2, TrackedBar = 3 })[name] })
+        local cat = CategoryValue({ enum = name, fallback = ENUM_FALLBACK[name] })
         local ok, set = pcall(CV.GetCooldownViewerCategorySet, cat, true)
         if ok and type(set) == "table" and Readable(set) then
             for _, id in ipairs(set) do

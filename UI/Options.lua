@@ -1491,14 +1491,20 @@ local function BuildAddPage()
         return UI.MenuButton(cell, 260, "Cooldown Manager...", function(root)
             local lists, why = NS.Catalog.Lists()
             if why then root:CreateTitle("Can't read the Cooldown Manager: " .. why) end
+            local lastSection
             for _, kind in ipairs(NS.Catalog.KINDS) do
                 local list = lists[kind.key] or {}
+                if kind.section ~= lastSection then
+                    lastSection = kind.section
+                    if kind.section then root:CreateTitle("|cff4fc2f7" .. kind.section .. "|r") end
+                end
                 root:CreateTitle(kind.title)
                 local any = false
                 for _, e in ipairs(list) do
                     if not NS.HasBar(e, Spec()) then
                         any = true
                         local tag = kind.cooldown and " |cff80c0ff(cooldown)|r" or (e.harmful and " |cffff8080(debuff)|r" or "")
+                        if e.unlearned then tag = tag .. " |cff808080(not learned)|r" end
                         root:CreateButton(Icon(e.icon) .. " " .. e.name .. tag, function() AddEntry(e, kind.key) end)
                     end
                 end

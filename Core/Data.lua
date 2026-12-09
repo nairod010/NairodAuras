@@ -638,7 +638,7 @@ function NS.AddBar(entry, kind, group, tag)
     local source
     if kind == "item" or entry.itemID or entry.slot then
         source = "item"
-    elseif kind == "essential" or kind == "utility" then
+    elseif kind == "essential" or kind == "utility" or entry.cooldownLike then
         source = "cooldown"
     elseif entry.harmful then
         source = "target"
@@ -653,7 +653,9 @@ function NS.AddBar(entry, kind, group, tag)
     list[#list + 1] = {
         id = entry.id, name = entry.name, spellID = entry.spellID, castID = entry.castID, spellIDs = ids, icon = entry.icon,
         itemID = entry.itemID, slot = entry.slot,
-        source = source, mineOnly = true,
+        catID = entry.catID, equipSlot = entry.equipSlot, groupBuff = entry.groupBuff,
+        -- a group buff is cast by anyone in the group: no "mine only" filter
+        source = source, mineOnly = not entry.groupBuff,
         -- your target debuffs flag their refresh window by default
         pandemic = source == "target",
         -- nil with no group in the spec: NS.GroupOf makes one for it
