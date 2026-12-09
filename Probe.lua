@@ -1,0 +1,208 @@
+-- Probe (development tool): /mab probe
+-- 1. Saves Blizzard's own API documentation for the aura-related systems
+--    (loaded from the client's Blizzard_APIDocumentationGenerated addon).
+-- 2. For 15 seconds, records what each UNIT_AURA on the target carries and
+--    which instance-ID based calls answer, then saves it all to
+--    MyAuraBarsDB.probe. /reload afterwards writes it to disk.
+local ADDON, NS = ...
+
+local issecret = issecretvalue or function() return false end
+
+local P = {}
+NS.ProbeTool = P
+
+local function Str(v)
+    if issecret(v) then return "<secret>" end
+    return tostring(v)
+end
+
+-- plain copy of a documentation table: no functions, no back references
+local function Copy(t, depth, seen)
+    if type(t) ~= "table" then
+        if type(t) == "function" then return nil end
+        return t
+    end
+    if depth > 6 or seen[t] then return "<ref>" end
+    seen[t] = true
+    local c = {}
+    for k, v in pairs(t) do
+        if type(v) ~= "function" and k ~= "System" and k ~= "Documentation" then
+            c[tostring(k)] = Copy(v, depth + 1, seen)
+        end
+    end
+    seen[t] = nil
+    return c
+end
+
+local WANT = { "aura", "cooldownviewer", "secret", "statusbar", "duration" }
+
+local function Wanted(sys)
+    local s = ((sys.Name or "") .. " " .. (sys.Namespace or "")):lower()
+    for _, w in ipairs(WANT) do
+        if s:find(w, 1, true) then return true end
+    end
+    return false
+end
+
+function P.Docs()
+    local load = C_AddOns and C_AddOns.LoadAddOn or LoadAddOn
+    pcall(load, "Blizzard_APIDocumentation")
+    pcall(load, "Blizzard_APIDocumentationGenerated")
+    local doc = _G.APIDocumentation
+    if type(doc) ~= "table" or type(doc.systems) ~= "table" then
+        return { error = "APIDocumentation not available" }
+    end
+    local out = {}
+    for _, sys in ipairs(doc.systems) do
+        if Wanted(sys) then
+            out[#out + 1] = {
+                Name = sys.Name, Namespace = sys.Namespace, Type = sys.Type,
+                Functions = Copy(sys.Functions or {}, 0, {}),
+                Events = Copy(sys.Events or {}, 0, {}),
+                Tables = Copy(sys.Tables or {}, 0, {}),
+            }
+        else
+            -- other systems (frame widgets included): only what mentions auras
+            local fns, tabs = {}, {}
+            for _, f in ipairs(sys.Functions or {}) do
+                if type(f.Name) == "string" and f.Name:lower():find("aura", 1, true) then fns[#fns + 1] = Copy(f, 0, {}) end
+            end
+            for _, t in ipairs(sys.Tables or {}) do
+                if type(t.Name) == "string" and t.Name:lower():find("aura", 1, true) then tabs[#tabs + 1] = Copy(t, 0, {}) end
+            end
+            if #fns > 0 or #tabs > 0 then
+                out[#out + 1] = { Name = sys.Name, Namespace = sys.Namespace, Type = sys.Type, Functions = fns, Tables = tabs, partial = true }
+            end
+        end
+    end
+    return out
+end
+
+-- /mab docs: the documentation alone, no combat needed
+function P.SaveDocs()
+    NS.db.probe = NS.db.probe or {}
+    NS.db.probe.docs = P.Docs()
+    NS.Print(("docs saved (%d systems). /reload to write them to disk."):format(#NS.db.probe.docs))
+end
+
+-- what each instance-ID call says about one aura instance
+local function TestInstance(log, unit, iid)
+    local U = C_UnitAuras
+    local function T(label, fn, ...)
+        if not fn then
+            log[#log + 1] = "  " .. label .. ": missing"
+            return
+        end
+        local r = { pcall(fn, ...) }
+        if not r[1] then
+            log[#log + 1] = "  " .. label .. ": ERROR " .. Str(r[2])
+            return
+        end
+        local parts = {}
+        for i = 2, math.max(2, #r) do
+            local v = r[i]
+            if type(v) == "table" and not issecret(v) then
+                local keys = {}
+                for k, x in pairs(v) do keys[#keys + 1] = tostring(k) .. "=" .. Str(x) end
+                table.sort(keys)
+                parts[#parts + 1] = "{" .. table.concat(keys, " ") .. "}"
+            elseif type(v) == "userdata" or (type(v) == "table") then
+                parts[#parts + 1] = type(v) .. (issecret(v) and "<secret>" or "")
+            else
+                parts[#parts + 1] = Str(v)
+            end
+        end
+        log[#log + 1] = "  " .. label .. ": " .. table.concat(parts, ", ")
+    end
+    T("GetAuraDataByAuraInstanceID", U.GetAuraDataByAuraInstanceID, unit, iid)
+    T("IsAuraFilteredOutByInstanceID HARMFUL|PLAYER", U.IsAuraFilteredOutByInstanceID, unit, iid, "HARMFUL|PLAYER")
+    T("IsAuraFilteredOutByInstanceID HELPFUL", U.IsAuraFilteredOutByInstanceID, unit, iid, "HELPFUL")
+    T("GetAuraDuration", U.GetAuraDuration, unit, iid)
+    T("GetAuraBaseDuration", U.GetAuraBaseDuration, unit, iid)
+    T("DoesAuraHaveExpirationTime", U.DoesAuraHaveExpirationTime, unit, iid)
+    T("GetAuraApplicationDisplayCount", U.GetAuraApplicationDisplayCount, unit, iid, 2, 99)
+    T("GetAuraCasterGUID", U.GetAuraCasterGUID, unit, iid)
+end
+
+local function Describe(aura)
+    if issecret(aura) then return "<whole aura secret>" end
+    if type(aura) ~= "table" then return tostring(aura) end
+    return ("iid=%s id=%s name=%s mine=%s harmful=%s"):format(Str(aura.auraInstanceID), Str(aura.spellId),
+        Str(aura.name), Str(aura.isFromPlayerOrPlayerPet), Str(aura.isHarmful))
+end
+
+function P.Start()
+    local log = {}
+    P.log = log
+    log[#log + 1] = ("start %.2f build %s inCombat %s target %s"):format(GetTime(),
+        tostring(select(4, GetBuildInfo())), tostring(InCombatLockdown()), Str(UnitName("target")))
+
+    local U = C_UnitAuras
+    local function Snapshot(label)
+        log[#log + 1] = label .. " inCombat=" .. tostring(InCombatLockdown())
+        for _, filter in ipairs({ "HARMFUL|PLAYER", "HARMFUL" }) do
+            local ok, ids = pcall(U.GetUnitAuraInstanceIDs, "target", filter)
+            if not ok then
+                log[#log + 1] = " GetUnitAuraInstanceIDs " .. filter .. ": ERROR " .. Str(ids)
+            elseif issecret(ids) then
+                log[#log + 1] = " GetUnitAuraInstanceIDs " .. filter .. ": <secret>"
+            elseif type(ids) == "table" then
+                local list = {}
+                for i, v in ipairs(ids) do list[i] = Str(v) end
+                log[#log + 1] = " GetUnitAuraInstanceIDs " .. filter .. ": " .. table.concat(list, ",")
+                local first = ids[1]
+                if filter == "HARMFUL|PLAYER" and (issecret(first) or first ~= nil) then TestInstance(log, "target", first) end
+            else
+                log[#log + 1] = " GetUnitAuraInstanceIDs " .. filter .. ": " .. Str(ids)
+            end
+            local ok2, auras = pcall(U.GetUnitAuras, "target", filter)
+            log[#log + 1] = " GetUnitAuras " .. filter .. ": " .. (ok2 and (issecret(auras) and "<secret>"
+                or (type(auras) == "table" and (#auras .. " auras") or Str(auras))) or ("ERROR " .. Str(auras)))
+        end
+        for _, o in ipairs(NS.Display.objs) do
+            local id = o.cfg.spellIDs and o.cfg.spellIDs[1]
+            if id and U.GetCooldownAuraBySpellID then
+                local ok, a = pcall(U.GetCooldownAuraBySpellID, id)
+                log[#log + 1] = (" GetCooldownAuraBySpellID(%d) %s: %s"):format(id, tostring(o.cfg.name),
+                    ok and Describe(a) or ("ERROR " .. Str(a)))
+            end
+        end
+    end
+    Snapshot("snapshot at start")
+
+    local events = 0
+    local f = P.frame or CreateFrame("Frame")
+    P.frame = f
+    f:UnregisterAllEvents()
+    f:RegisterUnitEvent("UNIT_AURA", "target")
+    f:SetScript("OnEvent", function(_, _, unit, info)
+        events = events + 1
+        if events > 25 then return end
+        if issecret(info) then
+            log[#log + 1] = ("%.2f UNIT_AURA: info <secret>"):format(GetTime())
+            return
+        end
+        info = info or {}
+        log[#log + 1] = ("%.2f UNIT_AURA full=%s added=%s updated=%s removed=%s"):format(GetTime(),
+            Str(info.isFullUpdate), tostring(info.addedAuras and #info.addedAuras),
+            tostring(info.updatedAuraInstanceIDs and #info.updatedAuraInstanceIDs),
+            tostring(info.removedAuraInstanceIDs and #info.removedAuraInstanceIDs))
+        for i, a in ipairs(info.addedAuras or {}) do
+            if i > 3 then break end
+            log[#log + 1] = " added " .. Describe(a)
+            local iid = not issecret(a) and type(a) == "table" and a.auraInstanceID
+            if issecret(iid) or iid then TestInstance(log, unit, iid) end
+        end
+    end)
+
+    NS.Print("probe running for 15 seconds: apply your DoTs on the target now (in combat).")
+    C_Timer.After(15, function()
+        f:UnregisterAllEvents()
+        Snapshot("snapshot at end")
+        log[#log + 1] = "events seen " .. events
+        NS.db.probe = { log = log, docs = P.Docs() }
+        NS.Print("probe done and saved. /reload to write it to disk.")
+    end)
+end
+
+NS.Probe = P.Start

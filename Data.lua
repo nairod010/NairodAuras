@@ -1,0 +1,832 @@
+-- Data: specs, their groups and bars, and bars shared by every spec.
+--
+-- MyAuraBarsDB layout:
+--   groups[gid]            = { name, pos, style }   (each group belongs to one spec)
+--   specs[tag]             = { bars = {...}, groupOrder = { gid, ... } }
+--                            tag = class * 10 + spec index, as a string
+--   classes[classID]       = { bars = { shared bar, ... } }
+--   template               = the 0.4-0.7 groups, cloned for each spec on first use
+--
+-- A bar shared by every spec ("all specs") lives once in classes[classID].bars
+-- with a uid; each spec's list holds a small link { ref = uid, group = gid }.
+-- Links are given a metatable so the rest of the addon reads and writes them
+-- like a normal bar: the group stays on the link (it's per spec), everything
+-- else goes to the shared bar.
+local ADDON, NS = ...
+
+local function db() return NS.db end
+
+----------------------------------------------------------------------------
+-- Specs
+----------------------------------------------------------------------------
+
+-- class * 10 + spec, like the Cooldown Manager's own layout keys
+function NS.SpecTag()
+    local classID = select(3, UnitClass("player"))
+    local SI = C_SpecializationInfo
+    local spec = SI and SI.GetSpecialization and SI.GetSpecialization()
+    if spec == nil and GetSpecialization then spec = GetSpecialization() end
+    if type(classID) ~= "number" then return "none" end
+    if type(spec) ~= "number" then spec = 0 end
+    return classID * 10 + spec
+end
+
+-- false while the game hasn't told us the spec yet (early in the login)
+function NS.SpecReady()
+    local tag = NS.SpecTag()
+    return type(tag) == "number" and tag % 10 ~= 0
+end
+
+local function Key(tag)
+    if tag == nil then tag = NS.SpecTag() end
+    return tostring(tag)
+end
+NS.SpecKey = Key
+
+function NS.IsCurrentSpec(tag) return Key(tag) == Key() end
+
+local function ClassKey(tag)
+    local n = tonumber(Key(tag))
+    return n and tostring(math.floor(n / 10)) or "none"
+end
+
+-- The player's class's specs: { { tag, name, icon }, ... }
+function NS.SpecList()
+    local classID = select(3, UnitClass("player"))
+    local out = {}
+    if type(classID) ~= "number" then return out end
+    local SI = C_SpecializationInfo
+    local count = (SI and SI.GetNumSpecializationsForClassID and SI.GetNumSpecializationsForClassID(classID))
+        or (GetNumSpecializationsForClassID and GetNumSpecializationsForClassID(classID)) or 0
+    for i = 1, count do
+        local ok, _, name, _, icon = pcall(GetSpecializationInfoForClassID, classID, i)
+        out[#out + 1] = { tag = tostring(classID * 10 + i), name = ok and name or ("Spec " .. i), icon = ok and icon or nil }
+    end
+    return out
+end
+
+function NS.SpecName(tag)
+    for _, s in ipairs(NS.SpecList()) do
+        if s.tag == Key(tag) then return s.name end
+    end
+    return "spec " .. Key(tag)
+end
+
+----------------------------------------------------------------------------
+-- Groups (per spec)
+----------------------------------------------------------------------------
+
+local function NewGroupID()
+    local d = db()
+    local id = "g" .. d.nextGroup
+    d.nextGroup = d.nextGroup + 1
+    return id
+end
+
+local function NewGroup(name, pos, style)
+    local id = NewGroupID()
+    local g = { name = name, pos = NS.CopyTable(pos or NS.DEFAULTS.pos), style = NS.CopyTable(style or NS.DEFAULTS.style) }
+    NS.Merge(g.style, NS.DEFAULTS.style)
+    db().groups[id] = g
+    return id
+end
+
+-- A spec's first look at its groups: the first spec to ask takes over the
+-- groups made before 0.8 (so nothing moves); every other spec gets copies of
+-- them, its bars following along. A spec may have no group at all: the first
+-- aura added makes one (NS.GroupOf).
+local function SetupSpecGroups(spec)
+    local d = db()
+    spec.groupOrder = {}
+    local t = d.template
+    if t and not t.claimed then
+        t.claimed = true
+        for _, e in ipairs(t.groups) do
+            if d.groups[e.id] then spec.groupOrder[#spec.groupOrder + 1] = e.id end
+        end
+    end
+    if #spec.groupOrder == 0 and t then
+        local map = {}
+        for _, e in ipairs(t.groups) do
+            local id = NewGroup(e.name, e.pos, e.style)
+            map[e.id] = id
+            spec.groupOrder[#spec.groupOrder + 1] = id
+        end
+        for _, b in ipairs(spec.bars) do
+            if b.group and map[b.group] then b.group = map[b.group] end
+        end
+    end
+end
+
+function NS.SpecData(tag)
+    local d = db()
+    local k = Key(tag)
+    local spec = d.specs[k]
+    if not spec then
+        spec = { bars = {} }
+        d.specs[k] = spec
+    end
+    spec.bars = spec.bars or {}
+    if not spec.groupOrder then SetupSpecGroups(spec) end
+    return spec
+end
+
+function NS.GroupIDs(tag) return NS.SpecData(tag).groupOrder end
+function NS.Group(id) return id and db().groups[id] or nil end
+function NS.FirstGroup(tag) return NS.GroupIDs(tag)[1] end
+
+function NS.HasGroup(id, tag)
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        if gid == id then return true end
+    end
+    return false
+end
+
+-- a group of the spec being played and switched on (others are kept, not shown)
+function NS.IsLiveGroup(id)
+    if not NS.HasGroup(id) then return false end
+    local g = db().groups[id]
+    return not (g and g.disabled)
+end
+
+-- a group switched off loads nothing, but keeps its auras and settings
+function NS.GroupEnabled(id)
+    local g = db().groups[id]
+    return g ~= nil and not g.disabled
+end
+
+function NS.SetGroupEnabled(id, on)
+    local g = db().groups[id]
+    if not g then return end
+    g.disabled = (not on) or nil
+    if NS.Display and NS.Display.Rebuild then NS.Display.Rebuild() end
+end
+
+-- A new group for an aura that has none to go to, named after what it
+-- tracks. No rebuild here: it's called while lists are being read.
+local AUTO_NAME = { target = "Debuffs", player = "Buffs", cooldown = "Cooldowns", item = "Items", totem = "Summons", cdm = "Bars" }
+local function AutoGroup(cfg, tag)
+    local order = NS.GroupIDs(tag)
+    local name = AUTO_NAME[cfg and cfg.source] or "Auras"
+    local id = NewGroup(name, NS.DEFAULTS.pos, NS.DEFAULTS.style)
+    order[#order + 1] = id
+    return id
+end
+
+-- the group a bar sits in for a spec; a bar whose group is gone falls to the
+-- first one, and with no group at all a new one is made for it
+function NS.GroupOf(cfg, tag)
+    if cfg.group and NS.HasGroup(cfg.group, tag) then return cfg.group end
+    cfg.group = NS.FirstGroup(tag) or AutoGroup(cfg, tag)
+    return cfg.group
+end
+
+-- Text sizes: icons have their own (iconFontSize / iconStackSize), bars use
+-- fontSize / stackSize. An icon size never set starts from the bar one.
+-- display: optional, "bars" | "icons" (default: the style's own display)
+function NS.FontSizeKey(display) return display == "icons" and "iconFontSize" or "fontSize" end
+function NS.StackSizeKey(display) return display == "icons" and "iconStackSize" or "stackSize" end
+function NS.FontSize(s, display)
+    display = display or s.display
+    if display == "icons" then return s.iconFontSize or s.fontSize end
+    return s.fontSize
+end
+function NS.StackSize(s, display)
+    display = display or s.display
+    if display == "icons" then return s.iconStackSize or s.stackSize end
+    return s.stackSize
+end
+
+-- Icon size: iconWidth x iconHeight, each falling back to the older square
+-- iconSize. Zoom (iconZoom, 0-60 %) crops into the artwork; a non-square
+-- icon is cropped too, so the artwork keeps its shape instead of stretching.
+-- An icon's width and height, in whole screen pixels, never smaller than
+-- its border on both sides plus one pixel of picture.
+function NS.IconDims(s)
+    local px = NS.PixelSize(UIParent)
+    local b = NS.IconBorder(s)
+    local function Snap(v) return math.max(2 * b + px, math.floor((v or 36) / px + 0.5) * px) end
+    return Snap(s.iconWidth or s.iconSize), Snap(s.iconHeight or s.iconSize)
+end
+-- A border drawn as four edge lines around its frame, so whatever is inside
+-- (a see-through background) stays see-through; a filled rectangle behind
+-- would show through it. Used like the old border texture: SetShown, SetAlpha,
+-- SetPoint / SetAllPoints, SetVertexColor, plus SetThickness(t) in UI units.
+local OUTLINE = {}
+function OUTLINE:SetThickness(t)
+    t = math.max(0, t or 0)
+    self.t = t
+    local e = self.edges
+    e[1]:SetHeight(t); e[2]:SetHeight(t)
+    e[3]:SetWidth(t); e[4]:SetWidth(t)
+    e[3]:SetPoint("TOPLEFT", self, "TOPLEFT", 0, -t)
+    e[3]:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", 0, t)
+    e[4]:SetPoint("TOPRIGHT", self, "TOPRIGHT", 0, -t)
+    e[4]:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", 0, t)
+end
+function OUTLINE:SetVertexColor(r, g, b, a)
+    for _, t in ipairs(self.edges) do t:SetVertexColor(r, g, b, a or 1) end
+end
+function OUTLINE:SetTexture() end
+function NS.Outline(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetAllPoints()
+    f.edges = {}
+    for i = 1, 4 do
+        local t = f:CreateTexture(nil, "BORDER")
+        t:SetTexture("Interface\\Buttons\\WHITE8X8")
+        f.edges[i] = t
+    end
+    local e = f.edges
+    e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT")
+    e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT")
+    for k, fn in pairs(OUTLINE) do f[k] = fn end
+    f:SetThickness(1)
+    return f
+end
+
+-- Icon groups: rows (iconFlow "ROW", the default) or columns ("COLUMN").
+--   rows:    icons go growH (RIGHT | LEFT | CENTER), new rows go growV (DOWN | UP)
+--   columns: icons go growV (DOWN | UP | CENTER), new columns go growH (RIGHT | LEFT)
+-- perRow is the number of icons per line either way.
+function NS.IconColumns(s) return s.iconFlow == "COLUMN" end
+
+-- The whole grid for n icons: W, H, the corner the group grows from
+-- ("TOPLEFT"..., "TOP" / "BOTTOM" when rows are centred, "LEFT" / "RIGHT"
+-- when columns are centred), and the steps.
+function NS.IconLayout(s, n)
+    local per = math.max(1, s.perRow or 8)
+    local iw, ih = NS.IconDims(s)
+    local gap = NS.IconGap(s)
+    local L = { per = per, iw = iw, ih = ih, gap = gap, sx = iw + gap, sy = ih + gap, col = NS.IconColumns(s) }
+    n = math.max(1, n or 1)
+    local inLine, lines = math.min(per, n), math.ceil(n / per)
+    if L.col then
+        L.W, L.H = lines * L.sx - gap, inLine * L.sy - gap
+        local h = s.growH == "LEFT" and "RIGHT" or "LEFT"
+        local v = (s.growV == "UP" and "BOTTOM") or (s.growV == "CENTER" and "") or "TOP"
+        L.corner = v .. h
+    else
+        L.W, L.H = inLine * L.sx - gap, lines * L.sy - gap
+        local v = s.growV == "UP" and "BOTTOM" or "TOP"
+        local h = (s.growH == "LEFT" and "RIGHT") or (s.growH == "CENTER" and "") or "LEFT"
+        L.corner = v .. h
+    end
+    return L
+end
+
+-- icon number slot (from 0) of n: its offset from the grid's top-left corner
+function NS.IconTopLeft(s, L, slot, n)
+    local per = L.per
+    local line, k = math.floor(slot / per), slot % per
+    local inLine = math.min(per, n - line * per)
+    if L.col then
+        local x = s.growH == "LEFT" and (L.W - L.iw - line * L.sx) or line * L.sx
+        local y
+        if s.growV == "CENTER" then y = (L.H - (inLine * L.sy - L.gap)) / 2 + k * L.sy
+        elseif s.growV == "UP" then y = L.H - L.ih - k * L.sy
+        else y = k * L.sy end
+        return x, y
+    end
+    local x
+    if s.growH == "CENTER" then x = (L.W - (inLine * L.sx - L.gap)) / 2 + k * L.sx
+    elseif s.growH == "LEFT" then x = L.W - L.iw - k * L.sx
+    else x = k * L.sx end
+    local y = s.growV == "UP" and (L.H - L.ih - line * L.sy) or line * L.sy
+    return x, y
+end
+
+-- Time text formats (group style timeFormat):
+--   "dec1"  12.3          "dec0"  12 (plain digits, 90 stays 90)
+--   "mmss"  12, then 1:30 and 1:02:03 above a minute / an hour
+--   "mmss1" like mmss with one decimal under 10 seconds (4.2)
+--   "blizzard"  the game's own text (12 s, 2 m), for copied / aura bars
+-- NS.TimeFormatter(fmt): the game's rule formatter for a format (or nil);
+-- the aura container formats its own timers with it, also in combat.
+local fmtCache = {}
+function NS.TimeFormatter(fmt)
+    if fmt == "blizzard" then return nil end
+    if fmtCache[fmt] ~= nil then return fmtCache[fmt] or nil end
+    local SU = C_StringUtil
+    local R = Enum.NumericRuleFormatRounding
+    if not (SU and SU.CreateNumericRuleFormatter and R) then fmtCache[fmt] = false return nil end
+    local ok, f = pcall(SU.CreateNumericRuleFormatter)
+    if not ok or not f then fmtCache[fmt] = false return nil end
+    local down = R.Down
+    local bps = {}
+    if fmt == "dec1" then
+        bps[1] = { threshold = 0, format = "%.1f" }
+    elseif fmt == "dec0" then
+        bps[1] = { threshold = 0, step = 1, rounding = R.Up, format = "%.0f" }
+    else
+        if fmt == "mmss1" then
+            bps[#bps + 1] = { threshold = 0, format = "%.1f" }
+            bps[#bps + 1] = { threshold = 10, step = 1, rounding = R.Up, format = "%.0f" }
+        else
+            bps[#bps + 1] = { threshold = 0, step = 1, rounding = R.Up, format = "%.0f" }
+        end
+        bps[#bps + 1] = { threshold = 60, format = "%.0f:%02.0f", components = {
+            { div = 60, step = 1, rounding = down }, { mod = 60, step = 1, rounding = down } } }
+        bps[#bps + 1] = { threshold = 3600, format = "%.0f:%02.0f:%02.0f", components = {
+            { div = 3600, step = 1, rounding = down }, { div = 60, mod = 60, step = 1, rounding = down },
+            { mod = 60, step = 1, rounding = down } } }
+    end
+    if not pcall(f.SetBreakpoints, f, bps) then fmtCache[fmt] = false return nil end
+    fmtCache[fmt] = f
+    return f
+end
+
+-- The same formats in Lua, for readable numbers.
+function NS.TimeString(fmt, v)
+    if fmt == "dec1" or (fmt == "mmss1" and v < 10) then return string.format("%.1f", v) end
+    if fmt ~= "mmss" and fmt ~= "mmss1" or v < 60 then return string.format("%.0f", math.ceil(v)) end
+    local t = math.floor(v)
+    if t >= 3600 then
+        return string.format("%d:%02d:%02d", math.floor(t / 3600), math.floor(t / 60) % 60, t % 60)
+    end
+    return string.format("%d:%02d", math.floor(t / 60), t % 60)
+end
+
+-- Puts a time on a FontString: plain numbers in Lua, secret ones through the
+-- game's formatter (which takes them), else whole seconds.
+local issecretTF = issecretvalue or function() return false end
+function NS.SetTimeText(fs, fmt, v)
+    if not issecretTF(v) then
+        if type(v) ~= "number" then fs:SetText("") return end
+        if v < 0 then v = 0 end
+        fs:SetText(NS.TimeString(fmt, v))
+        return
+    end
+    local f = NS.TimeFormatter(fmt)
+    if f then
+        local ok, str = pcall(f.FormatNumber, f, v)
+        if ok and pcall(fs.SetText, fs, str) then return end
+    end
+    fs:SetFormattedText(fmt == "dec1" and "%.1f" or "%.0f", v)
+end
+
+-- the border: borderSize screen pixels (1 = exactly one pixel)
+function NS.IconBorder(s, f)
+    if not s.border then return 0 end
+    return math.max(0, math.floor((s.borderSize or 1) + 0.5)) * NS.PixelSize(f or UIParent)
+end
+-- the space between icons, in whole screen pixels (may be negative)
+function NS.IconGap(s)
+    return math.floor((s.iconSpacing or 0) + 0.5) * NS.PixelSize(UIParent)
+end
+local TRIM = 0.07   -- the dark rim every spell icon has
+function NS.IconCoords(s, w, h)
+    if not w then w, h = NS.IconDims(s) end
+    local span = (1 - 2 * TRIM) * (1 - math.max(0, math.min(60, s.iconZoom or 0)) / 100)
+    local sx, sy = span, span
+    if w > h then sy = span * h / w elseif h > w then sx = span * w / h end
+    return 0.5 - sx / 2, 0.5 + sx / 2, 0.5 - sy / 2, 0.5 + sy / 2
+end
+
+-- Resource groups: how many segments an aura's bar has. The aura's own
+-- setting (cfg.maxStacks), else the game's stack maximum for the spell
+-- (learned when it's readable, and kept), else 1: a single segment, full
+-- while the aura is up.
+function NS.MaxStacks(cfg)
+    local n = tonumber(cfg.maxStacks)
+    if not (n and n > 0) then
+        if not cfg.autoMax and C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
+            local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
+            if id then
+                local ok, m = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, id)
+                if ok and m ~= nil and not (issecretvalue and issecretvalue(m)) and m > 1 then cfg.autoMax = m end
+            end
+        end
+        n = cfg.autoMax or 1
+    end
+    return math.max(1, math.min(20, math.floor(n)))
+end
+
+-- Pixel-exact segments. One screen pixel in a frame's own units, and a row
+-- of n segments laid out in whole pixels:
+--   gap 0  : one border around the whole row and exactly one border-wide
+--            line between segments (the row's border colour shows through);
+--            segs are the insides, with no border of their own
+--   gap > 0: every segment has its own border, gap pixels apart
+-- W, H: the row's size (UI units); gap, border: in screen pixels.
+-- Returns px, the row's snapped width and height, segs { {x, w} } (UI units,
+-- from the row's left), the segments' height and top inset, and shared.
+function NS.PixelSize(f)
+    local k = PixelUtil and PixelUtil.GetPixelToUIUnitFactor and PixelUtil.GetPixelToUIUnitFactor() or 1
+    local s = f and f:GetEffectiveScale() or 1
+    if not s or s <= 0 then s = 1 end
+    return k / s
+end
+
+-- A bar group's sizes in whole screen pixels (f: a frame of the scale used;
+-- default UIParent). Border and spacing count in pixels, so a spacing of
+-- minus the border makes neighbours share one exact line.
+-- Returns width, height, spacing, border (UI units) and the pixel size.
+function NS.BarMetrics(s, f)
+    local px = NS.PixelSize(f or UIParent)
+    local b = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) * px or 0
+    local W = math.max(1, math.floor((s.width or 200) / px + 0.5)) * px
+    local H = math.max(1, math.floor((s.height or 20) / px + 0.5)) * px
+    if H < 2 * b + px then H = 2 * b + px end
+    local gap = math.floor((s.spacing or 0) + 0.5) * px
+    return W, H, gap, b, px
+end
+
+function NS.SegmentRow(f, W, H, n, gap, border)
+    local px = NS.PixelSize(f)
+    local b = math.max(0, math.floor(border + 0.5))
+    gap = math.max(0, math.floor(gap + 0.5))
+    local shared = gap == 0
+    local Wp = math.max(n * (1 + 2 * b), math.floor(W / px + 0.5))
+    local Hp = math.max(1 + 2 * b, math.floor(H / px + 0.5))
+    local segs = {}
+    local inner, x, step, top, segH
+    if shared then
+        inner = Wp - 2 * b - (n - 1) * b
+        x, step, top, segH = b, b, b, Hp - 2 * b
+    else
+        inner = Wp - (n - 1) * gap
+        x, step, top, segH = 0, gap, 0, Hp
+    end
+    local base = math.floor(inner / n)
+    local extra = inner - base * n
+    for i = 1, n do
+        local w = base + ((i <= extra) and 1 or 0)
+        segs[i] = { x = x * px, w = w * px }
+        x = x + w + step
+    end
+    return px, Wp * px, Hp * px, segs, segH * px, top * px, shared
+end
+
+-- (no group at all: a copy of the default look, so the options can still read it)
+local fallbackStyle
+function NS.StyleOf(groupID)
+    local g = db().groups[groupID] or db().groups[NS.FirstGroup() or ""]
+    if g then return g.style end
+    fallbackStyle = fallbackStyle or NS.CopyTable(NS.DEFAULTS.style)
+    return fallbackStyle
+end
+
+-- the group named `name` in a spec, else its first group
+function NS.MatchGroup(tag, name)
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = db().groups[gid]
+        if g and g.name == name then return gid end
+    end
+    return NS.FirstGroup(tag)
+end
+
+-- NS.holdRebuild: set while adding many at once (one rebuild at the end)
+local function RebuildIfCurrent(tag)
+    if NS.holdRebuild then return end
+    if NS.IsCurrentSpec(tag) and NS.Display.Rebuild then NS.Display.Rebuild() end
+end
+
+-- A new group starts with the look of `copyFrom` (or the defaults), a little
+-- below it so the two don't overlap.
+function NS.AddGroup(name, copyFrom, tag)
+    local order = NS.GroupIDs(tag)
+    local src = copyFrom and db().groups[copyFrom]
+    local pos = NS.CopyTable(src and src.pos or NS.DEFAULTS.pos)
+    pos.y = (pos.y or 0) - 120
+    local id = NewGroup((name and name ~= "") and name or ("Group " .. (#order + 1)), pos, src and src.style)
+    order[#order + 1] = id
+    RebuildIfCurrent(tag)
+    return id
+end
+
+-- A spec's last group can't go; its bars move to the spec's first group.
+-- (the last group can go too: its auras go with it)
+function NS.RemoveGroup(id, tag)
+    local order = NS.GroupIDs(tag)
+    local found = false
+    for i, gid in ipairs(order) do
+        if gid == id then
+            table.remove(order, i)
+            found = true
+            break
+        end
+    end
+    if not found then return false end
+    db().groups[id] = nil
+    local bars = NS.SpecData(tag).bars
+    for i = #bars, 1, -1 do
+        local b = bars[i]
+        if rawget(b, "group") == id then
+            if order[1] then rawset(b, "group", order[1]) else table.remove(bars, i) end
+        end
+    end
+    RebuildIfCurrent(tag)
+    return true
+end
+
+----------------------------------------------------------------------------
+-- Bars
+----------------------------------------------------------------------------
+
+-- Where a bar gets its aura from:
+--   "cdm"    copy the Cooldown Manager's own Tracked Bar (needs id)
+--   "target" your debuff on your target
+--   "player" your buff on yourself
+--   "cooldown" the spell's cooldown: fills up while recovering, full = ready
+--   "totem"  a summon the game counts as a totem (Demonic Tyrant, Dreadstalkers)
+--   "item"   an item's cooldown and count, or an equipment slot (trinkets)
+NS.SOURCES = { "cdm", "target", "player", "cooldown", "totem", "item" }
+
+local function ClassData(tag)
+    local d = db()
+    local k = ClassKey(tag)
+    d.classes[k] = d.classes[k] or { bars = {} }
+    return d.classes[k]
+end
+
+local function SharedByUID(tag)
+    local map = {}
+    for _, b in ipairs(ClassData(tag).bars) do
+        if b.uid then map[b.uid] = b end
+    end
+    return map
+end
+
+-- a link reads like the shared bar, but keeps its own group
+local function Link(stub, shared)
+    return setmetatable(stub, {
+        shared = shared,
+        __index = shared,
+        __newindex = function(t, k, v)
+            if k == "group" or k == "ref" then rawset(t, k, v) else shared[k] = v end
+        end,
+    })
+end
+
+function NS.IsShared(cfg)
+    local mt = getmetatable(cfg)
+    return mt ~= nil and mt.shared ~= nil
+end
+
+local function Underlying(cfg)
+    local mt = getmetatable(cfg)
+    return mt and mt.shared or cfg
+end
+
+-- fields added by later versions, written onto the real bar
+local function Upgrade(b)
+    if not b.spellIDs then b.spellIDs = { b.spellID } end
+    if b.mineOnly == nil then b.mineOnly = true end
+    if not b.source then b.source = "cdm" end
+    -- 0.2: a debuff copied from the (broken) Cooldown Manager reads the target
+    if not b.checked02 then
+        b.checked02 = true
+        if b.source == "cdm" and NS.Catalog then
+            for _, id in ipairs(b.spellIDs) do
+                if NS.Catalog.IsHarmful(id) then
+                    b.source = "target"
+                    break
+                end
+            end
+        end
+    end
+    -- 0.7: target debuffs flag their refresh window unless switched off
+    if b.pandemic == nil then b.pandemic = b.source == "target" end
+end
+
+-- A spec's bar list (links resolved). Default: the spec being played.
+function NS.BarList(tag)
+    local spec = NS.SpecData(tag)
+    local shared = SharedByUID(tag)
+    local list = spec.bars
+    for i = #list, 1, -1 do
+        local b = list[i]
+        local ref = rawget(b, "ref")
+        if ref then
+            local sh = shared[ref]
+            if not sh then
+                table.remove(list, i)          -- its shared bar was removed
+            elseif not NS.IsShared(b) then
+                Link(b, sh)
+            end
+        end
+    end
+    for _, b in ipairs(list) do
+        Upgrade(Underlying(b))
+        NS.GroupOf(b, tag)
+    end
+    return list
+end
+
+-- The same Cooldown Manager entry, or the same lone spell, is added once.
+local function SameBar(b, entry)
+    if entry.slot then return b.slot == entry.slot end
+    if entry.itemID then return b.itemID == entry.itemID end
+    if b.slot or b.itemID then return false end
+    if entry.id then return b.id == entry.id end
+    return b.id == nil and b.spellID == entry.spellID
+end
+
+function NS.HasBar(entry, tag)
+    for _, b in ipairs(NS.BarList(tag)) do
+        if SameBar(b, entry) then return true end
+    end
+    return false
+end
+
+-- entry: a NS.Catalog entry. kind: the Catalog list it came from ("bars"
+-- can copy the Cooldown Manager's own bar; Essential / Utility make cooldown
+-- bars), or nil for a bare spell ID. group: where it goes (default: first).
+function NS.AddBar(entry, kind, group, tag)
+    if not entry or NS.HasBar(entry, tag) then return end
+    local source
+    if kind == "item" or entry.itemID or entry.slot then
+        source = "item"
+    elseif kind == "essential" or kind == "utility" then
+        source = "cooldown"
+    elseif entry.harmful then
+        source = "target"
+    elseif kind == "bars" and entry.id then
+        source = "cdm"
+    else
+        source = "player"
+    end
+    local ids = {}
+    for i, v in ipairs(entry.spellIDs or { entry.spellID }) do ids[i] = v end
+    local list = NS.BarList(tag)
+    list[#list + 1] = {
+        id = entry.id, name = entry.name, spellID = entry.spellID, castID = entry.castID, spellIDs = ids, icon = entry.icon,
+        itemID = entry.itemID, slot = entry.slot,
+        source = source, mineOnly = true,
+        -- your target debuffs flag their refresh window by default
+        pandemic = source == "target",
+        -- nil with no group in the spec: NS.GroupOf makes one for it
+        group = (group and NS.HasGroup(group, tag)) and group or NS.FirstGroup(tag),
+        enabled = true, label = "", customColor = false, color = { 1, 0.8, 0.2, 1 },
+    }
+    RebuildIfCurrent(tag)
+    return list[#list]
+end
+
+-- every spec of the class, with its list (resolved)
+local function EachClassSpec(tag, fn)
+    for _, s in ipairs(NS.SpecList()) do
+        if ClassKey(s.tag) == ClassKey(tag) then fn(s.tag, NS.BarList(s.tag)) end
+    end
+end
+
+local function RemoveShared(tag, uid)
+    local cls = ClassData(tag)
+    for i = #cls.bars, 1, -1 do
+        if cls.bars[i].uid == uid then table.remove(cls.bars, i) end
+    end
+    EachClassSpec(tag, function(_, list)
+        for i = #list, 1, -1 do
+            if rawget(list[i], "ref") == uid then table.remove(list, i) end
+        end
+    end)
+end
+
+-- Removing a shared bar removes it from every spec.
+function NS.RemoveBar(index, tag)
+    local list = NS.BarList(tag)
+    local b = list[index]
+    if not b then return end
+    if NS.IsShared(b) then
+        RemoveShared(tag, rawget(b, "ref"))
+    else
+        table.remove(list, index)
+    end
+    if NS.Display.Rebuild then NS.Display.Rebuild() end
+end
+
+-- Moves bar `from` next to bar `target` (before it, or after it), or to the
+-- end of group `gid` when target is nil, and puts it in that group.
+function NS.MoveBarTo(tag, from, target, after, gid)
+    local list = NS.BarList(tag)
+    local item = list[from]
+    if not item or from == target then return from end
+    table.remove(list, from)
+    local pos
+    if target then
+        if from < target then target = target - 1 end
+        pos = after and target + 1 or target
+    else
+        -- just after the group's last bar, or at the end
+        pos = #list + 1
+        for i = #list, 1, -1 do
+            if NS.GroupOf(list[i], tag) == gid then
+                pos = i + 1
+                break
+            end
+        end
+    end
+    table.insert(list, pos, item)
+    if gid then item.group = gid end
+    RebuildIfCurrent(tag)
+    return pos
+end
+
+-- a plain, independent copy of a bar (shared or not)
+local function PlainCopy(cfg)
+    local c = NS.CopyTable(Underlying(cfg))
+    c.uid = nil
+    c.ref = nil
+    c.group = rawget(cfg, "group")
+    return c
+end
+
+-- Shares a spec's bar with every spec of the class, or makes it this spec's
+-- own again (the other specs then lose it).
+function NS.SetShared(index, tag, on)
+    local list = NS.BarList(tag)
+    local b = list[index]
+    if not b or NS.IsShared(b) == on then return end
+    local d = db()
+    if on then
+        local uid = "b" .. d.nextUID
+        d.nextUID = d.nextUID + 1
+        local groupName = (NS.Group(NS.GroupOf(b, tag)) or {}).name
+        b.uid = uid
+        local group = b.group
+        b.group = nil
+        table.insert(ClassData(tag).bars, b)
+        list[index] = Link({ ref = uid, group = group }, b)
+        EachClassSpec(tag, function(other, otherList)
+            if Key(other) ~= Key(tag) then
+                otherList[#otherList + 1] = Link({ ref = uid, group = NS.MatchGroup(other, groupName) }, b)
+            end
+        end)
+    else
+        local copy = PlainCopy(b)
+        local uid = rawget(b, "ref")
+        RemoveShared(tag, uid)
+        table.insert(list, math.min(index, #list + 1), copy)
+    end
+    if NS.Display.Rebuild then NS.Display.Rebuild() end
+end
+
+-- Copies a bar into another spec (into the group of the same name there).
+-- Returns false when that spec already has it.
+function NS.CopyBarTo(cfg, fromTag, toTag)
+    if Key(fromTag) == Key(toTag) then return false end
+    if NS.IsShared(cfg) then return false end      -- it's already there
+    local c = PlainCopy(cfg)
+    if NS.HasBar(c, toTag) then return false end
+    local groupName = (NS.Group(NS.GroupOf(cfg, fromTag)) or {}).name
+    c.group = NS.MatchGroup(toTag, groupName)
+    local list = NS.BarList(toTag)
+    list[#list + 1] = c
+    RebuildIfCurrent(toTag)
+    return true
+end
+
+function NS.CopyAllBars(fromTag, toTag)
+    local n = 0
+    for _, b in ipairs(NS.BarList(fromTag)) do
+        if NS.CopyBarTo(b, fromTag, toTag) then n = n + 1 end
+    end
+    return n
+end
+
+----------------------------------------------------------------------------
+-- For import / export (Profiles.lua)
+----------------------------------------------------------------------------
+
+NS.NewGroup = NewGroup
+NS.PlainCopy = PlainCopy
+NS.ClassData = ClassData
+
+function NS.NewUID()
+    local d = db()
+    local uid = "b" .. d.nextUID
+    d.nextUID = d.nextUID + 1
+    return uid
+end
+
+-- the shared bars of the class, in order
+function NS.SharedBars(tag) return ClassData(tag).bars end
+
+----------------------------------------------------------------------------
+-- Setup
+----------------------------------------------------------------------------
+
+-- 0.4-0.7 kept one set of groups for every spec: it becomes the template
+-- (the first spec to load claims those very groups, the others copy them).
+function NS.DataInit(d)
+    d.classes = d.classes or {}
+    d.nextUID = d.nextUID or 1
+    if d.groupOrder and #d.groupOrder > 0 and not d.template then
+        local t = { groups = {} }
+        for _, id in ipairs(d.groupOrder) do
+            local g = d.groups[id]
+            if g then
+                t.groups[#t.groups + 1] = { id = id, name = g.name, pos = NS.CopyTable(g.pos or NS.DEFAULTS.pos),
+                    style = NS.CopyTable(g.style or NS.DEFAULTS.style) }
+            end
+        end
+        d.template = t
+        d.groupOrder = {}
+    end
+    for _, g in pairs(d.groups) do
+        g.pos = g.pos or NS.CopyTable(NS.DEFAULTS.pos)
+        g.style = g.style or {}
+        NS.Merge(g.style, NS.DEFAULTS.style)
+    end
+end

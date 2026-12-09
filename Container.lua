@@ -1,0 +1,1237 @@
+-- Container: the "target" and "player" sources on Blizzard's own aura
+-- container (Blizzard_AuraContainer, CustomAuraContainerTemplate).
+--
+-- 12.2 hides auras from addon code in combat, but the game's aura container
+-- may match them by spell ID itself (your debuffs on an enemy, buffs on a
+-- friend) and drive the display widgets an addon hands it. So:
+--   * one container per group and unit (target: HARMFUL, player: HELPFUL)
+--   * one aura group per bar, at most one frame, matching the bar's spell IDs
+--   * our bar look is built inside each aura button the game creates, and the
+--     button drives it: duration bar, duration text, icon, name, stack count
+--   * the container's flow layout packs the visible bars, so a missing aura
+--     leaves no gap, with no addon code involved.
+-- Aura buttons refuse addon access while auras are secret, so groups are set
+-- up and restyled out of combat; a change made in combat waits for its end.
+local ADDON, NS = ...
+
+local K = {}
+NS.Containers = K
+
+K.UNITS = { "player", "target" }          -- stacking order after our own bars
+K.FILTER = { target = "HARMFUL", player = "HELPFUL" }
+K.boxes = {}                               -- bar group id -> unit -> { frame, gid, unit, made, used }
+K.parts = setmetatable({}, { __mode = "k" })   -- aura button -> our widgets
+K.cfgOf = {}                               -- aura group key -> the bar config it shows
+K.pending = false
+
+-- "group" means two things here: our bar groups (gid) and the container's
+-- aura groups (one per bar, keyed by Key).
+local function Key(gid, unit, i) return "mab_" .. gid .. "_" .. unit .. "_" .. i end
+
+local function EachBox()
+    local list, seen = {}, {}
+    for _, gid in ipairs(NS.GroupIDs()) do
+        for _, unit in ipairs(K.UNITS) do
+            local box = K.boxes[gid] and K.boxes[gid][unit]
+            if box then list[#list + 1] = box; seen[box] = true end
+        end
+    end
+    -- boxes of other specs' (or deleted, or switched off) groups too, so they can be emptied
+    for gid, units in pairs(K.boxes) do
+        if not NS.IsLiveGroup(gid) then
+            for _, box in pairs(units) do
+                if not seen[box] then list[#list + 1] = box end
+            end
+        end
+    end
+    return list
+end
+
+-- Whether the game's custom aura container can be used at all: tested by
+-- making the first one, not by looking for globals (those may live in
+-- Blizzard's secure environment only).
+function K.Ready()
+    if K.ok ~= nil then return K.ok end
+    local load = C_AddOns and C_AddOns.LoadAddOn
+    if load then pcall(load, "Blizzard_AuraContainer") end
+    if not (AnchorUtil and AnchorUtil.FlowDirection and Enum.StatusBarTimerDirection) then
+        K.ok, K.why = false, "flow layout or timer direction enums missing"
+        return false
+    end
+    K.ok = true
+    -- a first container as a test (none to make while the spec has no group)
+    local first = NS.FirstGroup()
+    if first and not K.Box(first, "target") then
+        K.ok = false
+        return false
+    end
+    return true
+end
+
+function K.Box(gid, unit)
+    K.boxes[gid] = K.boxes[gid] or {}
+    local box = K.boxes[gid][unit]
+    if box then return box end
+    local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Auras",
+        NS.Display.Group(gid).anchor, "CustomAuraContainerTemplate")
+    if not ok or not f or type(f.AddAuraGroup) ~= "function" then
+        K.ok = false
+        K.why = ok and "container has no AddAuraGroup" or tostring(f)
+        return nil
+    end
+    f:SetUnit(unit)
+    box = { frame = f, gid = gid, unit = unit, made = 0, used = 0 }
+    K.boxes[gid][unit] = box
+    return box
+end
+
+----------------------------------------------------------------------------
+-- Pandemic effect
+-- The game works out the refresh (pandemic) window itself and, during it,
+-- shows a region we register and plays our animations (CustomAuraButton:
+-- AddPandemicRegion / AddPandemicActiveAnimation). Addon code couldn't time
+-- it: debuff timings are secret in combat. The region's shown state belongs
+-- to the game, so a bar with the effect off fades the region out instead.
+-- Three looks, all built up front: a pulsing border, a dotted border whose
+-- two sets of dashes blink in turn (it seems to march), and a flash.
+----------------------------------------------------------------------------
+
+K.DASHES = 120     -- dash textures per button (enough for a 600-wide bar)
+
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+
+local function Pulse(frame, from, to, secs)
+    local ag = frame:CreateAnimationGroup()
+    ag:SetLooping("BOUNCE")
+    local a = ag:CreateAnimation("Alpha")
+    a:SetFromAlpha(from)
+    a:SetToAlpha(to)
+    a:SetDuration(secs)
+    a:SetSmoothing("IN_OUT")
+    return ag
+end
+
+-- A "path": marks circling the border, spaced evenly (Pixel Glow: short
+-- lines; Autocast: sparkles). Up to K.MAX_MARKS are built; the look decides
+-- how many run. A mark may start anywhere on the border, so its lap is five
+-- pieces: the rest of its starting edge, the three other edges, then the
+-- start of its first edge again; each piece is a texture shown in turn while
+-- it slides. Only engine animations: they keep running while the game locks
+-- the aura button in combat (a per-frame Lua mover would be refused there).
+K.MAX_MARKS = 12
+
+-- each edge: where a mark on it is anchored, and which way it slides
+local EDGES = {
+    { point = "TOPLEFT", dx = 1, dy = 0, horizontal = true },      -- top, left to right
+    { point = "TOPRIGHT", dx = 0, dy = -1, horizontal = false },   -- right, downwards
+    { point = "BOTTOMRIGHT", dx = -1, dy = 0, horizontal = true }, -- bottom, right to left
+    { point = "BOTTOMLEFT", dx = 0, dy = 1, horizontal = false },  -- left, upwards
+}
+
+local function NewPath(parent, sparkle)
+    local path = { frame = CreateFrame("Frame", nil, parent), marks = {}, sparkle = sparkle }
+    path.frame:SetAllPoints(parent)
+    for n = 1, K.MAX_MARKS do
+        local m = { tex = {}, moves = {}, ag = path.frame:CreateAnimationGroup() }
+        m.ag:SetLooping("REPEAT")
+        local order, prev = 1, nil
+        for piece = 1, 5 do
+            local t = path.frame:CreateTexture(nil, "OVERLAY", nil, 7)
+            if sparkle then
+                t:SetTexture("Interface\\Cooldown\\star4")
+                t:SetBlendMode("ADD")
+            else
+                t:SetTexture(WHITE)
+            end
+            t:SetAlpha(0)
+            m.tex[piece] = t
+            local on = m.ag:CreateAnimation("Alpha")
+            on:SetTarget(t); on:SetFromAlpha(1); on:SetToAlpha(1); on:SetDuration(0.001); on:SetOrder(order)
+            if prev then
+                local off = m.ag:CreateAnimation("Alpha")
+                off:SetTarget(prev); off:SetFromAlpha(0); off:SetToAlpha(0); off:SetDuration(0.001); off:SetOrder(order)
+            end
+            local move = m.ag:CreateAnimation("Translation")
+            move:SetTarget(t)
+            move:SetOrder(order + 1)
+            m.moves[piece] = move
+            order, prev = order + 2, t
+        end
+        local last = m.ag:CreateAnimation("Alpha")
+        last:SetTarget(prev); last:SetFromAlpha(0); last:SetToAlpha(0); last:SetDuration(0.001); last:SetOrder(order)
+        path.marks[n] = m
+    end
+    return path
+end
+
+-- Lays `count` marks evenly round a w x h frame; len / thick in px, period:
+-- seconds per lap. Marks past `count` are hidden.
+local function LayPath(path, w, h, len, thick, period, c, count)
+    count = math.max(1, math.min(K.MAX_MARKS, count or 4))
+    local runs = { w - len, h - len, w - len, h - len }
+    local per = runs[1] + runs[2] + runs[3] + runs[4]
+    path.count = count
+    for n, m in ipairs(path.marks) do
+        local used = n <= count and per > 0
+        m.used = used
+        for _, t in ipairs(m.tex) do t:SetShown(used) end
+        if used then
+            -- where this mark starts on the lap: edge k, `o` px along it
+            local at = per * (n - 1) / count
+            local k = 1
+            while k < 4 and at >= runs[k] do
+                at = at - runs[k]
+                k = k + 1
+            end
+            local o = math.min(at, runs[k])
+            -- the five pieces: { edge, start along it, length run }
+            local pieces = {
+                { k, o, runs[k] - o },
+                { k % 4 + 1, 0, runs[k % 4 + 1] },
+                { (k + 1) % 4 + 1, 0, runs[(k + 1) % 4 + 1] },
+                { (k + 2) % 4 + 1, 0, runs[(k + 2) % 4 + 1] },
+                { k, 0, o },
+            }
+            for i, pc in ipairs(pieces) do
+                local e, start, run = EDGES[pc[1]], pc[2], pc[3]
+                local t = m.tex[i]
+                t:ClearAllPoints()
+                t:SetPoint(e.point, path.frame, e.point, e.dx * start, e.dy * start)
+                if path.sparkle then
+                    t:SetSize(thick, thick)
+                elseif e.horizontal then
+                    t:SetSize(len, thick)
+                else
+                    t:SetSize(thick, len)
+                end
+                t:SetVertexColor(c[1], c[2], c[3], c[4] or 1)
+                m.moves[i]:SetOffset(e.dx * run, e.dy * run)
+                m.moves[i]:SetDuration(math.max(0.001, period * run / per))
+            end
+        end
+    end
+end
+
+-- Pixel glow, "marching ants" (the technique of Blizzard's own
+-- MarchingAntsTemplate, Blizzard_SharedXML/MarchingAnts.xml): each edge is
+-- one texture of a repeating dash, its texture coordinates running round
+-- the border in dash units (u goes 0 -> lines clockwise from the top-left
+-- corner, each side picking up where the previous one ends, so dashes flow
+-- round the corners). One TextureCoordTranslation per edge slides u by one
+-- dash per step and loops: the engine scrolls it, no Lua per frame, so it
+-- keeps running while the game locks the aura button in combat.
+-- The dash length is the texture's duty cycle: Media/ants/dashNN.tga is a
+-- 64 px repeat with NN/16 of it lit. Optional dark track under the dashes.
+local ANTS = "Interface\\AddOns\\My_Aura_Bars\\Media\\ants\\dash%02d.tga"
+local SIDES = { "top", "right", "bottom", "left" }
+
+-- strips and their scrolling come from Ants.xml (MyAuraBarsAntsTemplate)
+local CAP = { top = "Top", right = "Right", bottom = "Bottom", left = "Left" }
+
+local function NewAnts(parent)
+    local f = CreateFrame("Frame", nil, parent, "MyAuraBarsAntsTemplate")
+    f:SetAllPoints(parent)
+    local a = { frame = f, track = {}, edge = {}, slides = {}, ag = f.Scroll }
+    for i, side in ipairs(SIDES) do
+        local t = f["Track" .. CAP[side]]
+        t:SetTexture(WHITE)
+        a.track[side] = t
+        a.edge[side] = f[CAP[side]]
+        a.slides[i] = f.Scroll["Slide" .. CAP[side]]
+    end
+    return a
+end
+
+-- the 4 strips of a border, `t` px thick (the sides stop short of the top
+-- and bottom ones so a translucent track isn't drawn twice in the corners)
+local function PlaceStrips(f, set, t, inset)
+    local top, right, bottom, left = set.top, set.right, set.bottom, set.left
+    for _, x in pairs(set) do x:ClearAllPoints() end
+    top:SetPoint("TOPLEFT", f, "TOPLEFT"); top:SetPoint("TOPRIGHT", f, "TOPRIGHT"); top:SetHeight(t)
+    bottom:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT"); bottom:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT"); bottom:SetHeight(t)
+    local y = inset and t or 0
+    left:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -y); left:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, y); left:SetWidth(t)
+    right:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, -y); right:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, y); right:SetWidth(t)
+end
+
+-- lines: dashes round the border; len: dash length in px (0: 60% of the
+-- spacing); t: thickness; lap: seconds per lap; track: colour of the
+-- background strip, or nil for none
+local function LayAnts(a, w, h, lines, len, t, lap, c, track)
+    lines = math.max(1, math.floor(lines or 8))
+    local perim = 2 * (w + h)
+    if perim <= 0 then return end
+    local spacing = perim / lines
+    local duty = (len and len > 0) and (len / spacing) or 0.6
+    local k = math.max(1, math.min(15, math.floor(duty * 16 + 0.5)))
+    local tex = ANTS:format(k)
+    for _, side in ipairs(SIDES) do
+        local d = a.edge[side]
+        d:SetTexture(tex, "REPEAT", "CLAMP", "NEAREST")
+        d:SetVertexColor(c[1], c[2], c[3], c[4] or 1)
+    end
+    PlaceStrips(a.frame, a.edge, t, false)
+    -- u at the corners, clockwise from the top-left, in dashes
+    local tr = w / spacing
+    local br = (w + h) / spacing
+    local bl = (2 * w + h) / spacing
+    a.edge.top:SetTexCoord(0, tr, 0, 1)
+    -- the sides take the horizontal dash turned on its side (8-value form:
+    -- top-left, bottom-left, top-right, bottom-right corners)
+    a.edge.right:SetTexCoord(tr, 0, br, 0, tr, 1, br, 1)
+    a.edge.bottom:SetTexCoord(bl, br, 0, 1)
+    a.edge.left:SetTexCoord(lines, 0, bl, 0, lines, 1, bl, 1)
+    for _, x in pairs(a.track) do x:SetShown(track ~= nil) end
+    if track then
+        PlaceStrips(a.frame, a.track, t, true)
+        for _, x in pairs(a.track) do x:SetVertexColor(track[1], track[2], track[3], track[4] or 0.8) end
+    end
+    -- one dash per step: a lap is `lines` steps
+    local step = math.max(0.02, ((lap and lap > 0) and lap or 4) / lines)
+    for _, slide in ipairs(a.slides) do slide:SetDuration(step) end
+    pcall(a.ag.Restart, a.ag)
+end
+
+-- The looks, built once on `owner`: a border, two sets of dashes blinking in
+-- turn, a flash, Blizzard's action button proc glow, a pixel glow and an
+-- autocast shine. Shared by the pandemic effect and the glow.
+local function NewEffect(owner)
+    local e = {}
+    e.root = CreateFrame("Frame", nil, owner)
+    e.root:SetAllPoints(owner)
+    e.border = CreateFrame("Frame", nil, e.root)
+    e.border:SetAllPoints(e.root)
+    e.edges = {}
+    for i = 1, 4 do
+        local t = e.border:CreateTexture(nil, "OVERLAY", nil, 7)
+        t:SetTexture(WHITE)
+        e.edges[i] = t
+    end
+    e.dotsA = CreateFrame("Frame", nil, e.root)
+    e.dotsA:SetAllPoints(e.root)
+    e.dotsB = CreateFrame("Frame", nil, e.root)
+    e.dotsB:SetAllPoints(e.root)
+    e.dashes = {}
+    for i = 1, K.DASHES do
+        local holder = (i % 2 == 1) and e.dotsA or e.dotsB
+        local t = holder:CreateTexture(nil, "OVERLAY", nil, 7)
+        t:SetTexture(WHITE)
+        e.dashes[i] = t
+    end
+    e.flash = CreateFrame("Frame", nil, e.root)
+    e.flash:SetAllPoints(e.root)
+    e.flashTex = e.flash:CreateTexture(nil, "OVERLAY", nil, 6)
+    e.flashTex:SetAllPoints()
+    e.flashTex:SetTexture(WHITE)
+    e.flashTex:SetBlendMode("ADD")
+    -- Blizzard's own action button proc loop (its atlas, our texture)
+    e.proc = CreateFrame("Frame", nil, e.root)
+    e.proc:SetAllPoints(e.root)
+    e.procTex = e.proc:CreateTexture(nil, "OVERLAY", nil, 7)
+    e.procTex:SetAtlas("UI-HUD-ActionBar-Proc-Loop-Flipbook")
+    e.procTex:SetPoint("CENTER")
+    local procAg = e.proc:CreateAnimationGroup()
+    procAg:SetLooping("REPEAT")
+    local flip = procAg:CreateAnimation("FlipBook")
+    flip:SetTarget(e.procTex)
+    flip:SetFlipBookRows(6)
+    flip:SetFlipBookColumns(5)
+    flip:SetFlipBookFrames(30)
+    flip:SetFlipBookFrameWidth(0)
+    flip:SetFlipBookFrameHeight(0)
+    flip:SetDuration(1)
+
+    -- (a failure here must never stop the bars from being built)
+    local okAnts, ants = pcall(NewAnts, e.root)
+    if okAnts then e.pixel = ants else geterrorhandler()(ants) end
+    e.spark = NewPath(e.root, true)
+    -- nothing shows until a look is picked (StyleEffect)
+    for _, f in ipairs({ e.border, e.dotsA, e.dotsB, e.flash, e.proc, e.spark.frame }) do f:Hide() end
+    if e.pixel then e.pixel.frame:Hide() end
+
+    e.anims = {
+        Pulse(e.border, 1, 0.25, 0.45),
+        Pulse(e.dotsA, 1, 0.1, 0.3),
+        Pulse(e.dotsB, 0.1, 1, 0.3),
+        Pulse(e.flash, 0, 0.55, 0.35),
+        procAg,
+    }
+    -- The pixel glow's scrolling is NOT in e.anims: those are handed to the
+    -- aura button (AddPandemicActiveAnimation / AddAuraShownAnimation),
+    -- whose validator rejects animations declared in an XML template
+    -- (GetForbiddenObjectTable error) and would lock the strips' texture
+    -- coordinates. It just loops on its own; showing the effect shows it.
+    if e.pixel and e.pixel.ag then pcall(e.pixel.ag.Play, e.pixel.ag) end
+    for _, m in ipairs(e.spark.marks) do e.anims[#e.anims + 1] = m.ag end
+    return e
+end
+
+-- Dashes around the edge: length 6, gap 4, the given thickness.
+local function LayDashes(e, w, h, t)
+    local n, step, len = 0, 10, 6
+    local function Put(point, x, y, dw, dh)
+        n = n + 1
+        local d = e.dashes[n]
+        if not d then return false end
+        d:ClearAllPoints()
+        d:SetPoint(point, e.root, point, x, y)
+        d:SetSize(dw, dh)
+        d:Show()
+        return true
+    end
+    for x = 0, w - len, step do
+        if not Put("TOPLEFT", x, 0, len, t) then return end
+        if not Put("BOTTOMLEFT", x, 0, len, t) then return end
+    end
+    for y = step, h - len - step, step do
+        if not Put("TOPLEFT", 0, -y, t, len) then return end
+        if not Put("TOPRIGHT", 0, -y, t, len) then return end
+    end
+    for i = n + 1, #e.dashes do e.dashes[i]:Hide() end
+end
+
+-- look: "proc" | "pixel" | "sparkle" | "border" | "dots" | "flash";
+-- c: colour (nil keeps Blizzard's gold on "proc"); t: thickness; w, h: size
+-- length: pixel glow line length in px (0 / nil: a quarter of the shorter side)
+-- lap: seconds per lap for pixel glow / autocast (nil: 3 / 4)
+local function StyleEffect(e, look, c, t, w, h, level, lines, length, lap, track)
+    if level then e.root:SetFrameLevel(level) end
+    look = look or "border"
+    if look == "pixel" and not e.pixel then look = "border" end
+    t = math.max(1, t or 2)
+    e.border:SetShown(look == "border")
+    e.dotsA:SetShown(look == "dots")
+    e.dotsB:SetShown(look == "dots")
+    e.flash:SetShown(look == "flash")
+    e.proc:SetShown(look == "proc")
+    if e.pixel then e.pixel.frame:SetShown(look == "pixel") end
+    e.spark.frame:SetShown(look == "sparkle")
+    if look == "proc" then
+        -- the proc art reaches past the button, as on the action bars
+        e.procTex:SetSize(w * 1.4, h * 1.4)
+        if c then
+            e.procTex:SetDesaturated(true)
+            e.procTex:SetVertexColor(c[1], c[2], c[3], c[4] or 1)
+        else
+            e.procTex:SetDesaturated(false)
+            e.procTex:SetVertexColor(1, 1, 1, 1)
+        end
+        return
+    end
+    c = c or { 1, 0.85, 0.1, 1 }
+    if look == "pixel" then
+        LayAnts(e.pixel, w, h, lines, length, t, lap, c, track)
+        return
+    elseif look == "sparkle" then
+        local size = math.max(6, t * 4)
+        LayPath(e.spark, w, h, size, size, (lap and lap > 0) and lap or 4, c, lines)
+        return
+    end
+    if look == "border" then
+        local ed = e.edges
+        for i = 1, 4 do
+            ed[i]:ClearAllPoints()
+            ed[i]:SetVertexColor(c[1], c[2], c[3], c[4] or 1)
+        end
+        ed[1]:SetPoint("TOPLEFT"); ed[1]:SetPoint("TOPRIGHT"); ed[1]:SetHeight(t)
+        ed[2]:SetPoint("BOTTOMLEFT"); ed[2]:SetPoint("BOTTOMRIGHT"); ed[2]:SetHeight(t)
+        ed[3]:SetPoint("TOPLEFT"); ed[3]:SetPoint("BOTTOMLEFT"); ed[3]:SetWidth(t)
+        ed[4]:SetPoint("TOPRIGHT"); ed[4]:SetPoint("BOTTOMRIGHT"); ed[4]:SetWidth(t)
+    elseif look == "dots" then
+        for _, d in ipairs(e.dashes) do d:SetVertexColor(c[1], c[2], c[3], c[4] or 1) end
+        LayDashes(e, w, h, t)
+    else
+        e.flashTex:SetVertexColor(c[1], c[2], c[3], 1)
+    end
+end
+
+-- a group's element size: the bar, or the icon
+local function GroupSize(gid)
+    local s = NS.StyleOf(gid)
+    if s.display == "icons" then return NS.IconDims(s) end
+    local W, H = NS.BarMetrics(s)
+    return W, H
+end
+
+-- The glow and pandemic looks are global (the default, set on the group pages' Procs / Pandemic tabs): every aura's glow and
+-- pandemic effect is drawn the same way. kind: "glow" | "pandemic".
+-- cfg: the aura; its own look (cfg.glowLook / cfg.pandemicLook) wins
+-- The look wins in this order: the aura's own, its group's, the default.
+function K.ApplyLook(e, kind, w, h, level, cfg)
+    local key = kind .. "Look"
+    local g = cfg and NS.Group(NS.GroupOf(cfg))
+    local L = (cfg and cfg[key]) or (g and g.style and g.style[key])
+        or ((kind == "glow") and NS.db.glowLook or NS.db.pandemicLook)
+    local look = L.style or "proc"
+    -- Blizzard's proc glow keeps its gold unless asked to take the colour
+    local color = (look ~= "proc" or L.tint) and (L.color or { 1, 0.85, 0.1, 1 }) or nil
+    local track = L.track and (L.trackColor or { 0.05, 0.05, 0.05, 0.8 }) or nil
+    StyleEffect(e, look, color, L.thickness, w, h, level, L.lines, L.length, L.lap, track)
+end
+
+-- shared with the options window's preview
+K.NewEffect = NewEffect
+K.StyleEffect = StyleEffect
+K.GroupSize = GroupSize
+
+local function BuildPandemic(button, p)
+    local e = NewEffect(button)
+    p.panE, p.pan = e, e.root
+    button:AddPandemicRegion(e.root)
+    for _, ag in ipairs(e.anims) do button:AddPandemicActiveAnimation(ag) end
+end
+
+local function StylePandemic(p, cfg)
+    if not (p.panE and p.pan) then return end
+    local s = NS.StyleOf(p.gid)
+    local on = cfg and cfg.pandemic == true
+    p.pan:SetAlpha(on and 1 or 0)
+    if not on then return end
+    local w, h = GroupSize(p.gid)
+    K.ApplyLook(p.panE, "pandemic", w, h, p.text:GetFrameLevel() + 1, cfg)
+end
+
+-- The timer text, formatted by the game itself (so it runs in combat): our
+-- format through a rule formatter (Data.lua NS.TimeFormatter), or the game's
+-- own "12 s" style. Remembered first, so a refusal isn't retried every restyle.
+local function BindTime(button, p, fmt)
+    p.timeFmt = fmt
+    local F = NS.TimeFormatter(fmt)
+    if F and pcall(button.SetDurationText, button, p.time, { textFormatter = F }) then return end
+    pcall(button.SetDurationText, button, p.time)
+end
+
+-- Our widgets inside a fresh aura button, handed to the button to drive.
+-- Runs once per button, while addon code may still touch it.
+local function Build(button, key, gid)
+    local p = { f = button, key = key, gid = gid, active = true, container = true }
+    p.border = NS.Outline(button)
+    p.border:SetAllPoints()
+    p.border:SetTexture("Interface\\Buttons\\WHITE8X8")
+    p.icon = button:CreateTexture(nil, "ARTWORK")
+    p.fill = CreateFrame("StatusBar", nil, button)
+    p.bg = p.fill:CreateTexture(nil, "BACKGROUND")
+    p.bg:SetAllPoints()
+    p.spark = p.fill:CreateTexture(nil, "OVERLAY")
+    p.spark:SetTexture("Interface\\CastingBar\\UI-CastingBar-Spark")
+    p.spark:SetBlendMode("ADD")
+    -- the icon display's swipe; the game drives it (its shown state is the
+    -- game's too, so the bar display fades it out instead of hiding it)
+    p.cd = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
+    p.cd:SetDrawEdge(false)
+    p.cd:SetHideCountdownNumbers(true)
+    p.text = CreateFrame("Frame", nil, button)
+    p.text:SetAllPoints()
+    p.name = p.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.name:SetWordWrap(false)
+    p.name:SetJustifyH("LEFT")
+    p.time = p.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.time:SetJustifyH("RIGHT")
+    p.stk = p.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if button.EnableMouse then button:EnableMouse(false) end
+
+    button:SetIcon(p.icon)
+    button:SetDurationBar(p.fill, {
+        direction = Enum.StatusBarTimerDirection.RemainingTime,
+        interpolation = Enum.StatusBarInterpolation and Enum.StatusBarInterpolation.Immediate or nil,
+    })
+    BindTime(button, p, NS.StyleOf(gid).timeFormat or "dec1")
+    button:SetApplicationCount(p.stk)
+    button:SetDurationCooldown(p.cd)
+    -- the pandemic effect is optional extra: a failure there keeps the bar
+    local okPan, err = pcall(BuildPandemic, button, p)
+    if not okPan then
+        p.pan, p.panE = nil, nil
+        geterrorhandler()(err)
+    end
+    K.parts[button] = p
+    K.StyleButton(button, p, true)
+end
+
+-- The aura's own name, or the bar's custom one in its place.
+local function BindName(button, p, cfg)
+    local custom = cfg and cfg.label and cfg.label ~= ""
+    if custom then
+        if p.nameBound then
+            button:ClearSpellName()
+            p.nameBound = false
+        end
+    elseif not p.nameBound then
+        button:SetSpellName(p.name)
+        p.nameBound = true
+    end
+end
+
+-- The game locks aura buttons (DenyTaintedAccessWhenAurasAreSecret) while
+-- auras are secret: in combat, but also through a whole Mythic+ key, a boss
+-- encounter or a restricted map, out of combat too. Touching one then errors
+-- ("calling 'Show' on bad self"), so restyles wait until neither holds.
+-- Out of combat we simply try, and a refusal (the game's "forbidden" /
+-- "bad self" error) queues the restyle quietly instead of reporting it.
+function K.Locked() return InCombatLockdown() end
+
+function K.Refused(err)
+    return type(err) == "string" and (err:find("forbidden", 1, true) or err:find("bad self", 1, true)) ~= nil
+end
+
+-- force: styling from initializeFrame (allowed before the lock applies)
+function K.StyleButton(button, p, force)
+    local cfg = K.cfgOf[p.key]
+    if not cfg then return end
+    if not force and K.Locked() then
+        K.pending = K.pending or true
+        return
+    end
+    p.cfg = cfg
+    local ok, err = pcall(function()
+        BindName(button, p, cfg)
+        -- the timer text format changed: hand the text over again
+        local fmt = NS.StyleOf(p.gid).timeFormat or "dec1"
+        if p.timeFmt ~= fmt then BindTime(button, p, fmt) end
+        NS.Display.StyleParts(p)
+        StylePandemic(p, cfg)
+    end)
+    if not ok then
+        if K.Refused(err) then K.pending = K.pending or true else geterrorhandler()(err) end
+    end
+end
+
+local function GroupOptions(gid, unit, i, cfg)
+    local s = NS.StyleOf(gid)
+    local ids = {}
+    for _, id in ipairs(cfg.spellIDs or { cfg.spellID }) do ids[id] = true end
+    local key = Key(gid, unit, i)
+    local filters = { includeSpellIDs = ids }
+    -- your own only: the PLAYER filter string, and the aura's own flag on top
+    if cfg.mineOnly ~= false then filters.isFromPlayerOrPlayerPet = true end
+    local layout
+    if s.display == "icons" then
+        -- icons flow along a row and wrap (the row length is set on the container)
+        layout = {
+            forceNewLine = false,
+            lineSpacing = NS.IconGap(s),
+            groupLineSpacing = NS.IconGap(s),
+            groupSpacing = NS.IconGap(s),
+            elementSpacing = NS.IconGap(s),
+            elementWidth = (NS.IconDims(s)),
+            elementHeight = select(2, NS.IconDims(s)),
+            layoutIndex = i,
+        }
+    else
+        -- the same whole-pixel sizes as our own bars (Data.lua)
+        local W, H, gap = NS.BarMetrics(s)
+        layout = {
+            forceNewLine = true,
+            lineSpacing = gap,
+            groupLineSpacing = gap,
+            groupSpacing = 0,
+            elementSpacing = 0,
+            elementWidth = W,
+            elementHeight = H,
+            layoutIndex = i,
+        }
+    end
+    return {
+        maxFrameCount = 1,
+        candidateFilters = filters,
+        initializeFrame = function(button) Build(button, key, gid) end,
+        layout = layout,
+    }
+end
+
+-- The corner a group's stack grows from: bars hang from the left edge,
+-- icons from the side their rows grow away from; centred icons hang from the
+-- middle ("" side), the container sizing itself to its icons.
+local function Corner(s)
+    if s.display == "icons" and NS.IconColumns(s) then
+        -- columns: v may be "" (centred in the column)
+        local h = s.growH == "LEFT" and "RIGHT" or "LEFT"
+        local v = (s.growV == "UP" and "BOTTOM") or (s.growV == "CENTER" and "") or "TOP"
+        return v, h
+    end
+    local v = (s.display == "icons" and s.growV or s.grow) == "UP" and "BOTTOM" or "TOP"
+    local h = "LEFT"
+    if s.display == "icons" then
+        if s.growH == "LEFT" then h = "RIGHT" elseif s.growH == "CENTER" then h = "" end
+    end
+    return v, h
+end
+
+-- the container's own flow settings for a group's display
+local function ApplyFlow(f, s)
+    local Dir = AnchorUtil.FlowDirection
+    local v, h = Corner(s)
+    -- the flow layout has no centring: a centred group lays its icons out from
+    -- the left, and the container itself is centred (K.Place)
+    local cols = s.display == "icons" and NS.IconColumns(s)
+    local Axis = AnchorUtil.FlowLayoutAxis
+    if Axis and f.SetFlowLayoutAxis then
+        f:SetFlowLayoutAxis(cols and Axis.Vertical or Axis.Horizontal)
+    end
+    f:SetFlowLayoutAnchorPoint((v == "" and "TOP" or v) .. (h == "" and "LEFT" or h))
+    f:SetFlowLayoutGrowthDirection(h == "RIGHT" and Dir.Left or Dir.Right, v == "BOTTOM" and Dir.Up or Dir.Down)
+    if s.display == "icons" then
+        local per = math.max(1, s.perRow or 8)
+        local iw, ih = NS.IconDims(s)
+        -- a line runs across (rows) or down (columns)
+        f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * NS.IconGap(s))
+    else
+        f:SetFlowLayoutMaximumLineSize(nil)
+    end
+end
+
+local function Filter(unit, cfg)
+    local f = K.FILTER[unit]
+    if cfg.mineOnly ~= false then f = f .. "|PLAYER" end
+    return f
+end
+
+-- Point every aura group of one container at the bars that want it.
+local function Configure(box, list)
+    local f, gid, unit = box.frame, box.gid, box.unit
+    ApplyFlow(f, NS.StyleOf(gid))
+    for i, cfg in ipairs(list) do
+        local key = Key(gid, unit, i)
+        K.cfgOf[key] = cfg
+        local opts = GroupOptions(gid, unit, i, cfg)
+        if i > box.made then
+            f:AddAuraGroup(key, Filter(unit, cfg), opts)
+            box.made = i
+        else
+            f:SetAuraGroupFilterString(key, Filter(unit, cfg))
+            f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
+            f:SetAuraGroupLayout(key, opts.layout)
+            f:SetAuraGroupEnabled(key, true)
+        end
+    end
+    -- groups are never removed (Blizzard keeps their frames); spare ones sleep
+    for i = #list + 1, box.made do
+        local key = Key(gid, unit, i)
+        K.cfgOf[key] = nil
+        f:SetAuraGroupEnabled(key, false)
+    end
+    box.used = #list
+    return true
+end
+
+-- lists: { [gid] = { player = {cfg...}, target = {cfg...} } }. False when
+-- the container can't be used (the caller falls back to direct lookups).
+function K.Apply(lists)
+    if not K.Ready() then return false end
+    if InCombatLockdown() then
+        K.pending = lists
+        return true
+    end
+    K.pending = false
+    -- make the containers that are newly wanted
+    for gid, units in pairs(lists) do
+        if NS.IsLiveGroup(gid) then
+            for _, unit in ipairs(K.UNITS) do
+                if #(units[unit] or {}) > 0 and not K.Box(gid, unit) then return false end
+            end
+        end
+    end
+    -- configure every container, emptying those nothing wants any more
+    for _, box in ipairs(EachBox()) do
+        local units = NS.IsLiveGroup(box.gid) and lists[box.gid]
+        local list = units and units[box.unit] or {}
+        local ok, res = pcall(Configure, box, list)
+        if not ok then
+            geterrorhandler()(res)
+            K.ok = false
+            K.why = tostring(res)
+            return false
+        end
+    end
+    K.StyleAll()
+    return true
+end
+
+-- Restyle every button the containers made (out of combat only).
+function K.StyleAll()
+    if K.Locked() then
+        K.pending = K.pending or true
+        return
+    end
+    for _, box in ipairs(EachBox()) do
+        if NS.IsLiveGroup(box.gid) then
+            local okFlow, err = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid))
+            if not okFlow then geterrorhandler()(err) end
+            for i = 1, box.used do
+                local key = Key(box.gid, box.unit, i)
+                local cfg = K.cfgOf[key]
+                if cfg then
+                    pcall(box.frame.SetAuraGroupLayout, box.frame, key, GroupOptions(box.gid, box.unit, i, cfg).layout)
+                    for n = 1, box.frame:GetAuraGroupFrameCount(key) do
+                        local button = box.frame:GetAuraGroupFrame(key, n)
+                        local p = button and K.parts[button]
+                        if p then K.StyleButton(button, p) end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Place one bar group's containers in its stack after `slot` rows of our
+-- own bars; each container follows the one before it. shown=false while the
+-- preview runs (our own sample bars stand in for them then) or for a group
+-- that was deleted.
+function K.Place(gid, slot, shown)
+    local units = K.boxes[gid]
+    if not units then return end
+    local s = NS.StyleOf(gid)
+    local anchor = NS.Display.Group(gid).anchor
+    local v, h = Corner(s)
+    local up = v == "BOTTOM"
+    -- how far our own bars / icons reach from the anchor
+    local reach, gap
+    local cols = s.display == "icons" and NS.IconColumns(s)
+    if s.display == "icons" then
+        local per = math.max(1, s.perRow or 8)
+        local iw, ih = NS.IconDims(s)
+        -- rows: past our own rows; columns: past our own columns, sideways
+        reach = math.ceil(slot / per) * ((cols and iw or ih) + NS.IconGap(s))
+        gap = NS.IconGap(s)
+    else
+        local _, H, g = NS.BarMetrics(s)
+        reach = slot * (H + g)
+        gap = g
+    end
+    local corner = v .. h
+    local far = (up and "TOP" or "BOTTOM") .. h
+    local dx, dy, fx, fy = 0, up and reach or -reach, 0, up and gap or -gap
+    if cols then
+        -- columns: the game's containers line up sideways after ours
+        local right = h ~= "RIGHT"
+        far = v .. (right and "RIGHT" or "LEFT")
+        dx, dy = right and reach or -reach, 0
+        fx, fy = right and gap or -gap, 0
+    end
+    local prev
+    for _, unit in ipairs(K.UNITS) do
+        local box = units[unit]
+        if box then
+            local f = box.frame
+            pcall(f.SetAlpha, f, shown and box.used > 0 and 1 or 0)
+            local ok = pcall(function()
+                f:ClearAllPoints()
+                if prev then
+                    f:SetPoint(corner, prev, far, fx, fy)
+                else
+                    f:SetPoint(corner, anchor, corner, dx, dy)
+                end
+            end)
+            if not ok then
+                -- anchoring to another container may be refused: stand alone
+                pcall(function()
+                    f:ClearAllPoints()
+                    f:SetPoint(corner, anchor, corner, dx, dy)
+                end)
+            end
+            if box.used > 0 then prev = f end
+        end
+    end
+end
+
+-- The container only listens for UNIT_AURA on its unit: a new target fires
+-- none until one of its auras changes, so the old target's auras (and their
+-- timers) would linger. Blizzard's own target frame refreshes its container
+-- on target change the same way (TargetFrameMixin:UpdateAuras).
+function K.Refresh(unit)
+    for _, units in pairs(K.boxes) do
+        local box = units[unit]
+        if box and box.used > 0 then
+            local ok, err = pcall(box.frame.UpdateAllAuras, box.frame)
+            if not ok then geterrorhandler()(err) end
+        end
+    end
+end
+
+-- A rebuild or restyle asked for while locked runs when combat ends or the
+-- restriction (key, encounter...) lifts; the restriction event comes just
+-- before a lock starts or after it ends, so look again a moment later.
+local function RunPending()
+    local p = K.pending
+    if p and not (type(p) ~= "table" and K.Locked()) and not (type(p) == "table" and InCombatLockdown()) then
+        if type(p) == "table" then
+            K.Apply(p)
+        else
+            K.pending = false
+            K.StyleAll()
+        end
+        NS.Display.Layout()
+    end
+    if K.ovlStyle and not K.Locked() then K.StyleOverlays() end
+end
+
+local ev = CreateFrame("Frame")
+ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+ev:RegisterEvent("PLAYER_TARGET_CHANGED")
+if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("ADDON_RESTRICTION_STATE_CHANGED") then
+    ev:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
+end
+ev:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_TARGET_CHANGED" then
+        K.Refresh("target")
+    elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
+        C_Timer.After(0.5, RunPending)
+    else
+        RunPending()
+    end
+end)
+
+-- and, while something waits out of combat (a key or an encounter keeps
+-- the buttons locked), try again every 10 seconds
+C_Timer.NewTicker(10, function()
+    if (K.pending == true or K.ovlStyle) and not InCombatLockdown() then RunPending() end
+end)
+
+-- /mab debug lines
+function K.Describe()
+    local out = { ("aura container: %s%s"):format(tostring(K.ok), K.why and (" (" .. K.why .. ")") or "") }
+    for _, box in ipairs(EachBox()) do
+        local shown = 0
+        for i = 1, box.used do
+            local key = Key(box.gid, box.unit, i)
+            for n = 1, box.frame:GetAuraGroupFrameCount(key) do
+                local b = box.frame:GetAuraGroupFrame(key, n)
+                -- a button's shown state is secret in combat
+                local okS, on = pcall(function() return b and b:IsShown() end)
+                if okS and not (issecretvalue and issecretvalue(on)) and on then shown = shown + 1 end
+            end
+        end
+        local g = NS.Group(box.gid)
+        out[#out + 1] = ("  %s / %s: %d bars configured, %d showing now"):format(g and g.name or "(deleted)",
+            box.unit, box.used, shown)
+    end
+    return out
+end
+
+----------------------------------------------------------------------------
+-- Overlays: an aura shown on top of one of our own bars or icons, through an
+-- aura slot (AddAuraSlot: one aura, anchored by hand) of a container of its
+-- own. Addon code can't read auras in combat, but the game fills the slot's
+-- widgets itself. Three kinds:
+--   stacks : just the aura's stack count (Demonic Core on Demonbolt...)
+--   full   : the whole aura (icon, timer, stacks, pandemic) over a greyed
+--            copy we draw ourselves: "show while missing"
+--   glow   : a glow, shown while the aura is up (a proc on a cooldown...)
+-- Slots can't be removed: spare ones are disabled and reused.
+----------------------------------------------------------------------------
+
+K.ovl = {}                 -- unit -> { frame, made = {kind=n}, frames = {kind={...}}, parts = {key=p}, entries = {kind={...}} }
+K.ovlPending = false
+K.OVL_FILTER = { player = "HELPFUL", target = "HARMFUL" }
+K.KINDS = { "stacks", "full", "glow", "pip" }
+
+local function OverlayBox(unit)
+    local box = K.ovl[unit]
+    if box then return box end
+    local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_Overlay_" .. unit, UIParent,
+        "CustomAuraContainerTemplate")
+    if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
+    f:SetUnit(unit)
+    f:SetSize(1, 1)
+    f:SetPoint("CENTER")
+    box = { frame = f, unit = unit, made = {}, frames = {}, parts = {}, entries = {} }
+    for _, k in ipairs(K.KINDS) do
+        box.made[k], box.frames[k], box.entries[k] = 0, {}, {}
+    end
+    K.ovl[unit] = box
+    return box
+end
+
+local function OverlayKey(kind, unit, i) return "mab_ovl_" .. kind .. "_" .. unit .. "_" .. i end
+
+local function Filters(e)
+    local ids = {}
+    for _, id in ipairs(e.ids) do ids[id] = true end
+    local f = { includeSpellIDs = ids }
+    if e.mine ~= false then f.isFromPlayerOrPlayerPet = true end
+    return f
+end
+
+local function FilterString(e)
+    local f = K.OVL_FILTER[e.unit]
+    if e.mine ~= false then f = f .. "|PLAYER" end
+    return f
+end
+
+-- slot widgets per kind (run once per slot, before the game locks it);
+-- each also takes its first styling there, since afterwards a key or an
+-- encounter may keep the slot locked for a long while
+local STYLE = {}
+local function FirstStyle(kind, button, box, key, e)
+    local p = box.parts[key]
+    if p and e then
+        local ok, err = pcall(STYLE[kind], button, p, e, true)
+        if not ok then geterrorhandler()(err) end
+    end
+end
+local INIT = {}
+function INIT.stacks(button, box, key, e)
+    local p = { key = key }
+    p.text = CreateFrame("Frame", nil, button)
+    p.text:SetAllPoints()
+    p.stk = p.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if button.EnableMouse then button:EnableMouse(false) end
+    button:SetApplicationCount(p.stk)
+    box.parts[key] = p
+    FirstStyle("stacks", button, box, key, e)
+end
+function INIT.full(button, box, key, e)
+    -- the bars' own builder: everything a container bar has, pandemic included
+    K.cfgOf[key] = e.cfg
+    Build(button, key, e.bar.gid)
+    box.parts[key] = K.parts[button]
+    FirstStyle("full", button, box, key, e)
+end
+function INIT.glow(button, box, key, e)
+    local p = { key = key }
+    if button.EnableMouse then button:EnableMouse(false) end
+    p.effect = NewEffect(button)
+    for _, ag in ipairs(p.effect.anims) do
+        ag:Play()
+        -- restarted each time the aura appears
+        pcall(button.AddAuraShownAnimation, button, ag)
+    end
+    box.parts[key] = p
+    FirstStyle("glow", button, box, key, e)
+end
+
+-- One segment of a resource bar (a buff's stacks shown as segments). Each
+-- segment is its own slot on the same aura: the game fills its bar from the
+-- aura's stack count through an applications window (min i - 1, max i), so a
+-- segment is full from i stacks, empty below; the count never reaches Lua.
+-- A one-segment bar (an aura that doesn't stack) is a texture, shown with
+-- the button, i.e. while the aura is up. The slot also carries the stack
+-- count text and, for "only while up" groups, the segment's own frame.
+function INIT.pip(button, box, key, e)
+    local p = { key = key }
+    if button.EnableMouse then button:EnableMouse(false) end
+    p.border = NS.Outline(button)
+    p.border:SetAllPoints()
+    p.border:SetTexture(WHITE)
+    p.bg = button:CreateTexture(nil, "BACKGROUND", nil, -6)
+    p.sb = CreateFrame("StatusBar", nil, button)
+    p.full = p.sb:CreateTexture(nil, "ARTWORK")
+    p.full:SetAllPoints()
+    p.text = CreateFrame("Frame", nil, button)
+    p.text:SetAllPoints()
+    p.stk = p.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    button:SetApplicationCount(p.stk)
+    box.parts[key] = p
+    FirstStyle("pip", button, box, key, e)
+end
+
+-- where the overlay sits: over the icon (or the whole bar)
+local function Over(o, s)
+    if s.display == "icons" then return o.icon end
+    return (s.showIcon and o.icon) or o.fill
+end
+
+-- the count over the icon, big in the middle for a "big stack number" icon
+function STYLE.stacks(button, p, e)
+    local o = e.bar
+    local s = NS.StyleOf(o.gid)
+    button:ClearAllPoints()
+    button:SetAllPoints(Over(o, s))
+    button:SetFrameStrata(o.f:GetFrameStrata())
+    button:SetFrameLevel(o.f:GetFrameLevel() + 10)
+    local big = s.display == "icons" and o.cfg.bigStacks
+    local size = big and ((s.bigStackSize and s.bigStackSize > 0) and s.bigStackSize or math.floor(math.min(NS.IconDims(s)) * 0.5 + 0.5))
+        or NS.StackSize(s)
+    local path = NS.Media.Fetch("font", s.font)
+    local outline = s.outline ~= "" and s.outline or nil
+    if not p.stk:SetFont(path, size, outline) then p.stk:SetFont(STANDARD_TEXT_FONT, size, outline) end
+    p.stk:ClearAllPoints()
+    if big then
+        p.stk:SetPoint("CENTER", p.text, "CENTER", 0, 1)
+    else
+        -- the overlay already sits over the icon (or bar): the stacks spot there
+        NS.Display.PlaceText(p.stk, p.text, NS.db.textLayout[s.display == "icons" and "icons" or "bars"].stacks)
+    end
+end
+-- the live aura exactly over our greyed copy
+function STYLE.full(button, p, e, force)
+    local o = e.bar
+    p.gid = o.gid
+    K.cfgOf[p.key] = e.cfg
+    K.StyleButton(button, p, force)
+    button:ClearAllPoints()
+    button:SetAllPoints(o.f)
+    button:SetFrameStrata(o.f:GetFrameStrata())
+    button:SetFrameLevel(o.f:GetFrameLevel() + 6)
+end
+function STYLE.glow(button, p, e)
+    local o = e.bar
+    local s = NS.StyleOf(o.gid)
+    local region = s.display == "icons" and o.icon or o.f
+    button:ClearAllPoints()
+    button:SetAllPoints(region)
+    button:SetFrameStrata(o.f:GetFrameStrata())
+    button:SetFrameLevel(o.f:GetFrameLevel() + 12)
+    local w, h = GroupSize(o.gid)
+    K.ApplyLook(p.effect, "glow", w, h, nil, e.cfg)
+    -- runs re-measured: restart them (out of combat, the only time we style)
+    for _, ag in ipairs(p.effect.anims) do pcall(ag.Restart, ag) end
+end
+
+function STYLE.pip(button, p, e)
+    local o = e.bar
+    local s = NS.StyleOf(o.gid)
+    local pip = o.pips and o.pips[e.pip]
+    if not pip then return end
+    button:ClearAllPoints()
+    button:SetAllPoints(pip)
+    button:SetFrameStrata(o.f:GetFrameStrata())
+    button:SetFrameLevel(o.f:GetFrameLevel() + 6)
+    -- the bar's pixel layout (Bars.lua): fill inset, and (shared border) the
+    -- border reaching out over the shared dividers, so lines stay one wide
+    local b, out = o.pipInset or 0, o.pipOutset or 0
+    -- the segment's frame rides on the button only for "only while up" groups
+    local own = s.resHideMissing == true
+    p.border:ClearAllPoints()
+    p.border:SetPoint("TOPLEFT", -out, out)
+    p.border:SetPoint("BOTTOMRIGHT", out, -out)
+    p.border:SetThickness(out > 0 and out or b)
+    p.border:SetShown(own and (b > 0 or out > 0))
+    p.border:SetVertexColor(unpack(s.borderColor))
+    p.bg:ClearAllPoints()
+    p.bg:SetPoint("TOPLEFT", b, -b)
+    p.bg:SetPoint("BOTTOMRIGHT", -b, b)
+    p.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
+    p.bg:SetVertexColor(unpack(s.bgColor))
+    p.bg:SetShown(own)
+    p.sb:ClearAllPoints()
+    p.sb:SetPoint("TOPLEFT", b, -b)
+    p.sb:SetPoint("BOTTOMRIGHT", -b, b)
+    local tex = NS.Media.Fetch("statusbar", s.texture)
+    local r, g, bl, a = NS.Display.ResourceColor(o.cfg, s, e.pip, e.n)
+    p.sb:SetStatusBarTexture(tex)
+    p.sb:SetStatusBarColor(r, g, bl, a)
+    p.full:SetTexture(tex)
+    p.full:SetVertexColor(r, g, bl, a)
+    local presence = e.n <= 1
+    p.full:SetShown(presence)
+    p.sb:GetStatusBarTexture():SetAlpha(presence and 0 or 1)
+    -- the game moves the fill itself; eased when the group asks (resSmooth, on by default)
+    local I = Enum.StatusBarInterpolation
+    local ease = s.resSmooth ~= false and I and I.ExponentialEaseOut or nil
+    local win = (presence and 0 or e.pip) .. (ease and "e" or "")
+    if p.win ~= win then
+        local ok, err = pcall(button.SetApplicationBar, button, p.sb,
+            { minApplications = presence and 0 or e.pip - 1, maxApplications = presence and 1 or e.pip,
+              interpolation = ease })
+        if ok then p.win = win elseif not K.Refused(err) then geterrorhandler()(err) else error(err) end
+    end
+    -- the count, once per bar: on the first segment, placed over the whole bar
+    local count = e.pip == 1 and s.resShowCount ~= false
+    p.stk:SetAlpha(count and 1 or 0)
+    if count then
+        local path = NS.Media.Fetch("font", s.font)
+        local outline = s.outline ~= "" and s.outline or nil
+        local size = NS.StackSize(s, "bars")
+        if not p.stk:SetFont(path, size, outline) then p.stk:SetFont(STANDARD_TEXT_FONT, size, outline) end
+        p.stk:ClearAllPoints()
+        local cp = s.resCountPos or "RIGHT"
+        if cp == "OUTRIGHT" then
+            p.stk:SetPoint("LEFT", o.f, "RIGHT", 4, 0)
+        elseif cp == "CENTER" then
+            p.stk:SetPoint("CENTER", o.f, "CENTER", 0, 0)
+        else
+            p.stk:SetPoint("RIGHT", o.f, "RIGHT", -4, 0)
+        end
+    end
+end
+
+-- entries: { { kind, bar = our Bar, unit = "player"|"target", ids, mine, cfg }, ... }
+function K.ApplyOverlays(entries)
+    if not K.Ready() then return end
+    if InCombatLockdown() then
+        K.ovlPending = entries
+        return
+    end
+    K.ovlPending = false
+    local lists = { player = {}, target = {} }
+    for _, unit in pairs({ "player", "target" }) do
+        for _, k in ipairs(K.KINDS) do lists[unit][k] = {} end
+    end
+    for _, e in ipairs(entries) do
+        local l = lists[e.unit] and lists[e.unit][e.kind]
+        if l and #e.ids > 0 then l[#l + 1] = e end
+    end
+    for unit, kinds in pairs(lists) do
+        local any = false
+        for _, l in pairs(kinds) do if #l > 0 then any = true end end
+        local box = (any or K.ovl[unit]) and OverlayBox(unit)
+        if box then
+            local f = box.frame
+            for _, kind in ipairs(K.KINDS) do
+                local list = kinds[kind]
+                for i, e in ipairs(list) do
+                    local key = OverlayKey(kind, unit, i)
+                    local ok, err = pcall(function()
+                        if i > box.made[kind] then
+                            if kind == "full" then K.cfgOf[key] = e.cfg end
+                            box.frames[kind][i] = f:AddAuraSlot(key, FilterString(e), {
+                                candidateFilters = Filters(e),
+                                initializeFrame = function(button) INIT[kind](button, box, key, e) end,
+                            })
+                            box.made[kind] = i
+                        else
+                            f:SetAuraSlotFilterString(key, FilterString(e))
+                            f:SetAuraSlotCandidateFilters(key, Filters(e))
+                            f:SetAuraSlotEnabled(key, true)
+                        end
+                        local button, p = box.frames[kind][i], box.parts[key]
+                        if button and p then
+                            if K.Locked() then K.ovlStyle = true else STYLE[kind](button, p, e) end
+                        end
+                    end)
+                    if not ok then
+                        if K.Refused(err) then K.ovlStyle = true else geterrorhandler()(err) end
+                    end
+                end
+                for i = #list + 1, box.made[kind] do
+                    local key = OverlayKey(kind, unit, i)
+                    if kind == "full" then K.cfgOf[key] = nil end
+                    pcall(f.SetAuraSlotEnabled, f, key, false)
+                end
+                box.entries[kind] = list
+            end
+        end
+    end
+end
+
+-- restyle (out of combat), e.g. after a style change
+function K.StyleOverlays()
+    if K.Locked() then
+        K.ovlStyle = true
+        return
+    end
+    K.ovlStyle = false
+    for unit, box in pairs(K.ovl) do
+        for _, kind in ipairs(K.KINDS) do
+            for i, e in ipairs(box.entries[kind] or {}) do
+                local key = OverlayKey(kind, unit, i)
+                local button, p = box.frames[kind][i], box.parts[key]
+                if button and p and not pcall(STYLE[kind], button, p, e) then K.ovlStyle = true end
+            end
+        end
+    end
+end
+
+-- like the bars' containers, the target overlays follow target changes
+local ovlEvents = CreateFrame("Frame")
+ovlEvents:RegisterEvent("PLAYER_TARGET_CHANGED")
+ovlEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
+ovlEvents:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_TARGET_CHANGED" then
+        local box = K.ovl.target
+        if box then pcall(box.frame.UpdateAllAuras, box.frame) end
+    elseif K.ovlPending then
+        K.ApplyOverlays(K.ovlPending)
+    end
+end)

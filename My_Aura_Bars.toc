@@ -1,0 +1,29 @@
+## Interface: 120100, 120105, 120107, 120200
+## Title: |cff4fc3f7My|r Aura Bars
+## Notes: Copies the Cooldown Manager's Tracked Bars into your own styled, stacked bars. /mab
+## Version: 1.37.2
+## SavedVariables: MyAuraBarsDB
+## OptionalDeps: LibSharedMedia-3.0, SharedMedia
+
+Core.lua
+Data.lua
+Media\Files.lua
+Media.lua
+Catalog.lua
+Mirror.lua
+Auras.lua
+Ants.xml
+Container.lua
+Cooldowns.lua
+Totems.lua
+Items.lua
+Talents.lua
+Bars.lua
+UIKit.lua
+Unlock.lua
+Resources.lua
+Castbars.lua
+Preview.lua
+Options.lua
+Profiles.lua
+Probe.lua

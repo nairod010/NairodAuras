@@ -1,0 +1,3343 @@
+-- Options: the /mab window, built on UIKit's flat theme.
+--   sidebar: the addon's name, the spec being edited, then a tree of the
+--            spec's groups with their auras sorted under Cooldowns / Summons
+--            / Debuffs / Buffs (click a group to customise it, an aura to edit
+--            it, drag auras to reorder or regroup), + New group / + Add aura,
+--            and the Profiles and General pages
+--   header : the page's title and a line about it, the settings search
+--   pages  : group (Layout / Appearance / Text / Effects), aura (General /
+--            Load / Stacks & effects / Look), both under a live preview;
+--            Add aura, Profiles, General
+--   footer : Unlock / Lock, Close
+local ADDON, NS = ...
+
+local O = {}
+NS.Options = O
+local UI = NS.UI
+local C = UI.C
+
+local WIN_W, WIN_H = 1120, 720
+local SIDE_W = 260
+local MAIN_W = WIN_W - SIDE_W
+local FORM_W = MAIN_W - 40 - 30
+local PREVIEW_H = 130
+
+O.selected = nil        -- the aura being edited (index in the spec's list)
+O.group = nil           -- the group being customised
+O.spec = nil            -- the spec being edited (default: the one being played)
+O.page = "group"
+O.groupTab = "layout"
+O.auraTab = "general"
+
+local win, body
+local pages, tabSets = {}, {}
+local header = {}
+
+----------------------------------------------------------------------------
+-- State helpers
+----------------------------------------------------------------------------
+
+local function Spec()
+    if not O.spec then O.spec = NS.SpecKey() end
+    return O.spec
+end
+function O.EditingSpec() return Spec() end
+
+local function CurrentGroup()
+    if not (O.group and NS.HasGroup(O.group, Spec())) then O.group = NS.FirstGroup(Spec()) end
+    return O.group
+end
+
+local function Style() return NS.StyleOf(CurrentGroup()) end
+-- (a group matching its anchor's width re-fits after spacing / row changes)
+local function Restyle()
+    NS.Display.StyleAll()
+    if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
+    if NS.Unlock and NS.Unlock.QueueSync then NS.Unlock.QueueSync() end
+end
+-- What the Bar groups / Icon groups pages change: the selected group, or
+-- (O.editAll) every group of the spec shown that way.
+O.editAll = false
+local GROUP_PAGES = { bars = true, icons = true, resources = true }
+local function IsGroupPage(id) return GROUP_PAGES[id] == true end
+local function KindOf(gid)
+    local d = NS.StyleOf(gid).display
+    return (d == "icons" or d == "resources") and d or "bars"
+end
+local function GroupsOfKind(kind)
+    local out = {}
+    for _, gid in ipairs(NS.GroupIDs(Spec())) do
+        if KindOf(gid) == kind then out[#out + 1] = gid end
+    end
+    return out
+end
+local function EditTargets()
+    if O.editAll and IsGroupPage(O.page) then
+        local list = GroupsOfKind(O.page)
+        if #list > 0 then return list end
+    end
+    return { CurrentGroup() }
+end
+local function OneGroup() return not (O.editAll and IsGroupPage(O.page)) end
+local function StyleGet(k) return function() return Style()[k] end end
+local function StyleSet(k)
+    return function(v)
+        for _, gid in ipairs(EditTargets()) do NS.StyleOf(gid)[k] = v end
+        Restyle()
+    end
+end
+
+local function Sel()
+    local list = NS.BarList(Spec())
+    return O.selected and list[O.selected] or nil
+end
+local function HasSel() return Sel() ~= nil end
+
+local function GroupItems()
+    local out = {}
+    for _, gid in ipairs(NS.GroupIDs(Spec())) do out[#out + 1] = { NS.Group(gid).name, gid } end
+    return out
+end
+
+local function GroupName(gid)
+    local g = NS.Group(gid)
+    return g and g.name or "?"
+end
+
+-- a font menu shows each font in itself
+local function FontPreview(button, name)
+    local path = NS.Media.Fetch("font", name)
+    for _, r in ipairs({ button:GetRegions() }) do
+        if r:IsObjectType("FontString") and r:GetText() == name then
+            local _, size = r:GetFont()
+            r:SetFont(path, (size or 12) + 1, "")
+        end
+    end
+end
+local function FontDrop(get, set, w)
+    return function(cell)
+        return UI.Dropdown(cell, w or 170, function()
+            local out = {}
+            for _, n in ipairs(NS.Media.List("font")) do out[#out + 1] = { n, n } end
+            return out
+        end, get, set, FontPreview)
+    end
+end
+
+local function MediaItems(kind)
+    return function()
+        local out = {}
+        for _, n in ipairs(NS.Media.List(kind)) do out[#out + 1] = { n, n } end
+        return out
+    end
+end
+
+-- A Cooldown Manager copy whose entry left the Tracked Bars has nothing to copy.
+local function Missing(cfg)
+    if cfg.source ~= "cdm" or InCombatLockdown() then return false end
+    return not (cfg.id and NS.Catalog.InTrackedBars(cfg.id))
+end
+
+local SOURCE_TEXT = {
+    cdm = "Copy the Cooldown Manager's bar",
+    target = "My debuff on my target",
+    player = "My buff on me",
+    cooldown = "Spell cooldown",
+    totem = "My summon / totem",
+    item = "Item cooldown / count",
+}
+
+-- how the sidebar sorts an aura
+local TYPES = { { "cooldown", "Cooldowns" }, { "item", "Items" }, { "summon", "Summons" }, { "debuff", "Debuffs" }, { "buff", "Buffs" } }
+local function TypeOf(cfg)
+    if cfg.source == "cooldown" then return "cooldown" end
+    if cfg.source == "item" then return "item" end
+    if cfg.source == "totem" then return "summon" end
+    if cfg.source == "target" then return "debuff" end
+    if cfg.source == "player" then return "buff" end
+    -- a Cooldown Manager copy: by its spell
+    return NS.Catalog.IsHarmful(cfg.spellID) and "debuff" or "buff"
+end
+
+local function ParseIDs(text)
+    local ids = {}
+    for n in tostring(text or ""):gmatch("%d+") do
+        local v = tonumber(n)
+        if v and v > 0 then ids[#ids + 1] = v end
+    end
+    return ids
+end
+
+local function Icon(tex, size)
+    return ("|T%s:%d:%d:0:0:64:64:5:59:5:59|t"):format(tostring(tex or 134400), size or 16, size or 16)
+end
+
+local function AuraName(cfg)
+    return (cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "?"
+end
+
+StaticPopupDialogs["MYAURABARS_DELETE_GROUP"] = {
+    text = "Delete the group \"%s\"? Its auras move to your first other group (with no other group, they're removed with it).",
+    button1 = YES,
+    button2 = NO,
+    OnAccept = function(_, gid)
+        if NS.RemoveGroup(gid, Spec()) then
+            O.group = NS.FirstGroup(Spec())
+            UI.RefreshAll()
+        end
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+-- Profiles: a name prompt (new / copy / rename) and a yes / no confirm.
+-- data = { mode = "new" | "copy" | "rename", from = name }
+StaticPopupDialogs["MYAURABARS_PROFILE_NAME"] = {
+    text = "%s",
+    button1 = OKAY,
+    button2 = CANCEL,
+    hasEditBox = true,
+    OnShow = function(self, data)
+        local eb = self.editBox or self.EditBox
+        if eb then eb:SetText(data and data.mode == "rename" and data.from or ""); eb:HighlightText() end
+    end,
+    OnAccept = function(self, data)
+        local eb = self.editBox or self.EditBox
+        local name = eb and eb:GetText() or ""
+        if data.mode == "rename" then
+            NS.RenameProfile(data.from, name)
+        else
+            NS.NewProfile(name, data.mode == "copy" and data.from or nil)
+        end
+        UI.RefreshAll()
+    end,
+    EditBoxOnEnterPressed = function(self)
+        local parent = self:GetParent()
+        StaticPopupDialogs.MYAURABARS_PROFILE_NAME.OnAccept(parent, parent.data)
+        parent:Hide()
+    end,
+    EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+-- data = { fn = function to run on Yes }
+StaticPopupDialogs["MYAURABARS_PROFILE_CONFIRM"] = {
+    text = "%s",
+    button1 = YES,
+    button2 = NO,
+    OnAccept = function(_, data)
+        data.fn()
+        UI.RefreshAll()
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+local function AskName(mode, from, prompt)
+    StaticPopup_Show("MYAURABARS_PROFILE_NAME", prompt, nil, { mode = mode, from = from })
+end
+
+local function Confirm(text, fn)
+    StaticPopup_Show("MYAURABARS_PROFILE_CONFIRM", text, nil, { fn = fn })
+end
+
+-- the active profile changed or was replaced: forget what was selected
+function O.ProfileChanged()
+    O.group, O.selected = nil, nil
+    if O.page == "aura" or O.page == "group" then O.page = "group" end
+    O.Refresh()
+end
+
+----------------------------------------------------------------------------
+-- Navigation
+----------------------------------------------------------------------------
+
+-- "group" stands for the page matching the current group: Bar groups or Icon groups.
+-- Opening one of those with a group of the other kind picks one of its kind.
+local function ResolvePage(id)
+    if id == "group" then return KindOf(CurrentGroup()) end
+    if IsGroupPage(id) and KindOf(CurrentGroup()) ~= id then
+        local list = GroupsOfKind(id)
+        if list[1] then O.group = list[1] end
+    end
+    return id
+end
+O.ResolvePage = ResolvePage
+
+function O.ShowPage(id)
+    id = ResolvePage(id)
+    O.page = id
+    for pid, pg in pairs(pages) do pg.frame:SetShown(pid == id) end
+    UI.RefreshAll()
+end
+
+function O.SelectGroup(gid)
+    O.group = gid
+    O.selected = nil
+    O.editAll = false
+    O.ShowPage("group")
+end
+
+function O.SelectAura(index)
+    O.selected = index
+    local cfg = Sel()
+    if cfg then O.group = NS.GroupOf(cfg, Spec()) end
+    O.ShowPage("aura")
+end
+
+----------------------------------------------------------------------------
+-- The sidebar tree: a row per group, per type under it, per aura.
+-- Drag an aura onto another (before / after: it joins that aura's group) or
+-- onto a group / type row (end of that group). +/- folds a group.
+----------------------------------------------------------------------------
+
+local ROW = { group = 26, type = 18, aura = 24 }
+local rows, treeChild = {}, nil
+local drag = { from = nil }
+
+local function Folded()
+    NS.db.folded = NS.db.folded or {}
+    return NS.db.folded
+end
+
+local function TreeEntries()
+    local tag = Spec()
+    local list = NS.BarList(tag)
+    local out = {}
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local byType, count = {}, 0
+        for i, cfg in ipairs(list) do
+            if NS.GroupOf(cfg, tag) == gid then
+                local t = TypeOf(cfg)
+                byType[t] = byType[t] or {}
+                table.insert(byType[t], i)
+                count = count + 1
+            end
+        end
+        local folded = Folded()[gid] == true
+        out[#out + 1] = { kind = "group", gid = gid, count = count, folded = folded }
+        if not folded then
+            for _, t in ipairs(TYPES) do
+                local idx = byType[t[1]]
+                if idx then
+                    out[#out + 1] = { kind = "type", gid = gid, label = t[2] }
+                    for _, i in ipairs(idx) do out[#out + 1] = { kind = "aura", index = i, gid = gid } end
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function RowUnderCursor()
+    for _, r in ipairs(rows) do
+        if r:IsShown() and r:IsMouseOver() then
+            local _, cy = GetCursorPosition()
+            cy = cy / r:GetEffectiveScale()
+            local _, mid = r:GetCenter()
+            return r, cy < mid
+        end
+    end
+    return nil
+end
+
+local function DragUpdate()
+    local x, y = GetCursorPosition()
+    local scale = UIParent:GetEffectiveScale()
+    drag.ghost:ClearAllPoints()
+    drag.ghost:SetPoint("LEFT", UIParent, "BOTTOMLEFT", x / scale + 12, y / scale)
+    local r, below = RowUnderCursor()
+    drag.line:Hide()
+    for _, row in ipairs(rows) do row.drop:Hide() end
+    if not r then return end
+    if r.entry.kind ~= "aura" then
+        r.drop:Show()
+    elseif r.entry.index ~= drag.from then
+        drag.line:ClearAllPoints()
+        drag.line:SetPoint("LEFT", r, below and "BOTTOMLEFT" or "TOPLEFT", 0, 0)
+        drag.line:SetPoint("RIGHT", r, below and "BOTTOMRIGHT" or "TOPRIGHT", 0, 0)
+        drag.line:Show()
+    end
+end
+
+local function DragStart(r)
+    local cfg = NS.BarList(Spec())[r.entry.index]
+    if not cfg then return end
+    drag.from = r.entry.index
+    drag.ghost.text:SetText(AuraName(cfg))
+    drag.ghost:SetWidth(drag.ghost.text:GetStringWidth() + 20)
+    drag.ghost:Show()
+    drag.ghost:SetScript("OnUpdate", DragUpdate)
+end
+
+local function DragStop()
+    if not drag.from then return end
+    drag.ghost:SetScript("OnUpdate", nil)
+    drag.ghost:Hide()
+    drag.line:Hide()
+    for _, row in ipairs(rows) do row.drop:Hide() end
+    local from = drag.from
+    drag.from = nil
+    local r, below = RowUnderCursor()
+    if not r then return end
+    local e = r.entry
+    local pos
+    if e.kind ~= "aura" then
+        pos = NS.MoveBarTo(Spec(), from, nil, false, e.gid)
+    elseif e.index ~= from then
+        pos = NS.MoveBarTo(Spec(), from, e.index, below, e.gid)
+    end
+    if pos then
+        O.selected = pos
+        O.group = e.gid
+    end
+    UI.RefreshAll()
+end
+
+local function MakeRow(i)
+    local r = CreateFrame("Button", nil, treeChild)
+    r.bg = UI.Tex(r, "BACKGROUND", C.side)
+    r.bg:SetAllPoints()
+    r.sel = UI.Tex(r, "BORDER", C.accentSoft)
+    r.sel:SetAllPoints()
+    r.selBar = UI.Tex(r, "ARTWORK", C.accent)
+    r.selBar:SetPoint("TOPLEFT")
+    r.selBar:SetPoint("BOTTOMLEFT")
+    r.selBar:SetWidth(3)
+    r.drop = UI.Tex(r, "BORDER", C.accentSoft)
+    r.drop:SetAllPoints()
+    r.drop:Hide()
+    UI.Tex(r, "HIGHLIGHT", { 1, 1, 1, 0.04 }):SetAllPoints()
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetSize(18, 18)
+    r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    r.text = UI.Text(r, "", 12, C.text)
+    r.count = UI.Text(r, "", 10, C.dim, "RIGHT")
+    r.count:SetPoint("RIGHT", -10, 0)
+    r.fold = CreateFrame("Button", nil, r)
+    r.fold:SetSize(16, 16)
+    r.fold:SetPoint("LEFT", 10, 0)
+    r.fold.t = UI.Text(r.fold, "-", 14, C.accent, "CENTER")
+    r.fold.t:SetPoint("CENTER", 0, 1)
+    r.fold:SetScript("OnClick", function(self)
+        local e = self:GetParent().entry
+        local f = Folded()
+        f[e.gid] = not f[e.gid] or nil
+        UI.RefreshAll()
+    end)
+    r.del = CreateFrame("Button", nil, r)
+    r.del:SetSize(16, 16)
+    r.del:SetPoint("RIGHT", -8, 0)
+    r.del.x = UI.Text(r.del, "x", 12, C.dim, "CENTER")
+    r.del.x:SetPoint("CENTER", 0, 1)
+    r.del:SetScript("OnEnter", function(self) self.x:SetTextColor(unpack(C.danger)) end)
+    r.del:SetScript("OnLeave", function(self) self.x:SetTextColor(unpack(C.dim)) end)
+    r.del:SetScript("OnClick", function(self)
+        local e = self:GetParent().entry
+        NS.RemoveBar(e.index, Spec())
+        if O.selected == e.index then O.selected = nil; O.page = "group" end
+        local n = #NS.BarList(Spec())
+        if O.selected and O.selected > n then O.selected = nil end
+        UI.RefreshAll()
+    end)
+    r:RegisterForDrag("LeftButton")
+    r:SetScript("OnDragStart", function(self)
+        if self.entry.kind == "aura" then DragStart(self) end
+    end)
+    r:SetScript("OnDragStop", DragStop)
+    r:SetScript("OnClick", function(self)
+        local e = self.entry
+        if e.kind == "aura" then O.SelectAura(e.index) else O.SelectGroup(e.gid) end
+    end)
+    r:SetScript("OnEnter", function(self)
+        local e = self.entry
+        if e.kind ~= "aura" then return end
+        local cfg = NS.BarList(Spec())[e.index]
+        if not cfg then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(cfg.name or "?")
+        GameTooltip:AddLine(SOURCE_TEXT[cfg.source] or cfg.source, 0.6, 0.8, 1)
+        if NS.IsShared(cfg) then GameTooltip:AddLine("All specs: changes (and deleting it) apply to every spec.", 0.5, 0.8, 1, true) end
+        if Missing(cfg) then GameTooltip:AddLine("Not in your Tracked Bars: add it there, or pick another source.", 1, 0.3, 0.3, true) end
+        GameTooltip:AddLine("Drag to reorder, or onto another group.", 0.6, 0.6, 0.6, true)
+        GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return r
+end
+
+local function RefreshTree()
+    if not treeChild then return end
+    local tag = Spec()
+    local list = NS.BarList(tag)
+    local y = 0
+    local entries = TreeEntries()
+    for i, e in ipairs(entries) do
+        local r = rows[i] or MakeRow(i)
+        rows[i] = r
+        r.entry = e
+        local h = ROW[e.kind]
+        r:SetSize(SIDE_W - 22, h)
+        r:ClearAllPoints()
+        r:SetPoint("TOPLEFT", 0, -y)
+        y = y + h + (e.kind == "group" and 2 or 0)
+        r:Show()
+        r.icon:ClearAllPoints()
+        r.text:ClearAllPoints()
+        r.icon:Hide(); r.fold:Hide(); r.del:Hide(); r.count:SetText("")
+        r.sel:Hide(); r.selBar:Hide()
+        if e.kind == "group" then
+            r.bg:SetVertexColor(unpack(C.card))
+            r.fold:Show()
+            r.fold.t:SetText(e.folded and "+" or "-")
+            r.text:SetPoint("LEFT", r.fold, "RIGHT", 6, 0)
+            r.text:SetPoint("RIGHT", r.count, "LEFT", -6, 0)
+            UI.SetFont(r.text, 13)
+            local off = not NS.GroupEnabled(e.gid)
+            r.text:SetText(GroupName(e.gid) .. (off and "  |cff6f7380off|r" or ""))
+            r.text:SetTextColor(unpack(off and C.dim or C.text))
+            r.count:SetText(tostring(e.count))
+            local on = IsGroupPage(O.page) and O.group == e.gid
+            r.sel:SetShown(on); r.selBar:SetShown(on)
+        elseif e.kind == "type" then
+            r.bg:SetVertexColor(unpack(C.side))
+            r.text:SetPoint("LEFT", r, "LEFT", 34, -1)
+            UI.SetFont(r.text, 10)
+            r.text:SetText(e.label:upper())
+            r.text:SetTextColor(unpack(C.dim))
+        else
+            local cfg = list[e.index]
+            r.bg:SetVertexColor(unpack(C.side))
+            r.icon:Show()
+            r.icon:SetPoint("LEFT", r, "LEFT", 34, 0)
+            r.icon:SetTexture(cfg.icon or 134400)
+            local loaded = cfg.enabled and (not NS.IsCurrentSpec(tag) or NS.Talents.Pass(cfg))
+            r.icon:SetDesaturated(not loaded)
+            r.del:Show()
+            r.text:SetPoint("LEFT", r.icon, "RIGHT", 7, 0)
+            r.text:SetPoint("RIGHT", r.del, "LEFT", -4, 0)
+            UI.SetFont(r.text, 12)
+            local name = AuraName(cfg)
+            if Missing(cfg) then name = "|cffff5555" .. name .. "|r"
+            elseif not loaded then name = "|cff808080" .. name .. "|r" end
+            local tags = {}
+            if NS.IsShared(cfg) then tags[#tags + 1] = "all" end
+            if cfg.talent then tags[#tags + 1] = "talent" end
+            if #tags > 0 then name = name .. " |cff6f7380" .. table.concat(tags, "·") .. "|r" end
+            r.text:SetText(name)
+            r.text:SetTextColor(unpack(C.text))
+            local on = O.page == "aura" and O.selected == e.index
+            r.sel:SetShown(on); r.selBar:SetShown(on)
+        end
+    end
+    for i = #entries + 1, #rows do rows[i]:Hide() end
+    treeChild:SetHeight(math.max(1, y))
+end
+
+----------------------------------------------------------------------------
+-- Page helpers
+----------------------------------------------------------------------------
+
+-- title / subtitle: strings or functions
+local function NewPage(id, title, subtitle)
+    local p = CreateFrame("Frame", nil, body)
+    p:SetAllPoints()
+    p:Hide()
+    pages[id] = { frame = p, title = title, subtitle = subtitle }
+    return p
+end
+
+local function FormIn(parent, page, tab, top, left, width)
+    local sf, content = UI.ScrollBody(parent, width)
+    sf:SetPoint("TOPLEFT", left or 20, -(top or 10))
+    sf:SetPoint("BOTTOMRIGHT", -28, 8)
+    return UI.Form(content, width, page, tab, sf), content
+end
+
+local function RefreshTabs(id)
+    local set = tabSets[id]
+    if not (set and pages[id].frame:IsShown()) then return end
+    -- the aura page shows no tab while no aura is picked
+    if id == "aura" and not Sel() then
+        for _, holder in pairs(set.holders) do holder:Hide() end
+        return
+    end
+    local cur = O[set.stateKey]
+    for tid, holder in pairs(set.holders) do holder:SetShown(tid == cur) end
+    for tid, b in pairs(set.tabs) do
+        local on = tid == cur
+        b.under:SetShown(on)
+        b.text:SetTextColor(unpack(on and C.text or C.dim))
+    end
+end
+
+-- A page with the live preview on top and tabs under it.
+-- tabsDef: { { id, label }, ... }; stateKey: the O field holding the tab.
+-- topPad: room left above the preview (the "what to edit" bar).
+local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
+    local p = NewPage(id, title, subtitle)
+    local preview = NS.Preview.New(p)
+    preview.frame:SetPoint("TOPLEFT", 20, -12 - (topPad or 0))
+    preview.frame:SetPoint("TOPRIGHT", -20, -12 - (topPad or 0))
+    preview.frame:SetHeight(PREVIEW_H)
+
+    local bar = CreateFrame("Frame", nil, p)
+    bar:SetPoint("TOPLEFT", preview.frame, "BOTTOMLEFT", 0, -8)
+    bar:SetPoint("TOPRIGHT", preview.frame, "BOTTOMRIGHT", 0, -8)
+    bar:SetHeight(28)
+    local line = UI.Tex(bar, "ARTWORK", C.line)
+    line:SetPoint("BOTTOMLEFT")
+    line:SetPoint("BOTTOMRIGHT")
+    line:SetHeight(1)
+
+    local set = { tabs = {}, holders = {}, preview = preview, stateKey = stateKey, bar = bar }
+    local x = 0
+    for _, t in ipairs(tabsDef) do
+        local b = CreateFrame("Button", nil, bar)
+        b.text = UI.Text(b, t[2], 13, C.dim, "CENTER")
+        b.text:SetPoint("CENTER", 0, 2)
+        b:SetSize(b.text:GetStringWidth() + 28, 28)
+        b:SetPoint("BOTTOMLEFT", x, 0)
+        b.under = UI.Tex(b, "OVERLAY", C.accent)
+        b.under:SetPoint("BOTTOMLEFT")
+        b.under:SetPoint("BOTTOMRIGHT")
+        b.under:SetHeight(2)
+        b:SetScript("OnClick", function()
+            O[stateKey] = t[1]
+            UI.RefreshAll()
+        end)
+        x = x + b:GetWidth() + 2
+        local holder = CreateFrame("Frame", nil, p)
+        holder:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", -20, -4)
+        holder:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 0, 0)
+        set.tabs[t[1]] = b
+        set.holders[t[1]] = holder
+    end
+    tabSets[id] = set
+    -- registered before the page's forms: a tab is shown before its settings refresh
+    UI.refreshers[#UI.refreshers + 1] = function() RefreshTabs(id) end
+    return p, set
+end
+
+local function Toggle(get, set) return function(cell) return UI.Toggle(cell, get, set) end end
+local function Slider(lo, hi, step, get, set) return function(cell) return UI.Slider(cell, lo, hi, step, get, set, 130) end end
+local function Drop(items, get, set, w) return function(cell) return UI.Dropdown(cell, w or 150, items, get, set) end end
+local function Swatch(get, set, alpha) return function(cell) return UI.Swatch(cell, get, set, alpha) end end
+
+local LOOKS = function()
+    return { { "Action Button Glow", "proc" }, { "Pixel Glow", "pixel" }, { "Autocast shine", "sparkle" },
+        { "Pulsing border", "border" }, { "Dotted border (marching)", "dots" }, { "Flash", "flash" } }
+end
+local LookRows   -- (below) the rows of one look, for the group tabs and an aura's own look
+
+-- An aura's own look for its glow or pandemic effect (kind: "glow" | "pandemic"),
+-- or its group's / the default when it has none. Switching it on starts from the global one.
+local function OwnLookRows(f, kind, label, enabled)
+    local key = kind .. "Look"
+    local function Own() local c = Sel(); return c ~= nil and c[key] ~= nil end
+    local fallback = "else its group's, or the default"
+    f:Row("Own " .. label:lower() .. " look (" .. fallback .. ")", function(cell)
+        return UI.Toggle(cell, Own, function(v)
+            local c = Sel()
+            if not c then return end
+            c[key] = v and NS.CopyTable(NS.db[key]) or nil
+            Restyle()
+        end)
+    end, enabled, true)
+    LookRows(f, function() local c = Sel(); return c and c[key] end, label,
+        function() return (not enabled or enabled()) and Own() end)
+end
+
+----------------------------------------------------------------------------
+-- Group page: Layout / Appearance / Text / Effects
+----------------------------------------------------------------------------
+
+local function BarsOnly() return Style().display == "bars" end
+local function IconsOnly() return Style().display == "icons" end
+
+----------------------------------------------------------------------------
+-- Aura page: General / Load / Stacks & effects / Look
+----------------------------------------------------------------------------
+
+local function BuildAuraPage()
+    local p, set = TabbedPage("aura",
+        function()
+            local c = Sel()
+            if not c then return "Aura" end
+            return Icon(c.icon, 24) .. "  " .. AuraName(c)
+        end,
+        function()
+            local c = Sel()
+            if not c then return "" end
+            local bits = { SOURCE_TEXT[c.source] or c.source, "in " .. GroupName(NS.GroupOf(c, Spec())) }
+            if c.id then bits[#bits + 1] = "entry " .. c.id end
+            if Missing(c) then bits[#bits + 1] = "|cffff5555not in your Tracked Bars|r" end
+            return table.concat(bits, "  ·  ")
+        end,
+        { { "general", "General" }, { "load", "Load" }, { "stacks", "Stacks & effects" }, { "look", "Look" } },
+        "auraTab")
+    local H = set.holders
+    local none = UI.Text(p, "Pick an aura in the list on the left.", 13, C.dim, "CENTER")
+    none:SetPoint("CENTER")
+
+    local function AuraSource()
+        local c = Sel()
+        return c ~= nil and (c.source == "target" or c.source == "player")
+    end
+
+    -- General
+    local f = FormIn(H.general, "aura", "general", 6, 20, FORM_W)
+    f:Section("Aura")
+    f:Row("Enabled", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.enabled end,
+            function(v) local c = Sel(); if c then c.enabled = v; NS.Display.Rebuild() end end)
+    end, HasSel)
+    f:Row("Group", function(cell)
+        return UI.Dropdown(cell, 160, GroupItems, function() local c = Sel(); return c and NS.GroupOf(c, Spec()) end,
+            function(v)
+                local c = Sel()
+                if c and c.group ~= v then
+                    c.group = v
+                    O.group = v
+                    NS.Display.Rebuild()
+                end
+            end)
+    end, HasSel)
+    f:Row("Custom name", function(cell)
+        return UI.Edit(cell, 160, function() local c = Sel(); return c and c.label or "" end, function(v)
+            local c = Sel()
+            if c and c.label ~= v then c.label = v; NS.Display.Rebuild() end
+        end)
+    end, HasSel)
+    f:Row("All specs (shared)", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and NS.IsShared(c) end,
+            function(v) if O.selected then NS.SetShared(O.selected, Spec(), v) end end)
+    end, HasSel)
+    local function CanFollow()
+        local c = Sel()
+        return c ~= nil and (c.source == "cooldown" or c.source == "totem" or c.source == "player" or c.source == "target"
+            or c.source == "cdm")
+    end
+    f:Row("Follow the spell's current icon", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and not c.fixedIcon end,
+            function(v) local c = Sel(); if c then c.fixedIcon = (not v) or nil; NS.Display.Rebuild() end end)
+    end, CanFollow)
+    f:Note(function()
+        if not CanFollow() then return "Item bars show the item's own icon." end
+        local c = Sel()
+        if c and c.source == "cdm" then
+            return "On: the icon the Cooldown Manager shows, procs and talents included. Off: always the icon picked when it was added (the timer and stacks still follow)."
+        end
+        return "When a talent, proc or pet turns the spell into another one, the bar shows the new icon. Off: always the icon picked when it was added."
+    end, 26)
+    local function InResources()
+        local c = Sel()
+        return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "resources"
+    end
+    f:Section("Resource bar")
+    f:Row("Segments (max stacks)", function(cell)
+        return UI.Slider(cell, 1, 20, 1, function() local c = Sel(); return c and NS.MaxStacks(c) or 1 end, function(v)
+            local c = Sel()
+            if c and c.maxStacks ~= v then
+                c.maxStacks = v
+                NS.Display.Rebuild()
+                if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
+            end
+        end, 130)
+    end, InResources)
+    f:Row("Use the game's maximum", function(cell)
+        return UI.Button(cell, "Reset", 80, 22, function()
+            local c = Sel()
+            if c then c.maxStacks, c.autoMax = nil, nil; NS.Display.Rebuild() end
+        end)
+    end, InResources)
+    f:Note(function()
+        if not InResources() then return "" end
+        local c = Sel()
+        if c and c.maxStacks then return "Set by hand. Each segment fills at one more stack." end
+        if c and c.autoMax then return ("The game says this aura stacks to %d."):format(c.autoMax) end
+        return "The game doesn't report a stack maximum for this aura: it shows as one segment, full while it's up. Set the segments to its stack cap."
+    end, 30)
+    f:Section("Source")
+    f:Row("Tracks", function(cell)
+        return UI.Dropdown(cell, 220, function()
+            local c = Sel()
+            local out = {}
+            for _, k in ipairs(NS.SOURCES) do
+                local fits = (k ~= "cdm" or (c and c.id)) and (k ~= "item" or (c and (c.itemID or c.slot)))
+                if fits then out[#out + 1] = { SOURCE_TEXT[k], k } end
+            end
+            return out
+        end, function() local c = Sel(); return c and c.source end,
+            function(v) local c = Sel(); if c then c.source = v; NS.Display.Rebuild() end end)
+    end, HasSel, true)
+    f:Row("Spell IDs to look for", function(cell)
+        return UI.Edit(cell, 160, function()
+            local c = Sel()
+            return c and table.concat(c.spellIDs or {}, ", ") or ""
+        end, function(v)
+            local c = Sel()
+            local ids = ParseIDs(v)
+            if c and #ids > 0 and table.concat(ids, ",") ~= table.concat(c.spellIDs or {}, ",") then
+                c.spellIDs = ids
+                NS.Display.Rebuild()
+            end
+        end)
+    end, AuraSource)
+    f:Row("Only mine", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.mineOnly end,
+            function(v) local c = Sel(); if c then c.mineOnly = v; NS.Display.Rebuild() end end)
+    end, AuraSource)
+    f:Row("Spell ID(s) cast", function(cell)
+        return UI.Edit(cell, 160, function()
+            local c = Sel()
+            if not c then return "" end
+            local ids = { NS.Cooldowns.SpellOf(c) }
+            for _, id in ipairs(c.cdIDs or {}) do ids[#ids + 1] = id end
+            return table.concat(ids, ", ")
+        end, function(v)
+            local c = Sel()
+            local ids = ParseIDs(v)
+            if not (c and ids[1]) then return end
+            local extra = {}
+            for i = 2, #ids do extra[#extra + 1] = ids[i] end
+            local before = tostring(NS.Cooldowns.SpellOf(c)) .. "|" .. table.concat(c.cdIDs or {}, ",")
+            c.castID = ids[1]
+            c.cdIDs = #extra > 0 and extra or nil
+            if before ~= tostring(ids[1]) .. "|" .. table.concat(extra, ",") then NS.Display.Rebuild() end
+        end)
+    end, function() local c = Sel(); return c ~= nil and (c.source == "cooldown" or c.source == "totem") end)
+    f:Row("Item ID", function(cell)
+        return UI.Edit(cell, 120, function()
+            local c = Sel()
+            return c and c.itemID and tostring(c.itemID) or ""
+        end, function(v)
+            local c = Sel()
+            local id = tonumber((v or ""):match("%d+"))
+            if c and id and id ~= c.itemID then
+                c.itemID = id
+                local e = NS.Catalog.FromItem(id)
+                if e then c.icon = e.icon; if (c.label or "") == "" then c.name = e.name end end
+                NS.Display.Rebuild()
+            end
+        end, true)
+    end, function() local c = Sel(); return c ~= nil and c.source == "item" and not c.slot end)
+    f:Row("Follow equipment slot", function(cell)
+        return UI.Dropdown(cell, 150, function()
+            return { { "No (a bag item)", 0 }, { "Trinket 1", 13 }, { "Trinket 2", 14 } }
+        end, function() local c = Sel(); return c and c.slot or 0 end, function(v)
+            local c = Sel()
+            if not c then return end
+            c.slot = (v ~= 0) and v or nil
+            if c.slot then c.name = NS.Items.SLOTS[c.slot] end
+            NS.Display.Rebuild()
+        end)
+    end, function() local c = Sel(); return c ~= nil and c.source == "item" end)
+    f:Row("Summon length (s, 0 = learn it)", function(cell)
+        return UI.Edit(cell, 80, function()
+            local c = Sel()
+            return c and c.totemDur and tostring(c.totemDur) or "0"
+        end, function(v)
+            local c = Sel()
+            if not c then return end
+            local n = tonumber(v)
+            c.totemDur = (n and n > 0) and n or nil
+        end)
+    end, function() local c = Sel(); return c ~= nil and c.source == "totem" end)
+    f:Section("Copy")
+    f:Row("Copy this aura to", function(cell)
+        return UI.MenuButton(cell, 170, "Pick a spec...", function(root)
+            local c = Sel()
+            if not c then return end
+            if NS.IsShared(c) then root:CreateTitle("Shared by all specs already") return end
+            local others = {}
+            for _, s in ipairs(NS.SpecList()) do
+                if s.tag ~= Spec() then others[#others + 1] = s end
+            end
+            for _, s in ipairs(others) do
+                root:CreateButton(s.name, function()
+                    if not NS.CopyBarTo(c, Spec(), s.tag) then NS.Print(s.name .. " already has this aura") end
+                end)
+            end
+            root:CreateButton("All other specs", function()
+                for _, s in ipairs(others) do NS.CopyBarTo(c, Spec(), s.tag) end
+            end)
+        end)
+    end, HasSel)
+    f:Finish()
+
+    -- Load
+    f = FormIn(H.load, "aura", "load", 6, 20, FORM_W)
+    f:Section("Talent condition")
+    f:Note(function()
+        local c = Sel()
+        if not c then return "" end
+        if not c.talent then return "Loads always (no talent condition)." end
+        local name = c.talentName or NS.Catalog.SpellName(c.talent) or ("spell " .. c.talent)
+        local state = ""
+        if NS.IsCurrentSpec(Spec()) then
+            state = NS.Talents.Has(c.talent) and "  |cff55ff55taken now: shown|r" or "  |cffff5555not taken now: hidden|r"
+        end
+        return ("Loads only with |cffffd100%s|r%s"):format(name, state)
+    end)
+    f:Row("Only with talent", function(cell)
+        return UI.MenuButton(cell, 220, function()
+            local c = Sel()
+            if not (c and c.talent) then return "No condition" end
+            return c.talentName or NS.Catalog.SpellName(c.talent) or tostring(c.talent)
+        end, function(root)
+            local c = Sel()
+            if not c then return end
+            root:CreateButton("|cffff8080No condition (always load)|r", function()
+                c.talent, c.talentName = nil, nil
+                NS.Display.Rebuild()
+                UI.RefreshAll()
+            end)
+            if not NS.IsCurrentSpec(Spec()) then
+                root:CreateTitle("Switch to this spec in game to list its talents,")
+                root:CreateTitle("or type the talent's spell ID.")
+                return
+            end
+            local talents = NS.Talents.List()
+            if #talents == 0 then root:CreateTitle("No talents found") end
+            for _, t in ipairs(talents) do
+                root:CreateButton(Icon(t.icon) .. " " .. t.name .. (t.taken and " |cff55ff55(taken)|r" or ""), function()
+                    c.talent, c.talentName = t.spellID, t.name
+                    NS.Display.Rebuild()
+                    UI.RefreshAll()
+                end)
+            end
+        end)
+    end, HasSel, true)
+    f:Row("Talent spell ID", function(cell)
+        return UI.Edit(cell, 120, function()
+            local c = Sel()
+            return c and c.talent and tostring(c.talent) or ""
+        end, function(v)
+            local c = Sel()
+            if not c then return end
+            local id = tonumber((v or ""):match("%d+"))
+            if id ~= c.talent then
+                c.talent = id
+                c.talentName = id and NS.Catalog.SpellName(id) or nil
+                NS.Display.Rebuild()
+            end
+        end)
+    end, HasSel)
+
+    -- greyed out while a condition isn't met (Bars.lua D.GREY_IF)
+    f:Section("Grey out the icon when")
+    local function Greyable() local c = Sel(); return c ~= nil and NS.Display.CanGrey(c) end
+    f:Note(function()
+        local c = Sel()
+        if not c then return "" end
+        if not NS.Display.CanGrey(c) then
+            return "Only for cooldowns, items, summons and Cooldown Manager copies: the game draws buff and debuff icons itself, and addon code can't change them in combat."
+        end
+        return "The icon turns grey while any ticked condition is true."
+    end)
+    for _, g in ipairs(NS.Display.GREY_IF) do
+        local key = g[1]
+        f:Row(g[2], function(cell)
+            return UI.Toggle(cell, function()
+                local c = Sel()
+                return c ~= nil and c.greyIf ~= nil and c.greyIf[key] == true
+            end, function(v)
+                local c = Sel()
+                if not c then return end
+                c.greyIf = c.greyIf or {}
+                c.greyIf[key] = v or nil
+                if next(c.greyIf) == nil then c.greyIf = nil end
+                NS.Display.CheckConditions()
+            end)
+        end, Greyable)
+    end
+    f:Finish()
+
+    -- Stacks & effects
+    f = FormIn(H.stacks, "aura", "stacks", 6, 20, FORM_W)
+    f:Section("While missing")
+    f:Row("Show while missing (greyed)", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.showMissing end,
+            function(v) local c = Sel(); if c then c.showMissing = v or nil; NS.Display.Rebuild() end end)
+    end, AuraSource)
+    f:Row("Pandemic effect", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.pandemic end,
+            function(v) local c = Sel(); if c then c.pandemic = v; Restyle() end end)
+    end, AuraSource)
+    OwnLookRows(f, "pandemic", "Pandemic", function() local c = Sel(); return AuraSource() and c ~= nil and c.pandemic == true end)
+
+    f:Section("Stacks of another aura")
+    f:Row("Stacking aura", function(cell)
+        return UI.MenuButton(cell, 220, function()
+            local c = Sel()
+            if not (c and c.stackAura) then return "None" end
+            local id = c.stackAura.ids and c.stackAura.ids[1]
+            return (id and NS.Catalog.SpellName(id)) or "spell IDs set"
+        end, function(root)
+            local c = Sel()
+            if not c then return end
+            root:CreateButton("|cffff8080None|r", function()
+                c.stackAura = nil
+                NS.Display.Rebuild()
+                UI.RefreshAll()
+            end)
+            local lists = NS.Catalog.Lists()
+            for _, key in ipairs({ "buffs", "bars" }) do
+                for _, e in ipairs(lists[key] or {}) do
+                    root:CreateButton(Icon(e.icon) .. " " .. e.name, function()
+                        local ids = {}
+                        for i, id in ipairs(e.spellIDs or { e.spellID }) do ids[i] = id end
+                        c.stackAura = { ids = ids, unit = e.harmful and "target" or "player" }
+                        NS.Display.Rebuild()
+                        UI.RefreshAll()
+                    end)
+                end
+            end
+        end)
+    end, HasSel, true)
+    f:Row("Its spell IDs", function(cell)
+        return UI.Edit(cell, 160, function()
+            local c = Sel()
+            return c and c.stackAura and table.concat(c.stackAura.ids or {}, ", ") or ""
+        end, function(v)
+            local c = Sel()
+            if not c then return end
+            local ids = ParseIDs(v)
+            local before = c.stackAura and table.concat(c.stackAura.ids or {}, ",") or ""
+            if #ids == 0 then c.stackAura = nil
+            else c.stackAura = { ids = ids, unit = c.stackAura and c.stackAura.unit or "player" } end
+            if before ~= table.concat(ids, ",") then NS.Display.Rebuild() end
+        end)
+    end, HasSel)
+    f:Row("It is on", function(cell)
+        return UI.Dropdown(cell, 150, function() return { { "Me (a buff)", "player" }, { "My target", "target" } } end,
+            function() local c = Sel(); return c and c.stackAura and c.stackAura.unit or "player" end,
+            function(v)
+                local c = Sel()
+                if c and c.stackAura and c.stackAura.unit ~= v then
+                    c.stackAura.unit = v
+                    NS.Display.Rebuild()
+                end
+            end)
+    end, function() local c = Sel(); return c ~= nil and c.stackAura ~= nil end)
+    f:Row("Big stack number (icons)", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.bigStacks end,
+            function(v) local c = Sel(); if c then c.bigStacks = v or nil; Restyle() end end)
+    end, function()
+        local c = Sel()
+        return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "icons"
+    end)
+
+    -- a glow while another aura is up
+    local function Glow() local c = Sel(); return c and c.glowAura end
+    local function GlowAllowed()
+        local c = Sel()
+        return c ~= nil and (not AuraSource() or c.showMissing == true)
+    end
+    local function SetGlow(fields)
+        local c = Sel()
+        if not c then return end
+        c.glowAura = c.glowAura or { ids = {}, unit = "player" }
+        for k, v in pairs(fields) do c.glowAura[k] = v end
+    end
+    f:Section("Glow when another aura is up")
+    f:Row("Glow while this aura is up", function(cell)
+        return UI.MenuButton(cell, 220, function()
+            local g = Glow()
+            if not (g and g.ids and g.ids[1]) then return "None" end
+            return NS.Catalog.SpellName(g.ids[1]) or "spell IDs set"
+        end, function(root)
+            local c = Sel()
+            if not c then return end
+            root:CreateButton("|cffff8080None|r", function()
+                c.glowAura = nil
+                NS.Display.Rebuild()
+                UI.RefreshAll()
+            end)
+            local lists = NS.Catalog.Lists()
+            for _, key in ipairs({ "buffs", "bars" }) do
+                for _, e in ipairs(lists[key] or {}) do
+                    root:CreateButton(Icon(e.icon) .. " " .. e.name, function()
+                        local ids = {}
+                        for i, id in ipairs(e.spellIDs or { e.spellID }) do ids[i] = id end
+                        SetGlow({ ids = ids, unit = e.harmful and "target" or "player" })
+                        NS.Display.Rebuild()
+                        UI.RefreshAll()
+                    end)
+                end
+            end
+        end)
+    end, GlowAllowed, true)
+    local function GlowOn() return GlowAllowed() and Glow() ~= nil end
+    f:Row("Its spell IDs ", function(cell)
+        return UI.Edit(cell, 160, function()
+            local g = Glow()
+            return g and table.concat(g.ids or {}, ", ") or ""
+        end, function(v)
+            local c = Sel()
+            if not c then return end
+            local ids = ParseIDs(v)
+            local before = c.glowAura and table.concat(c.glowAura.ids or {}, ",") or ""
+            if #ids == 0 then c.glowAura = nil else SetGlow({ ids = ids }) end
+            if before ~= table.concat(ids, ",") then NS.Display.Rebuild() end
+        end)
+    end, GlowAllowed)
+    f:Row("It is on ", function(cell)
+        return UI.Dropdown(cell, 150, function() return { { "Me (a buff)", "player" }, { "My target", "target" } } end,
+            function() local g = Glow(); return g and g.unit or "player" end,
+            function(v) SetGlow({ unit = v }); NS.Display.Rebuild() end)
+    end, GlowOn)
+    OwnLookRows(f, "glow", "Glow", GlowOn)
+    f:Row("The group's glow look", function(cell)
+        return UI.Button(cell, "Procs tab", 110, 22, function()
+            local c = Sel()
+            if c then O.group = NS.GroupOf(c, Spec()) end
+            O.editAll = false
+            O.groupTab = "procs"
+            O.ShowPage("group")
+        end)
+    end)
+    f:Note(function()
+        return "A buff or debuff drawn by Blizzard's container can glow once \"Show while missing\" gives it a fixed place."
+    end, 26)
+    f:Finish()
+
+    -- Look
+    f = FormIn(H.look, "aura", "look", 6, 20, FORM_W)
+    f:Section("Colour")
+    f:Row("Own bar color", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.customColor end,
+            function(v) local c = Sel(); if c then c.customColor = v; Restyle() end end)
+    end, HasSel)
+    f:Row("Color", function(cell)
+        return UI.Swatch(cell, function() local c = Sel(); return c and c.color or { 1, 1, 1, 1 } end,
+            function(v) local c = Sel(); if c then c.color = v; Restyle() end end, false)
+    end, function() local c = Sel(); return c ~= nil and c.customColor end)
+    f:Note(function() return "Size, textures, fonts and effects are set for the whole group: click the group in the list." end)
+    f:Finish()
+
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not p:IsShown() then return end
+        local c = Sel()
+        none:SetShown(c == nil)
+        set.preview.frame:SetShown(c ~= nil)
+        set.bar:SetShown(c ~= nil)
+        if not c then
+            for _, h in pairs(set.holders) do h:Hide() end
+            return
+        end
+        set.preview:Show(NS.GroupOf(c, Spec()), Spec(), c)
+    end
+end
+
+----------------------------------------------------------------------------
+-- Add aura, Profiles, General
+----------------------------------------------------------------------------
+
+local function BuildAddPage()
+    local p = NewPage("add", "Add an aura", "Type a few letters to find it in your Cooldown Manager. It goes into the group picked below.")
+    local f, content = FormIn(p, "add", nil, 10, 20, FORM_W)
+    -- stay: Shift-click / Shift-Enter adds and stays here to add more
+    local function AddEntry(e, kind, stay)
+        if NS.HasBar(e, Spec()) then NS.Print(e.name .. " is already added") return end
+        NS.AddBar(e, kind, CurrentGroup(), Spec())
+        if stay then
+            NS.Print("added " .. e.name)
+            UI.RefreshAll()
+        else
+            O.SelectAura(#NS.BarList(Spec()))
+        end
+    end
+
+    ------------------------------------------------------------------------
+    -- The finder: a big search box, the matches under it
+    ------------------------------------------------------------------------
+    f:Section("Where")
+    f:Row("Into group", Drop(GroupItems, CurrentGroup, function(v) O.group = v end, 200))
+    f:Section("Find an aura")
+    local ROWS, RH = 9, 30
+    local HL = "4fc2f7"   -- the accent colour, for matched letters
+    local finder = CreateFrame("Frame", nil, content)
+    finder:SetPoint("TOPLEFT", 0, f.y)
+    finder:SetSize(FORM_W, 34 + 6 + ROWS * RH + 20)
+    f.y = f.y - finder:GetHeight() - 4
+
+    local box = UI.Field(finder, FORM_W, 34)
+    box:SetPoint("TOPLEFT")
+    box.outline(C.accent)
+    UI.SetFont(box.eb, 15)
+    box.eb:SetPoint("TOPLEFT", 30, 0)
+    box.eb:SetScript("OnEditFocusLost", function() box.outline(C.accent) end)
+    local glass = box:CreateTexture(nil, "OVERLAY")
+    glass:SetAtlas("common-search-magnifyingglass")
+    glass:SetSize(14, 14)
+    glass:SetPoint("LEFT", 9, 0)
+    glass:SetVertexColor(unpack(C.accent))
+    local hint = UI.Text(box, "Search the Cooldown Manager: name or spell ID (\"swp\" finds Shadow Word: Pain)", 13, C.dim)
+    hint:SetPoint("LEFT", 30, 0)
+    hint:SetPoint("RIGHT", -8, 0)
+
+    local list = CreateFrame("Frame", nil, finder)
+    list:SetPoint("TOPLEFT", box, "BOTTOMLEFT", 0, -6)
+    list:SetSize(FORM_W, ROWS * RH)
+    UI.Tex(list, "BACKGROUND", C.card):SetAllPoints()
+    list:EnableMouseWheel(true)
+    local footer = UI.Text(finder, "", 11, C.dim)
+    footer:SetPoint("TOPLEFT", list, "BOTTOMLEFT", 4, -5)
+    footer:SetPoint("RIGHT", finder, "RIGHT", -4, 0)
+
+    local results, why, offset, cursor = {}, nil, 0, 1
+    local rows = {}
+    local Paint
+    local function Pick(i, stay)
+        local r = results[i]
+        if not r or r.added then return end
+        AddEntry(r.entry, r.kind.key, stay)
+    end
+    for i = 1, ROWS do
+        local b = CreateFrame("Button", nil, list)
+        b:SetSize(FORM_W, RH)
+        b:SetPoint("TOPLEFT", 0, -(i - 1) * RH)
+        b.sel = UI.Tex(b, "BORDER", C.accentSoft)
+        b.sel:SetAllPoints()
+        b.sel:Hide()
+        UI.Tex(b, "HIGHLIGHT", C.accentSoft):SetAllPoints()
+        b.icon = b:CreateTexture(nil, "ARTWORK")
+        b.icon:SetSize(RH - 8, RH - 8)
+        b.icon:SetPoint("LEFT", 8, 0)
+        b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        b.name = UI.Text(b, "", 13, C.text)
+        b.name:SetPoint("LEFT", b.icon, "RIGHT", 8, 0)
+        b.tag = UI.Text(b, "", 11, C.dim, "RIGHT")
+        b.tag:SetPoint("RIGHT", -10, 0)
+        b.name:SetPoint("RIGHT", b.tag, "LEFT", -8, 0)
+        b:RegisterForClicks("LeftButtonUp")
+        b:SetScript("OnClick", function(self) Pick(offset + i, IsShiftKeyDown()) end)
+        b:SetScript("OnEnter", function(self)
+            local r = results[offset + i]
+            if not r then return end
+            cursor = offset + i
+            Paint()
+            local id = r.entry.spellID
+            if id then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                pcall(GameTooltip.SetSpellByID, GameTooltip, id)
+                GameTooltip:AddLine(r.added and "Already added" or "Click: add  ·  Shift-click: add and keep searching", 0.31, 0.76, 0.97)
+                GameTooltip:Show()
+            end
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        rows[i] = b
+    end
+
+    local function KindTag(r)
+        if r.added then return "|cff808080added|r" end
+        local t = r.kind.title
+        if r.kind.cooldown then return "|cff80c0ff" .. t .. "|r" end
+        if r.entry.harmful then return t .. "  |cffff8080debuff|r" end
+        return t
+    end
+    Paint = function()
+        for i, b in ipairs(rows) do
+            local r = results[offset + i]
+            b:SetShown(r ~= nil)
+            if r then
+                local e = r.entry
+                b.icon:SetTexture(e.icon or 134400)
+                b.icon:SetDesaturated(r.added)
+                b.name:SetText(NS.Catalog.Highlight(e.name or "?", r.pos, HL))
+                b.name:SetTextColor(unpack(r.added and C.dim or C.text))
+                b.tag:SetText(KindTag(r))
+                b.sel:SetShown(offset + i == cursor and not r.added)
+            end
+        end
+        local q = box.eb:GetText()
+        if why then
+            footer:SetText("Can't read the Cooldown Manager right now (" .. why .. ").")
+        elseif #results == 0 then
+            local id = q:match("^%s*(%d+)%s*$")
+            footer:SetText(id and ("Nothing in your Cooldown Manager with that ID: add spell " .. id .. " directly with \"By spell ID\" below.")
+                or "No match. Is it in your Cooldown Manager (Tracked Bars / Buffs, Essential, Utility)? If not, add it there or by spell ID below.")
+        else
+            footer:SetText(("%d found  ·  Up/Down to choose, Enter to add, Shift-Enter to add and stay  ·  wheel to scroll"):format(#results))
+        end
+    end
+    local function Search()
+        local q = box.eb:GetText()
+        hint:SetShown(q == "")
+        results, why = NS.Catalog.Search(q, function(e) return NS.HasBar(e, Spec()) end)
+        offset, cursor = 0, 1
+        Paint()
+    end
+    local function Move(d)
+        if #results == 0 then return end
+        cursor = math.max(1, math.min(#results, cursor + d))
+        if cursor <= offset then offset = cursor - 1
+        elseif cursor > offset + ROWS then offset = cursor - ROWS end
+        Paint()
+    end
+    list:SetScript("OnMouseWheel", function(_, d)
+        offset = math.max(0, math.min(math.max(0, #results - ROWS), offset - d * 3))
+        Paint()
+    end)
+    box.eb:SetScript("OnTextChanged", Search)
+    box.eb:SetScript("OnEnterPressed", function() Pick(cursor, IsShiftKeyDown()) end)
+    box.eb:SetScript("OnEscapePressed", function(e)
+        if e:GetText() ~= "" then e:SetText("") else e:ClearFocus() end
+    end)
+    box.eb:SetScript("OnKeyDown", function(_, key)
+        if key == "UP" then Move(-1) elseif key == "DOWN" then Move(1)
+        elseif key == "PAGEUP" then Move(-ROWS) elseif key == "PAGEDOWN" then Move(ROWS) end
+    end)
+    box.eb:SetScript("OnTabPressed", function() Move(IsShiftKeyDown() and -1 or 1) end)
+    -- fresh results (added state, a changed Manager) whenever the page redraws
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not finder:IsVisible() then return end
+        local keep = cursor
+        local q = box.eb:GetText()
+        hint:SetShown(q == "")
+        results, why = NS.Catalog.Search(q, function(e) return NS.HasBar(e, Spec()) end)
+        cursor = math.min(keep, math.max(1, #results))
+        offset = math.min(offset, math.max(0, #results - ROWS))
+        Paint()
+    end
+    -- the box takes the keyboard when the page opens: just start typing
+    p:HookScript("OnShow", function()
+        C_Timer.After(0, function() if p:IsVisible() then box.eb:SetFocus() end end)
+    end)
+
+    -- a Cooldown Manager list as a new icon group, in the Manager's order:
+    -- what the Manager has under that heading for your talents now (whether
+    -- or not it's turned on), and you tick which ones
+    f:Section("Cooldown Manager lists as icon groups")
+    local cdmMsg = ""
+    local function Entries(key) return NS.Catalog.Available(key) end
+    -- The default layout: the icon groups centred under your resource bars
+    -- (Essential, then Utility, then Buffs, each under the one before), and
+    -- the Tracked Bars group growing up from the top right of the resources.
+    -- Groups made here remember their list (group.cdmList) to find each other.
+    local function CdmGroup(key)
+        for _, gid in ipairs(NS.GroupIDs(Spec())) do
+            local g = NS.Group(gid)
+            if g and g.cdmList == key then return gid end
+        end
+    end
+    -- The default layout, top to bottom:
+    --   Tracked bars (60 px left of the buffs)   Buffs
+    --                                            cast bar
+    --                                            resource bars
+    --                                            Essential (8 a row)
+    --                                            Utility (8 a row, icons 5 px smaller)
+    local function PlaceCdm(gid, key)
+        local g, st = NS.Group(gid), NS.StyleOf(gid)
+        local px = NS.PixelSize(UIParent)
+        local top, bottom = NS.Resources.Stack()
+        -- what sits right above the resources: the cast bar when it's on
+        local overRes = NS.db.castbars.cast.enabled and "group:res:cast" or top
+        if key == "bars" then
+            st.grow = "UP"
+            local buffs = CdmGroup("buffs")
+            if buffs and buffs ~= gid then
+                g.pos = { point = "BOTTOMRIGHT", relTo = "group:" .. buffs, relPoint = "BOTTOMLEFT", x = -60, y = 0, box = true }
+            elseif overRes then
+                g.pos = { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px, box = true }
+            else
+                g.pos = { point = "BOTTOMRIGHT", relTo = "UIParent", relPoint = "CENTER", x = -60, y = -150, box = true }
+            end
+            return
+        end
+        st.iconFlow, st.growH = nil, "CENTER"
+        if key == "buffs" then
+            -- above the cast bar (else the resources); more rows go up
+            st.growV = "UP"
+            g.pos = overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px, box = true }
+                or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
+            return
+        end
+        st.growV = "DOWN"
+        st.perRow = 8
+        local above = key == "utility" and CdmGroup("essential") or nil
+        if key == "utility" then
+            -- 5 px smaller than the Essential icons (or than its own size)
+            local ref = above and NS.StyleOf(above) or st
+            local w = (ref.iconWidth or ref.iconSize or 36)
+            local h = (ref.iconHeight or ref.iconSize or 36)
+            if ref.iconWidth == nil and ref.iconHeight == nil then
+                st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - 5), nil, nil
+            else
+                st.iconWidth, st.iconHeight = math.max(12, w - 5), math.max(12, h - 5)
+            end
+        end
+        local rel = (above and above ~= gid and ("group:" .. above)) or bottom
+        g.pos = rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px, box = true }
+            or { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230, box = true }
+    end
+    local function MakeGroup(key, name, chosen)
+        local display = key == "bars" and "bars" or "icons"
+        local same = GroupsOfKind(display)
+        local added = 0
+        NS.holdRebuild = true
+        local ok, gid = pcall(function()
+            local id = NS.AddGroup(name, same[#same], Spec())
+            NS.StyleOf(id).display = display
+            NS.Group(id).cdmList = key
+            PlaceCdm(id, key)
+            for _, e in ipairs(chosen) do
+                if not NS.HasBar(e, Spec()) and NS.AddBar(e, key, id, Spec()) then added = added + 1 end
+            end
+            return id
+        end)
+        NS.holdRebuild = nil
+        if not ok then geterrorhandler()(gid) return end
+        cdmMsg = ("|cff55ff55New %s group \"%s\": %d added.|r"):format(display == "bars" and "bar" or "icon", name, added)
+        NS.Display.Rebuild()
+        NS.Display.ApplyPositions()
+        O.SelectGroup(gid)
+        UI.RefreshAll()
+        return added
+    end
+    -- the checklist: everything not tracked yet starts ticked
+    local function OpenPicker(owner, key, name)
+        local list, from = Entries(key)
+        local why = from
+        if not list then
+            cdmMsg = "|cffff8080Can't read the Cooldown Manager right now (" .. (why or "?") .. ").|r"
+            UI.RefreshAll()
+            return
+        end
+        if #list == 0 then
+            cdmMsg = "|cffff8080Your Cooldown Manager has nothing learned under " .. name .. " in this spec.|r"
+            UI.RefreshAll()
+            return
+        end
+        local pick = {}
+        for _, e in ipairs(list) do pick[e] = not NS.HasBar(e, Spec()) end
+        MenuUtil.CreateContextMenu(owner, function(_, root)
+            root:CreateTitle(name .. (from == "defaults" and "  (the game's defaults for this spec)" or ("  (layout: " .. from .. ")")))
+            root:CreateButton("Tick all", function()
+                for _, e in ipairs(list) do if not NS.HasBar(e, Spec()) then pick[e] = true end end
+                return MenuResponse and MenuResponse.Refresh
+            end)
+            root:CreateButton("Untick all", function()
+                for _, e in ipairs(list) do pick[e] = false end
+                return MenuResponse and MenuResponse.Refresh
+            end)
+            root:CreateDivider()
+            for _, e in ipairs(list) do
+                if NS.HasBar(e, Spec()) then
+                    root:CreateButton(Icon(e.icon) .. " |cff808080" .. e.name .. "  (already tracked)|r", function()
+                        return MenuResponse and MenuResponse.Open
+                    end)
+                else
+                    root:CreateCheckbox(Icon(e.icon) .. " " .. e.name, function() return pick[e] == true end,
+                        function() pick[e] = not pick[e] end)
+                end
+            end
+            root:CreateDivider()
+            root:CreateButton("|cff4fc3f7Create the " .. (key == "bars" and "bar" or "icon") .. " group with the ticked ones|r", function()
+                local chosen = {}
+                for _, e in ipairs(list) do if pick[e] then chosen[#chosen + 1] = e end end
+                if #chosen == 0 then
+                    cdmMsg = "|cffff8080Nothing ticked: no group made.|r"
+                    UI.RefreshAll()
+                    return
+                end
+                MakeGroup(key, name, chosen)
+            end)
+        end)
+    end
+    f:Note(function()
+        return "Each button lists what your Cooldown Manager has under that heading and you've learned with your current talents (it doesn't need to be turned on). Tick what you want and a new group is made with it: Essential and Utility (8 a row, Utility 5 px smaller) under your resource bars, Buffs above the cast bar, Tracked bars 60 px to the left of the Buffs."
+    end, 40)
+    f:Buttons({
+        { "Essential cooldowns...", function(btn) OpenPicker(btn, "essential", "Essential cooldowns") end, nil, 170 },
+        { "Utility cooldowns...", function(btn) OpenPicker(btn, "utility", "Utility cooldowns") end, nil, 160 },
+        { "Tracked buffs...", function(btn) OpenPicker(btn, "buffs", "Buffs") end, nil, 140 },
+        { "Tracked bars...", function(btn) OpenPicker(btn, "bars", "Tracked bars") end, nil, 130 },
+    })
+    f:Buttons({
+        { "All four at once", function()
+            local made, total = 0, 0
+            for _, d in ipairs({ { "essential", "Essential cooldowns" }, { "utility", "Utility cooldowns" },
+                { "buffs", "Buffs" }, { "bars", "Tracked bars" } }) do
+                local list, why = Entries(d[1])
+                if not list then
+                    cdmMsg = "|cffff8080Can't read the Cooldown Manager right now (" .. (why or "?") .. ").|r"
+                    return
+                end
+                local fresh = {}
+                for _, e in ipairs(list) do if not NS.HasBar(e, Spec()) then fresh[#fresh + 1] = e end end
+                if #fresh > 0 then
+                    total = total + (MakeGroup(d[1], d[2], fresh) or 0)
+                    made = made + 1
+                end
+            end
+            cdmMsg = made == 0 and "|cffff8080Nothing new to add from the Cooldown Manager.|r"
+                or ("|cff55ff55%d groups made, %d entries added, laid out under your resource bars.|r"):format(made, total)
+        end, nil, 160 },
+    })
+    f:Note(function() return cdmMsg end, 20)
+
+    f:Section("Browse the Cooldown Manager by list")
+    f:Row("Pick an entry", function(cell)
+        return UI.MenuButton(cell, 260, "Cooldown Manager...", function(root)
+            local lists, why = NS.Catalog.Lists()
+            if why then root:CreateTitle("Can't read the Cooldown Manager: " .. why) end
+            for _, kind in ipairs(NS.Catalog.KINDS) do
+                local list = lists[kind.key] or {}
+                root:CreateTitle(kind.title)
+                local any = false
+                for _, e in ipairs(list) do
+                    if not NS.HasBar(e, Spec()) then
+                        any = true
+                        local tag = kind.cooldown and " |cff80c0ff(cooldown)|r" or (e.harmful and " |cffff8080(debuff)|r" or "")
+                        root:CreateButton(Icon(e.icon) .. " " .. e.name .. tag, function() AddEntry(e, kind.key) end)
+                    end
+                end
+                if not any then root:CreateButton(#list == 0 and "|cff808080(empty)|r" or "|cff808080(all added)|r", function() end) end
+            end
+        end)
+    end, nil, true)
+    f:Row("Every Tracked Bars entry", function(cell)
+        return UI.Button(cell, "Add all", 90, 22, function()
+            for _, e in ipairs(NS.Catalog.Lists().bars) do
+                if not NS.HasBar(e, Spec()) then NS.AddBar(e, "bars", CurrentGroup(), Spec()) end
+            end
+            UI.RefreshAll()
+        end)
+    end)
+    f:Section("Items")
+    local itemTyped = ""
+    local itemBox
+    f:Row("Item ID or Shift-click an item", function(cell)
+        itemBox = UI.Edit(cell, 160, function() return itemTyped end, function(v) itemTyped = v or "" end)
+        return itemBox
+    end)
+    -- a Shift-clicked item lands in the box while it has the focus
+    hooksecurefunc("ChatEdit_InsertLink", function(link)
+        if itemBox and itemBox.eb:HasFocus() and type(link) == "string" then
+            local id = link:match("item:(%d+)")
+            if id then
+                itemBox.eb:SetText(id)
+                itemTyped = id
+            end
+        end
+    end)
+    f:Row("Add the item", function(cell)
+        return UI.Button(cell, "Add", 90, 22, function()
+            local e = NS.Catalog.FromItem((itemTyped or ""):match("%d+"))
+            if not e then NS.Print("type an item ID, or Shift-click an item into the box") return end
+            itemTyped = ""
+            AddEntry(e, "item")
+        end, "accent")
+    end)
+    f:Row("Trinket slots (follow what you wear)", function(cell)
+        local holder = CreateFrame("Frame", nil, cell)
+        holder:SetSize(196, 22)
+        local t1 = UI.Button(holder, "Trinket 1", 95, 22, function() AddEntry(NS.Catalog.FromSlot(13), "item") end)
+        t1:SetPoint("LEFT")
+        local t2 = UI.Button(holder, "Trinket 2", 95, 22, function() AddEntry(NS.Catalog.FromSlot(14), "item") end)
+        t2:SetPoint("LEFT", t1, "RIGHT", 6, 0)
+        function holder:Refresh() end
+        function holder:Enable() end
+        return holder
+    end, nil, true)
+    f:Section("By spell ID")
+    local typed = ""
+    f:Row("Spell ID", function(cell)
+        local box = UI.Edit(cell, 120, function() return typed end, function(v) typed = v or "" end, true)
+        return box
+    end)
+    f:Row("Add it", function(cell)
+        return UI.Button(cell, "Add", 90, 22, function()
+            local e = NS.Catalog.FromSpell(typed)
+            if not e then NS.Print("no spell with ID " .. tostring(typed)) return end
+            typed = ""
+            AddEntry(e, nil)
+        end, "accent")
+    end)
+    f:Note(function() return "A debuff is looked for on your target, anything else on you; change it in the aura's Tracks setting." end, 26)
+    f:Finish()
+end
+
+-- one look (glow or pandemic), the same rows for both.
+-- T() -> the look table (may be nil: rows show defaults, changes are ignored);
+-- gate(): optional, the rows are enabled only while it's true
+-- many(): optional, every table a change goes to (default: T() alone)
+LookRows = function(f, T, label, gate, many)
+    local EMPTY = {}
+    local function L() return T() or EMPTY end
+    local function Get(k, d) return function() local v = L()[k]; if v == nil then return d end return v end end
+    local function Set(k)
+        return function(v)
+            local list = many and many() or { T() }
+            for _, t in ipairs(list) do t[k] = v end
+            Restyle()
+        end
+    end
+    local function Look() return L().style or "proc" end
+    local function On(cond) return function() return (not gate or gate()) and (cond == nil or cond()) end end
+    local function Lines() return Look() == "pixel" or Look() == "sparkle" end
+    f:Row(label .. " look", Drop(LOOKS, Get("style", "proc"), Set("style"), 200), On())
+    f:Row(label .. ": tint the proc glow", Toggle(Get("tint", false), Set("tint")), On(function() return Look() == "proc" end))
+    f:Row(label .. " color", Swatch(Get("color", { 1, 0.85, 0.1, 1 }), Set("color"), true),
+        On(function() return Look() ~= "proc" or L().tint == true end))
+    f:Row(label .. " thickness", Slider(1, 6, 1, Get("thickness", 2), Set("thickness")),
+        On(function() return Look() ~= "flash" and Look() ~= "proc" end))
+    f:Row(label .. " lines (autocast: up to 12)", Slider(1, 24, 1, Get("lines", 4), Set("lines")), On(Lines))
+    f:Row(label .. " line length (px, 0 = auto)", Slider(0, 40, 1, Get("length", 0), Set("length")), On(function() return Look() == "pixel" end))
+    f:Row(label .. ": dark track under the lines", Toggle(Get("track", false), Set("track")), On(function() return Look() == "pixel" end))
+    f:Row(label .. " track color", Swatch(Get("trackColor", { 0.05, 0.05, 0.05, 0.8 }), Set("trackColor"), true),
+        On(function() return Look() == "pixel" and L().track == true end))
+    f:Row(label .. " lap time (s, lower = faster)", Slider(0.5, 10, 0.5, Get("lap", 3), Set("lap")), On(Lines), true)
+end
+
+local SIDES = { { "", "" }, { ", left", "LEFT" }, { ", right", "RIGHT" } }
+local function Points(prefix, label)
+    return {
+        { label .. "left", prefix .. "LEFT" }, { label .. "center", prefix .. "CENTER" }, { label .. "right", prefix .. "RIGHT" },
+        { label .. "top left", prefix .. "TOPLEFT" }, { label .. "top", prefix .. "TOP" }, { label .. "top right", prefix .. "TOPRIGHT" },
+        { label .. "bottom left", prefix .. "BOTTOMLEFT" }, { label .. "bottom", prefix .. "BOTTOM" }, { label .. "bottom right", prefix .. "BOTTOMRIGHT" },
+    }
+end
+local function Outside(out)
+    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Above" .. sd[1], "ABOVE" .. sd[2] } end
+    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Below" .. sd[1], "BELOW" .. sd[2] } end
+    return out
+end
+local BAR_POS = function()
+    local out = Outside(Points("", "Inside: "))
+    for _, e in ipairs(Points("ICON:", "On the icon: ")) do out[#out + 1] = e end
+    return out
+end
+local ICON_POS = function()
+    local out = Outside(Points("", "On the icon: "))
+    out[#out + 1] = { "Left of the icon", "OUTLEFT" }
+    out[#out + 1] = { "Right of the icon", "OUTRIGHT" }
+    return out
+end
+
+-- one text's rows: where, and the X / Y nudge
+local function TextRows(f, kind, key, label, items)
+    local function E() return NS.db.textLayout[kind][key] end
+    f:Row(label .. " position", Drop(items, function() return E().pos end, function(v) E().pos = v; Restyle() end, 210), nil, true)
+    f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, function(v) E().x = v; Restyle() end))
+    f:Row(label .. " Y offset", Slider(-60, 60, 1, function() return E().y or 0 end, function(v) E().y = v; Restyle() end))
+end
+
+----------------------------------------------------------------------------
+-- Bar groups / Icon groups pages: one per display, each with a "what to
+-- edit" bar (a group of that kind, or all of them) and Layout / Appearance /
+-- Text / Pandemic tabs holding only what applies to that display.
+----------------------------------------------------------------------------
+
+local KIND_TEXT = { bars = { one = "bar group", many = "bar groups", tag = "bars", display = "Bars" },
+    icons = { one = "icon group", many = "icon groups", tag = "icons", display = "Icons" },
+    resources = { one = "resource group", many = "resource groups", tag = "resources", display = "Resources" } }
+
+local function AuraCount(gid)
+    local n = 0
+    for _, cfg in ipairs(NS.BarList(Spec())) do
+        if NS.GroupOf(cfg, Spec()) == gid then n = n + 1 end
+    end
+    return n
+end
+
+local function NewGroupOfKind(kind)
+    local gid = NS.AddGroup(nil, nil, Spec())
+    local st = NS.StyleOf(gid)
+    st.display = kind
+    if kind == "resources" then
+        st.height, st.spacing, st.pipGap = 12, 6, 2
+        NS.Group(gid).name = "Resources"
+    end
+    NS.Display.Rebuild()
+    O.SelectGroup(gid)
+end
+
+-- the bar across the top: what the page's settings change
+local function EditBar(p, kind)
+    local T = KIND_TEXT[kind]
+    local bar = CreateFrame("Frame", nil, p)
+    bar:SetPoint("TOPLEFT", 20, -12)
+    bar:SetPoint("TOPRIGHT", -20, -12)
+    bar:SetHeight(38)
+    UI.Tex(bar, "BACKGROUND", C.card):SetAllPoints()
+    UI.Outline(bar, { 1, 1, 1, 0.06 })
+    local tick = UI.Tex(bar, "ARTWORK", C.accent)
+    tick:SetPoint("TOPLEFT")
+    tick:SetPoint("BOTTOMLEFT")
+    tick:SetWidth(3)
+    local label = UI.Text(bar, "WHAT TO EDIT", 11, C.dim)
+    label:SetPoint("LEFT", 14, 0)
+    local dd = UI.Dropdown(bar, 270, function()
+        local out = {}
+        local mine = GroupsOfKind(kind)
+        for _, gid in ipairs(mine) do
+            local off = NS.GroupEnabled(gid) and "" or "  |cff6f7380off|r"
+            out[#out + 1] = { ("%s  |cff8a8f99(%d)|r%s"):format(GroupName(gid), AuraCount(gid), off), gid }
+        end
+        if #mine > 1 then out[#out + 1] = { ("|cff4fc3f7Every %s (%d)|r"):format(T.one, #mine), "all" } end
+        for _, other in ipairs({ "bars", "icons", "resources" }) do
+            if other ~= kind then
+                for _, gid in ipairs(GroupsOfKind(other)) do
+                    out[#out + 1] = { ("|cff808080%s (%s)|r"):format(GroupName(gid), KIND_TEXT[other].tag), "go:" .. gid }
+                end
+            end
+        end
+        return out
+    end, function()
+        if O.editAll then return "all" end
+        return CurrentGroup()
+    end, function(v)
+        if v == "all" then
+            O.editAll = true
+        elseif type(v) == "string" and v:sub(1, 3) == "go:" then
+            O.SelectGroup(tonumber(v:sub(4)) or v:sub(4))
+        else
+            O.editAll = false
+            O.group = v
+        end
+    end)
+    dd:SetPoint("LEFT", label, "RIGHT", 12, 0)
+    local new = UI.Button(bar, "+ New " .. T.one, 140, 24, function() NewGroupOfKind(kind) end)
+    new:SetPoint("RIGHT", -8, 0)
+    local info = UI.Text(bar, "", 11, C.dim)
+    info:SetPoint("LEFT", dd, "RIGHT", 12, 0)
+    info:SetPoint("RIGHT", new, "LEFT", -10, 0)
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not bar:IsVisible() then return end
+        dd:Refresh()
+        local gid = CurrentGroup()
+        if KindOf(gid) ~= kind then
+            info:SetText(("No %s in this spec yet."):format(T.many))
+        elseif O.editAll then
+            info:SetText(("|cffffd100Changes apply to all %d %s.|r"):format(#GroupsOfKind(kind), T.many))
+        else
+            local g = NS.Group(gid)
+            local rel = g and g.pos and g.pos.relTo
+            local where = (rel and rel ~= "UIParent") and ("anchored to " .. NS.Unlock.RelName(rel)) or "on the screen"
+            info:SetText(("%d auras  ·  %s"):format(AuraCount(gid), where))
+        end
+    end
+    return bar
+end
+
+-- shown instead of the tabs when the spec has no group of the page's kind
+local function EmptyState(p, kind, set)
+    local T = KIND_TEXT[kind]
+    local box = CreateFrame("Frame", nil, p)
+    box:SetPoint("TOPLEFT", set.editBar, "BOTTOMLEFT", 0, -20)
+    box:SetPoint("BOTTOMRIGHT", -20, 20)
+    local msg = UI.Text(box, "", 13, C.dim, "CENTER")
+    msg:SetPoint("TOP", 0, -30)
+    msg:SetText(("This spec has no %s yet."):format(T.many))
+    local b = UI.Button(box, "+ Make a " .. T.one, 170, 28, function() NewGroupOfKind(kind) end, "accent")
+    b:SetPoint("TOP", msg, "BOTTOM", 0, -14)
+    local hint = UI.Text(box, ("Or open a group and set Layout > Display as to %s."):format(T.display), 11, C.faint, "CENTER")
+    hint:SetPoint("TOP", b, "BOTTOM", 0, -12)
+    box:Hide()
+    -- runs after the tabs' own refresh: hide them while there's nothing to edit
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not p:IsShown() then return end
+        local none = KindOf(CurrentGroup()) ~= kind
+        box:SetShown(none)
+        set.preview.frame:SetShown(not none)
+        set.bar:SetShown(not none)          -- the tabs
+        if none then for _, h in pairs(set.holders) do h:Hide() end end
+    end
+end
+
+local function GroupRows(f, kind)
+    f:Section("Group")
+    f:Row("Name", function(cell)
+        return UI.Edit(cell, 170, function() local g = NS.Group(CurrentGroup()); return g and g.name or "" end, function(v)
+            local g = NS.Group(CurrentGroup())
+            v = v and v:match("^%s*(.-)%s*$") or ""
+            if g and v ~= "" and v ~= g.name then
+                g.name = v
+                NS.Display.StyleAll()
+            end
+        end)
+    end, OneGroup)
+    f:Row("Delete this group", function(cell)
+        return UI.Button(cell, "Delete", 90, 22, function()
+            local gid = CurrentGroup()
+            StaticPopup_Show("MYAURABARS_DELETE_GROUP", GroupName(gid), nil, gid)
+        end)
+    end, function() return OneGroup() and CurrentGroup() ~= nil end)
+    f:Row("Load this group", Toggle(function() return NS.GroupEnabled(CurrentGroup()) end,
+        function(v) NS.SetGroupEnabled(CurrentGroup(), v) end), OneGroup)
+    f:Row("Display as", Drop(function() return { { "Bars", "bars" }, { "Icons", "icons" }, { "Resources (stack segments)", "resources" } } end,
+        StyleGet("display"), function(v)
+        StyleSet("display")(v)
+        O.editAll = false
+        O.ShowPage("group")     -- the group moves to the other page
+    end))
+    f:Note(function()
+        return NS.GroupEnabled(CurrentGroup()) and "" or "|cffffd100Switched off:|r its auras aren't loaded and it isn't shown. Nothing is deleted."
+    end)
+    f:Section("Showing")
+    if kind == "resources" then
+        f:Row("Only show while the aura is up", Toggle(function() return Style().resHideMissing == true end, StyleSet("resHideMissing")))
+        f:Note(function()
+            return "Off: the empty segments stay on screen. On: the bar appears with the aura (its slot stays reserved)."
+        end, 26)
+    else
+        f:Row("Hide while the aura is down", Toggle(StyleGet("hideIdle"), StyleSet("hideIdle")))
+        f:Row("Hidden ones give up their slot", Toggle(StyleGet("collapse"), StyleSet("collapse")), function() return Style().hideIdle end)
+    end
+    f:Section("Anchor")
+    local function Anchored()
+        local g = NS.Group(CurrentGroup())
+        return OneGroup() and g ~= nil and g.pos ~= nil and g.pos.relTo ~= nil and g.pos.relTo ~= "UIParent"
+    end
+    f:Note(function()
+        if not OneGroup() then return "Anchors are set one group at a time." end
+        local g = NS.Group(CurrentGroup())
+        local rel = g and g.pos and g.pos.relTo
+        if not (rel and rel ~= "UIParent") then return "Anchored to the screen. In unlock mode, right-click a group > Pick a frame on screen to attach it to something." end
+        return "Anchored to |cff4fc2f7" .. NS.Unlock.RelName(rel) .. "|r (change it in unlock mode)."
+    end)
+    f:Row("Frame name (for other addons)", function(cell)
+        -- read-only: click, Ctrl+A, Ctrl+C
+        return UI.Edit(cell, 190, function() return "MyAuraBars_Group_" .. CurrentGroup() end, function() UI.RefreshAll() end)
+    end, OneGroup)
+    f:Note(function()
+        return "This frame covers the whole group (all its bars or icons). Other addons, and other groups, anchor to it."
+    end)
+    f:Row("Match the anchor's width", Toggle(function() return NS.Unlock.Matching(CurrentGroup()) end,
+        function(v) NS.Unlock.SetMatch(CurrentGroup(), v) end), Anchored)
+    f:Row("Width offset", Slider(-50, 50, 1, function()
+        local g = NS.Group(CurrentGroup())
+        return (g and g.match and g.match.adjust) or 0
+    end, function(v) NS.Unlock.SetMatch(CurrentGroup(), nil, v) end), function() return Anchored() and NS.Unlock.Matching(CurrentGroup()) end)
+end
+
+local function Matching() return OneGroup() and NS.Unlock.Matching(CurrentGroup()) end
+
+local OUTLINES = function() return { { "None", "" }, { "Outline", "OUTLINE" }, { "Thick outline", "THICKOUTLINE" } } end
+local TIME_FORMATS = function()
+    return {
+        { "12 (seconds, digits only)", "dec0" },
+        { "12.3 (one decimal)", "dec1" },
+        { "12, then 1:30 (m:ss above a minute)", "mmss" },
+        { "4.2 under 10 s, then 12, then 1:30", "mmss1" },
+        { "12 s / 2 m (the game's own style)", "blizzard" },
+    }
+end
+
+-- A group's own look for an effect (key: "pandemicLook" | "glowLook"), then
+-- the default one every group without its own uses.
+local function GroupLookRows(f, kind, key, label)
+    local T = KIND_TEXT[kind]
+    local function Own() return Style()[key] ~= nil end
+    f:Row(function() return OneGroup() and "Own look for this group (else the default below)" or ("Own look for every " .. T.one) end,
+        Toggle(Own, function(v)
+            for _, gid in ipairs(EditTargets()) do
+                NS.StyleOf(gid)[key] = v and NS.CopyTable(Style()[key] or NS.db[key]) or nil
+            end
+            Restyle()
+        end), nil, true)
+    LookRows(f, function() return Style()[key] end, label, Own, function()
+        local out = {}
+        for _, gid in ipairs(EditTargets()) do
+            local L = NS.StyleOf(gid)[key]
+            if L then out[#out + 1] = L end
+        end
+        return out
+    end)
+    f:Section("Default " .. label:lower() .. " look")
+    f:Note(function() return "Used by every group without a look of its own (shared by bar and icon groups)." end)
+    LookRows(f, function() return NS.db[key] end, "Default")
+end
+
+-- auras of the edited group(s): fn(cfg) for each
+local function EachEditedAura(fn)
+    local targets = {}
+    for _, gid in ipairs(EditTargets()) do targets[gid] = true end
+    for i, cfg in ipairs(NS.BarList(Spec())) do
+        if targets[NS.GroupOf(cfg, Spec())] then fn(cfg, i) end
+    end
+end
+
+-- the Procs tab: the proc glow (an aura glows while another aura is up)
+local function ProcsTab(f, kind)
+    f:Section("Proc glow look")
+    f:Note(function()
+        return "An aura glows while another aura (its trigger) is up. Order: an aura's own look (aura page) > this group's > the default."
+    end, 26)
+    GroupLookRows(f, kind, "glowLook", "Glow")
+    f:Section("Auras that glow")
+    f:Note(function()
+        local names, total = {}, 0
+        EachEditedAura(function(cfg)
+            total = total + 1
+            local g = cfg.glowAura
+            if g and g.ids and #g.ids > 0 then names[#names + 1] = AuraName(cfg) end
+        end)
+        if #names == 0 then
+            return "None of the auras here glow yet. Give one a trigger on its page (Stacks & effects > glow while ... is up), or pick one:"
+        end
+        return ("%d of %d glow on a trigger: %s. Pick one to edit:"):format(#names, total, table.concat(names, ", "))
+    end, 30)
+    f:Row("Edit an aura's trigger", function(cell)
+        return UI.MenuButton(cell, 240, "Pick an aura...", function(root)
+            local any = false
+            EachEditedAura(function(cfg, index)
+                any = true
+                local g = cfg.glowAura
+                local tag = (g and g.ids and #g.ids > 0) and "  |cff4fc3f7glows|r" or ""
+                root:CreateButton(Icon(cfg.icon) .. " " .. AuraName(cfg) .. tag, function()
+                    O.auraTab = "stacks"
+                    O.SelectAura(index)
+                end)
+            end)
+            if not any then root:CreateTitle("No auras in this group") end
+        end)
+    end, nil, true)
+end
+
+-- the Pandemic tab: the group's own pandemic look, and which auras use it
+local function PandemicTab(f, kind)
+    f:Section("Pandemic look")
+    f:Note(function()
+        return "Shown in a DoT's (or HoT's) refresh window. Order: an aura's own look (aura page) > this group's > the default."
+    end, 26)
+    GroupLookRows(f, kind, "pandemicLook", "Pandemic")
+    f:Section("Auras with the pandemic effect")
+    local function Auras()
+        local on, total = 0, 0
+        local targets = {}
+        for _, gid in ipairs(EditTargets()) do targets[gid] = true end
+        for _, cfg in ipairs(NS.BarList(Spec())) do
+            if targets[NS.GroupOf(cfg, Spec())] and (cfg.source == "target" or cfg.source == "player") then
+                total = total + 1
+                if cfg.pandemic then on = on + 1 end
+            end
+        end
+        return on, total
+    end
+    f:Note(function()
+        local on, total = Auras()
+        if total == 0 then return "No buffs or debuffs here: the pandemic effect is for auras with a duration (not cooldowns)." end
+        return ("On for %d of the %d buffs and debuffs here. Switch it per aura (aura page > Stacks & effects), or all at once:"):format(on, total)
+    end, 26)
+    local function SetAll(v)
+        local targets = {}
+        for _, gid in ipairs(EditTargets()) do targets[gid] = true end
+        for _, cfg in ipairs(NS.BarList(Spec())) do
+            if targets[NS.GroupOf(cfg, Spec())] and (cfg.source == "target" or cfg.source == "player") then cfg.pandemic = v end
+        end
+        Restyle()
+    end
+    f:Buttons({
+        { "Turn on for all", function() SetAll(true) end, function() local _, t = Auras(); return t > 0 end, 150, "accent" },
+        { "Turn off for all", function() SetAll(false) end, function() local on = Auras(); return on > 0 end, 150 },
+    })
+end
+
+local function BuildDisplayPage(kind)
+    local isBars = kind == "bars"
+    local T = KIND_TEXT[kind]
+    local p, set = TabbedPage(kind,
+        function()
+            if KindOf(CurrentGroup()) ~= kind then return isBars and "Bar groups" or "Icon groups" end
+            if O.editAll then return "Every " .. T.one end
+            return GroupName(CurrentGroup())
+        end,
+        function() return isBars and "Groups shown as bars: size, look, text and pandemic." or "Groups shown as icons: size, look, text and pandemic." end,
+        { { "layout", "Layout" }, { "appearance", "Appearance" }, { "text", "Text" }, { "pandemic", "Pandemic" }, { "procs", "Procs" } },
+        "groupTab", 46)
+    set.editBar = EditBar(p, kind)
+    local H = set.holders
+
+    -- Layout
+    local f = FormIn(H.layout, kind, "layout", 6, 20, FORM_W)
+    GroupRows(f, kind)
+    if isBars then
+        f:Section("Bar size and growth")
+        f:Row("Width", Slider(60, 600, 1, StyleGet("width"), StyleSet("width")), function() return not Matching() end)
+        f:Row("Height", Slider(6, 60, 1, StyleGet("height"), StyleSet("height")))
+        f:Row("Spacing", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")))
+        f:Row("Grow", Drop(function() return { { "Down", "DOWN" }, { "Up", "UP" } } end, StyleGet("grow"), StyleSet("grow")))
+    else
+        f:Section("Icon size and growth")
+        -- square: one size (iconSize) for both sides; otherwise iconWidth / iconHeight
+        local function Square(st) return st.iconWidth == nil and st.iconHeight == nil end
+        local function SetSquare(on)
+            for _, gid in ipairs(EditTargets()) do
+                local st = NS.StyleOf(gid)
+                local w, h = (st.iconWidth or st.iconSize), (st.iconHeight or st.iconSize)
+                if on then
+                    st.iconSize, st.iconWidth, st.iconHeight = w, nil, nil
+                else
+                    st.iconWidth, st.iconHeight = w, h
+                end
+            end
+            Restyle()
+            UI.RefreshAll()
+        end
+        local function SetSide(key)
+            return function(v)
+                for _, gid in ipairs(EditTargets()) do
+                    local st = NS.StyleOf(gid)
+                    if Square(st) then st.iconSize = v else st[key] = v end
+                end
+                Restyle()
+                UI.RefreshAll()
+            end
+        end
+        f:Row("Keep icons square", Toggle(function() return Square(Style()) end, SetSquare))
+        f:Row("Icon width", Slider(12, 128, 1, function() return Style().iconWidth or Style().iconSize end, SetSide("iconWidth")),
+            function() return not Matching() end)
+        f:Row("Icon height", Slider(12, 128, 1, function() return Style().iconHeight or Style().iconSize end, SetSide("iconHeight")),
+            function() return not Square(Style()) end)
+        f:Row("Icon zoom (%)", Slider(0, 60, 1, function() return Style().iconZoom or 0 end, StyleSet("iconZoom")))
+        f:Row("Icon spacing", Slider(-2, 30, 1, StyleGet("iconSpacing"), StyleSet("iconSpacing")))
+        -- rows or columns (Data.lua NS.IconLayout); the two grow settings swap roles
+        local function Cols() return NS.IconColumns(Style()) end
+        f:Row("Layout", Drop(function() return { { "Rows (horizontal)", "ROW" }, { "Columns (vertical)", "COLUMN" } } end,
+            function() return Cols() and "COLUMN" or "ROW" end,
+            function(v)
+                for _, gid in ipairs(EditTargets()) do
+                    local st = NS.StyleOf(gid)
+                    st.iconFlow = v == "COLUMN" and "COLUMN" or nil
+                    -- keep the directions valid for the new layout
+                    if v == "COLUMN" and st.growH == "CENTER" then st.growH = "RIGHT" end
+                    if v ~= "COLUMN" and st.growV == "CENTER" then st.growV = "DOWN" end
+                end
+                Restyle()
+                UI.RefreshAll()
+            end, 200))
+        f:Row("Icons per row / column", Slider(1, 20, 1, StyleGet("perRow"), StyleSet("perRow")))
+        f:Row("Icons grow", Drop(function()
+            if Cols() then return { { "Down", "DOWN" }, { "Up", "UP" }, { "From the center", "CENTER" } } end
+            return { { "Right", "RIGHT" }, { "Left", "LEFT" }, { "From the center", "CENTER" } }
+        end, function() return Cols() and (Style().growV or "DOWN") or Style().growH end,
+            function(v) StyleSet(Cols() and "growV" or "growH")(v) end))
+        f:Row("New rows / columns grow", Drop(function()
+            if Cols() then return { { "Right", "RIGHT" }, { "Left", "LEFT" } } end
+            return { { "Down", "DOWN" }, { "Up", "UP" } }
+        end, function()
+            if Cols() then return Style().growH == "LEFT" and "LEFT" or "RIGHT" end
+            return Style().growV == "UP" and "UP" or "DOWN"
+        end, function(v) StyleSet(Cols() and "growH" or "growV")(v) end))
+    end
+    f:Finish()
+
+    -- Appearance
+    f = FormIn(H.appearance, kind, "appearance", 6, 20, FORM_W)
+    if isBars then
+        local function FillTint()
+            local st = Style()
+            return st.classColor and { 0.7, 0.7, 0.7 } or st.fillColor or C.accent
+        end
+        f:Section("Bar texture")
+        f:Row("Fill texture", function(cell)
+            return UI.MediaPicker(cell, 300, "statusbar", StyleGet("texture"), StyleSet("texture"), FillTint)
+        end, nil, true)
+        f:Row("Background texture", function(cell)
+            return UI.MediaPicker(cell, 300, "statusbar", StyleGet("bgTexture"), StyleSet("bgTexture"),
+                function() return { 0.55, 0.57, 0.62 } end)
+        end, nil, true)
+        f:Section("Colors")
+        f:Row("Fill color", Swatch(StyleGet("fillColor"), StyleSet("fillColor"), true), function() return not Style().classColor end)
+        f:Row("Background color", Swatch(StyleGet("bgColor"), StyleSet("bgColor"), true))
+        f:Row("Class color", Toggle(StyleGet("classColor"), StyleSet("classColor")))
+        f:Row("Reverse fill", Toggle(StyleGet("reverseFill"), StyleSet("reverseFill")))
+        f:Row("Spark", Toggle(StyleGet("spark"), StyleSet("spark")))
+        f:Section("Icon on the bar")
+        f:Row("Show icon", Toggle(StyleGet("showIcon"), StyleSet("showIcon")))
+        f:Row("Icon side", Drop(function() return { { "Left", "LEFT" }, { "Right", "RIGHT" } } end, StyleGet("iconSide"), StyleSet("iconSide")),
+            function() return Style().showIcon end)
+    else
+        f:Section("Icon")
+        f:Row("Swipe while recovering", Toggle(StyleGet("iconSwipe"), StyleSet("iconSwipe")))
+        f:Row("Buffs: swipe starts clear", Toggle(StyleGet("buffSwipeReverse"), StyleSet("buffSwipeReverse")),
+            function() return Style().iconSwipe ~= false end)
+        f:Row("Grey while on cooldown", Toggle(StyleGet("iconDesaturate"), StyleSet("iconDesaturate")))
+    end
+    f:Section("Border")
+    f:Row("Border", Toggle(StyleGet("border"), StyleSet("border")))
+    f:Row("Border color", Swatch(StyleGet("borderColor"), StyleSet("borderColor"), true), function() return Style().border end)
+    f:Row("Border size", Slider(1, 6, 1, StyleGet("borderSize"), StyleSet("borderSize")), function() return Style().border end)
+    f:Finish()
+
+    -- Text
+    f = FormIn(H.text, kind, "text", 6, 20, FORM_W)
+    f:Section("Font")
+    f:Row("Font", function(cell)
+        return UI.MediaPicker(cell, 300, "font", StyleGet("font"), StyleSet("font"))
+    end, nil, true)
+    f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")))
+    f:Row("Font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), kind) end, StyleSet(NS.FontSizeKey(kind))))
+    f:Section(isBars and "Name and time" or "Time")
+    if isBars then
+        f:Row("Show name", Toggle(StyleGet("showName"), StyleSet("showName")))
+        f:Row("Show time", Toggle(StyleGet("showTime"), StyleSet("showTime")))
+    else
+        f:Row("Time on the icon", Toggle(StyleGet("iconTimeText"), StyleSet("iconTimeText")))
+    end
+    f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
+    f:Section("Stacks")
+    f:Row("Show stacks", Toggle(StyleGet("showStacks"), StyleSet("showStacks")))
+    f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, StyleSet(NS.StackSizeKey(kind))),
+        function() return Style().showStacks end)
+    if not isBars then
+        f:Row("Big stack number size (0 = auto)", Slider(0, 64, 1, StyleGet("bigStackSize"), StyleSet("bigStackSize")), nil, true)
+    end
+    if isBars then
+        f:Section("Where the texts sit")
+        f:Note(function() return "One layout for every bar group." end)
+        TextRows(f, "bars", "name", "Name", BAR_POS)
+        TextRows(f, "bars", "time", "Duration", BAR_POS)
+        TextRows(f, "bars", "stacks", "Stacks", BAR_POS)
+    else
+        f:Section("Where the texts sit")
+        f:Note(function() return "One layout for every icon group." end)
+        f:Row("Show the name on icons", Toggle(function() return NS.db.textLayout.icons.name.show == true end,
+            function(v) NS.db.textLayout.icons.name.show = v; Restyle() end), nil, true)
+        TextRows(f, "icons", "name", "Name", ICON_POS)
+        TextRows(f, "icons", "time", "Duration", ICON_POS)
+        TextRows(f, "icons", "stacks", "Stacks", ICON_POS)
+    end
+    f:Buttons({
+        { "Reset text positions", function()
+            NS.db.textLayout[kind] = NS.CopyTable(NS.DEFAULTS.textLayout[kind])
+            Restyle()
+        end, nil, 170 },
+    })
+    f:Finish()
+
+    -- Pandemic
+    f = FormIn(H.pandemic, kind, "pandemic", 6, 20, FORM_W)
+    PandemicTab(f, kind)
+    f:Finish()
+
+    -- Procs
+    f = FormIn(H.procs, kind, "procs", 6, 20, FORM_W)
+    ProcsTab(f, kind)
+    f:Finish()
+
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if p:IsShown() and KindOf(CurrentGroup()) == kind then set.preview:Show(CurrentGroup(), Spec(), nil) end
+    end
+    EmptyState(p, kind, set)
+end
+
+-- Resource groups: buffs (or debuffs) whose stacks show as segmented bars.
+local function BuildResourceGroupPage()
+    local kind = "resources"
+    local p, set = TabbedPage(kind,
+        function()
+            if KindOf(CurrentGroup()) ~= kind then return "Resource groups" end
+            if O.editAll then return "Every resource group" end
+            return GroupName(CurrentGroup())
+        end,
+        function() return "Auras shown as resource bars: one segment per stack, filled by the game even in combat." end,
+        { { "layout", "Layout" }, { "appearance", "Appearance" }, { "text", "Text" } },
+        "resTab", 46)
+    O.resTab = O.resTab or "layout"
+    set.editBar = EditBar(p, kind)
+    local H = set.holders
+
+    local f = FormIn(H.layout, kind, "layout", 6, 20, FORM_W)
+    GroupRows(f, kind)
+    f:Section("Bar size")
+    f:Row("Width", Slider(40, 600, 1, StyleGet("width"), StyleSet("width")), function() return not Matching() end)
+    f:Row("Height", Slider(4, 60, 1, StyleGet("height"), StyleSet("height")))
+    f:Row("Gap between segments", Slider(0, 12, 1, function() return Style().pipGap or 2 end, StyleSet("pipGap")))
+    f:Row("Spacing between bars", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")))
+    f:Row("Grow", Drop(function() return { { "Down", "DOWN" }, { "Up", "UP" } } end, StyleGet("grow"), StyleSet("grow")))
+    f:Row("Fill from the right", Toggle(StyleGet("reverseFill"), StyleSet("reverseFill")))
+    f:Note(function() return "The number of segments is set per aura (aura page > General > Segments)." end)
+    f:Finish()
+
+    f = FormIn(H.appearance, kind, "appearance", 6, 20, FORM_W)
+    local function FillTint()
+        local st = Style()
+        return st.classColor and { 0.7, 0.7, 0.7 } or st.fillColor or C.accent
+    end
+    f:Section("Textures")
+    f:Row("Fill texture", function(cell)
+        return UI.MediaPicker(cell, 300, "statusbar", StyleGet("texture"), StyleSet("texture"), FillTint)
+    end, nil, true)
+    f:Row("Background texture", function(cell)
+        return UI.MediaPicker(cell, 300, "statusbar", StyleGet("bgTexture"), StyleSet("bgTexture"),
+            function() return { 0.55, 0.57, 0.62 } end)
+    end, nil, true)
+    f:Section("Colors")
+    f:Row("Fill color", Swatch(StyleGet("fillColor"), StyleSet("fillColor"), true), function() return not Style().classColor end)
+    f:Row("Class color", Toggle(StyleGet("classColor"), StyleSet("classColor")))
+    f:Row("Shade the first segments", Toggle(function() return Style().resGradient == true end, StyleSet("resGradient")))
+    f:Row("Ease stack changes", Toggle(function() return Style().resSmooth ~= false end, StyleSet("resSmooth")))
+    f:Row("Background color", Swatch(StyleGet("bgColor"), StyleSet("bgColor"), true))
+    f:Note(function() return "An aura with its own color (aura page) uses that instead." end)
+    f:Section("Border")
+    f:Row("Border", Toggle(StyleGet("border"), StyleSet("border")))
+    f:Row("Border color", Swatch(StyleGet("borderColor"), StyleSet("borderColor"), true), function() return Style().border end)
+    f:Row("Border size", Slider(1, 6, 1, StyleGet("borderSize"), StyleSet("borderSize")), function() return Style().border end)
+    f:Finish()
+
+    f = FormIn(H.text, kind, "text", 6, 20, FORM_W)
+    f:Section("Font")
+    f:Row("Font", function(cell)
+        return UI.MediaPicker(cell, 300, "font", StyleGet("font"), StyleSet("font"))
+    end, nil, true)
+    f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")))
+    f:Section("Stack count")
+    f:Row("Show the count", Toggle(function() return Style().resShowCount ~= false end, StyleSet("resShowCount")))
+    f:Row("Where", Drop(function() return { { "On the bar, right", "RIGHT" }, { "On the bar, center", "CENTER" }, { "Right of the bar", "OUTRIGHT" } } end,
+        function() return Style().resCountPos or "RIGHT" end, StyleSet("resCountPos")), function() return Style().resShowCount ~= false end)
+    f:Row("Count size", Slider(6, 32, 1, function() return NS.StackSize(Style(), "bars") end, StyleSet("stackSize")),
+        function() return Style().resShowCount ~= false end)
+    f:Section("Name")
+    f:Row("Show the name above", Toggle(function() return Style().resShowName == true end, StyleSet("resShowName")))
+    f:Row("Name size", Slider(6, 32, 1, function() return NS.FontSize(Style(), "bars") end, StyleSet("fontSize")),
+        function() return Style().resShowName == true end)
+    f:Finish()
+
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if p:IsShown() and KindOf(CurrentGroup()) == kind then set.preview:Show(CurrentGroup(), Spec(), nil) end
+    end
+    EmptyState(p, kind, set)
+end
+
+-- the player's power bar and class resource (Resources.lua)
+local function BuildPowerPage()
+    local p = NewPage("power", "Resources", "Your power bar and class resource (combo points, holy power, runes...).")
+    local f = FormIn(p, "power", nil, 10, 20, FORM_W)
+    local function R() return NS.db.resources end
+    -- groups matching a resource bar's width follow it
+    local function Re() NS.Resources.Layout(); NS.Unlock.QueueSync() end
+    local function Get(t, k) return function() return R()[t][k] end end
+    local function Set(t, k) return function(v) R()[t][k] = v; Re() end end
+    local function GetA(k) return function() return R()[k] end end
+    local function SetA(k) return function(v) R()[k] = v; Re() end end
+    local function HasClass() return NS.Resources.ClassPower() ~= nil end
+
+    f:Section("Power bar")
+    f:Row("Show the power bar", Toggle(Get("power", "enabled"), Set("power", "enabled")))
+    local function PowerOn() return R().power.enabled end
+    local function Anchored(key)
+        local rel = R()[key].pos and R()[key].pos.relTo
+        return rel ~= nil and rel ~= "UIParent"
+    end
+    local function Matching(key) return NS.Unlock.Matching("res:" .. key) end
+    local function MatchRows(key, on)
+        f:Row("Match the anchor's width", Toggle(function() return Matching(key) end,
+            function(v) NS.Unlock.SetMatch("res:" .. key, v) end), function() return on() and Anchored(key) end)
+        f:Row("Width offset", Slider(-50, 50, 1, function()
+            local m = R()[key].match
+            return (m and m.adjust) or 0
+        end, function(v) NS.Unlock.SetMatch("res:" .. key, nil, v) end), function() return on() and Matching(key) end)
+    end
+    f:Row("Width", Slider(40, 600, 1, Get("power", "width"), Set("power", "width")), function() return PowerOn() and not Matching("power") end)
+    MatchRows("power", PowerOn)
+    f:Row("Height", Slider(2, 60, 1, Get("power", "height"), Set("power", "height")), PowerOn)
+    f:Row("Text", Drop(function()
+        return { { "Auto (mana in %, others as a number)", "auto" }, { "Number", "value" }, { "Percent", "percent" },
+            { "Number and percent", "both" }, { "None", "none" } }
+    end, Get("power", "text"), Set("power", "text"), 240), PowerOn)
+    f:Row("Text position", Drop(function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end,
+        Get("power", "textPos"), Set("power", "textPos")), function() return PowerOn() and R().power.text ~= "none" end)
+    f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
+    f:Row("Color", Swatch(Get("power", "color"), Set("power", "color"), true), function() return PowerOn() and not R().power.colorByType end)
+
+    f:Section("Class resource")
+    f:Row("Show the class resource", Toggle(Get("class", "enabled"), Set("class", "enabled")))
+    local function ClassOn() return R().class.enabled end
+    f:Note(function()
+        if HasClass() then return "Shown as segments, one per point. Runes recharge in their segment." end
+        return "|cffffd100This spec has no class resource to show|r (combo points, holy power, chi, soul shards, arcane charges, essence or runes)."
+    end, 26)
+    f:Row("Width", Slider(40, 600, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") end)
+    MatchRows("class", ClassOn)
+    f:Row("Height", Slider(2, 60, 1, Get("class", "height"), Set("class", "height")), ClassOn)
+    f:Row("Gap between segments", Slider(0, 12, 1, Get("class", "gap"), Set("class", "gap")), ClassOn)
+    f:Row("Show the count", Toggle(function() return R().class.showText == true end, Set("class", "showText")), ClassOn)
+    local function ClassText() return ClassOn() and R().class.showText == true end
+    f:Row("Count position", Drop(function()
+        return { { "Center", "CENTER" }, { "Left", "LEFT" }, { "Right", "RIGHT" }, { "Above", "ABOVE" },
+            { "Left of the bar", "OUTLEFT" }, { "Right of the bar", "OUTRIGHT" } }
+    end, function() return R().class.textPos or "CENTER" end, Set("class", "textPos"), 180), ClassText)
+    f:Row("Count size", Slider(6, 32, 1, function() return R().class.fontSize or R().fontSize end, Set("class", "fontSize")), ClassText)
+    f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn)
+    f:Row("Color", Swatch(Get("class", "color"), Set("class", "color"), true), function() return ClassOn() and not R().class.colorByType end)
+
+    f:Section("Per spec")
+    f:Note(function() return "Turn either bar off for some specs. The switches above turn it off for all of them." end)
+    for i, sp in ipairs(NS.SpecList()) do
+        local label = (sp.icon and (Icon(sp.icon) .. " ") or "") .. sp.name
+        f:Row(label .. ": power bar", Toggle(function() return NS.Resources.SpecOn("power", sp.tag) end,
+            function(v) NS.Resources.SetSpecOn("power", sp.tag, v) end), function() return R().power.enabled end)
+        f:Row(label .. ": class resource", Toggle(function() return NS.Resources.SpecOn("class", sp.tag) end,
+            function(v) NS.Resources.SetSpecOn("class", sp.tag, v) end),
+            function() return R().class.enabled and NS.Resources.ClassPower(i) ~= nil end)
+    end
+
+    f:Section("Look (both bars)")
+    f:Row("Fill texture", function(cell)
+        return UI.MediaPicker(cell, 300, "statusbar", GetA("texture"), SetA("texture"), function() return R().power.color end)
+    end, nil, true)
+    f:Row("Background texture", function(cell)
+        return UI.MediaPicker(cell, 300, "statusbar", GetA("bgTexture"), SetA("bgTexture"), function() return { 0.55, 0.57, 0.62 } end)
+    end, nil, true)
+    f:Row("Background color", Swatch(GetA("bgColor"), SetA("bgColor"), true))
+    f:Row("Border", Toggle(GetA("border"), SetA("border")))
+    f:Row("Border color", Swatch(GetA("borderColor"), SetA("borderColor"), true), function() return R().border end)
+    f:Row("Border size", Slider(1, 6, 1, GetA("borderSize"), SetA("borderSize")), function() return R().border end)
+    f:Row("Ease big changes (spending, gaining)", Toggle(GetA("smooth"), SetA("smooth")))
+    f:Row("Font", function(cell)
+        return UI.MediaPicker(cell, 300, "font", GetA("font"), SetA("font"))
+    end, nil, true)
+    f:Row("Font size", Slider(6, 32, 1, GetA("fontSize"), SetA("fontSize")))
+    f:Row("Outline", Drop(OUTLINES, GetA("outline"), SetA("outline")))
+
+    f:Section("When to show")
+    f:Row("Show", Drop(function()
+        return { { "Always", "always" }, { "In combat", "combat" }, { "In combat or with an enemy targeted", "combatOrTarget" } }
+    end, GetA("visibility"), SetA("visibility"), 260))
+    f:Note(function()
+        return "While this window is open or the groups are unlocked, both bars stay visible so you can place them. Move them in unlock mode; groups can anchor to them there. Frame names for other addons: MyAuraBars_PowerBar, MyAuraBars_ClassResource."
+    end, 30)
+    f:Buttons({
+        { "Unlock to move them", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 170 },
+        { "Reset positions", function()
+            R().power.pos = NS.CopyTable(NS.DEFAULTS.resources.power.pos)
+            R().class.pos = NS.CopyTable(NS.DEFAULTS.resources.class.pos)
+            Re()
+        end, nil, 140 },
+    })
+    f:Finish()
+end
+
+-- Cast bars: the player cast bar and the GCD bar (Castbars.lua), one tab each
+local function BuildCastbarsPage()
+    local p = NewPage("castbars", "Cast bars", "Your cast bar and a global cooldown bar.")
+    O.castTab = O.castTab or "cast"
+    local bar = CreateFrame("Frame", nil, p)
+    bar:SetPoint("TOPLEFT", 20, -8)
+    bar:SetPoint("TOPRIGHT", -20, -8)
+    bar:SetHeight(28)
+    local line = UI.Tex(bar, "ARTWORK", C.line)
+    line:SetPoint("BOTTOMLEFT")
+    line:SetPoint("BOTTOMRIGHT")
+    line:SetHeight(1)
+    local tabs, holders, x = {}, {}, 0
+    for _, t in ipairs({ { "cast", "Player cast bar" }, { "gcd", "GCD bar" } }) do
+        local b = CreateFrame("Button", nil, bar)
+        b.text = UI.Text(b, t[2], 13, C.dim, "CENTER")
+        b.text:SetPoint("CENTER", 0, 2)
+        b:SetSize(b.text:GetStringWidth() + 28, 28)
+        b:SetPoint("BOTTOMLEFT", x, 0)
+        b.under = UI.Tex(b, "OVERLAY", C.accent)
+        b.under:SetPoint("BOTTOMLEFT")
+        b.under:SetPoint("BOTTOMRIGHT")
+        b.under:SetHeight(2)
+        b:SetScript("OnClick", function() O.castTab = t[1]; UI.RefreshAll() end)
+        x = x + b:GetWidth() + 2
+        local h = CreateFrame("Frame", nil, p)
+        h:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", -20, -4)
+        h:SetPoint("BOTTOMRIGHT")
+        tabs[t[1]], holders[t[1]] = b, h
+    end
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not p:IsShown() then return end
+        for id, h in pairs(holders) do h:SetShown(id == O.castTab) end
+        for id, b in pairs(tabs) do
+            b.under:SetShown(id == O.castTab)
+            b.text:SetTextColor(unpack(id == O.castTab and C.text or C.dim))
+        end
+    end
+
+    local function DBc(k) return NS.db.castbars[k] end
+    local function Re() NS.Castbars.Layout(); NS.Unlock.QueueSync() end
+    local function Mk(k)
+        local function G(key) return function() return DBc(k)[key] end end
+        local function S(key) return function(v) DBc(k)[key] = v; Re() end end
+        return G, S
+    end
+    local SIDES3 = function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end
+    local SIDES2 = function() return { { "Left", "LEFT" }, { "Right", "RIGHT" } } end
+    local DIRS = function() return { { "Horizontal", "HORIZONTAL" }, { "Vertical", "VERTICAL" } } end
+    local function Matching(id) return NS.Unlock.Matching(id) end
+    local function Anchored(k)
+        local pos = (k == "cast") and NS.Castbars.CastPos() or DBc(k).pos
+        local rel = pos and pos.relTo
+        return rel ~= nil and rel ~= "UIParent"
+    end
+    local function SizeRows(f, k, id, G, S, on)
+        f:Row("Width", Slider(20, 800, 1, G("width"), S("width")), function() return on() and not Matching(id) end)
+        f:Row("Height", Slider(2, 80, 1, G("height"), S("height")), on)
+        f:Row("Match the anchor's width", Toggle(function() return Matching(id) end, function(v) NS.Unlock.SetMatch(id, v) end),
+            function() return on() and Anchored(k) end)
+        f:Row("Width offset", Slider(-50, 50, 1, function()
+            local m = DBc(k).match
+            return (m and m.adjust) or 0
+        end, function(v) NS.Unlock.SetMatch(id, nil, v) end), function() return on() and Matching(id) end)
+    end
+    local function FillRows(f, G, S, on)
+        f:Row("Fill texture", function(cell)
+            return UI.MediaPicker(cell, 300, "statusbar", G("texture"), S("texture"), function() return G("color")() end)
+        end, nil, true)
+        f:Row("Class color", Toggle(G("classColor"), S("classColor")), on)
+        f:Row("Fill color", Swatch(G("color"), S("color"), true), function() return on() and not G("classColor")() end)
+        f:Row("Fill opacity", Slider(0.1, 1, 0.05, G("fillAlpha"), S("fillAlpha")), on)
+        f:Row("Spark", Toggle(G("spark"), S("spark")), on)
+        f:Row("Gradient", Toggle(G("gradient"), S("gradient")), on)
+        f:Row("Gradient to", Swatch(G("gradientColor"), S("gradientColor"), true), function() return on() and G("gradient")() end)
+        f:Row("Gradient direction", Drop(DIRS, G("gradientDir"), S("gradientDir")), function() return on() and G("gradient")() end)
+        f:Row("Background texture", function(cell)
+            return UI.MediaPicker(cell, 300, "statusbar", G("bgTexture"), S("bgTexture"), function() return { 0.55, 0.57, 0.62 } end)
+        end, nil, true)
+        f:Row("Background color", Swatch(G("bgColor"), S("bgColor"), true), on)
+        f:Section("Border")
+        f:Row("Border", Toggle(G("border"), S("border")), on)
+        f:Row("Border color", Swatch(G("borderColor"), S("borderColor"), true), function() return on() and G("border")() end)
+        f:Row("Border size (pixels)", Slider(1, 6, 1, G("borderSize"), S("borderSize")), function() return on() and G("border")() end)
+    end
+
+    -- Player cast bar
+    do
+        local f = FormIn(holders.cast, "castbars", "cast", 6, 20, FORM_W)
+        local G, S = Mk("cast")
+        local function On() return DBc("cast").enabled end
+        f:Section("Cast bar")
+        f:Row("Show the cast bar", Toggle(G("enabled"), S("enabled")))
+        f:Row("Keep Blizzard's cast bar too", Toggle(G("keepBlizzard"), S("keepBlizzard")), On)
+        f:Row("Keep it shown between casts", Toggle(G("alwaysShow"), S("alwaysShow")), On)
+        f:Note(function()
+            return "While this cast bar is on, Blizzard's is hidden (no /reload needed either way). Frame name for other addons: MyAuraBars_CastBar."
+        end)
+        f:Section("Size")
+        SizeRows(f, "cast", "res:cast", G, S, On)
+        f:Section("Fill")
+        FillRows(f, G, S, On)
+        f:Section("Spell icon")
+        f:Row("Show the icon", Toggle(G("showIcon"), S("showIcon")), On)
+        local function IconOn() return On() and G("showIcon")() end
+        f:Row("Icon on the right", Toggle(G("iconRight"), S("iconRight")), IconOn)
+        f:Row("Line between icon and bar", Toggle(G("iconDivider"), S("iconDivider")),
+            function() return IconOn() and (G("iconSize")() or 0) <= 0 end)
+        f:Row("Icon size (0 = inside the bar)", Slider(0, 80, 1, G("iconSize"), S("iconSize")), IconOn)
+        f:Row("Icon offset X", Slider(-50, 50, 1, G("iconX"), S("iconX")), IconOn)
+        f:Row("Icon offset Y", Slider(-50, 50, 1, G("iconY"), S("iconY")), IconOn)
+        f:Section("Spell name")
+        f:Row("Show the name", Toggle(G("showName"), S("showName")), On)
+        local function NameOn() return On() and G("showName")() end
+        f:Row("Position", Drop(SIDES3, G("nameSide"), S("nameSide")), NameOn)
+        f:Row("Size", Slider(6, 32, 1, G("nameSize"), S("nameSize")), NameOn)
+        f:Row("Offset X", Slider(-100, 100, 1, G("nameX"), S("nameX")), NameOn)
+        f:Row("Offset Y", Slider(-50, 50, 1, G("nameY"), S("nameY")), NameOn)
+        f:Row("Color", Swatch(G("nameColor"), S("nameColor"), true), NameOn)
+        f:Row("Show the rank", Toggle(G("showRank"), S("showRank")), NameOn)
+        f:Row("Shrink long names to fit", Toggle(G("fitName"), S("fitName")), NameOn)
+        f:Section("Time")
+        f:Row("Show the time", Toggle(G("showTimer"), S("showTimer")), On)
+        local function TimeOn() return On() and G("showTimer")() end
+        f:Row("Position", Drop(SIDES3, G("timerSide"), S("timerSide")), TimeOn)
+        f:Row("Size", Slider(6, 32, 1, G("timerSize"), S("timerSize")), TimeOn)
+        f:Row("Offset X", Slider(-100, 100, 1, G("timerX"), S("timerX")), TimeOn)
+        f:Row("Offset Y", Slider(-50, 50, 1, G("timerY"), S("timerY")), TimeOn)
+        f:Row("Color", Swatch(G("timerColor"), S("timerColor"), true), TimeOn)
+        f:Row("Show the total (1.2 / 2.5)", Toggle(G("totalTime"), S("totalTime")), TimeOn)
+        f:Section("Font")
+        f:Row("Font", function(cell) return UI.MediaPicker(cell, 300, "font", G("font"), S("font")) end, nil, true)
+        f:Row("Outline", Drop(OUTLINES, G("outline"), S("outline")), On)
+        f:Section("Colors by cast")
+        f:Row("Own color for channels", Toggle(G("channelColorOn"), S("channelColorOn")), On)
+        f:Row("Channel color", Swatch(G("channelColor"), S("channelColor"), true), function() return On() and G("channelColorOn")() end)
+        f:Row("Own color when it can't be interrupted", Toggle(G("lockedColorOn"), S("lockedColorOn")), On)
+        f:Row("Uninterruptible color", Swatch(G("lockedColor"), S("lockedColor"), true), function() return On() and G("lockedColorOn")() end)
+        f:Row("Gray while the target is out of range", Toggle(G("rangeGray"), S("rangeGray")), On)
+        f:Row("Empowered spells: red to green by stage", Toggle(G("empowerColors"), S("empowerColors")), On)
+        f:Section("Marks on the bar")
+        f:Row("Channel ticks", Toggle(G("ticks"), S("ticks")), On)
+        f:Row("Tick color", Swatch(G("tickColor"), S("tickColor"), true), function() return On() and G("ticks")() end)
+        f:Row("Mark the last tick", Toggle(G("lastTick"), S("lastTick")), function() return On() and G("ticks")() end)
+        f:Row("Last tick color", Swatch(G("lastTickColor"), S("lastTickColor"), true), function() return On() and G("ticks")() and G("lastTick")() end)
+        f:Row("Your tick counts (spellID=ticks, ...)", function(cell)
+            return UI.Edit(cell, 220, function() return NS.Castbars.TicksToText(DBc("cast").tickCounts) end,
+                function(v) DBc("cast").tickCounts = NS.Castbars.TextToTicks(v); Re() end)
+        end, function() return On() and G("ticks")() end, true)
+        f:Note(function() return "About 25 channels are built in, talents included (Castigation, Azure Celerity, Amplification, Quick Draw). Add or override one here as spellID=hits, e.g. 234153=6. Empowered spells always show their stages." end)
+        f:Row("Where the global cooldown ends", Toggle(G("gcdLine"), S("gcdLine")), On)
+        f:Row("GCD line color", Swatch(G("gcdLineColor"), S("gcdLineColor"), true), function() return On() and G("gcdLine")() end)
+        f:Section("Latency")
+        f:Row("Show latency", Toggle(G("latency"), S("latency")), On)
+        f:Row("Latency color", Swatch(G("latencyColor"), S("latencyColor"), true), function() return On() and G("latency")() end)
+        f:Row("Latency in ms", Toggle(G("latencyText"), S("latencyText")), function() return On() and G("latency")() end)
+        f:Section("Crafting")
+        f:Row("Time counts the whole batch", Toggle(G("craftTotal"), S("craftTotal")), On)
+        f:Row("One bar for the whole batch", Toggle(G("craftMerge"), S("craftMerge")), On)
+        f:Buttons({
+            { "Unlock to move it", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 150 },
+            { "Reset position", function()
+                DBc("cast").pos = { auto = true }; Re()
+            end, nil, 130 },
+        })
+        f:Finish()
+    end
+
+    -- GCD bar
+    do
+        local f = FormIn(holders.gcd, "castbars", "gcd", 6, 20, FORM_W)
+        local G, S = Mk("gcd")
+        local function On() return DBc("gcd").enabled end
+        f:Section("GCD bar")
+        f:Row("Show the GCD bar", Toggle(G("enabled"), S("enabled")))
+        f:Row("Keep it shown between GCDs", Toggle(G("alwaysShow"), S("alwaysShow")), On)
+        f:Row("Only in instances", Toggle(G("instanceOnly"), S("instanceOnly")), On)
+        f:Row("Only for instant spells (hide while casting)", Toggle(G("instantOnly"), S("instantOnly")), On)
+        f:Note(function() return "Frame name for other addons: MyAuraBars_GCDBar." end)
+        f:Section("Size and direction")
+        SizeRows(f, "gcd", "res:gcd", G, S, On)
+        f:Row("Orientation", Drop(function()
+            return { { "Horizontal", "HORIZONTAL" }, { "Vertical, filling up", "VERTICAL_UP" }, { "Vertical, filling down", "VERTICAL_DOWN" } }
+        end, G("orientation"), S("orientation"), 200), On)
+        f:Row("Start full and empty out", Toggle(G("deplete"), S("deplete")), On)
+        f:Row("Frame strata", Drop(function()
+            return { { "Low", "LOW" }, { "Medium", "MEDIUM" }, { "High", "HIGH" }, { "Dialog", "DIALOG" } }
+        end, G("strata"), S("strata")), On)
+        f:Section("Fill")
+        FillRows(f, G, S, On)
+        f:Buttons({
+            { "Unlock to move it", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 150 },
+            { "Reset position", function()
+                DBc("gcd").pos = NS.CopyTable(NS.DEFAULTS.castbars.gcd.pos); Re()
+            end, nil, 130 },
+        })
+        f:Finish()
+    end
+end
+
+local function BuildGroupPage()
+    BuildCastbarsPage()
+    BuildDisplayPage("bars")
+    BuildDisplayPage("icons")
+    BuildResourceGroupPage()
+    BuildPowerPage()
+end
+
+local function BuildProfilesPage()
+    local p = NewPage("profiles", "Profiles",
+        "Each profile has its own groups, auras and looks. Every character picks one; copy auras between specs, export or import.")
+    local f = FormIn(p, "profiles", nil, 10, 20, FORM_W)
+    f:Section("Profile")
+    f:Row("This character's profile", Drop(function()
+        local out = {}
+        for _, name in ipairs(NS.ProfileList()) do out[#out + 1] = { name, name } end
+        return out
+    end, function() return NS.ProfileName() end, function(v) NS.SetProfile(v) end, 200), nil, true)
+    f:Note(function()
+        local users = NS.ProfileUsers(NS.ProfileName())
+        return ("Used by: %s"):format(#users > 0 and table.concat(users, ", ") or "-")
+    end)
+    f:Buttons({
+        { "New (empty)", function() AskName("new", nil, "Name of the new, empty profile:") end, nil, 120, "accent" },
+        { "Copy as new", function()
+            AskName("copy", NS.ProfileName(), ("Name of the new profile (a copy of %s):"):format(NS.ProfileName()))
+        end, nil, 120 },
+        { "Rename", function() AskName("rename", NS.ProfileName(), "New name for this profile:") end, nil, 90 },
+        { "Reset", function()
+            Confirm(("Reset the profile \"%s\"? Its groups and auras are deleted."):format(NS.ProfileName()), NS.ResetProfile)
+        end, nil, 80 },
+    })
+    f:Row("Copy everything from", function(cell)
+        return UI.MenuButton(cell, 180, "Pick a profile...", function(root)
+            local any = false
+            for _, name in ipairs(NS.ProfileList()) do
+                if name ~= NS.ProfileName() then
+                    any = true
+                    root:CreateButton(name, function()
+                        Confirm(("Replace everything in \"%s\" with a copy of \"%s\"?"):format(NS.ProfileName(), name),
+                            function() NS.CopyProfileFrom(name) end)
+                    end)
+                end
+            end
+            if not any then root:CreateTitle("No other profiles") end
+        end)
+    end)
+    f:Row("Delete a profile", function(cell)
+        return UI.MenuButton(cell, 180, "Pick a profile...", function(root)
+            local any = false
+            for _, name in ipairs(NS.ProfileList()) do
+                if name ~= NS.ProfileName() then
+                    any = true
+                    root:CreateButton(name, function()
+                        Confirm(("Delete the profile \"%s\"? Characters using it go back to Default."):format(name),
+                            function() NS.DeleteProfile(name) end)
+                    end)
+                end
+            end
+            if not any then root:CreateTitle("No other profiles (the active one can't be deleted)") end
+        end)
+    end)
+    f:Section("Copy between specs")
+    f:Row("Copy all of this spec's auras to", function(cell)
+        return UI.MenuButton(cell, 180, "Pick a spec...", function(root)
+            for _, s in ipairs(NS.SpecList()) do
+                if s.tag ~= Spec() then
+                    root:CreateButton(s.name, function()
+                        local n = NS.CopyAllBars(Spec(), s.tag)
+                        NS.Print(("%d auras copied to %s"):format(n, s.name))
+                    end)
+                end
+            end
+        end)
+    end, nil, true)
+    ------------------------------------------------------------------------
+    -- Share: export / import, one at a time
+    ------------------------------------------------------------------------
+    f:Section("Share: export / import")
+    local share = { mode = "export", what = "spec", looks = true }
+    local panes = {}
+    local tabs = {}
+    f:Block(34, function(fr, w)
+        local function Seg(id, text, x, segW)
+            local b = CreateFrame("Button", nil, fr)
+            b:SetSize(segW, 30)
+            b:SetPoint("TOPLEFT", x, 0)
+            b.bg = UI.Tex(b, "BACKGROUND", C.card)
+            b.bg:SetAllPoints()
+            b.outline = UI.Outline(b, C.edge)
+            b.text = UI.Text(b, text, 13, C.dim, "CENTER")
+            b.text:SetPoint("CENTER")
+            b:SetScript("OnClick", function() share.mode = id; UI.RefreshAll() end)
+            tabs[id] = b
+        end
+        local segW = (w - 8) / 2
+        Seg("export", "Export: make a string to share", 0, segW)
+        Seg("import", "Import: paste a string", segW + 8, segW)
+    end)
+    UI.refreshers[#UI.refreshers + 1] = function()
+        for id, b in pairs(tabs) do
+            local on = share.mode == id
+            b.bg:SetVertexColor(unpack(on and C.accentSoft or C.card))
+            b.outline(on and C.accent or C.edge)
+            b.text:SetTextColor(unpack(on and C.text or C.dim))
+        end
+        for id, pane in pairs(panes) do pane:SetShown(share.mode == id) end
+    end
+    local top = f.y
+    local function Pane(id)
+        local holder = CreateFrame("Frame", nil, f.parent)
+        holder:SetPoint("TOPLEFT", 0, top)
+        holder:SetWidth(FORM_W)
+        panes[id] = holder
+        return UI.Form(holder, FORM_W, "profiles", nil, f.scroll), holder
+    end
+
+    -- Export ---------------------------------------------------------------
+    local ef, eHolder = Pane("export")
+    local exArea
+    local exInfo = ""
+    local function ClassLabel() return NS.Profiles.ClassName(select(3, UnitClass("player"))) end
+    local function MakeExport()
+        local P = NS.Profiles
+        local payload
+        if share.what == "spec" then payload = P.BuildSpec(Spec(), share.looks)
+        elseif share.what == "class" then payload = P.BuildClass(share.looks)
+        else payload = P.BuildProfile() end
+        local text, err = P.Encode(payload)
+        if not text then
+            exInfo = "|cffff6060Export failed: " .. tostring(err) .. "|r"
+            exArea.eb:SetText("")
+            return
+        end
+        local title, detail = P.Summary(payload)
+        exInfo = ("|cff4fc3f7%s|r  ·  %s  ·  %d characters. It's selected: press Ctrl+C to copy it."):format(title, detail, #text)
+        exArea.eb:SetText(text)
+        exArea.eb:SetFocus()
+        exArea.eb:HighlightText()
+    end
+    ef:Row("What to share", function(cell)
+        return UI.Dropdown(cell, 280, function()
+            return {
+                { "This spec: " .. NS.SpecName(Spec()), "spec" },
+                { "Every " .. ClassLabel() .. " spec", "class" },
+                { "The whole profile (\"" .. NS.ProfileName() .. "\", every class)", "profile" },
+            }
+        end, function() return share.what end, function(v) share.what = v; exInfo = ""; exArea.eb:SetText("") end)
+    end, nil, true)
+    ef:Row("Include the shared looks (text layout, glows)", Toggle(function() return share.what == "profile" or share.looks end,
+        function(v) share.looks = v; exInfo = ""; exArea.eb:SetText("") end), function() return share.what ~= "profile" end, true)
+    ef:Buttons({
+        { "Create export string", MakeExport, nil, 190, "accent" },
+        { "Select all", function()
+            if exArea.eb:GetText() ~= "" then exArea.eb:SetFocus(); exArea.eb:HighlightText() end
+        end, function() return exArea and exArea.eb:GetText() ~= "" end, 110 },
+    })
+    ef:Note(function()
+        if exInfo ~= "" then return exInfo end
+        return "Pick what to share and press Create: the string appears below, ready to copy."
+    end, 30)
+    ef:Block(190, function(fr, w)
+        exArea = UI.TextArea(fr, w, 190, "The export string appears here.")
+        exArea:SetPoint("TOPLEFT")
+        -- the string is for copying: typing into it puts it back
+        exArea.eb:SetScript("OnChar", function(e) MakeExport() end)
+    end)
+    ef:Finish()
+
+    -- Import ---------------------------------------------------------------
+    local imf = Pane("import")
+    local imp = { target = "new", name = "", tag = nil, looks = true }
+    local parsed, why
+    local inArea
+    local function Parse()
+        local text = inArea.eb:GetText()
+        parsed, why = NS.Profiles.Decode(text)
+        if parsed then
+            imp.name = NS.Profiles.SuggestName(parsed)
+            if parsed.kind == "profile" and imp.target == "add" then imp.target = "new" end
+            imp.looks = true
+        end
+        UI.RefreshAll()
+    end
+    imf:Block(110, function(fr, w)
+        inArea = UI.TextArea(fr, w, 110, "Paste an export string here (Ctrl+V)")
+        inArea:SetPoint("TOPLEFT")
+        local pending
+        inArea.eb:SetScript("OnTextChanged", function(e, user)
+            if not user then return end
+            if pending then return end
+            pending = true
+            C_Timer.After(0.15, function() pending = nil; Parse() end)
+        end)
+    end)
+    -- what the string holds
+    imf:Block(46, function(fr, w)
+        local card = UI.Tex(fr, "BACKGROUND", C.card)
+        card:SetAllPoints()
+        local bar = UI.Tex(fr, "ARTWORK", C.off)
+        bar:SetPoint("TOPLEFT")
+        bar:SetPoint("BOTTOMLEFT")
+        bar:SetWidth(3)
+        local title = UI.Text(fr, "", 13, C.text)
+        title:SetPoint("TOPLEFT", 14, -8)
+        title:SetPoint("RIGHT", -10, 0)
+        local detail = UI.Text(fr, "", 11, C.dim)
+        detail:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+        detail:SetPoint("RIGHT", -10, 0)
+        UI.refreshers[#UI.refreshers + 1] = function()
+            if not fr:IsVisible() then return end
+            if parsed then
+                local t, d = NS.Profiles.Summary(parsed)
+                bar:SetVertexColor(0.35, 0.85, 0.45, 1)
+                title:SetText(t)
+                detail:SetText(d)
+            elseif why and why ~= "empty" then
+                bar:SetVertexColor(unpack(C.danger))
+                title:SetText("|cffff6060Can't import this|r")
+                detail:SetText(why)
+            else
+                bar:SetVertexColor(unpack(C.off))
+                title:SetText("Nothing pasted yet")
+                detail:SetText("What the string holds shows here before anything changes.")
+            end
+        end
+    end)
+    local function Ready() return parsed ~= nil end
+    imf:Row("Import into", function(cell)
+        return UI.Dropdown(cell, 300, function()
+            local out = { { "A new profile (safest: nothing of yours changes)", "new" } }
+            if not (parsed and parsed.kind == "profile") then
+                out[#out + 1] = { "This profile: add next to my groups", "add" }
+            end
+            out[#out + 1] = { "This profile: replace what it covers", "replace" }
+            return out
+        end, function() return imp.target end, function(v) imp.target = v end)
+    end, Ready, true)
+    imf:Row("New profile's name", function(cell)
+        return UI.Edit(cell, 220, function() return imp.name end, function(v) imp.name = v or "" end)
+    end, function() return Ready() and imp.target == "new" end, true)
+    imf:Row("Into spec", function(cell)
+        return UI.Dropdown(cell, 220, function()
+            local out = {}
+            for _, s in ipairs(NS.SpecList()) do out[#out + 1] = { s.name, s.tag } end
+            return out
+        end, function() return imp.tag or Spec() end, function(v) imp.tag = v end)
+    end, function() return Ready() and parsed.kind == "spec" end, true)
+    imf:Row("Also take its shared looks (text layout, glows)", Toggle(function() return imp.looks end,
+        function(v) imp.looks = v end),
+        function() return Ready() and parsed.kind ~= "profile" and type(parsed.looks) == "table" end, true)
+    imf:Note(function()
+        if not parsed then return "" end
+        if imp.target == "new" then
+            return "A new profile is made with it and this character switches to it. Your current profile stays as it is: switch back any time above."
+        elseif imp.target == "add" then
+            return "Its groups and auras are added next to yours; auras you already have are skipped."
+        elseif parsed.kind == "profile" then
+            return ("|cffffd100Everything in \"%s\" is replaced.|r"):format(NS.ProfileName())
+        elseif parsed.kind == "spec" then
+            return ("|cffffd100The groups and auras of %s in \"%s\" are replaced.|r"):format(NS.SpecName(imp.tag or Spec()), NS.ProfileName())
+        end
+        return ("|cffffd100The groups and auras of every %s spec in \"%s\" are replaced.|r"):format(ClassLabel(), NS.ProfileName())
+    end, 30)
+    imf:Buttons({
+        { "Import", function()
+            if not parsed then return end
+            local opts = { target = imp.target, name = imp.name, tag = imp.tag or Spec(), looks = imp.looks }
+            local function Go()
+                local ok, msg = NS.Profiles.Import(parsed, opts)
+                NS.Print(msg)
+                if ok then
+                    inArea.eb:SetText("")
+                    parsed, why = nil, nil
+                    UI.RefreshAll()
+                end
+            end
+            if imp.target == "replace" then
+                Confirm("Replace part of \"" .. NS.ProfileName() .. "\" with the import? This can't be undone.", Go)
+            else
+                Go()
+            end
+        end, Ready, 140, "accent" },
+        { "Clear", function() inArea.eb:SetText(""); parsed, why = nil, nil end, nil, 90 },
+    })
+    imf:Finish()
+
+    -- the page is as tall as the taller pane
+    f.y = top - math.max(eHolder:GetHeight(), panes.import:GetHeight()) - 10
+    f:Finish()
+end
+
+local function BuildGeneralPage()
+    local p = NewPage("general", "General", "Moving the groups, Blizzard's own bars, and this window.")
+    local f = FormIn(p, "general", nil, 10, 20, FORM_W)
+    f:Section("Groups")
+    f:Row("Unlock groups (drag to move)", Toggle(function() return not NS.db.locked end, function(v) NS.Display.SetLocked(not v) end))
+    f:Row("Reset group positions", function(cell)
+        return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.MYAURABARS("reset") end)
+    end)
+    f:Section("Blizzard")
+    f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
+        function(v) NS.db.hideBlizzard = v; NS.Mirror.ApplyHide() end))
+    f:Row("Cooldown Manager settings", function(cell)
+        return UI.Button(cell, "Open", 80, 22, function()
+            local cv = CooldownViewerSettings
+            if not cv then return end
+            if cv:IsShown() then pcall(HideUIPanel, cv) else pcall(ShowUIPanel, cv) end
+        end)
+    end)
+    f:Note(function()
+        return "Blizzard's Tracked Bars must stay shown (visibility Always in Edit Mode) for copied bars to update; hiding sets their opacity to 0."
+    end, 30)
+    f:Section("This window")
+    f:Row("Window scale", Slider(0.6, 1.4, 0.05, function() return NS.acct.optScale or 1 end, function(v)
+        NS.acct.optScale = v
+        win:SetScale(v)
+    end))
+    f:Row("Window font", function(cell)
+        return UI.MediaPicker(cell, 220, "font", function() return NS.acct.uiFont or NS.Media.UI_FONT_DEFAULT end,
+            function(v) NS.acct.uiFont = v; O.fontChanged = true end)
+    end)
+    f:Note(function()
+        return O.fontChanged and "|cffffd100The new window font shows after a /reload.|r"
+            or "Bar fonts and textures are set per group. Add your own in the addon's Media folder (see Media\\README.txt)."
+    end, 26)
+    -- fonts and textures from other addons' folders (Media.lua): most come
+    -- in by themselves; this adds any file by its path
+    f:Section("Fonts and textures from other addons")
+    f:Note(function()
+        return "Media other addons share (LibSharedMedia, EllesmereUI's bar textures) is already in every picker: type the addon's name in the search to list only its files. For anything else, add the file by its path below, starting at the addon's folder, e.g. SomeAddon/Media/Bar.tga (slashes either way)."
+    end, 40)
+    O.addKind = O.addKind or "statusbar"
+    O.addName, O.addPath = O.addName or "", O.addPath or ""
+    O.addMsg = O.addMsg or ""
+    f:Row("Kind", Drop(function() return { { "Bar texture", "statusbar" }, { "Font", "font" } } end,
+        function() return O.addKind end, function(v) O.addKind = v end))
+    f:Row("Name in the menus", function(cell)
+        return UI.Edit(cell, 220, function() return O.addName end, function(v) O.addName = v or "" end)
+    end)
+    f:Row("File path", function(cell)
+        return UI.Edit(cell, 300, function() return O.addPath end, function(v) O.addPath = v or "" end)
+    end, nil, true)
+    f:Buttons({
+        { "Add", function()
+            local name = tostring(O.addName or ""):gsub("^%s+", ""):gsub("%s+$", "")
+            local path = NS.Media.NormalizePath(O.addPath)
+            if name == "" or not path then
+                O.addMsg = "|cffff8080Give it a name and a file path.|r"
+            elseif O.addKind == "font" and not NS.Media.FontWorks(path) then
+                O.addMsg = "|cffff8080That font doesn't load: check the path (and restart the game if the file is new).|r"
+            else
+                NS.acct.customMedia = NS.acct.customMedia or {}
+                local list = NS.acct.customMedia[O.addKind] or {}
+                NS.acct.customMedia[O.addKind] = list
+                for i = #list, 1, -1 do if list[i][1] == name then table.remove(list, i) end end
+                list[#list + 1] = { name, path }
+                NS.Media.Changed()
+                O.addMsg = ("|cff55ff55Added %s.|r A texture that shows blank: check the path."):format(name)
+                O.addName, O.addPath = "", ""
+            end
+            UI.RefreshAll()
+        end, nil, 90 },
+    })
+    f:Note(function() return O.addMsg end, 20)
+    f:Row("Remove an added file", function(cell)
+        return UI.MenuButton(cell, 220, function()
+            local n = 0
+            for _, list in pairs(NS.acct.customMedia or {}) do n = n + #list end
+            return n == 0 and "None added" or (n .. " added")
+        end, function(root)
+            local any = false
+            for _, kind in ipairs({ "statusbar", "font" }) do
+                local list = NS.acct.customMedia and NS.acct.customMedia[kind] or {}
+                for i, e in ipairs(list) do
+                    any = true
+                    root:CreateButton((kind == "font" and "Font: " or "Texture: ") .. e[1] .. "  |cff8a8f99" .. e[2] .. "|r", function()
+                        table.remove(list, i)
+                        NS.Media.Changed()
+                        UI.RefreshAll()
+                    end)
+                end
+            end
+            if not any then root:CreateTitle("Nothing added yet") end
+        end)
+    end)
+    f:Section("Commands")
+    f:Note(function()
+        return "/mab  this window   ·   /mab unlock | lock   ·   /mab reset  group positions   ·   /mab debug  what each aura is doing"
+    end, 30)
+    f:Finish()
+end
+
+----------------------------------------------------------------------------
+-- Search
+----------------------------------------------------------------------------
+
+local PAGE_NAMES = { bars = "Bar groups", icons = "Icon groups", resources = "Resource groups", power = "Resources", castbars = "Cast bars",
+    aura = "Aura", add = "Add aura", profiles = "Profiles", general = "General" }
+local TAB_NAMES = { layout = "Layout", appearance = "Appearance", text = "Text", effects = "Effects",
+    general = "General", load = "Load", stacks = "Stacks & effects", look = "Look", bars = "Bars", icons = "Icons", pandemic = "Pandemic", procs = "Procs" }
+
+local function BuildSearch(parent)
+    local box = UI.Field(parent, 220, 24)
+    local hint = UI.Text(box, "Search settings...", 12, C.dim)
+    hint:SetPoint("LEFT", 6, 0)
+    local results = CreateFrame("Frame", nil, parent)
+    results:SetFrameStrata("FULLSCREEN_DIALOG")
+    results:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 0, -2)
+    results:SetWidth(320)
+    UI.Tex(results, "BACKGROUND", C.side):SetAllPoints()
+    UI.Outline(results, C.accent)
+    results:Hide()
+    local buttons = {}
+    for i = 1, 10 do
+        local b = CreateFrame("Button", nil, results)
+        b:SetSize(318, 24)
+        b:SetPoint("TOPLEFT", 1, -1 - (i - 1) * 24)
+        UI.Tex(b, "HIGHLIGHT", C.accentSoft):SetAllPoints()
+        b.text = UI.Text(b, "", 12, C.text)
+        b.text:SetPoint("LEFT", 8, 0)
+        b.where = UI.Text(b, "", 10, C.dim, "RIGHT")
+        b.where:SetPoint("RIGHT", -8, 0)
+        b:SetScript("OnClick", function(self)
+            local e = self.entry
+            results:Hide()
+            box.eb:SetText("")
+            box.eb:ClearFocus()
+            if e.page == "bars" or e.page == "icons" then O.groupTab = e.tab or O.groupTab
+            elseif e.page == "resources" then O.resTab = e.tab or O.resTab
+            elseif e.page == "castbars" then O.castTab = e.tab or O.castTab
+            elseif e.page == "aura" then
+                O.auraTab = e.tab or O.auraTab
+                -- aura settings need an aura: take the group's first if none is picked
+                if not Sel() then
+                    local list = NS.BarList(Spec())
+                    for i, cfg in ipairs(list) do
+                        if NS.GroupOf(cfg, Spec()) == CurrentGroup() then O.selected = i break end
+                    end
+                    O.selected = O.selected or (list[1] and 1 or nil)
+                end
+            end
+            O.ShowPage(e.page)
+            UI.Reveal(e)
+        end)
+        buttons[i] = b
+    end
+    box.eb:SetScript("OnTextChanged", function(e)
+        local q = e:GetText():lower()
+        hint:SetShown(q == "")
+        if #q < 2 then results:Hide() return end
+        local n = 0
+        for _, entry in ipairs(UI.index) do
+            if n >= #buttons then break end
+            if entry.label:lower():find(q, 1, true) then
+                n = n + 1
+                local b = buttons[n]
+                b.entry = entry
+                b.text:SetText(entry.label)
+                local where = PAGE_NAMES[entry.page] or entry.page
+                if entry.tab then where = where .. " > " .. (TAB_NAMES[entry.tab] or entry.tab) end
+                b.where:SetText(where)
+                b:Show()
+            end
+        end
+        for i = n + 1, #buttons do buttons[i]:Hide() end
+        results:SetHeight(math.max(1, n) * 24 + 2)
+        results:SetShown(n > 0)
+    end)
+    box.eb:SetScript("OnEscapePressed", function(e) e:SetText(""); e:ClearFocus() end)
+    box.eb:SetScript("OnEnterPressed", function()
+        if results:IsShown() and buttons[1]:IsShown() then buttons[1]:Click() end
+    end)
+    return box
+end
+
+----------------------------------------------------------------------------
+-- The window
+----------------------------------------------------------------------------
+
+local function NavButton(parent, text, icon, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(SIDE_W, 32)
+    b.sel = UI.Tex(b, "BACKGROUND", C.accentSoft)
+    b.sel:SetAllPoints()
+    b.bar = UI.Tex(b, "ARTWORK", C.accent)
+    b.bar:SetPoint("TOPLEFT")
+    b.bar:SetPoint("BOTTOMLEFT")
+    b.bar:SetWidth(3)
+    UI.Tex(b, "HIGHLIGHT", { 1, 1, 1, 0.04 }):SetAllPoints()
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(16, 16)
+    b.icon:SetPoint("LEFT", 18, 0)
+    b.icon:SetTexture(icon)
+    b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    b.text = UI.Text(b, text, 13, C.text)
+    b.text:SetPoint("LEFT", b.icon, "RIGHT", 10, 0)
+    b:SetScript("OnClick", onClick)
+    return b
+end
+
+local function Build()
+    win = CreateFrame("Frame", "MyAuraBarsOptions", UIParent)
+    win:SetSize(WIN_W, WIN_H)
+    win:SetPoint("CENTER")
+    win:SetFrameStrata("DIALOG")
+    win:SetToplevel(true)
+    win:SetClampedToScreen(true)
+    win:SetMovable(true)
+    win:EnableMouse(true)
+    win:SetScale(NS.acct.optScale or 1)
+    win:Hide()
+    tinsert(UISpecialFrames, "MyAuraBarsOptions")
+    -- a soft shadow: rings of faint black growing out of the edge
+    for i = 1, 8 do
+        local sh = win:CreateTexture(nil, "BACKGROUND", nil, -8)
+        sh:SetColorTexture(0, 0, 0, 0.07 - i * 0.007)
+        sh:SetPoint("TOPLEFT", -i * 1.5, i * 1.5)
+        sh:SetPoint("BOTTOMRIGHT", i * 1.5, -i * 1.5 - 2)
+    end
+    local winBg = UI.Tex(win, "BACKGROUND", C.bg)
+    winBg:SetAllPoints()
+    UI.Outline(win, { 1, 1, 1, 0.09 })
+    -- the accent line along the top, fading out to the right
+    local topLine = win:CreateTexture(nil, "OVERLAY")
+    topLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+    topLine:SetPoint("TOPLEFT", 1, -1)
+    topLine:SetPoint("TOPRIGHT", -1, -1)
+    topLine:SetHeight(2)
+    topLine:SetGradient("HORIZONTAL", CreateColor(0.31, 0.76, 0.97, 1), CreateColor(0.31, 0.76, 0.97, 0.05))
+
+    -- sidebar
+    local side = CreateFrame("Frame", nil, win)
+    side:SetPoint("TOPLEFT")
+    side:SetPoint("BOTTOMLEFT")
+    side:SetWidth(SIDE_W)
+    UI.Tex(side, "BACKGROUND", C.side):SetAllPoints()
+    local sideLine = UI.Tex(side, "BORDER", C.line)
+    sideLine:SetPoint("TOPRIGHT")
+    sideLine:SetPoint("BOTTOMRIGHT")
+    sideLine:SetWidth(1)
+    -- the name: a mark of three bars, then "My Aura Bars"
+    local mark = CreateFrame("Frame", nil, side)
+    mark:SetSize(20, 18)
+    mark:SetPoint("TOPLEFT", 18, -22)
+    for i, w in ipairs({ 20, 14, 8 }) do
+        local b = UI.Tex(mark, "ARTWORK", C.accent)
+        b:SetSize(w, 4)
+        b:SetPoint("TOPLEFT", 0, -(i - 1) * 7)
+        b:SetAlpha(1 - (i - 1) * 0.28)
+    end
+    local logo = UI.Text(side, "|cff4fc3f7My|r Aura Bars", 19, C.text)
+    logo:SetPoint("LEFT", mark, "RIGHT", 9, 0)
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")
+    local ver = UI.Text(side, "v" .. tostring(version or "?"), 10, C.faint)
+    ver:SetPoint("BOTTOMLEFT", logo, "BOTTOMRIGHT", 7, 2)
+
+    local specDD = UI.Dropdown(side, SIDE_W - 36, function()
+        local out = {}
+        for _, s in ipairs(NS.SpecList()) do
+            out[#out + 1] = { (s.icon and (Icon(s.icon) .. " ") or "") .. s.name .. (NS.IsCurrentSpec(s.tag) and " |cff80ff80(playing)|r" or ""), s.tag }
+        end
+        return out
+    end, Spec, function(v)
+        O.spec = v
+        O.selected = nil
+        O.group = nil
+        if O.page == "aura" then O.page = "group" end
+    end)
+    specDD:SetPoint("TOPLEFT", 18, -54)
+
+    -- bottom: new group / add aura, then Profiles and General
+    local general = NavButton(side, "General", 136243, function() O.ShowPage("general") end)
+    general:SetPoint("BOTTOMLEFT", 0, 10)
+    local profiles = NavButton(side, "Profiles", 133743, function() O.ShowPage("profiles") end)
+    profiles:SetPoint("BOTTOMLEFT", general, "TOPLEFT", 0, 0)
+    -- Bar groups / Icon groups, each with a small drawn sign instead of an icon
+    local function Glyph(b, icons)
+        b.icon:SetTexture(nil)
+        local g = CreateFrame("Frame", nil, b)
+        g:SetSize(16, 16)
+        g:SetPoint("CENTER", b.icon, "CENTER")
+        if icons then
+            for i = 0, 3 do
+                local t = UI.Tex(g, "ARTWORK", C.accent)
+                t:SetSize(7, 7)
+                t:SetPoint("TOPLEFT", (i % 2) * 9, -math.floor(i / 2) * 9)
+            end
+        else
+            for i, w in ipairs({ 16, 12, 8 }) do
+                local t = UI.Tex(g, "ARTWORK", C.accent)
+                t:SetSize(w, 4)
+                t:SetPoint("TOPLEFT", 0, -(i - 1) * 6)
+            end
+        end
+    end
+    local castNav = NavButton(side, "Cast bars", nil, function() O.ShowPage("castbars") end)
+    castNav:SetPoint("BOTTOMLEFT", profiles, "TOPLEFT", 0, 0)
+    do  -- a drawn sign: a bar with a spark
+        castNav.icon:SetTexture(nil)
+        local g = CreateFrame("Frame", nil, castNav)
+        g:SetSize(16, 16)
+        g:SetPoint("CENTER", castNav.icon, "CENTER")
+        local frame = UI.Tex(g, "ARTWORK", { C.accent[1], C.accent[2], C.accent[3], 0.35 })
+        frame:SetSize(16, 7)
+        frame:SetPoint("LEFT", 0, 0)
+        local fill = UI.Tex(g, "ARTWORK", C.accent)
+        fill:SetSize(10, 7)
+        fill:SetPoint("LEFT", 0, 0)
+        local spark = UI.Tex(g, "OVERLAY", { 1, 1, 1, 0.9 })
+        spark:SetSize(2, 11)
+        spark:SetPoint("CENTER", fill, "RIGHT", 0, 0)
+    end
+    local powerNav = NavButton(side, "Resources", nil, function() O.ShowPage("power") end)
+    powerNav:SetPoint("BOTTOMLEFT", castNav, "TOPLEFT", 0, 0)
+    do  -- a drawn sign: a long bar over a row of segments
+        powerNav.icon:SetTexture(nil)
+        local g = CreateFrame("Frame", nil, powerNav)
+        g:SetSize(16, 16)
+        g:SetPoint("CENTER", powerNav.icon, "CENTER")
+        local t = UI.Tex(g, "ARTWORK", C.accent)
+        t:SetSize(16, 5)
+        t:SetPoint("TOPLEFT", 0, -2)
+        for i = 0, 2 do
+            local seg = UI.Tex(g, "ARTWORK", C.accent)
+            seg:SetSize(4, 4)
+            seg:SetPoint("TOPLEFT", i * 6, -10)
+            seg:SetAlpha(0.7)
+        end
+    end
+    local resNav = NavButton(side, "Resource groups", nil, function() O.ShowPage("resources") end)
+    resNav:SetPoint("BOTTOMLEFT", powerNav, "TOPLEFT", 0, 0)
+    do  -- segments in rows
+        resNav.icon:SetTexture(nil)
+        local g = CreateFrame("Frame", nil, resNav)
+        g:SetSize(16, 16)
+        g:SetPoint("CENTER", resNav.icon, "CENTER")
+        for row = 0, 1 do
+            for i = 0, 2 do
+                local seg = UI.Tex(g, "ARTWORK", C.accent)
+                seg:SetSize(4, 5)
+                seg:SetPoint("TOPLEFT", i * 6, -2 - row * 8)
+                if row == 1 and i == 2 then seg:SetAlpha(0.35) end
+            end
+        end
+    end
+    local iconsNav = NavButton(side, "Icon groups", nil, function() O.ShowPage("icons") end)
+    iconsNav:SetPoint("BOTTOMLEFT", resNav, "TOPLEFT", 0, 0)
+    Glyph(iconsNav, true)
+    local barsNav = NavButton(side, "Bar groups", nil, function() O.ShowPage("bars") end)
+    barsNav:SetPoint("BOTTOMLEFT", iconsNav, "TOPLEFT", 0, 0)
+    Glyph(barsNav, false)
+    local sep = UI.Tex(side, "BORDER", C.line)
+    sep:SetPoint("BOTTOMLEFT", barsNav, "TOPLEFT", 14, 6)
+    sep:SetPoint("BOTTOMRIGHT", barsNav, "TOPRIGHT", -14, 6)
+    sep:SetHeight(1)
+    local newGroup = UI.Button(side, "+ New group", (SIDE_W - 42) / 2, 24, function()
+        O.SelectGroup(NS.AddGroup(nil, CurrentGroup(), Spec()))
+    end)
+    newGroup:SetPoint("BOTTOMLEFT", sep, "TOPLEFT", 4, 8)
+    local addAura = UI.Button(side, "+ Add aura", (SIDE_W - 42) / 2, 24, function() O.ShowPage("add") end, "accent")
+    addAura:SetPoint("LEFT", newGroup, "RIGHT", 6, 0)
+
+    -- the tree, between the spec picker and those buttons
+    local treeSF = CreateFrame("ScrollFrame", nil, side, "ScrollFrameTemplate")
+    treeSF:SetPoint("TOPLEFT", 6, -90)
+    treeSF:SetPoint("BOTTOMRIGHT", newGroup, "TOPLEFT", SIDE_W - 30, 10)
+    treeSF:ClearAllPoints()
+    treeSF:SetPoint("TOPLEFT", side, "TOPLEFT", 6, -90)
+    treeSF:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -20, 280)
+    treeChild = CreateFrame("Frame", nil, treeSF)
+    treeChild:SetSize(SIDE_W - 22, 1)
+    treeSF:SetScrollChild(treeChild)
+    local ghost = CreateFrame("Frame", nil, UIParent)
+    ghost:SetFrameStrata("TOOLTIP")
+    ghost:SetHeight(22)
+    UI.Tex(ghost, "BACKGROUND", C.raised):SetAllPoints()
+    UI.Outline(ghost, C.accent)
+    ghost.text = UI.Text(ghost, "", 12, C.text, "CENTER")
+    ghost.text:SetPoint("CENTER")
+    ghost:Hide()
+    drag.ghost = ghost
+    drag.line = UI.Tex(treeChild, "OVERLAY", C.accent)
+    drag.line:SetHeight(2)
+    drag.line:Hide()
+
+    -- header (drag the window by it)
+    local head = CreateFrame("Frame", nil, win)
+    head:SetPoint("TOPLEFT", side, "TOPRIGHT", 0, 0)
+    head:SetPoint("TOPRIGHT")
+    head:SetHeight(76)
+    head:EnableMouse(true)
+    head:RegisterForDrag("LeftButton")
+    head:SetScript("OnDragStart", function() win:StartMoving() end)
+    head:SetScript("OnDragStop", function() win:StopMovingOrSizing() end)
+    -- a faint accent glow behind the title
+    local glow = head:CreateTexture(nil, "BACKGROUND")
+    glow:SetTexture("Interface\\Buttons\\WHITE8X8")
+    glow:SetAllPoints()
+    glow:SetGradient("VERTICAL", CreateColor(0.31, 0.76, 0.97, 0), CreateColor(0.31, 0.76, 0.97, 0.07))
+    header.title = UI.Text(head, "", 22, C.text)
+    header.title:SetPoint("TOPLEFT", 24, -18)
+    header.subtitle = UI.Text(head, "", 12, C.dim)
+    header.subtitle:SetPoint("TOPLEFT", header.title, "BOTTOMLEFT", 0, -6)
+    local close = CreateFrame("Button", nil, head)
+    close:SetSize(26, 26)
+    close:SetPoint("TOPRIGHT", -12, -12)
+    close.x = UI.Text(close, "x", 16, C.dim, "CENTER")
+    close.x:SetPoint("CENTER", 0, 1)
+    close:SetScript("OnEnter", function() close.x:SetTextColor(unpack(C.danger)) end)
+    close:SetScript("OnLeave", function() close.x:SetTextColor(unpack(C.dim)) end)
+    close:SetScript("OnClick", function() win:Hide() end)
+    local search = BuildSearch(head)
+    search:SetPoint("RIGHT", close, "LEFT", -12, 0)
+    header.title:SetPoint("RIGHT", search, "LEFT", -20, 0)
+    local headLine = UI.Tex(head, "BORDER", C.line)
+    headLine:SetPoint("BOTTOMLEFT")
+    headLine:SetPoint("BOTTOMRIGHT")
+    headLine:SetHeight(1)
+
+    -- footer
+    local foot = CreateFrame("Frame", nil, win)
+    foot:SetPoint("BOTTOMLEFT", side, "BOTTOMRIGHT", 0, 0)
+    foot:SetPoint("BOTTOMRIGHT")
+    foot:SetHeight(48)
+    UI.Tex(foot, "BACKGROUND", { 0, 0, 0, 0.18 }):SetAllPoints()
+    local footLine = UI.Tex(foot, "BORDER", C.line)
+    footLine:SetPoint("TOPLEFT")
+    footLine:SetPoint("TOPRIGHT")
+    footLine:SetHeight(1)
+    local lock = UI.Button(foot, "Unlock groups", 130, 26, function()
+        NS.Display.SetLocked(not NS.db.locked)
+        UI.RefreshAll()
+    end)
+    lock:SetPoint("LEFT", 20, 0)
+    local status = UI.Text(foot, "", 11, C.dim)
+    status:SetPoint("LEFT", lock, "RIGHT", 14, 0)
+    local closeB = UI.Button(foot, "Close", 120, 26, function() win:Hide() end, "accent")
+    closeB:SetPoint("RIGHT", -20, 0)
+
+    body = CreateFrame("Frame", nil, win)
+    body:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -2)
+    body:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", 0, 2)
+
+    BuildGroupPage()
+    BuildAuraPage()
+    BuildAddPage()
+    BuildProfilesPage()
+    BuildGeneralPage()
+
+    UI.onRefresh = function()
+        if not win:IsShown() then return end
+        if O.selected and not NS.BarList(Spec())[O.selected] then O.selected = nil end
+        CurrentGroup()
+        if not pages[O.page] then
+            O.page = ResolvePage(O.page)
+            for pid, pgx in pairs(pages) do pgx.frame:SetShown(pid == O.page) end
+        end
+        local pg = pages[O.page]
+        local function Txt(v) return type(v) == "function" and v() or v end
+        header.title:SetText(Txt(pg.title) or "")
+        header.subtitle:SetText(Txt(pg.subtitle) or "")
+        specDD:Refresh()
+        lock:SetLabel(NS.db.locked and "Unlock groups" or "Lock groups")
+        status:SetText(NS.IsCurrentSpec(Spec()) and "" or ("|cffffd100Editing " .. NS.SpecName(Spec()) .. "|r: changes show when you play it."))
+        profiles.sel:SetShown(O.page == "profiles"); profiles.bar:SetShown(O.page == "profiles")
+        barsNav.sel:SetShown(O.page == "bars"); barsNav.bar:SetShown(O.page == "bars")
+        iconsNav.sel:SetShown(O.page == "icons"); iconsNav.bar:SetShown(O.page == "icons")
+        resNav.sel:SetShown(O.page == "resources"); resNav.bar:SetShown(O.page == "resources")
+        powerNav.sel:SetShown(O.page == "power"); powerNav.bar:SetShown(O.page == "power")
+        castNav.sel:SetShown(O.page == "castbars"); castNav.bar:SetShown(O.page == "castbars")
+        general.sel:SetShown(O.page == "general"); general.bar:SetShown(O.page == "general")
+        RefreshTree()
+    end
+
+    -- the import / export button of older versions opens the Profiles page
+    NS.Profiles.Toggle = function() O.Open("profiles") end
+
+    win:SetScript("OnShow", function()
+        O.spec = NS.SpecKey()
+        NS.Catalog.Dirty()
+        if O.page == "aura" and not Sel() then O.page = "group" end
+        O.ShowPage(O.page)
+        NS.Display.UpdatePreview()
+    end)
+    win:SetScript("OnHide", function() NS.Display.UpdatePreview() end)
+end
+
+-- Game events can come in bursts: refresh the window once, on the next frame.
+local refreshQueued = false
+function O.Refresh()
+    if not (win and win:IsShown()) or refreshQueued then return end
+    refreshQueued = true
+    C_Timer.After(0, function()
+        refreshQueued = false
+        if win:IsShown() then UI.RefreshAll() end
+    end)
+end
+
+function O.IsShown()
+    return win ~= nil and win:IsShown()
+end
+
+function O.Toggle()
+    if not win then Build() end
+    win:SetShown(not win:IsShown())
+end
+
+-- open the window on a group's customisation (unlock mode's cog)
+function O.EditGroup(gid)
+    O.group = gid
+    O.selected = nil
+    O.Open("group")
+end
+
+function O.Open(page)
+    if not win then Build() end
+    O.page = page or O.page
+    if win:IsShown() then O.ShowPage(O.page) else win:Show() end
+end

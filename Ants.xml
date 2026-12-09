@@ -1,0 +1,30 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+    <!-- Pixel glow strips (Container.lua, NewAnts). The scrolling is declared
+         here because a TextureCoordTranslation made from Lua may lack
+         SetOffset on some builds; Lua only sets textures, coordinates and
+         durations. Same idea as Blizzard's MarchingAntsTemplate. -->
+    <Frame name="MyAuraBarsAntsTemplate" virtual="true">
+        <Layers>
+            <Layer level="OVERLAY" textureSubLevel="6">
+                <Texture parentKey="TrackTop"/>
+                <Texture parentKey="TrackRight"/>
+                <Texture parentKey="TrackBottom"/>
+                <Texture parentKey="TrackLeft"/>
+            </Layer>
+            <Layer level="OVERLAY" textureSubLevel="7">
+                <Texture parentKey="Top"/>
+                <Texture parentKey="Right"/>
+                <Texture parentKey="Bottom"/>
+                <Texture parentKey="Left"/>
+            </Layer>
+        </Layers>
+        <Animations>
+            <AnimationGroup parentKey="Scroll" looping="REPEAT">
+                <TextureCoordTranslation parentKey="SlideTop" childKey="Top" duration="0.5" offsetU="-1" offsetV="0"/>
+                <TextureCoordTranslation parentKey="SlideRight" childKey="Right" duration="0.5" offsetU="-1" offsetV="0"/>
+                <TextureCoordTranslation parentKey="SlideBottom" childKey="Bottom" duration="0.5" offsetU="-1" offsetV="0"/>
+                <TextureCoordTranslation parentKey="SlideLeft" childKey="Left" duration="0.5" offsetU="-1" offsetV="0"/>
+            </AnimationGroup>
+        </Animations>
+    </Frame>
+</Ui>

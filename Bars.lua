@@ -1,0 +1,1312 @@
+-- Bars: our bar frames and the groups they sit in. Each group has its own
+-- anchor (moved with a mover while unlocked), position and look; its bars
+-- stack from the anchor, then the game's aura containers for that group.
+-- A bar is fed by one source (NS.Mirror or NS.Auras) through the Feed*
+-- methods. Anything fed may be secret: secrets are only handed to widget
+-- setters (inside pcall where the game may refuse them) and never compared.
+local ADDON, NS = ...
+
+local D = {}
+NS.Display = D
+
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+local SPARK = "Interface\\CastingBar\\UI-CastingBar-Spark"
+local issecret = issecretvalue or function() return false end
+local function Readable(v) return not issecret(v) end
+
+D.objs = {}     -- our bars, in list order
+D.pool = {}
+D.preview = false
+D.groups = {}   -- group id -> { anchor, mover, label }
+
+-- the look a bar (or a set of container widgets) uses: its group's
+-- a preview bar may be shown as bars or icons whatever its group is (styleOverride)
+local function S(o) return o.styleOverride or NS.StyleOf(o.gid) end
+local function Icons(o) return S(o).display == "icons" end
+
+----------------------------------------------------------------------------
+-- Bar object
+----------------------------------------------------------------------------
+
+local Bar = {}
+Bar.__index = Bar
+
+-- the format for our own time texts ("blizzard" falls back to whole seconds)
+local function TimeFmt(s)
+    local f = s.timeFormat
+    if f == "dec0" or f == "dec1" or f == "mmss" or f == "mmss1" then return f end
+    return "dec0"
+end
+
+-- our own formatting, as opposed to copying the Cooldown Manager's text
+-- "As the Cooldown Manager shows it" copies Blizzard's own text, which only
+-- bars copying the Cooldown Manager have; every other bar formats its own
+-- (1.2 style when that option is picked).
+local function OwnTimeText(s, o)
+    return s.timeFormat ~= "blizzard" or not (o and o.cfg and o.cfg.source == "cdm")
+end
+
+local function ShowFull(fill)
+    fill:SetMinMaxValues(0, 1)
+    fill:SetValue(1)
+end
+
+function Bar:SetActive(on)
+    if self.active == on then return end
+    self.active = on
+    self.spark:SetShown(on and S(self).spark and not Icons(self))
+    -- options-window preview bars live outside the display's layout
+    if not self.preview then D.Layout() end
+end
+
+-- the clock drives the time text (and the fill for plain times) each frame
+function Bar:StartClock(clock)
+    self.clock = clock
+    local o = self
+    self.f:SetScript("OnUpdate", function() o:Tick() end)
+end
+
+function Bar:StopClock()
+    self.clock = nil
+    self.f:SetScript("OnUpdate", nil)
+end
+
+function Bar:Tick()
+    local c = self.clock
+    if not c then return end
+    local s = S(self)
+    local showText = OwnTimeText(s, self) and self.time:IsShown()
+    if c.kind == "times" then
+        local left = c.expires - GetTime()
+        if left <= 0 then
+            self:FeedIdle()
+            return
+        end
+        self.fill:SetValue(left)
+        if showText then NS.SetTimeText(self.time, TimeFmt(s), left) end
+    elseif c.kind == "elapsed" then
+        local done = GetTime() - c.start
+        if done >= c.length then
+            self.fill:SetValue(c.length)
+            if showText then self.time:SetText("") end
+            return
+        end
+        self.fill:SetValue(done)
+        if showText then NS.SetTimeText(self.time, TimeFmt(s), c.length - done) end
+    elseif c.kind == "object" and showText then
+        local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
+        if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
+            self:FeedIdle()
+            return
+        end
+        if ok and (issecret(left) or left ~= nil) then
+            self.textPath = "duration object"
+            local okT = pcall(NS.SetTimeText, self.time, TimeFmt(s), left)
+            if okT then return end
+            self.textPath = "duration object (text refused)"
+        end
+        -- the object won't say (a secret one, to addon code): plain times
+        if c.start and c.length then
+            local rest = c.length - (GetTime() - c.start)
+            if c.ends and rest <= 0 then
+                self:FeedIdle()
+                return
+            end
+            self.textPath = "plain times"
+            NS.SetTimeText(self.time, TimeFmt(s), rest > 0 and rest or 0)
+        else
+            self.textPath = ok and "none (no value)" or "none (refused)"
+            self.time:SetText("")
+        end
+    end
+end
+
+-- The icon's swipe (a Cooldown widget). Every feed drives it in both
+-- displays; the group's display decides whether it's seen. A secret duration
+-- object may be refused to addon code: then the plain start and length, then
+-- nothing (the icon still greys out and its text runs).
+function Bar:Swipe(dur, start, length)
+    local cd = self.cd
+    if (issecret(dur) or dur ~= nil) and pcall(cd.SetCooldownFromDurationObject, cd, dur) then return end
+    if Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
+        if pcall(cd.SetCooldown, cd, start, length) then return end
+    end
+    pcall(cd.Clear, cd)
+end
+
+function Bar:NoSwipe()
+    pcall(self.cd.Clear, self.cd)
+end
+
+-- a cooldown icon greys out while recovering (icons only, if the group wants it)
+function Bar:Grey(on)
+    self.cdGrey = on
+    self:ApplyGrey()
+end
+
+-- grey: recovering (group option), the item's own "grey out when" conditions
+-- (D.CheckConditions), or a greyed "show while missing" copy
+function Bar:ApplyGrey()
+    local cd = self.cdGrey and Icons(self) and S(self).iconDesaturate == true
+    self.icon:SetDesaturated((cd or self.condGrey or self.alwaysShow) and true or false)
+end
+
+function Bar:FeedIdle()
+    if self.active == false then return end
+    self:NoSwipe()
+    self:Grey(false)
+    self:StopClock()
+    self.refused = nil
+    self.fill:SetMinMaxValues(0, 1)
+    self.fill:SetValue(0)
+    self.time:SetText("")
+    self.stk:SetText("")
+    self:SetActive(false)
+end
+
+-- A value range from the Cooldown Manager's bar. Its timer ends with a plain
+-- 0 maximum; a running range may be secret, and the game may refuse a secret
+-- one to our bar: then the bar shows full and only the text runs.
+function Bar:FeedRange(lo, hi)
+    if Readable(hi) and (hi == nil or hi <= 0) then
+        self:FeedIdle()
+        return
+    end
+    self:StopClock()
+    self.refused = not pcall(self.fill.SetMinMaxValues, self.fill, lo, hi)
+    if self.refused then ShowFull(self.fill) end
+    self:SetActive(true)
+end
+
+function Bar:FeedValue(v)
+    if not self.active then return end
+    if Readable(v) and v == nil then return end
+    if not self.refused and not pcall(self.fill.SetValue, self.fill, v) then
+        self.refused = true
+        ShowFull(self.fill)
+    end
+    local s = S(self)
+    if OwnTimeText(s, self) and self.time:IsShown() and not self.clock then
+        NS.SetTimeText(self.time, TimeFmt(s), v)
+    end
+end
+
+-- A duration object (C_UnitAuras.GetAuraDuration, or the game's own bar):
+-- the StatusBar runs it by itself, draining as time runs out.
+function Bar:FeedDuration(dur, interpolation, direction)
+    if Readable(dur) and dur == nil then
+        self:FeedIdle()
+        return
+    end
+    local fill = self.fill
+    local ok = false
+    if type(fill.SetTimerDuration) == "function" then
+        if interpolation == nil and direction == nil then
+            local I, T = Enum.StatusBarInterpolation, Enum.StatusBarTimerDirection
+            interpolation = I and I.Immediate
+            direction = T and T.RemainingTime
+        end
+        ok = pcall(fill.SetTimerDuration, fill, dur, interpolation, direction)
+        if not ok then ok = pcall(fill.SetTimerDuration, fill, dur) end
+    end
+    if not ok then ShowFull(fill) end
+    self.refused = nil
+    self:Swipe(dur)
+    self:StartClock({ kind = "object", obj = dur, ends = self.feedingAura })
+    self:SetActive(true)
+end
+
+-- A cooldown's duration object: the bar fills up as the cooldown recovers
+-- (elapsed time), the text counts down what's left. start / length: the plain
+-- start time and length when the game gives them, for when the bar refuses
+-- the duration object (SetTimerDuration takes secrets only from Blizzard code).
+function Bar:FeedCooldown(dur, start, length)
+    local fill = self.fill
+    local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
+    local ok = (issecret(dur) or dur ~= nil) and type(fill.SetTimerDuration) == "function"
+        and pcall(fill.SetTimerDuration, fill, dur, I and I.Immediate, T and T.ElapsedTime)
+    self.refused = nil
+    self.ready = false
+    local plain = Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0
+    if ok then
+        self.cdPath = "duration object"
+        -- the plain times ride along for the text, if the object won't give it
+        self:StartClock({ kind = "object", obj = dur, start = plain and start or nil, length = plain and length or nil })
+    elseif Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
+        self.cdPath = "plain times"
+        fill:SetMinMaxValues(0, length)
+        self:StartClock({ kind = "elapsed", start = start, length = length })
+    else
+        -- nothing usable: an empty bar, the text from the object if it answers
+        self.cdPath = "none (refused)"
+        fill:SetMinMaxValues(0, 1)
+        fill:SetValue(0)
+        self:StartClock({ kind = "object", obj = dur })
+    end
+    self:Swipe(dur, start, length)
+    self:Grey(true)
+    self:SetActive(true)
+    self.spark:SetShown(S(self).spark and not Icons(self))
+    self:Tick()
+end
+
+-- A summon (totem slot): the bar drains over its life. dur: the slot's
+-- duration object; start / length: plain stand-ins (cast time and the
+-- summon's known length) for when the object is refused to addon code.
+function Bar:FeedTotem(dur, start, length)
+    local fill = self.fill
+    local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
+    local ok = (issecret(dur) or dur ~= nil) and type(fill.SetTimerDuration) == "function"
+        and pcall(fill.SetTimerDuration, fill, dur, I and I.Immediate, T and T.RemainingTime)
+    local plain = Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0
+    self.refused = nil
+    if ok then
+        self.cdPath = "duration object"
+        self:StartClock({ kind = "object", obj = dur, ends = true, start = plain and start or nil, length = plain and length or nil })
+    elseif plain then
+        self.cdPath = "cast time + length"
+        fill:SetMinMaxValues(0, length)
+        self:StartClock({ kind = "times", expires = start + length })
+    else
+        self.cdPath = "no timer (length unknown)"
+        self:StopClock()
+        ShowFull(fill)
+        self.time:SetText("")
+    end
+    self:Swipe(dur, plain and start or nil, plain and length or nil)
+    self:SetActive(true)
+    self:Tick()
+end
+
+-- The spell is ready: a full bar reading "Ready". It counts as active, so a
+-- ready cooldown stays on screen whatever the group's hide setting.
+function Bar:FeedReady()
+    self:StopClock()
+    if type(self.fill.ClearTimerDuration) == "function" then pcall(self.fill.ClearTimerDuration, self.fill) end
+    self.fill:SetMinMaxValues(0, 1)
+    self.fill:SetValue(1)
+    self.ready = true
+    self:NoSwipe()
+    self:Grey(false)
+    -- an icon simply lights up; a bar spells it out
+    self.time:SetText(Icons(self) and "" or "Ready")
+    self:SetActive(true)
+    self.spark:Hide()
+end
+
+-- An aura's duration object: unlike the game's bar, nobody tells us when it
+-- runs out if the next lookup is blocked, so the clock idles the bar itself.
+function Bar:FeedAuraDuration(dur)
+    self.feedingAura = true
+    self:FeedDuration(dur)
+    self.feedingAura = nil
+end
+
+-- Plain duration / expiration times (an aura when no duration object API).
+-- Duration 0 is an aura without an end: a full bar, no time.
+function Bar:FeedTimes(duration, expires)
+    if not (Readable(duration) and Readable(expires)) or type(duration) ~= "number" or type(expires) ~= "number" then
+        self:StopClock()
+        ShowFull(self.fill)
+        self.time:SetText("")
+        self:SetActive(true)
+        return
+    end
+    if duration <= 0 then
+        self:StopClock()
+        ShowFull(self.fill)
+        self.time:SetText("")
+        self:SetActive(true)
+        return
+    end
+    self.fill:SetMinMaxValues(0, duration)
+    self:Swipe(nil, expires - duration, duration)
+    self:StartClock({ kind = "times", expires = expires })
+    self:SetActive(true)
+    self:Tick()
+end
+
+-- kind: "name" | "time" | "stack"; formatted: SetFormattedText arguments
+function Bar:FeedText(kind, formatted, ...)
+    local fs
+    if kind == "name" then
+        if self.cfg.label and self.cfg.label ~= "" then return end
+        fs = self.name
+    elseif kind == "time" then
+        if OwnTimeText(S(self), self) then return end
+        fs = self.time
+    else
+        fs = self.stk
+    end
+    if formatted then
+        pcall(fs.SetFormattedText, fs, ...)
+    else
+        fs:SetText((...))
+    end
+end
+
+function Bar:FeedStackShown(on)
+    if issecret(on) then
+        if self.stk.SetAlphaFromBoolean then self.stk:SetAlphaFromBoolean(on, 1, 0) end
+    elseif on ~= nil then
+        self.stk:SetAlpha(on and 1 or 0)
+    end
+end
+
+-- an icon handed over by a source (the Cooldown Manager's own icon, an
+-- equipped item's); an aura pinned to its icon (cfg.fixedIcon) keeps it
+function Bar:FeedIcon(t)
+    if self.cfg and self.cfg.fixedIcon then return end
+    if issecret(t) or t ~= nil then self.icon:SetTexture(t) end
+end
+
+-- The icon of a bar nothing live feeds one to (cooldowns, totems, buffs and
+-- debuffs, a greyed copy): the spell's look right now, so a talent or proc
+-- that replaces it shows (asked with the base spell, the game applies the
+-- override), or the icon picked when it was added (cfg.fixedIcon, or no
+-- spell). Mirrored CDM bars and item bars get theirs fed instead.
+local FOLLOW = { cooldown = true, totem = true, player = true, target = true }
+function D.Follows(cfg) return FOLLOW[cfg.source] == true and not cfg.fixedIcon end
+function D.IconOf(cfg)
+    if D.Follows(cfg) then
+        local id = NS.Cooldowns.SpellOf(cfg)
+        if id then
+            local ok, t = pcall(C_Spell.GetSpellTexture, id)
+            -- a secret texture is fine to hand on (never compared)
+            if ok and (issecret(t) or t ~= nil) then return t end
+        end
+    end
+    return cfg.icon or 134400
+end
+
+local function CreateBar()
+    local o = setmetatable({}, Bar)
+    local f = CreateFrame("Frame", nil, UIParent)
+    o.f = f
+    o.border = NS.Outline(f)
+    o.border:SetAllPoints()
+    o.border:SetTexture(WHITE)
+    o.icon = f:CreateTexture(nil, "ARTWORK")
+    o.fill = CreateFrame("StatusBar", nil, f)
+    o.bg = o.fill:CreateTexture(nil, "BACKGROUND")
+    o.bg:SetAllPoints()
+    o.spark = o.fill:CreateTexture(nil, "OVERLAY")
+    o.spark:SetTexture(SPARK)
+    o.spark:SetBlendMode("ADD")
+    o.cd = CreateFrame("Cooldown", nil, f, "CooldownFrameTemplate")
+    o.cd:SetDrawEdge(false)
+    o.cd:SetHideCountdownNumbers(true)
+    o.text = CreateFrame("Frame", nil, f)
+    o.text:SetAllPoints()
+    -- a font from birth: a FontString without one errors on any SetText
+    o.name = o.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    o.name:SetWordWrap(false)
+    o.name:SetJustifyH("LEFT")
+    o.time = o.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    o.time:SetJustifyH("RIGHT")
+    o.stk = o.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    return o
+end
+
+local function SetFont(fs, size, s)
+    local path = NS.Media.Fetch("font", s.font)
+    local outline = s.outline ~= "" and s.outline or nil
+    if not fs:SetFont(path, size, outline) then
+        if not fs:SetFont(STANDARD_TEXT_FONT, size, outline) then fs:SetFontObject("GameFontHighlightSmall") end
+    end
+end
+
+-- Puts a text where the global text layout says. entry = { pos, x, y };
+-- region: what it sits on (the bar's fill or the icon).
+local JUSTIFY = { LEFT = "LEFT", TOPLEFT = "LEFT", BOTTOMLEFT = "LEFT", RIGHT = "RIGHT", TOPRIGHT = "RIGHT", BOTTOMRIGHT = "RIGHT" }
+function D.PlaceText(fs, region, entry)
+    local pos, x, y = entry.pos or "CENTER", entry.x or 0, entry.y or 0
+    pos = pos:gsub("^ICON:", "")
+    fs:ClearAllPoints()
+    local above, below = pos:match("^ABOVE(.*)$"), pos:match("^BELOW(.*)$")
+    if above then
+        fs:SetPoint("BOTTOM" .. above, region, "TOP" .. above, x, y + 2)
+        fs:SetJustifyH(above ~= "" and above or "CENTER")
+    elseif below then
+        fs:SetPoint("TOP" .. below, region, "BOTTOM" .. below, x, y - 2)
+        fs:SetJustifyH(below ~= "" and below or "CENTER")
+    elseif pos == "OUTLEFT" then
+        fs:SetPoint("RIGHT", region, "LEFT", x - 2, y)
+        fs:SetJustifyH("RIGHT")
+    elseif pos == "OUTRIGHT" then
+        fs:SetPoint("LEFT", region, "RIGHT", x + 2, y)
+        fs:SetJustifyH("LEFT")
+    else
+        fs:SetPoint(pos, region, pos, x, y)
+        fs:SetJustifyH(JUSTIFY[pos] or "CENTER")
+    end
+end
+
+local function Layout(kind) return NS.db.textLayout[kind] end
+
+local function FillColor(cfg, s)
+    if cfg.customColor and cfg.color then return unpack(cfg.color) end
+    if s.classColor then
+        local _, class = UnitClass("player")
+        local c = class and (C_ClassColor and C_ClassColor.GetClassColor(class) or RAID_CLASS_COLORS[class])
+        if c then return c.r, c.g, c.b, 1 end
+    end
+    return unpack(s.fillColor)
+end
+
+-- Icon display: a square icon with the swipe over it, the time in the middle
+-- and the stack count in a corner. The bar parts stay but are not seen.
+function Bar:StyleIcon(s)
+    local f, cfg = self.f, self.cfg
+    local b = NS.IconBorder(s, f)
+    local iw, ih = NS.IconDims(s)
+    self.border:SetThickness(b)
+    if self.div then self.div:Hide() end
+    f:SetSize(iw, ih)
+    local parent = f:GetParent()
+    if parent then f:SetFrameLevel(parent:GetFrameLevel() + 1) end
+    self.cd:SetFrameLevel(f:GetFrameLevel() + 1)
+    self.text:SetFrameLevel(f:GetFrameLevel() + 3)
+
+    self.border:SetShown(b > 0)
+    self.border:SetVertexColor(unpack(s.borderColor))
+
+    self.icon:ClearAllPoints()
+    self.icon:Show()
+    self.icon:SetPoint("TOPLEFT", f, "TOPLEFT", b, -b)
+    self.icon:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -b, b)
+    self.icon:SetTexCoord(NS.IconCoords(s, iw, ih))
+    self.fill:Hide()
+    self.spark:Hide()
+
+    self.cd:ClearAllPoints()
+    self.cd:SetAllPoints(self.icon)
+    self.cd:SetAlpha(1)
+    pcall(self.cd.SetDrawSwipe, self.cd, s.iconSwipe ~= false)
+    local buff = cfg and (cfg.source == "player" or cfg.source == "cdm")
+    pcall(self.cd.SetReverse, self.cd, (buff and s.buffSwipeReverse ~= false) and true or false)
+
+    local fsz, ssz = NS.FontSize(s, "icons"), NS.StackSize(s, "icons")
+    SetFont(self.name, fsz, s)
+    local TL = Layout("icons")
+    if cfg and cfg.bigStacks then
+        self.time:ClearAllPoints()
+        self.stk:ClearAllPoints()
+        -- this aura's stacks matter most: the count big in the middle, the
+        -- time small in the bottom-right corner
+        local big = (s.bigStackSize and s.bigStackSize > 0) and s.bigStackSize or math.floor(math.min(iw, ih) * 0.5 + 0.5)
+        SetFont(self.stk, big, s)
+        SetFont(self.time, math.max(8, math.floor(fsz * 0.85 + 0.5)), s)
+        self.stk:SetPoint("CENTER", self.icon, "CENTER", 0, 1)
+        self.stk:SetJustifyH("CENTER")
+        self.time:SetPoint("BOTTOMRIGHT", self.icon, "BOTTOMRIGHT", -1, 2)
+        self.time:SetJustifyH("RIGHT")
+        self.stk:Show()
+    else
+        SetFont(self.time, fsz, s)
+        SetFont(self.stk, ssz, s)
+        D.PlaceText(self.time, self.icon, TL.time)
+        D.PlaceText(self.stk, self.icon, TL.stacks)
+        self.stk:SetShown(s.showStacks)
+    end
+    self.time:SetShown(s.iconTimeText ~= false)
+    -- icons show their name only if the text layout asks (fade, not hide: the
+    -- game may drive it on aura buttons)
+    D.PlaceText(self.name, self.icon, TL.name)
+    self.name:SetWidth(0)
+    self.name:SetAlpha(TL.name.show and 1 or 0)
+    if TL.name.show then
+        self.name:Show()
+        if cfg and cfg.label and cfg.label ~= "" then self.name:SetText(cfg.label) end
+    end
+    if self.ready then self.time:SetText("") end
+    self:Grey(self.ready == false)
+    -- the greyed copy under a "show while missing" aura
+    self:ApplyGrey()
+end
+
+----------------------------------------------------------------------------
+-- Resource display: an aura's stacks as a row of segments. Our frame draws
+-- the empty segments (and fills them for the preview); the live fill comes
+-- from the game's aura container, one slot per segment (Container.lua, "pip").
+----------------------------------------------------------------------------
+
+-- a segment's colour: the aura's own colour, else the group's fill colour;
+-- "fade" groups shade the first segments darker
+function D.ResourceColor(cfg, s, i, n)
+    local r, g, b, a = FillColor(cfg or {}, s)
+    if s.resGradient and n > 1 then
+        local k = 0.55 + 0.45 * (i - 1) / (n - 1)
+        r, g, b = r * k, g * k, b * k
+    end
+    return r, g, b, a or 1
+end
+
+local function NewPip(parent)
+    local pip = CreateFrame("Frame", nil, parent)
+    pip.border = NS.Outline(pip)
+    pip.border:SetAllPoints()
+    pip.border:SetTexture(WHITE)
+    pip.sb = CreateFrame("StatusBar", nil, pip)
+    pip.bg = pip.sb:CreateTexture(nil, "BACKGROUND")
+    pip.bg:SetAllPoints()
+    return pip
+end
+
+-- the sample shown while previewing: a bit over half the segments full
+function Bar:ResourceSample()
+    if not self.pips then return end
+    local on = self.preview or D.preview
+    local n = self.pipCount or 0
+    local k = math.max(1, math.ceil(n * 0.6))
+    local s = S(self)
+    for i = 1, n do
+        local pip = self.pips[i]
+        pip.sb:SetMinMaxValues(0, 1)
+        pip.sb:SetValue((on and i <= k) and 1 or 0)
+        -- "only while up" groups draw nothing of their own outside the preview
+        pip:SetAlpha((on or not s.resHideMissing) and 1 or 0)
+    end
+    self.border:SetAlpha((on or not s.resHideMissing) and 1 or 0)
+    self.stk:SetText(on and k or "")
+    self.stk:SetShown(on and s.resShowCount ~= false)
+end
+
+function Bar:StyleResource(s)
+    local f, cfg = self.f, self.cfg or {}
+    local n = NS.MaxStacks(cfg)
+    self.pipCount = n
+    local parent = f:GetParent()
+    if parent then f:SetFrameLevel(parent:GetFrameLevel() + 1) end
+    self.text:SetFrameLevel(f:GetFrameLevel() + 8)
+    self.icon:Hide()
+    self.fill:Hide()
+    self.spark:Hide()
+    self.cd:SetAlpha(0)
+    self.time:Hide()
+
+    self.pips = self.pips or {}
+    -- whole pixels; gap 0 shares one border (the bar's own) between segments
+    local bp = s.border and s.borderSize or 0
+    local px, W, H, segs, segH, top, shared = NS.SegmentRow(f, s.width, s.height, n, s.pipGap or 2, bp)
+    local bpx = math.floor(bp + 0.5) * px
+    f:SetSize(W, H)
+    self.border:SetShown(shared and bp > 0)
+    self.border:SetThickness(bpx)
+    self.border:SetVertexColor(unpack(s.borderColor))
+    if self.div then self.div:Hide() end
+    local b = shared and 0 or bpx
+    -- for the game's segment slots (Container.lua): how far the fill sits
+    -- inside a segment, and how far a segment's own border reaches out
+    self.pipInset, self.pipOutset = b, shared and bpx or 0
+    local tex, bgTex = NS.Media.Fetch("statusbar", s.texture), NS.Media.Fetch("statusbar", s.bgTexture)
+    for i = 1, n do
+        local pip = self.pips[i] or NewPip(f)
+        self.pips[i] = pip
+        pip:SetFrameLevel(f:GetFrameLevel() + 1)
+        pip:SetSize(segs[i].w, segH)
+        pip:ClearAllPoints()
+        if s.reverseFill then
+            pip:SetPoint("TOPRIGHT", f, "TOPRIGHT", -segs[i].x, -top)
+        else
+            pip:SetPoint("TOPLEFT", f, "TOPLEFT", segs[i].x, -top)
+        end
+        -- shared border: each segment's outline reaches out over the row's
+        -- border and its neighbours', so the dividers are b wide
+        local out = shared and bpx or 0
+        pip.border:ClearAllPoints()
+        pip.border:SetPoint("TOPLEFT", -out, out)
+        pip.border:SetPoint("BOTTOMRIGHT", out, -out)
+        pip.border:SetThickness(shared and bpx or b)
+        pip.border:SetShown((shared and bpx or b) > 0)
+        pip.border:SetVertexColor(unpack(s.borderColor))
+        pip.sb:ClearAllPoints()
+        pip.sb:SetPoint("TOPLEFT", b, -b)
+        pip.sb:SetPoint("BOTTOMRIGHT", -b, b)
+        pip.sb:SetStatusBarTexture(tex)
+        pip.sb:SetStatusBarColor(D.ResourceColor(cfg, s, i, n))
+        pip.bg:SetTexture(bgTex)
+        pip.bg:SetVertexColor(unpack(s.bgColor))
+        pip:Show()
+    end
+    for i = n + 1, #self.pips do self.pips[i]:Hide() end
+
+    -- the name above the bar, the count (preview copy; the live one is the game's)
+    SetFont(self.name, NS.FontSize(s, "bars"), s)
+    self.name:ClearAllPoints()
+    self.name:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, 2)
+    self.name:SetJustifyH("LEFT")
+    self.name:SetWidth(s.width)
+    self.name:SetAlpha(1)
+    self.name:SetShown(s.resShowName == true)
+    if cfg.label and cfg.label ~= "" then self.name:SetText(cfg.label) end
+    SetFont(self.stk, NS.StackSize(s, "bars"), s)
+    self.stk:ClearAllPoints()
+    local cp = s.resCountPos or "RIGHT"
+    if cp == "OUTRIGHT" then
+        self.stk:SetPoint("LEFT", f, "RIGHT", 4, 0)
+    elseif cp == "CENTER" then
+        self.stk:SetPoint("CENTER", f, "CENTER", 0, 0)
+    else
+        self.stk:SetPoint("RIGHT", f, "RIGHT", -4, 0)
+    end
+    self.stk:SetAlpha(1)
+    self:ResourceSample()
+end
+
+function Bar:HidePips()
+    if self.pips then for _, pip in ipairs(self.pips) do pip:Hide() end end
+end
+
+function Bar:Style()
+    local s, f, cfg = S(self), self.f, self.cfg
+    if s.display == "resources" then
+        self:StyleResource(s)
+        return
+    end
+    self:HidePips()
+    self.border:SetAlpha(1)
+    self.time:Show()
+    if s.display == "icons" then
+        self:StyleIcon(s)
+        return
+    end
+    self.fill:Show()
+    self.cd:SetAlpha(0)
+    self.icon:SetDesaturated(false)
+    self.name:SetAlpha(1)
+    self.time:SetJustifyH("RIGHT")
+    if self.ready then self.time:SetText("Ready") end
+    -- whole pixels: borders, the icon and the fill line up exactly
+    local W, h, _, b, px = NS.BarMetrics(s, f)
+    local ih = math.max(px, h - 2 * b)
+    f:SetSize(W, h)
+    local parent = f:GetParent()
+    if parent then f:SetFrameLevel(parent:GetFrameLevel() + 1) end
+    self.fill:SetFrameLevel(f:GetFrameLevel() + 1)
+    self.text:SetFrameLevel(f:GetFrameLevel() + 3)
+
+    self.border:SetShown(b > 0)
+    self.border:SetThickness(b)
+    self.border:SetVertexColor(unpack(s.borderColor))
+
+    self.icon:ClearAllPoints()
+    self.fill:ClearAllPoints()
+    if s.showIcon then
+        self.icon:Show()
+        self.icon:SetSize(ih, ih)
+        self.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        if s.iconSide == "RIGHT" then
+            self.icon:SetPoint("TOPRIGHT", f, "TOPRIGHT", -b, -b)
+            self.fill:SetPoint("TOPLEFT", f, "TOPLEFT", b, -b)
+            self.fill:SetPoint("BOTTOMRIGHT", self.icon, "BOTTOMLEFT", -b, 0)
+        else
+            self.icon:SetPoint("TOPLEFT", f, "TOPLEFT", b, -b)
+            self.fill:SetPoint("TOPLEFT", self.icon, "TOPRIGHT", b, 0)
+            self.fill:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -b, b)
+        end
+    else
+        self.icon:Hide()
+        self.fill:SetPoint("TOPLEFT", f, "TOPLEFT", b, -b)
+        self.fill:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -b, b)
+    end
+
+    -- the line between the icon and the bar (the border is only an outline)
+    if s.showIcon and b > 0 then
+        self.div = self.div or f:CreateTexture(nil, "BORDER")
+        self.div:SetColorTexture(1, 1, 1, 1)
+        self.div:SetVertexColor(unpack(s.borderColor))
+        self.div:ClearAllPoints()
+        if s.iconSide == "RIGHT" then
+            self.div:SetPoint("TOPLEFT", self.icon, "TOPLEFT", -b, 0)
+            self.div:SetPoint("BOTTOMRIGHT", self.icon, "BOTTOMLEFT", 0, 0)
+        else
+            self.div:SetPoint("TOPLEFT", self.icon, "TOPRIGHT", 0, 0)
+            self.div:SetPoint("BOTTOMRIGHT", self.icon, "BOTTOMRIGHT", b, 0)
+        end
+        self.div:Show()
+    elseif self.div then
+        self.div:Hide()
+    end
+
+    self.fill:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
+    self.fill:SetStatusBarColor(FillColor(cfg, s))
+    self.fill:SetReverseFill(s.reverseFill == true)
+    self.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
+    self.bg:SetVertexColor(unpack(s.bgColor))
+
+    self.spark:ClearAllPoints()
+    self.spark:SetSize(math.max(8, ih * 0.6), ih * 2.2)
+    self.spark:SetPoint("CENTER", self.fill:GetStatusBarTexture(), s.reverseFill and "LEFT" or "RIGHT", 0, 0)
+    self.spark:SetShown(s.spark and self.active == true)
+
+    SetFont(self.name, s.fontSize, s)
+    SetFont(self.time, s.fontSize, s)
+    SetFont(self.stk, s.stackSize, s)
+
+    -- the global bar text layout; "ICON:" spots fall back to the bar when the
+    -- icon is hidden
+    local TL = Layout("bars")
+    local function On(entry)
+        return (entry.pos or ""):find("^ICON:") and s.showIcon and self.icon or self.fill
+    end
+    D.PlaceText(self.time, On(TL.time), TL.time)
+    self.time:SetShown(s.showTime)
+    D.PlaceText(self.stk, On(TL.stacks), TL.stacks)
+    self.stk:SetShown(s.showStacks)
+    D.PlaceText(self.name, On(TL.name), TL.name)
+    -- a long name stops short of the bar's end rather than running over it
+    self.name:SetWidth(math.max(20, s.width - (s.showIcon and ih or 0) - (s.showTime and 44 or 10)))
+    self.name:SetShown(s.showName)
+    if cfg.label and cfg.label ~= "" then self.name:SetText(cfg.label) end
+    self:ApplyGrey()
+end
+
+function Bar:Bind(cfg)
+    self.cfg = cfg
+    self.gid = NS.GroupOf(cfg)
+    self.active = nil
+    self.f:SetParent(D.Group(self.gid).anchor)
+    self.f:Show()
+    self.icon:SetTexture(D.IconOf(cfg))
+    self.stk:SetAlpha(1)
+    self:Style()
+    self.name:SetText((cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "")
+    self:FeedIdle()
+end
+
+----------------------------------------------------------------------------
+-- Preview bars for the options window: real Bar objects (same look, same
+-- code) parented to the preview, fed sample timers there, never part of the
+-- display, its sources or its layout.
+----------------------------------------------------------------------------
+
+function D.NewPreviewBar(parent)
+    local o = CreateBar()
+    o.preview = true
+    o.f:SetParent(parent)
+    return o
+end
+
+-- cfg: the aura to draw; gid: the group whose look it takes
+function Bar:BindPreview(cfg, gid)
+    self.cfg = cfg
+    self.gid = gid
+    self.alwaysShow = nil
+    self.active = nil
+    self.ready = nil
+    self.f:Show()
+    self.icon:SetTexture(D.IconOf(cfg))
+    self.stk:SetAlpha(1)
+    self:Style()
+    self.name:SetText((cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "")
+    self:FeedIdle()
+end
+
+function Bar:Release()
+    self:StopClock()
+    self.f:Hide()
+    self.cfg = nil
+    self.active = nil
+end
+
+----------------------------------------------------------------------------
+-- Groups
+----------------------------------------------------------------------------
+
+local function SavePosition(gid)
+    local G = D.groups[gid]
+    local g = NS.Group(gid)
+    if not (G and g) then return end
+    local x, y = G.anchor:GetCenter()
+    local ux, uy = UIParent:GetCenter()
+    local k = G.anchor:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    g.pos = { point = "CENTER", x = math.floor(x * k - ux + 0.5), y = math.floor(y * k - uy + 0.5) }
+    D.ApplyPositions()
+end
+
+-- A group's anchor and mover, made the first time the group is used and
+-- kept for the session (a deleted group's frames just hide).
+function D.Group(gid)
+    local G = D.groups[gid]
+    if G then return G end
+    local anchor = CreateFrame("Frame", "MyAuraBarsAnchor_" .. gid, UIParent)
+    anchor:SetMovable(true)
+    anchor:SetClampedToScreen(true)
+    anchor:SetFrameStrata("MEDIUM")
+    anchor:SetSize(200, 20)
+
+    local mover = CreateFrame("Frame", nil, anchor, "BackdropTemplate")
+    mover:SetAllPoints()
+    mover:SetFrameLevel(anchor:GetFrameLevel() + 20)
+    mover:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    mover:SetBackdropColor(0.1, 0.6, 1, 0.25)
+    mover:SetBackdropBorderColor(0.3, 0.8, 1, 1)
+    local label = mover:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    label:SetPoint("BOTTOM", mover, "TOP", 0, 3)
+    mover:EnableMouse(true)
+    mover:RegisterForDrag("LeftButton")
+    mover:SetScript("OnDragStart", function() anchor:StartMoving() end)
+    mover:SetScript("OnDragStop", function()
+        anchor:StopMovingOrSizing()
+        SavePosition(gid)
+    end)
+    mover:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" then D.SetLocked(true) end
+    end)
+    mover:Hide()
+
+    -- the whole group's rectangle, named for /fstack and other addons
+    -- (MyAuraBars_Group_g3): what other groups and frames anchor to
+    local box = CreateFrame("Frame", "MyAuraBars_Group_" .. gid, UIParent)
+    box:SetSize(1, 1)
+    G = { id = gid, anchor = anchor, mover = mover, label = label, box = box }
+    D.groups[gid] = G
+    return G
+end
+
+-- a group of the spec being played (other specs' groups are kept, not shown)
+local function Live(gid) return NS.IsLiveGroup(gid) end
+
+function D.Layout()
+    -- first who takes a slot in each group (centred icon rows need the count),
+    -- then where each one goes
+    local placed = {}
+    for _, o in ipairs(D.objs) do
+        local s = S(o)
+        local show
+        if o.resource then
+            -- empty segments stay up; the game fills them while the aura is up
+            show = o.loaded
+            o:ResourceSample()
+        elseif o.viaContainer then
+            -- the game's aura container shows these; ours are preview stand-ins
+            show = o.loaded and D.preview
+        else
+            show = o.loaded and (D.preview or o.active or o.alwaysShow or not s.hideIdle)
+        end
+        o.f:SetShown(show)
+        if D.groups[o.gid] and (show or not s.collapse) then
+            placed[o.gid] = placed[o.gid] or {}
+            table.insert(placed[o.gid], o)
+        end
+    end
+    local slots = {}
+    for gid, list in pairs(placed) do
+        local G = D.groups[gid]
+        local s = NS.StyleOf(gid)
+        for slot0, o in ipairs(list) do
+            local slot = slot0 - 1
+            o.f:ClearAllPoints()
+            if s.display == "icons" then
+                local x, y, point = D.IconCell(s, slot, #list)
+                o.f:SetPoint(point, G.anchor, point, x, y)
+            else
+                local _, H, gap = NS.BarMetrics(s, G.anchor)
+                local step = H + gap
+                if s.grow == "UP" then
+                    o.f:SetPoint("BOTTOM", G.anchor, "BOTTOM", 0, slot * step)
+                else
+                    o.f:SetPoint("TOP", G.anchor, "TOP", 0, -slot * step)
+                end
+            end
+        end
+        slots[gid] = #list
+    end
+    if NS.Containers.ok then
+        for gid in pairs(D.groups) do
+            NS.Containers.Place(gid, slots[gid] or 0, not D.preview and Live(gid))
+        end
+    end
+    -- the group boxes follow their content
+    for gid in pairs(D.groups) do D.PlaceGroup(gid) end
+end
+
+-- Size a group's box to what the group covers, and tie box and anchor
+-- together. Two ways a group can be positioned:
+--   pos.box: the box is placed (its point = the whole group's point), the
+--            anchor (first bar / icon) hangs in the box's corner;
+--   older positions: the anchor is placed, the box hangs from it.
+function D.PlaceGroup(gid)
+    local G, g = D.groups[gid], Live(gid) and NS.Group(gid)
+    if not G then return end
+    G.box:SetShown(g and true or false)
+    if not g then return end
+    local w, h, corner = NS.Unlock.Extent(gid)
+    if corner == "" then corner = "TOP" end
+    G.box:SetSize(math.max(1, w), math.max(1, h))
+    if g.pos and g.pos.box then
+        NS.Unlock.ApplyPos(G.box, g.pos)
+        G.anchor:ClearAllPoints()
+        G.anchor:SetPoint(corner, G.box, corner, 0, 0)
+    else
+        NS.Unlock.ApplyPos(G.anchor, g.pos)
+        G.box:ClearAllPoints()
+        G.box:SetPoint(corner, G.anchor, corner, 0, 0)
+    end
+end
+
+-- Where icon number `slot` (from 0) of `total` in a group sits: rows of
+-- `perRow` icons growing left or right from the anchor's corner, or centred
+-- on the anchor (each row centred on its own count); more rows grow up or down.
+function D.IconCell(s, slot, total)
+    local per = math.max(1, s.perRow or 8)
+    if NS.IconColumns(s) then
+        -- columns: down / up / centred within a column, new columns right or left
+        local iw, ih = NS.IconDims(s)
+        local gap = NS.IconGap(s)
+        local stepX, stepY = iw + gap, ih + gap
+        local k, line = slot % per, math.floor(slot / per)
+        local right = s.growH ~= "LEFT"
+        local x = (right and 1 or -1) * line * stepX
+        local h = right and "LEFT" or "RIGHT"
+        if s.growV == "CENTER" then
+            local inCol = math.min(per, (total or per) - line * per)
+            return x, -(k - (inCol - 1) / 2) * stepY, h
+        end
+        local down = s.growV ~= "UP"
+        return x, (down and -1 or 1) * k * stepY, (down and "TOP" or "BOTTOM") .. h
+    end
+    local iw, ih = NS.IconDims(s)
+    local gap = NS.IconGap(s)
+    local stepX, stepY = iw + gap, ih + gap
+    local col, row = slot % per, math.floor(slot / per)
+    local down = s.growV ~= "UP"
+    local y = (down and -1 or 1) * row * stepY
+    local v = down and "TOP" or "BOTTOM"
+    if s.growH == "CENTER" then
+        local inRow = math.min(per, (total or per) - row * per)
+        return (col - (inRow - 1) / 2) * stepX, y, v
+    end
+    local right = s.growH ~= "LEFT"
+    return (right and 1 or -1) * col * stepX, y, v .. (right and "LEFT" or "RIGHT")
+end
+
+-- Styles a set of bar widgets that isn't one of our Bar objects (the bars
+-- built inside the game's aura buttons, Container.lua). parts.gid names its group.
+function D.StyleParts(parts)
+    -- they get the Bar methods (the icon display calls a few of them)
+    if getmetatable(parts) ~= Bar then setmetatable(parts, Bar) end
+    parts:Style()
+end
+
+function D.ApplyPositions()
+    for gid, G in pairs(D.groups) do
+        local g = Live(gid) and NS.Group(gid)
+        G.anchor:SetShown(g and true or false)
+        G.mover:Hide()          -- unlock mode (Unlock.lua) draws the movers now
+        D.PlaceGroup(gid)
+    end
+    -- resource bars may hang from a group
+    NS.Resources.ApplyPositions()
+end
+
+function D.StyleAll()
+    for gid, G in pairs(D.groups) do
+        local g = Live(gid) and NS.Group(gid)
+        if g then
+            if g.style.display == "icons" then
+                G.anchor:SetSize(NS.IconDims(g.style))
+            else
+                local W, H = NS.BarMetrics(g.style, G.anchor)
+                G.anchor:SetSize(W, H)
+            end
+            G.label:SetText(("%s: drag to move, right-click to lock"):format(g.name))
+        end
+    end
+    for _, o in ipairs(D.objs) do o:Style() end
+    if NS.Containers.ok then
+        NS.Containers.StyleAll()
+        NS.Containers.StyleOverlays()
+    end
+    D.Layout()
+end
+
+-- Rebuild every bar from the current spec's list and hand each to its source.
+----------------------------------------------------------------------------
+-- "Grey out the icon when": per item conditions (cfg.greyIf), checked a few
+-- times a second for bars that use them. Only for bars our own code draws
+-- (cooldowns, items, summons, Cooldown Manager copies): the game's aura
+-- buttons can't be changed by addon code in combat. Every answer used here
+-- is readable in combat (SpellDocumentation / ItemDocumentation, 12.2).
+----------------------------------------------------------------------------
+
+D.GREY_IF = {
+    { "cooldown", "On cooldown (no charges left)" },
+    { "unusable", "Not usable (any reason)" },
+    { "power", "Not enough resources" },
+    { "range", "Target out of range" },
+    { "noTarget", "No enemy target" },
+    { "noCombat", "Out of combat" },
+}
+local OWN_DRAWN = { cooldown = true, item = true, totem = true, cdm = true }
+function D.CanGrey(cfg) return cfg ~= nil and OWN_DRAWN[cfg.source] == true end
+
+local function Plain(v) if issecret(v) then return nil end return v end
+local function Try(fn, ...)
+    if not fn then return nil end
+    local ok, a, b = pcall(fn, ...)
+    if not ok then return nil end
+    return Plain(a), Plain(b)
+end
+
+local function CondSpell(cfg)
+    local id = cfg.castID or cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
+    if type(id) ~= "number" then return nil end
+    local o = Try(C_Spell.GetOverrideSpell, id)
+    return type(o) == "number" and o or id
+end
+
+local function Unmet(cfg, key)
+    local item = cfg.source == "item" and NS.Items.ItemOf(cfg) or nil
+    local spell = not item and CondSpell(cfg) or nil
+    if key == "noTarget" then
+        return not (UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDead("target"))
+    elseif key == "noCombat" then
+        return not UnitAffectingCombat("player")
+    elseif key == "cooldown" then
+        if item then
+            local start, dur = Try(C_Container and C_Container.GetItemCooldown, item)
+            return type(dur) == "number" and dur > 1.5 and type(start) == "number" and start > 0
+        elseif spell then
+            local info = Try(C_Spell.GetSpellCooldown, spell)
+            if type(info) ~= "table" then return false end
+            return Plain(info.isActive) == true and Plain(info.isOnGCD) ~= true
+        end
+    elseif key == "unusable" or key == "power" then
+        local usable, noPower
+        if item then usable, noPower = Try(C_Item.IsUsableItem, item)
+        elseif spell then usable, noPower = Try(C_Spell.IsSpellUsable, spell) end
+        if key == "power" then return noPower == true end
+        return usable == false
+    elseif key == "range" then
+        if not UnitExists("target") then return false end
+        local r
+        if item then r = Try(C_Item.IsItemInRange, item, "target")
+        elseif spell then r = Try(C_Spell.IsSpellInRange, spell, "target") end
+        return r == false
+    end
+    return false
+end
+
+function D.CheckConditions()
+    for _, o in ipairs(D.objs) do
+        local cfg, grey = o.cfg, false
+        if cfg and cfg.greyIf and D.CanGrey(cfg) and not o.resource then
+            for key, on in pairs(cfg.greyIf) do
+                if on and Unmet(cfg, key) then grey = true break end
+            end
+        end
+        if grey ~= (o.condGrey == true) then
+            o.condGrey = grey
+            o:ApplyGrey()
+        end
+    end
+end
+
+do
+    local acc = 0
+    local tick = CreateFrame("Frame")
+    tick:SetScript("OnUpdate", function(_, dt)
+        acc = acc + dt
+        if acc < 0.15 then return end
+        acc = 0
+        if NS.db then D.CheckConditions() end
+    end)
+end
+
+function D.Rebuild()
+    -- early in the login the game may not know the spec yet: wait for it,
+    -- or a phantom "spec 0" would take over the groups
+    if not D.ready or not NS.SpecReady() then return end
+    D.built = true
+    for _, gid in ipairs(NS.GroupIDs()) do D.Group(gid) end
+    D.ApplyPositions()
+
+    for _, o in ipairs(D.objs) do
+        o:Release()
+        D.pool[#D.pool + 1] = o
+    end
+    wipe(D.objs)
+    NS.Mirror.Clear()
+    NS.Auras.Clear()
+    NS.Cooldowns.Clear()
+    NS.Totems.Clear()
+    NS.Items.Clear()
+    -- target / player bars go to the game's aura container when it's there,
+    -- one container per group and unit
+    local useContainer = NS.Containers.Ready()
+    local lists = {}
+    for _, cfg in ipairs(NS.BarList()) do
+        local o = table.remove(D.pool) or CreateBar()
+        D.objs[#D.objs + 1] = o
+        o.viaContainer = nil
+        o.resource = NS.StyleOf(NS.GroupOf(cfg)).display == "resources" or nil
+        -- a buff / debuff shown greyed while missing: our own copy stays up,
+        -- the game's live aura is laid over it (Container.lua, "full" overlay)
+        o.alwaysShow = not o.resource and useContainer and cfg.showMissing == true
+            and (cfg.source == "player" or cfg.source == "target") or nil
+        -- one broken bar is reported but never stops the rest from being made
+        xpcall(o.Bind, geterrorhandler(), o, cfg)
+        -- enabled, and its talent condition (if any) met
+        o.loaded = cfg.enabled and NS.Talents.Pass(cfg) and NS.IsLiveGroup(NS.GroupOf(cfg)) or false
+        if o.loaded and o.resource then
+            -- filled by the aura container's segment slots (overlays below)
+        elseif o.loaded then
+            if cfg.source == "cdm" then
+                if cfg.id then NS.Mirror.Want(cfg.id, o) end
+            elseif cfg.source == "cooldown" then
+                NS.Cooldowns.Add(o)
+            elseif cfg.source == "totem" then
+                NS.Totems.Add(o)
+            elseif cfg.source == "item" then
+                NS.Items.Add(o)
+            elseif o.alwaysShow then
+                -- shown by its overlay, not by a container group or a lookup
+            elseif useContainer and (cfg.source == "player" or cfg.source == "target") then
+                o.viaContainer = true
+                local gid = NS.GroupOf(cfg)
+                lists[gid] = lists[gid] or { player = {}, target = {} }
+                local list = lists[gid][cfg.source]
+                list[#list + 1] = cfg
+            else
+                NS.Auras.Add(o)
+            end
+        end
+    end
+    if useContainer and not NS.Containers.Apply(lists) then
+        -- the container refused: these bars fall back to direct lookups
+        for _, o in ipairs(D.objs) do
+            if o.viaContainer then
+                o.viaContainer = nil
+                NS.Auras.Add(o)
+            end
+        end
+        NS.Print("Blizzard's aura container is unavailable (" .. tostring(NS.Containers.why) .. "); debuffs only show out of combat.")
+    end
+    D.StyleAll()
+    -- auras laid over our bars by the game: another aura's stacks, the live
+    -- aura over a greyed copy, a glow while some aura is up
+    if useContainer then
+        local overlays = {}
+        local function Unit(u) return u == "target" and "target" or "player" end
+        for _, o in ipairs(D.objs) do
+            local c = o.loaded and o.cfg
+            if c and o.resource then
+                local ids = c.spellIDs or { c.spellID }
+                local n = o.pipCount or NS.MaxStacks(c)
+                for i = 1, n do
+                    overlays[#overlays + 1] = { kind = "pip", bar = o, unit = c.source == "target" and "target" or "player",
+                        ids = ids, mine = c.mineOnly ~= false, cfg = c, pip = i, n = n }
+                end
+            elseif c then
+                local sa = c.stackAura
+                if sa and sa.ids and #sa.ids > 0 then
+                    overlays[#overlays + 1] = { kind = "stacks", bar = o, unit = Unit(sa.unit), ids = sa.ids, cfg = c }
+                end
+                if o.alwaysShow then
+                    overlays[#overlays + 1] = { kind = "full", bar = o, unit = c.source, ids = c.spellIDs or { c.spellID },
+                        mine = c.mineOnly ~= false, cfg = c }
+                end
+                local g = c.glowAura
+                if g and g.ids and #g.ids > 0 and not o.viaContainer then
+                    overlays[#overlays + 1] = { kind = "glow", bar = o, unit = Unit(g.unit), ids = g.ids, cfg = c }
+                end
+            end
+        end
+        NS.Containers.ApplyOverlays(overlays)
+    end
+    NS.Mirror.Sync()
+    NS.Auras.UpdateAll()
+    NS.Cooldowns.UpdateAll()
+    NS.Totems.Sync()
+    NS.Items.UpdateAll()
+    D.UpdatePreview()
+    -- groups added / removed while unlocked get / lose their mover
+    if NS.Unlock.active then NS.Unlock.Refresh() end
+    -- groups matching their anchor's width re-fit (their aura count may have changed)
+    NS.Unlock.QueueSync()
+end
+
+-- Whether a talent change flips any bar's load condition.
+function D.LoadChanged()
+    for _, o in ipairs(D.objs) do
+        local c = o.cfg
+        if c and c.talent and (c.enabled and NS.Talents.Pass(c) and NS.IsLiveGroup(NS.GroupOf(c)) or false) ~= o.loaded then return true end
+    end
+    return false
+end
+
+-- Preview: every enabled idle bar plays a sample timer while the options are
+-- open or the groups are unlocked; live bars keep their real timers.
+local previewDriver = CreateFrame("Frame")
+local function PreviewTick()
+    local t = GetTime()
+    for i, o in ipairs(D.objs) do
+        if not o.active then
+            local len = 8 + (i - 1) * 3
+            local left = len - (t % len)
+            o.fill:SetMinMaxValues(0, len)
+            o.fill:SetValue(left)
+            NS.SetTimeText(o.time, TimeFmt(S(o)), left)
+        end
+    end
+end
+
+function D.UpdatePreview()
+    local want = (NS.Options and NS.Options.IsShown and NS.Options.IsShown()) or not NS.db.locked
+    NS.Castbars.SetPreview(want)
+    if NS.Resources.forceShow ~= want then
+        NS.Resources.forceShow = want
+        NS.Resources.QueueLayout()
+    end
+    if want ~= D.preview then
+        D.preview = want
+        previewDriver:SetScript("OnUpdate", want and PreviewTick or nil)
+        if not want then
+            for _, o in ipairs(D.objs) do
+                if not o.active then
+                    o.fill:SetMinMaxValues(0, 1)
+                    o.fill:SetValue(0)
+                    o.time:SetText("")
+                end
+            end
+        end
+    end
+    D.Layout()
+end
+
+function D.SetLocked(on)
+    if on then NS.Unlock.Exit() else NS.Unlock.Enter() end
+    D.UpdatePreview()
+    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+end
+
+-- A spell's look changed (talent, proc, pet, spec): re-read the icons of
+-- the bars that follow theirs, once per frame however many events came.
+local iconsQueued
+function D.RefreshIcons()
+    iconsQueued = nil
+    for _, o in ipairs(D.objs) do
+        if o.cfg and D.Follows(o.cfg) then o.icon:SetTexture(D.IconOf(o.cfg)) end
+    end
+end
+local iconEvents = CreateFrame("Frame")
+for _, ev in ipairs({ "SPELL_UPDATE_ICON", "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED", "SPELLS_CHANGED",
+    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "PLAYER_SPECIALIZATION_CHANGED", "UNIT_PET" }) do
+    pcall(iconEvents.RegisterEvent, iconEvents, ev)   -- an event this client lacks is skipped
+end
+iconEvents:SetScript("OnEvent", function(_, ev, unit)
+    if ev == "UNIT_PET" and unit ~= "player" then return end
+    if iconsQueued or not D.built then return end
+    iconsQueued = true
+    C_Timer.After(0, D.RefreshIcons)
+end)
+
+function D.Init()
+    D.ready = true
+    -- always start locked: unlock mode is for when you open it
+    NS.db.locked = true
+    -- Rebuild makes the spec's groups (and waits if the spec isn't known yet)
+    D.Rebuild()
+end

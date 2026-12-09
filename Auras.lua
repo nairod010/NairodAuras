@@ -1,0 +1,253 @@
+-- Auras: the direct sources, with no Cooldown Manager involved.
+--   "target": your debuff on your target
+--   "player": your buff on yourself
+-- Looked up by spell ID with C_UnitAuras.GetUnitAuraBySpellID on UNIT_AURA and
+-- target changes. The timer comes from C_UnitAuras.GetAuraDuration (a duration
+-- object the StatusBar animates by itself, secret or not); when that API is
+-- missing, from the aura's plain duration / expiration.
+--
+-- 12.x limits: out of combat every aura reads. In combat a spell's aura may be
+-- secret (C_Secrets.ShouldSpellAuraBeSecret); then the lookup can fail and the
+-- bar keeps its last known state until the next readable update.
+local ADDON, NS = ...
+
+local A = {}
+NS.Auras = A
+
+local issecret = issecretvalue or function() return false end
+local function Readable(v) return not issecret(v) end
+
+A.UNITS = { target = true, player = true }
+A.bars = { target = {}, player = {} }
+A.state = {}   -- bar -> last result: "up" | "down" | "blocked"
+
+function A.Clear()
+    wipe(A.bars.target)
+    wipe(A.bars.player)
+    wipe(A.state)
+end
+
+function A.Add(bar)
+    local list = A.bars[bar.cfg.source]
+    if list then list[#list + 1] = bar end
+end
+
+-- Whether a readable aura belongs to the side and caster this bar wants.
+local function Accept(aura, unit, cfg)
+    local harmful = aura.isHarmful
+    if Readable(harmful) and harmful ~= nil then
+        if unit == "target" and harmful == false then return false end
+        if unit == "player" and harmful == true then return false end
+    end
+    if cfg.mineOnly ~= false then
+        local mine = aura.isFromPlayerOrPlayerPet
+        if Readable(mine) and mine ~= nil then return mine == true end
+        local src = aura.sourceUnit
+        return Readable(src) and (src == "player" or src == "pet" or src == "vehicle")
+    end
+    return true
+end
+
+-- Whether the game hides this spell's auras from addons right now.
+function A.SpellSecret(id)
+    local f = C_Secrets and C_Secrets.ShouldSpellAuraBeSecret
+    if not f then return false end
+    local ok, v = pcall(f, id)
+    return not ok or issecret(v) or v == true
+end
+
+-- Returns the aura (a table, fields maybe secret), false when it's not there,
+-- or nil when the game won't say.
+function A.Find(unit, cfg)
+    if not UnitExists(unit) then return false end
+    local lookup = C_UnitAuras and C_UnitAuras.GetUnitAuraBySpellID
+    if not lookup then return nil end
+    local blocked, rejected = false, false
+    local ids = cfg.spellIDs or { cfg.spellID }
+    for _, id in ipairs(ids) do
+        local ok, aura = pcall(lookup, unit, id)
+        -- 12.2 answers a secret aura's lookup with a plain nil: no answer at all
+        if ok and aura == nil and A.SpellSecret(id) then ok = false end
+        if not ok then
+            blocked = true
+        elseif issecret(aura) then
+            blocked = true
+        elseif aura ~= nil then
+            if type(aura) == "table" then
+                -- taken only when it is readably yours (or "Only mine" is off);
+                -- anything unsure goes to the scan of your own auras below
+                local okA, yes = pcall(Accept, aura, unit, cfg)
+                if okA and yes then return aura end
+                rejected = true
+            end
+        end
+    end
+    -- Not found by ID (someone else's copy came first, the lookup skipped
+    -- debuffs, or the debuff's aura ID differs from the ability's): walk our
+    -- own auras on the unit, by ID and by name.
+    local found = A.ScanOwn(unit, cfg)
+    if found then return found end
+    -- the lookup answered plainly: its "not there" stands even if the scan can't read
+    if blocked then return nil end
+    return false
+end
+
+-- Remembers an aura ID seen under the bar's spell name, so the next lookup
+-- by ID finds it directly (debuff IDs often differ from the ability's ID).
+local function Learn(cfg, sid)
+    for _, id in ipairs(cfg.spellIDs) do
+        if id == sid then return end
+    end
+    cfg.spellIDs[#cfg.spellIDs + 1] = sid
+    if A.trace then NS.Print(("learned aura ID %d for %s"):format(sid, tostring(cfg.name))) end
+end
+
+local function NamesOf(cfg)
+    local names = {}
+    for _, id in ipairs(cfg.spellIDs or {}) do
+        local ok, n = pcall(C_Spell.GetSpellName, id)
+        if ok and Readable(n) and n then names[n] = true end
+    end
+    if cfg.name then names[cfg.name] = true end
+    return names
+end
+
+-- Your own auras on the unit, matched by readable spell ID or name. Returns
+-- the aura, false when it's not there, nil when the game won't say.
+function A.ScanOwn(unit, cfg)
+    local byIndex = C_UnitAuras and C_UnitAuras.GetAuraDataByIndex
+    if not byIndex then return nil end
+    local want = {}
+    for _, id in ipairs(cfg.spellIDs or {}) do want[id] = true end
+    local names = NamesOf(cfg)
+    local filter = (unit == "player" and "HELPFUL" or "HARMFUL")
+    if cfg.mineOnly ~= false then filter = filter .. "|PLAYER" end
+    for i = 1, 255 do
+        local ok, aura = pcall(byIndex, unit, i, filter)
+        if not ok or issecret(aura) then return nil end
+        if aura == nil then return false end
+        local sid, name = aura.spellId, aura.name
+        if issecret(sid) then return nil end
+        if want[sid] then return aura end
+        if Readable(name) and name and names[name] and type(sid) == "number" then
+            Learn(cfg, sid)
+            return aura
+        end
+    end
+    return false
+end
+
+local function Field(aura, key)
+    local ok, v = pcall(function() return aura[key] end)
+    if ok then return v end
+    return nil
+end
+
+local function ShowStacks(bar, unit, aura)
+    local n = Field(aura, "applications")
+    if Readable(n) and n == nil then
+        bar:FeedText("stack", false, "")
+        return
+    end
+    if Readable(n) then
+        bar:FeedText("stack", false, (type(n) == "number" and n > 1) and tostring(n) or "")
+        return
+    end
+    -- secret count: let the game format it, hiding a count of 0 or 1
+    local iid = Field(aura, "auraInstanceID")
+    local fmt = C_UnitAuras.GetAuraApplicationDisplayCount
+    if fmt and (issecret(iid) or iid ~= nil) then
+        local ok, text = pcall(fmt, unit, iid, 2, 99)
+        if ok then
+            bar:FeedText("stack", false, text)
+            return
+        end
+    end
+    bar:FeedText("stack", true, "%d", n)
+end
+
+function A.ApplyAura(bar, unit, aura)
+    local iid = Field(aura, "auraInstanceID")
+    local done = false
+    local getDur = C_UnitAuras.GetAuraDuration
+    -- an aura without an end (duration 0) is a full bar, when we can tell
+    local plainDur = Field(aura, "duration")
+    if Readable(plainDur) and type(plainDur) == "number" and plainDur <= 0 then
+        bar:FeedTimes(0, 0)
+        done = true
+    end
+    if not done and getDur and (issecret(iid) or iid ~= nil) then
+        local ok, dur = pcall(getDur, unit, iid)
+        if ok and (issecret(dur) or dur ~= nil) then
+            bar:FeedAuraDuration(dur)
+            done = true
+        end
+    end
+    if not done then
+        local duration, expires = Field(aura, "duration"), Field(aura, "expirationTime")
+        bar:FeedTimes(duration, expires)
+    end
+    local icon = Field(aura, "icon")
+    bar:FeedIcon(icon)
+    ShowStacks(bar, unit, aura)
+end
+
+function A.UpdateBar(bar, unit)
+    local aura = A.Find(unit, bar.cfg)
+    if A.trace then
+        local what = aura == nil and "BLOCKED (secret or error)" or (aura == false and "not on " .. unit or "FOUND")
+        NS.Print(("%.2f %s [%s]: %s"):format(GetTime(), tostring(bar.cfg.name), unit, what))
+    end
+    if aura == nil then
+        A.state[bar] = "blocked"
+        return
+    end
+    if aura == false then
+        A.state[bar] = "down"
+        bar:FeedIdle()
+        return
+    end
+    A.state[bar] = "up"
+    A.ApplyAura(bar, unit, aura)
+end
+
+function A.Update(unit)
+    local list = A.bars[unit]
+    if not list then return end
+    for _, bar in ipairs(list) do A.UpdateBar(bar, unit) end
+end
+
+function A.UpdateAll()
+    A.Update("target")
+    A.Update("player")
+end
+
+-- A second look shortly after each change: a fresh aura can be announced a
+-- moment before every API answers for it. Repeated events share one timer.
+A.recheck = {}
+local function Recheck(unit)
+    if A.recheck[unit] then return end
+    A.recheck[unit] = true
+    C_Timer.After(0.15, function()
+        A.recheck[unit] = nil
+        A.Update(unit)
+    end)
+end
+
+local ev = CreateFrame("Frame")
+ev:RegisterUnitEvent("UNIT_AURA", "target", "player")
+ev:RegisterEvent("PLAYER_TARGET_CHANGED")
+ev:SetScript("OnEvent", function(_, event, unit)
+    if event == "PLAYER_TARGET_CHANGED" then
+        A.Update("target")
+        Recheck("target")
+    elseif issecret(unit) then
+        -- 12.2.0.71330 flags UNIT_AURA as SecretWhenAurasRestricted: the unit token
+        -- may arrive secret (it can't index a table). The event is registered for
+        -- target and player only, so refresh both.
+        A.UpdateAll()
+    elseif A.UNITS[unit] and #A.bars[unit] > 0 then
+        A.Update(unit)
+        Recheck(unit)
+    end
+end)

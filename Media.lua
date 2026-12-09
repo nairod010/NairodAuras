@@ -1,0 +1,202 @@
+-- Media: fonts and bar textures. Three sources, one list per kind:
+--   the game's own files, the addon's Media folder (listed in Media\Files.lua),
+--   and anything other addons register with LibSharedMedia.
+-- The addon's files are registered with LibSharedMedia too, whenever it
+-- turns up (it may be loaded by another addon after this one).
+local ADDON, NS = ...
+
+local M = {}
+NS.Media = M
+
+local ROOT = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
+local FOLDER = { font = "Fonts\\", statusbar = "Textures\\" }
+
+M.BUILTIN = {
+    statusbar = {
+        { "Blizzard", "Interface\\TargetingFrame\\UI-StatusBar" },
+        { "Flat", "Interface\\Buttons\\WHITE8X8" },
+        { "Raid", "Interface\\RaidFrame\\Raid-Bar-Hp-Fill" },
+        { "Skills", "Interface\\PaperDollInfoFrame\\UI-Character-Skills-Bar" },
+    },
+    font = {
+        { "Friz Quadrata TT", "Fonts\\FRIZQT__.TTF" },
+        { "Arial Narrow", "Fonts\\ARIALN.TTF" },
+        { "Skurri", "Fonts\\skurri.ttf" },
+        { "Morpheus", "Fonts\\MORPHEUS.TTF" },
+        { "2002", "Fonts\\2002.TTF" },
+        { "2002 Bold", "Fonts\\2002B.TTF" },
+    },
+}
+
+-- the addon's own files, from Media\Files.lua: kind -> { { name, path } }
+M.OWN = {}
+for kind, list in pairs(NS.MEDIA_FILES or {}) do
+    local out = {}
+    for _, e in ipairs(list) do
+        if type(e) == "table" and type(e[1]) == "string" and type(e[2]) == "string" then
+            out[#out + 1] = { e[1], ROOT .. (FOLDER[kind] or "") .. e[2] }
+        end
+    end
+    M.OWN[kind] = out
+end
+
+local function LSM()
+    return LibStub and LibStub("LibSharedMedia-3.0", true)
+end
+
+-- hand our files to LibSharedMedia (once it exists)
+local shared = false
+local function Share()
+    if shared then return end
+    local lib = LSM()
+    if not lib then return end
+    shared = true
+    for kind, list in pairs(M.OWN) do
+        local lk = (kind == "font") and lib.MediaType.FONT or lib.MediaType.STATUSBAR
+        for _, e in ipairs(list) do pcall(lib.Register, lib, lk, e[1], e[2]) end
+    end
+end
+Share()
+local watch = CreateFrame("Frame")
+watch:RegisterEvent("ADDON_LOADED")
+watch:RegisterEvent("PLAYER_LOGIN")
+watch:SetScript("OnEvent", function(self)
+    Share()
+    -- another addon may have brought its own media
+    M.Changed()
+end)
+
+local function Find(list, name)
+    for _, e in ipairs(list or {}) do
+        if e[1] == name then return e[2] end
+    end
+end
+
+----------------------------------------------------------------------------
+-- Other addons' media that isn't on LibSharedMedia:
+--   * catalogues other addons publish in a global table (only their file
+--     paths are used: the files stay in the other addon's folder);
+--   * files the user adds by path (account-wide: NS.acct.customMedia =
+--     { font = { { name, path } }, statusbar = { ... } }).
+-- Rebuilt lazily: when another addon loads, or the user's list changes.
+----------------------------------------------------------------------------
+
+M.PROVIDERS = {
+    -- EllesmereUI keeps its bar textures in a public catalogue
+    -- (its fonts are on LibSharedMedia already)
+    function(kind, Add)
+        local E = EllesmereUI
+        if kind ~= "statusbar" or type(E) ~= "table" or type(E.BAR_TEXTURE_FILES) ~= "table" then return end
+        local dir = (type(E.MEDIA_PATH) == "string" and E.MEDIA_PATH or "Interface\\AddOns\\EllesmereUI\\media\\") .. "textures\\"
+        local names = type(E.BAR_TEXTURE_NAMES) == "table" and E.BAR_TEXTURE_NAMES or {}
+        for key, file in pairs(E.BAR_TEXTURE_FILES) do
+            if type(file) == "string" then Add(type(names[key]) == "string" and names[key] or key, dir .. file) end
+        end
+    end,
+}
+
+local extra, extraDirty = {}, true
+function M.Changed() extraDirty = true end
+
+local function Extra(kind)
+    if extraDirty then
+        extraDirty = false
+        extra = {}
+        for _, k in ipairs({ "font", "statusbar" }) do
+            local list, seen = {}, {}
+            for _, e in ipairs(M.BUILTIN[k] or {}) do seen[e[1]] = true end
+            for _, e in ipairs(M.OWN[k] or {}) do seen[e[1]] = true end
+            local lib = LSM()
+            if lib then for _, n in ipairs(lib:List(k) or {}) do seen[n] = true end end
+            local function Add(name, path, from)
+                if type(name) ~= "string" or name == "" or type(path) ~= "string" then return end
+                if seen[name] then
+                    -- a name already taken: keep both, tell them apart by the addon
+                    name = name .. " (" .. (from or M.AddonOf(path) or "other") .. ")"
+                    if seen[name] then return end
+                end
+                seen[name] = true
+                list[#list + 1] = { name, path }
+            end
+            local custom = NS.acct and NS.acct.customMedia and NS.acct.customMedia[k]
+            for _, e in ipairs(custom or {}) do Add(e[1], e[2]) end
+            for _, P in ipairs(M.PROVIDERS) do pcall(P, k, Add) end
+            extra[k] = list
+        end
+    end
+    return extra[kind]
+end
+
+-- the addon folder a file path points into ("EllesmereUI"), or nil
+function M.AddonOf(path)
+    if type(path) ~= "string" then return nil end
+    return path:match("[Aa][Dd][Dd][Oo][Nn][Ss][\\/]([^\\/]+)")
+end
+
+-- where a font / texture comes from, for the picker and its search
+function M.Source(kind, name)
+    if Find(M.BUILTIN[kind], name) then return "Game" end
+    if Find(M.OWN[kind], name) then return "My Aura Bars" end
+    local path = Find(Extra(kind), name)
+    if not path then
+        local lib = LSM()
+        local hash = lib and lib.HashTable and lib:HashTable(kind)
+        path = hash and hash[name]
+    end
+    local from = M.AddonOf(path)
+    if from == ADDON then return "My Aura Bars" end
+    return from or (type(path) == "string" and path:lower():find("^fonts") and "Game") or "Shared"
+end
+
+-- A path typed by the user: slashes turned around, quotes dropped, and the
+-- AddOns folder put in front when it starts at an addon's folder.
+function M.NormalizePath(p)
+    p = tostring(p or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\"']", ""):gsub("/", "\\")
+    if p == "" then return nil end
+    if not p:lower():find("^interface\\") and not p:lower():find("^fonts\\") then
+        p = "Interface\\AddOns\\" .. p
+    end
+    return p
+end
+
+-- a font file that loads (a missing file leaves no font)
+local probe
+function M.FontWorks(path)
+    probe = probe or UIParent:CreateFontString(nil, "OVERLAY")
+    return probe:SetFont(path, 12, "") and probe:GetFont() ~= nil
+end
+
+function M.Fetch(kind, name)
+    local own = Find(M.OWN[kind], name) or Find(M.BUILTIN[kind], name) or Find(Extra(kind), name)
+    if own then return own end
+    local lib = LSM()
+    if lib and name and lib:IsValid(kind, name) then return lib:Fetch(kind, name) end
+    return M.BUILTIN[kind][1][2]
+end
+
+-- sorted names: the game's and the addon's first, then other addons'
+function M.List(kind)
+    local out, seen = {}, {}
+    local function Add(n)
+        if not seen[n] then
+            out[#out + 1] = n
+            seen[n] = true
+        end
+    end
+    for _, e in ipairs(M.BUILTIN[kind] or {}) do Add(e[1]) end
+    for _, e in ipairs(M.OWN[kind] or {}) do Add(e[1]) end
+    local lib = LSM()
+    if lib then
+        for _, n in ipairs(lib:List(kind) or {}) do Add(n) end
+    end
+    for _, e in ipairs(Extra(kind) or {}) do Add(e[1]) end
+    table.sort(out)
+    return out
+end
+
+-- The options window's font (a name from the font list; nil = the default).
+M.UI_FONT_DEFAULT = "Fira Sans"
+function M.UIFont()
+    local name = NS.acct and NS.acct.uiFont or M.UI_FONT_DEFAULT
+    return Find(M.OWN.font, name) or Find(M.BUILTIN.font, name) or M.Fetch("font", name)
+end
