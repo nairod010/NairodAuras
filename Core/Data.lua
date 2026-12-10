@@ -661,9 +661,7 @@ function NS.AddBar(entry, kind, group, tag)
         local okS, state = false, nil
         if M and M.CooldownManagerState then okS, state = pcall(M.CooldownManagerState) end
         if okS and state == "off" then
-            -- an entry with no aura can only be a summon the game counts as a
-            -- totem (the same way Blizzard's own bar times it): the totem source
-            source = entry.noAura and "totem" or "player"
+            source = "player"
         else
             source = "cdm"
         end
