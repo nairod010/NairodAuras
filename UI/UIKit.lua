@@ -87,14 +87,20 @@ end
 -- Widgets
 ----------------------------------------------------------------------------
 
--- style: "accent" (the accent colour, for the main action) or nil (plain)
+-- style: "accent" (the accent colour, for the main action), "danger" (the
+-- same in red, for an action that deletes or replaces something) or nil (plain)
 function UI.Button(parent, text, w, h, onClick, style)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(w or 110, h or 24)
-    local accent = style == "accent"
-    local bg, bgHi = accent and C.accentSoft or { 1, 1, 1, 0.05 }, accent and { 0.31, 0.76, 0.97, 0.28 } or { 1, 1, 1, 0.10 }
-    local edge, edgeHi = accent and C.accentMid or C.edge, C.accent
-    local txt, txtHi = accent and C.accent or { 1, 1, 1, 0.78 }, { 1, 1, 1, 1 }
+    local accent, danger = style == "accent", style == "danger"
+    local bg, bgHi = { 1, 1, 1, 0.05 }, { 1, 1, 1, 0.10 }
+    local edge, edgeHi = C.edge, C.accent
+    local txt, txtHi = { 1, 1, 1, 0.78 }, { 1, 1, 1, 1 }
+    if accent then
+        bg, bgHi, edge, txt = C.accentSoft, { 0.31, 0.76, 0.97, 0.28 }, C.accentMid, C.accent
+    elseif danger then
+        bg, bgHi, edge, edgeHi, txt = { 0.94, 0.38, 0.38, 0.15 }, { 0.94, 0.38, 0.38, 0.28 }, { 0.94, 0.38, 0.38, 0.55 }, C.danger, C.danger
+    end
     b.bg = UI.Tex(b, "BACKGROUND", bg)
     b.bg:SetAllPoints()
     b.outline = UI.Outline(b, edge)
@@ -834,4 +840,209 @@ function UI.ScrollBody(parent, width)
     content:SetSize(width, 1)
     sf:SetScrollChild(content)
     return sf, content
+end
+
+----------------------------------------------------------------------------
+-- A small modal dialog in the options look (instead of Blizzard's popups):
+-- a title, a wrapped text, an optional edit box, and a main and a cancel
+-- button. One frame, built on first use and reused.
+--   UI.Dialog{ title, text, edit = "initial text" (nil: no edit box),
+--              accept = "OK", cancel = "Cancel", danger = true (a red main button),
+--              onAccept = function(text) ... end, owner = frame, onCancel = fn }
+-- onAccept may return false and a reason: the dialog stays open and shows it.
+-- Keys go through a focused edit box (the visible one, or a hidden one when
+-- there is none): Enter accepts and Escape cancels, so only the dialog
+-- closes, and no SetPropagateKeyboardInput (restricted in combat) is needed.
+-- Nothing here is protected, so a dialog can be used with the mouse in combat.
+-- But it holds the keyboard and the clicks on the world, so one that is open
+-- when combat starts is cancelled (the player must keep moving and casting);
+-- one the player opens during combat stays.
+----------------------------------------------------------------------------
+
+local dialog                                    -- the one dialog frame
+local dialogOwners = setmetatable({}, { __mode = "k" })
+local DLG_W, DLG_PAD = 380, 18
+
+local function BuildDialog()
+    -- blocks and dims what is behind; a click on it accepts nothing
+    local catcher = CreateFrame("Button", nil, UIParent)
+    catcher:SetAllPoints(UIParent)
+    catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+    catcher:SetFrameLevel(100)
+    catcher:EnableMouse(true)
+    catcher:EnableMouseWheel(true)
+    catcher:SetScript("OnMouseWheel", function() end)
+    catcher:Hide()
+    UI.Tex(catcher, "BACKGROUND", { 0, 0, 0, 0.55 }):SetAllPoints()
+
+    local D = CreateFrame("Frame", nil, UIParent)
+    D:SetFrameStrata("FULLSCREEN_DIALOG")
+    D:SetFrameLevel(110)
+    D:SetClampedToScreen(true)
+    D:EnableMouse(true)
+    D:SetWidth(DLG_W)
+    D:Hide()
+    D.catcher = catcher
+    UI.Tex(D, "BACKGROUND", C.raised):SetAllPoints()
+    D.outline = UI.Outline(D, C.accent)
+
+    D.bar = UI.Tex(D, "ARTWORK", C.accent)
+    D.bar:SetSize(3, 16)
+    D.bar:SetPoint("TOPLEFT", DLG_PAD, -DLG_PAD)
+    D.title = UI.Text(D, "", 15, C.text)
+    D.title:SetPoint("LEFT", D.bar, "RIGHT", 8, 0)
+    D.title:SetPoint("RIGHT", D, "RIGHT", -DLG_PAD, 0)
+    local rule = UI.Tex(D, "ARTWORK", C.line)
+    rule:SetPoint("TOPLEFT", DLG_PAD, -(DLG_PAD + 24))
+    rule:SetPoint("TOPRIGHT", -DLG_PAD, -(DLG_PAD + 24))
+    rule:SetHeight(1)
+
+    D.body = UI.Text(D, "", 12, C.text)
+    D.body:SetWordWrap(true)
+    D.body:SetJustifyV("TOP")
+    D.body:SetWidth(DLG_W - 2 * DLG_PAD)
+
+    D.field = UI.Field(D, DLG_W - 2 * DLG_PAD, 26)
+    -- the hidden edit box that takes the keys when there is no visible one
+    D.hidden = CreateFrame("EditBox", nil, D)
+    D.hidden:SetSize(1, 1)
+    D.hidden:SetPoint("TOPLEFT", D, "TOPLEFT", 0, 0)
+    D.hidden:SetAlpha(0)
+    D.hidden:SetAutoFocus(false)
+    UI.SetFont(D.hidden, 12)
+
+    D.err = UI.Text(D, "", 11, C.danger)
+    D.err:SetWordWrap(true)
+    D.err:SetJustifyV("MIDDLE")
+
+    D.ok = UI.Button(D, "OK", 100, 26, function() D:Accept() end, "accent")
+    D.okDanger = UI.Button(D, "OK", 100, 26, function() D:Accept() end, "danger")
+    D.no = UI.Button(D, "Cancel", 90, 26, function() D:Cancel() end)
+
+    -- a click on the dialog itself gives the keys back to its edit box
+    D:SetScript("OnMouseDown", function() if D.eb then D.eb:SetFocus() end end)
+    catcher:SetScript("OnClick", function() if D.eb then D.eb:SetFocus() end end)
+
+    for _, eb in ipairs({ D.field.eb, D.hidden }) do
+        eb:SetScript("OnEnterPressed", function() D:Accept() end)
+        eb:SetScript("OnEscapePressed", function() D:Cancel() end)
+        eb:SetScript("OnTextChanged", function(_, user) if user then D.err:SetText("") end end)
+        -- the keys stay with the dialog while it is open
+        eb:SetScript("OnEditFocusLost", function(self)
+            if D:IsShown() and D.eb == self then
+                C_Timer.After(0, function()
+                    if D:IsShown() and D.eb == self and not self:HasFocus() then self:SetFocus() end
+                end)
+            end
+        end)
+    end
+
+    D:RegisterEvent("PLAYER_REGEN_DISABLED")
+    D:SetScript("OnEvent", function(self) if self:IsShown() then self:Cancel() end end)
+
+    function D:Close()
+        self.opts, self.owner = nil, nil
+        self.eb = nil
+        catcher:Hide()
+        self:Hide()
+    end
+
+    function D:Cancel()
+        local o = self.opts
+        self:Close()
+        if o and o.onCancel then xpcall(o.onCancel, geterrorhandler()) end
+    end
+
+    function D:Accept()
+        local o = self.opts
+        if not o then return end
+        local text = self.hasEdit and self.eb:GetText() or nil
+        local ok, accepted, why = xpcall(o.onAccept or function() end, geterrorhandler(), text)
+        if self.opts ~= o then return end           -- onAccept opened another dialog
+        if ok and accepted == false then
+            self.err:SetText(type(why) == "string" and why or "")
+            self.eb:SetFocus()
+            return
+        end
+        self:Close()
+    end
+
+    return D
+end
+
+function UI.Dialog(opts)
+    dialog = dialog or BuildDialog()
+    local D = dialog
+    -- a second dialog replaces the first one; its onAccept doesn't run
+    D.opts, D.owner = opts, opts.owner
+    D.hasEdit = opts.edit ~= nil
+
+    local scale = opts.owner and opts.owner.GetEffectiveScale
+        and opts.owner:GetEffectiveScale() / UIParent:GetEffectiveScale() or 1
+    D:SetScale(scale > 0 and scale or 1)
+
+    D.outline(opts.danger and C.danger or C.accent)
+    D.bar:SetVertexColor(unpack(opts.danger and C.danger or C.accent))
+    D.title:SetText(opts.title or "")
+    D.err:SetText("")
+
+    -- the height follows the wrapped text
+    D.body:ClearAllPoints()
+    D.body:SetPoint("TOPLEFT", D, "TOPLEFT", DLG_PAD, -(DLG_PAD + 36))
+    D.body:SetText(opts.text or "")
+    local y = DLG_PAD + 36 + math.ceil(D.body:GetStringHeight()) + 12
+    D.field:ClearAllPoints()
+    if D.hasEdit then
+        D.field:SetPoint("TOPLEFT", D, "TOPLEFT", DLG_PAD, -y)
+        D.field:Show()
+        y = y + 26 + 12
+        D.eb = D.field.eb
+        D.eb:SetText(opts.edit)
+        D.hidden:Hide()
+    else
+        D.field:Hide()
+        D.eb = D.hidden
+        D.hidden:Show()
+        D.hidden:SetText("")
+    end
+    D:SetHeight(y + 26 + DLG_PAD)
+
+    local main = opts.danger and D.okDanger or D.ok
+    D.ok:SetShown(not opts.danger)
+    D.okDanger:SetShown(opts.danger == true)
+    main:SetLabel(opts.accept or "OK")
+    D.no:SetLabel(opts.cancel or "Cancel")
+    main:ClearAllPoints()
+    main:SetPoint("BOTTOMRIGHT", D, "BOTTOMRIGHT", -DLG_PAD, DLG_PAD)
+    D.no:ClearAllPoints()
+    D.no:SetPoint("RIGHT", main, "LEFT", -8, 0)
+    -- a reason sits left of the buttons
+    D.err:ClearAllPoints()
+    D.err:SetPoint("BOTTOMLEFT", D, "BOTTOMLEFT", DLG_PAD, DLG_PAD)
+    D.err:SetPoint("TOPRIGHT", D.no, "TOPLEFT", -10, 0)
+    D.err:SetMaxLines(2)
+
+    D:ClearAllPoints()
+    D:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+
+    -- it goes away with the window it opened from
+    local owner = opts.owner
+    if owner and owner.HookScript and not dialogOwners[owner] then
+        dialogOwners[owner] = true
+        owner:HookScript("OnHide", function()
+            if dialog and dialog:IsShown() and dialog.owner == owner then dialog:Close() end
+        end)
+    end
+
+    D.catcher:Show()
+    D:Show()
+    D.eb:SetFocus()
+    if D.hasEdit then D.eb:HighlightText() end
+    -- the key focus may not hold on the frame it was asked in: ask again next frame
+    C_Timer.After(0, function()
+        if D:IsShown() and D.opts == opts and not D.eb:HasFocus() then
+            D.eb:SetFocus()
+            if D.hasEdit then D.eb:HighlightText() end
+        end
+    end)
 end

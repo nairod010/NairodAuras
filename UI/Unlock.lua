@@ -643,32 +643,21 @@ local function PointMenu(root, title, current, onPick)
     end
 end
 
-StaticPopupDialogs["MYAURABARS_ANCHOR_NAME"] = {
-    text = "Anchor the group to the frame named:\n(/fstack shows frame names)",
-    button1 = OKAY,
-    button2 = CANCEL,
-    hasEditBox = true,
-    OnAccept = function(self, gid)
-        local eb = self.editBox or self.EditBox
-        local name = eb and eb:GetText() or ""
-        name = name:match("^%s*(.-)%s*$")
-        if name == "" then return end
-        if not _G[name] then
-            NS.Print("no frame named " .. name)
-            return
-        end
-        U.Reanchor(gid, name)
-    end,
-    EditBoxOnEnterPressed = function(self)
-        local parent = self:GetParent()
-        StaticPopupDialogs.MYAURABARS_ANCHOR_NAME.OnAccept(parent, parent.data)
-        parent:Hide()
-    end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
+-- ask for a frame's name; a missing or unknown name keeps the dialog open
+local function AskFrameName(gid)
+    UI.Dialog({
+        owner = overlay and overlay.top,
+        title = "Anchor to a frame",
+        text = "Anchor the group to the frame named:\n(/fstack shows frame names)",
+        edit = "",
+        onAccept = function(name)
+            name = (name or ""):match("^%s*(.-)%s*$")
+            if name == "" then return false, "Type a frame name." end
+            if not _G[name] then return false, "No frame has that name." end
+            U.Reanchor(gid, name)
+        end,
+    })
+end
 
 ----------------------------------------------------------------------------
 -- Picking a frame on screen: the frame under the cursor is outlined and
@@ -892,7 +881,7 @@ local function AnchorMenu(root, gid)
             to:CreateRadio(k[2], function() return cur() == k[1] end, function() U.Reanchor(gid, k[1]) end)
         end
     end
-    to:CreateButton("Type a frame name...", function() StaticPopup_Show("MYAURABARS_ANCHOR_NAME", nil, nil, gid) end)
+    to:CreateButton("Type a frame name...", function() AskFrameName(gid) end)
     PointMenu(root, "My point: " .. POINT_NAMES[g.pos.point or "CENTER"], function() return g.pos.point or "CENTER" end,
         function(p) U.Reanchor(gid, nil, p, nil) end)
     PointMenu(root, "Their point: " .. POINT_NAMES[g.pos.relPoint or g.pos.point or "CENTER"],
