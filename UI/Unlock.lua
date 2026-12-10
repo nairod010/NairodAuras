@@ -1103,8 +1103,21 @@ local function BuildToolbar()
     local save = UI.Button(toolbar, "Lock & save", 110, 26, function() U.Exit() end, "accent")
     save:SetPoint("LEFT", x + 18, 0)
     toolbar:SetWidth(x + 18 + 110 + 12)
+    -- one short line under the toolbar while someone asks for it (U.SetHint)
+    local hintBox = CreateFrame("Frame", nil, toolbar)
+    hintBox:SetPoint("TOP", toolbar, "BOTTOM", 0, -6)
+    UI.Tex(hintBox, "BACKGROUND", { 0.05, 0.06, 0.07, 0.95 }):SetAllPoints()
+    UI.Outline(hintBox, { C.accent[1], C.accent[2], C.accent[3], 0.5 })
+    local hintText = UI.Text(hintBox, "", 13, C.text, "CENTER")
+    hintText:SetPoint("CENTER")
+    hintBox:Hide()
     function toolbar.Refresh()
         for _, e in ipairs(buttons) do e.b:SetLabel(e.label()) end
+        if U.hint then
+            hintText:SetText(U.hint)
+            hintBox:SetSize(math.ceil(hintText:GetStringWidth()) + 28, 28)
+        end
+        hintBox:SetShown(U.hint ~= nil)
     end
 end
 
@@ -1157,7 +1170,21 @@ function U.Enter()
     U.Refresh()
 end
 
+-- Whoever needs to know when unlock mode ends (however it ends: Lock & save,
+-- Exit, Escape, /mab lock, right-click, combat, a profile change, a cog menu
+-- entry): U.OnExit(fn) adds fn(wasActive), called at the end of U.Exit.
+local exitHooks = {}
+function U.OnExit(fn) exitHooks[#exitHooks + 1] = fn end
+
+-- A short line under the toolbar (nil: none). Set by the one who wants it and
+-- cleared by the same; the normal unlock mode shows none.
+function U.SetHint(text)
+    U.hint = text
+    if toolbar then toolbar.Refresh() end
+end
+
 function U.Exit()
+    local was = U.active
     U.StopPick()
     U.active = false
     NS.db.locked = true
@@ -1168,6 +1195,7 @@ function U.Exit()
     end
     NS.Display.UpdatePreview()
     if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    for _, fn in ipairs(exitHooks) do xpcall(fn, geterrorhandler(), was == true) end
 end
 
 -- combat closes it (moving frames mid-fight isn't worth the risk)

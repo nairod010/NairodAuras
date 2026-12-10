@@ -228,6 +228,7 @@ end
 -- the active profile changed or was replaced: forget what was selected
 function O.ProfileChanged()
     O.group, O.selected = nil, nil
+    O.lookMsg = ""
     if O.page == "aura" or O.page == "group" then O.page = "group" end
     O.Refresh()
 end
@@ -2795,10 +2796,12 @@ end
 -- first view. Nothing says which look is "current": it isn't saved.
 local function BuildLooksSection(f)
     if not (NS.Looks and NS.LookPicker) then return end
-    local msg = ""                                -- the one short line under the buttons
+    -- the one short line under the buttons (O.lookMsg: cleared when the page is
+    -- left and when the profile changes, O.ProfileChanged)
+    O.lookMsg = ""
     local picker
     local function Say(text, bad)
-        msg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
+        O.lookMsg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
     end
     local function Why(why)
         if why == "in combat" then return "Not in combat. Try again when it ends." end
@@ -2812,8 +2815,10 @@ local function BuildLooksSection(f)
     f:NewLine()
     picker = NS.LookPicker.New(f.parent, {
         cols = 3, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = false,
-        onSelect = function() msg = ""; UI.RefreshAll() end,
+        onSelect = function() O.lookMsg = ""; UI.RefreshAll() end,
     })
+    -- leaving the page (or closing the window) clears the line
+    picker.frame:HookScript("OnHide", function() O.lookMsg = "" end)
     picker.frame:SetPoint("TOPLEFT", f.parent, "TOPLEFT", 0, f.y)
     f.y = f.y - picker.height - 10
     -- the sample spells come from the played spec: read them again when it changes
@@ -2851,7 +2856,7 @@ local function BuildLooksSection(f)
         if NoGroups() then t = t .. " This spec has no groups: only the resource, cast and GCD bars change." end
         return t
     end, 30)
-    f:Note(function() return msg end, 18)
+    f:Note(function() return O.lookMsg end, 18)
 end
 
 local function BuildGeneralPage()

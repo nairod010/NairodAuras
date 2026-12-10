@@ -11,7 +11,8 @@
 --                     its window changes and after pk:Invalidate(). It does
 --                     nothing while hidden and nothing when nothing changed.
 --   pk:Invalidate()   the spec, talents or the Manager's data changed: read
---                     the sample spells again at the next Refresh
+--                     the sample spells again at the next Refresh (it also
+--                     does that by itself each time the grid is shown)
 -- Nothing is saved and no group is needed. Only names and icons from the
 -- catalog are used; in combat (the lists can't be read) it draws samples.
 local ADDON, NS = ...
@@ -66,7 +67,13 @@ function P.New(parent, o)
     self.boxW, self.boxH = cardW - 2 * PAD, o.previewH or 96
     local f = CreateFrame("Frame", nil, parent)
     self.frame = f
-    f:SetScript("OnShow", function() self:Refresh() end)
+    -- the sample spells are read again each time the cards are shown (not in
+    -- combat, and talents may have changed); they are drawn again only if they differ
+    f:SetScript("OnShow", function()
+        if NS.Catalog and NS.Catalog.Dirty and not InCombatLockdown() then NS.Catalog.Dirty() end
+        self:Invalidate()
+        self:Refresh()
+    end)
 
     local descH = 0
     for i, look in ipairs(NS.Looks.LIST) do
@@ -122,8 +129,10 @@ function Picker:Select(id, user)
     if user and self.onSelect then self.onSelect(id) end
 end
 
+-- read the sample spells again at the next Refresh (which draws the cards
+-- again only when they or the scale differ from the last time)
 function Picker:Invalidate()
-    self.entries, self.sig = nil, nil
+    self.entries = nil
 end
 
 function Picker:Refresh()
