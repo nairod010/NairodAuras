@@ -1444,21 +1444,21 @@ local function BuildAddPage()
         end
         local pick = {}
         for _, e in ipairs(list) do pick[e] = not NS.HasBar(e, Spec()) end
-        MenuUtil.CreateContextMenu(owner, function(_, root)
+        UI.Menu(owner, function(root)
             root:CreateTitle(name .. (from == "defaults" and "  (the game's defaults for this spec)" or ("  (layout: " .. from .. ")")))
             root:CreateButton("Tick all", function()
                 for _, e in ipairs(list) do if not NS.HasBar(e, Spec()) then pick[e] = true end end
-                return MenuResponse and MenuResponse.Refresh
+                return UI.MenuAnswer.Refresh
             end)
             root:CreateButton("Untick all", function()
                 for _, e in ipairs(list) do pick[e] = false end
-                return MenuResponse and MenuResponse.Refresh
+                return UI.MenuAnswer.Refresh
             end)
             root:CreateDivider()
             for _, e in ipairs(list) do
                 if NS.HasBar(e, Spec()) then
                     root:CreateButton(Icon(e.icon) .. " |cff808080" .. e.name .. "  (already tracked)|r", function()
-                        return MenuResponse and MenuResponse.Open
+                        return UI.MenuAnswer.Open
                     end)
                 else
                     root:CreateCheckbox(Icon(e.icon) .. " " .. e.name, function() return pick[e] == true end,

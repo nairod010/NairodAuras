@@ -672,7 +672,7 @@ local picker
 local function IsOurs(f)
     local p = f
     while p do
-        if p == overlay or p == overlay.top or p == picker then return true end
+        if p == overlay or p == overlay.top or p == picker or p == UI.menuFrame then return true end
         p = p:GetParent()
     end
     return false
@@ -848,10 +848,10 @@ local function AttachOptions(root, gid)
 end
 
 AttachMenu = function(owner, gid)
-    MenuUtil.CreateContextMenu(owner, function(_, root)
+    UI.Menu(owner, function(root)
         root:CreateTitle("Anchored to " .. U.RelName(Grp(gid).pos.relTo))
         AttachOptions(root, gid)
-    end)
+    end, { cursor = true })
 end
 
 local function AnchorMenu(root, gid)
@@ -925,7 +925,7 @@ local function GrowMenu(root, gid)
 end
 
 local function CogMenu(owner, gid)
-    MenuUtil.CreateContextMenu(owner, function(_, root)
+    UI.Menu(owner, function(root)
         root:CreateTitle(Grp(gid).name)
         root:CreateTitle("|cff9a9ea8Arrow keys: 1 px (Shift: 10 px). Escape: leave.|r")
         root:CreateButton(U.extra[gid] and "Options" or "Group options", function()
@@ -942,7 +942,7 @@ local function CogMenu(owner, gid)
             ApplyAll()
             U.Refresh()
         end)
-    end)
+    end, { cursor = true })
 end
 
 local function MakeMover(gid)
@@ -963,7 +963,7 @@ local function MakeMover(gid)
     anchorLink.t = UI.Text(anchorLink, "Anchor", 10, C.accent, "RIGHT")
     anchorLink.t:SetAllPoints()
     anchorLink:SetScript("OnClick", function(self)
-        MenuUtil.CreateContextMenu(self, function(_, root) AnchorMenu(root, gid) end)
+        UI.Menu(self, function(root) AnchorMenu(root, gid) end, { cursor = true })
     end)
     local bar = UI.Text(m.links, "|", 10, C.dim, "CENTER")
     bar:SetPoint("CENTER")
@@ -973,7 +973,7 @@ local function MakeMover(gid)
     growLink.t = UI.Text(growLink, "Grow", 10, { 0.97, 0.75, 0.31, 1 }, "LEFT")
     growLink.t:SetAllPoints()
     growLink:SetScript("OnClick", function(self)
-        MenuUtil.CreateContextMenu(self, function(_, root) GrowMenu(root, gid) end)
+        UI.Menu(self, function(root) GrowMenu(root, gid) end, { cursor = true })
     end)
     m.coords = UI.Text(m, "", 10, C.text)
     m.coords:SetPoint("TOPLEFT", 4, -3)
