@@ -951,12 +951,16 @@ local function GroupOptions(gid, unit, i, cfg)
     if cfg.mineOnly ~= false then filters.isFromPlayerOrPlayerPet = true end
     local layout
     if s.display == "icons" then
-        -- icons flow along a row and wrap (the row length is set on the container)
+        -- icons flow along a row and wrap (the row length is set on the container).
+        -- Every group holds one icon: elementSpacing is added after each icon
+        -- and groupSpacing again before the next group, so both would count
+        -- between two neighbours (AnchorUtil.ApplyFlowLayout). One gap only:
+        -- elementSpacing (it also works for a zero or negative gap).
         layout = {
             forceNewLine = false,
             lineSpacing = NS.IconGap(s),
             groupLineSpacing = NS.IconGap(s),
-            groupSpacing = NS.IconGap(s),
+            groupSpacing = 0,
             elementSpacing = NS.IconGap(s),
             elementWidth = (NS.IconDims(s)),
             elementHeight = select(2, NS.IconDims(s)),
@@ -1019,7 +1023,11 @@ local function ApplyFlow(f, s)
         local per = math.max(1, s.perRow or 8)
         local iw, ih = NS.IconDims(s)
         -- a line runs across (rows) or down (columns)
-        f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * NS.IconGap(s))
+        -- Blizzard adds size and gap one after the other and tests with a strict
+        -- ">": sizes are whole pixels times a fractional pixel size, so the same
+        -- length can come out a hair larger there and wrap the last icon of a
+        -- full line. Half a screen pixel of slack (never room for another icon).
+        f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * NS.IconGap(s) + NS.PixelSize(UIParent) / 2)
     else
         f:SetFlowLayoutMaximumLineSize(nil)
     end
