@@ -212,13 +212,14 @@ NS.Probe = P.Start
 -- elapsedMilliseconds and allocatedBytes / deallocatedBytes) and prints the
 -- addon's profiler totals. Nothing runs until the command is used.
 local RUNS = 5
-local BUDGET_MS = 60       -- stop repeating a pass once one run took this long
+local TOTAL_MS = 250       -- stop repeating a pass once its runs add up to this (two runs at least)
 
 local function Ms(v) return string.format("%.2f", v or 0) end
 
--- runs fn up to RUNS times; returns { first, sum, max, n, kb } or nil on error
+-- runs fn up to RUNS times; returns { first, avg, max, n, kb, events } or nil on
+-- error. events: the first run's AddMeasuredCallEvent snapshots (if any).
 local function Measure(name, fn)
-    local first, sum, max, n, bytes = nil, 0, 0, 0, 0
+    local first, sum, max, n, bytes, events = nil, 0, 0, 0, 0, nil
     for _ = 1, RUNS do
         local ok, res = pcall(C_AddOnProfiler.MeasureCall, fn)
         if not ok or type(res) ~= "table" then
@@ -226,14 +227,26 @@ local function Measure(name, fn)
             break
         end
         local ms = res.elapsedMilliseconds or 0
-        first = first or ms
+        if not first then first, events = ms, res.events end
         sum, n = sum + ms, n + 1
         if ms > max then max = ms end
         bytes = bytes + ((res.allocatedBytes or 0) - (res.deallocatedBytes or 0))
-        if ms >= BUDGET_MS then break end
+        if n >= 2 and sum >= TOTAL_MS then break end
     end
     if n == 0 then return nil end
-    return { first = first, avg = sum / n, max = max, n = n, kb = bytes / n / 1024 }
+    return { first = first, avg = sum / n, max = max, n = n, kb = bytes / n / 1024, events = events }
+end
+
+-- the time each step took: the snapshots hold the elapsed time since the start
+local function Steps(events)
+    if type(events) ~= "table" or #events == 0 then return nil end
+    local parts, prev = {}, 0
+    for _, e in ipairs(events) do
+        local at = e.elapsedMilliseconds or prev
+        parts[#parts + 1] = string.format("%s %.1f", tostring(e.name), at - prev)
+        prev = at
+    end
+    return parts
 end
 
 function NS.Perf()
@@ -252,8 +265,15 @@ function NS.Perf()
         return
     end
     -- looked up now, so a later replacement of these functions is measured
+    -- container buttons styled / skipped by the first rebuild run
+    local K, runs, styled, skipped = NS.Containers, 0, nil, nil
     local passes = {
-        { "Display.Rebuild", function() NS.Display.Rebuild() end },
+        { "Display.Rebuild", function()
+            runs = runs + 1
+            if runs == 1 and K and K.ResetStats then K.ResetStats() end
+            NS.Display.Rebuild()
+            if runs == 1 and K and K.stat then styled, skipped = K.stat.styled, K.stat.skipped end
+        end },
         { "Display.Layout", function() NS.Display.Layout() end },
         { "Resources.Layout", function() NS.Resources.Layout() end },
     }
@@ -263,6 +283,16 @@ function NS.Perf()
         if r then
             print(string.format("  %s: %s / %s / %s ms, %+.1f KB, %d runs",
                 p[1], Ms(r.first), Ms(r.avg), Ms(r.max), r.kb, r.n))
+            local steps = Steps(r.events)
+            if steps then
+                -- first run, ms per step, on one or two short lines
+                local half = math.ceil(#steps / 2)
+                print("    steps: " .. table.concat(steps, ", ", 1, math.min(half, #steps)))
+                if #steps > half then print("    " .. table.concat(steps, ", ", half + 1, #steps)) end
+            end
+            if p[1] == "Display.Rebuild" and styled then
+                print(string.format("    container buttons, first run: %d styled, %d skipped", styled, skipped))
+            end
         else
             print("  " .. p[1] .. ": failed (see /mab debug)")
         end

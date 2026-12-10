@@ -365,6 +365,9 @@ end
 local function Deferred()
     K.pending = K.pending or true
     K.ovlStyle = true
+    -- K.StyleButton compares this before and after: a styling that deferred
+    -- something is never remembered as done
+    K.deferred = (K.deferred or 0) + 1
 end
 
 local function CanBuild(e)
@@ -697,15 +700,70 @@ local function Build(button, key, gid)
     K.StyleButton(button, p, true)
 end
 
--- The aura's own name, or the bar's custom one in its place.
+-- a spell's name as plain text, nil while the game can't tell
+local function SpellNameOf(id)
+    if not (C_Spell and C_Spell.GetSpellName) then return nil end
+    local ok, n = pcall(C_Spell.GetSpellName, id)
+    if ok and not (issecretvalue and issecretvalue(n)) and type(n) == "string" and n ~= "" then return n end
+    return nil
+end
+
+-- The name of a bar, known without the game's help: the bar's own name, else
+-- the spell's. One spell ID: its name. Several IDs (often variants of one
+-- spell): the one name they all share; if two IDs have different names the game's
+-- name stays (nil). Second result true while a name can't be found yet.
+local function KnownName(cfg)
+    if not cfg then return nil end
+    local ids = cfg.spellIDs
+    if type(ids) ~= "table" or #ids == 0 then ids = { cfg.spellID } end
+    for _, id in ipairs(ids) do
+        if type(id) ~= "number" then return nil end
+    end
+    local own = cfg.name
+    if #ids == 1 and type(own) == "string" and own ~= "" then return own end
+    local shared, missing
+    for _, id in ipairs(ids) do
+        local n = SpellNameOf(id)
+        if n == nil then
+            missing = true
+        elseif shared == nil then
+            shared = n
+        elseif shared ~= n then
+            return nil            -- really different names: the game's one
+        end
+    end
+    if missing then return nil, true end
+    if type(own) == "string" and own ~= "" then return own end
+    return shared
+end
+
+-- The aura's own name, or ours in its place: a custom label, which Bar:Style
+-- writes; or a name we know without the game (one spell ID, or several IDs that
+-- share one name), so it never waits for the game to fill it in. Everything
+-- here is a saved setting or a plain spell name.
 local function BindName(button, p, cfg)
     local custom = cfg and cfg.label and cfg.label ~= ""
-    if custom then
+    local own, unresolved
+    if not custom then own, unresolved = KnownName(cfg) end
+    -- the text we write ourselves: Bar:Style / StyleIcon write it, after the
+    -- font, width and anchors are set (a text written before them is laid out
+    -- with nothing, and the same text written again later is not laid out again)
+    p.ownName = own
+    if custom or own then
         if p.nameBound then
             button:ClearSpellName()
             p.nameBound = false
         end
-    elseif not p.nameBound then
+        p.nameTries = nil
+        return
+    end
+    if unresolved then
+        -- the spell's data may not be loaded yet: ask again at the next restyle
+        -- (a few times), the game's own name meanwhile
+        p.nameTries = (p.nameTries or 0) + 1
+        if p.nameTries <= 3 then Deferred() end
+    end
+    if not p.nameBound then
         button:SetSpellName(p.name)
         p.nameBound = true
     end
@@ -723,15 +781,142 @@ function K.Refused(err)
     return type(err) == "string" and (err:find("forbidden", 1, true) or err:find("bad self", 1, true)) ~= nil
 end
 
+----------------------------------------------------------------------------
+-- Style a button once, skip it while nothing that shapes its look changed.
+-- A button's "signature" is a string of everything its styling reads: only
+-- saved settings, our own sizes and resolved media paths, never aura data.
+-- It is compared by content (a changed number anywhere in the bar's config or
+-- the group's whole style differs), so no hand-picked field list can go stale.
+-- A shared bar (a link reading through its metatable) is followed to the real
+-- bar first (ButtonSig).
+----------------------------------------------------------------------------
+K.stat = { styled = 0, skipped = 0 }
+function K.ResetStats() K.stat.styled, K.stat.skipped = 0, 0 end
+
+-- stable text for a settings value (keys sorted, depth limited)
+local keyOrder = function(a, b)
+    local ta, tb = type(a), type(b)
+    if ta ~= tb then return ta < tb end
+    if ta == "number" or ta == "string" then return a < b end
+    return tostring(a) < tostring(b)
+end
+local function Ser(v, out, depth)
+    if issecretvalue and issecretvalue(v) then out[#out + 1] = "?" return end
+    local t = type(v)
+    if t == "table" then
+        if depth > 8 then out[#out + 1] = "~" return end
+        local keys, n = {}, 0
+        for k in pairs(v) do n = n + 1; keys[n] = k end
+        table.sort(keys, keyOrder)
+        out[#out + 1] = "{"
+        for i = 1, n do
+            local k = keys[i]
+            out[#out + 1] = tostring(k)
+            out[#out + 1] = "="
+            Ser(v[k], out, depth + 1)
+            out[#out + 1] = ","
+        end
+        out[#out + 1] = "}"
+    elseif t == "string" then
+        out[#out + 1] = #v .. ":" .. v
+    elseif t == "number" or t == "boolean" then
+        out[#out + 1] = tostring(v)
+    else
+        out[#out + 1] = t
+    end
+end
+local function Text(v)
+    local out = {}
+    Ser(v, out, 0)
+    return table.concat(out)
+end
+
+-- one pass (K.StyleAll, or configuring the groups) computes each part once
+local pass
+
+-- what is global to every button
+local function GlobalSig()
+    if pass and pass.glob then return pass.glob end
+    local pw, ph
+    if GetPhysicalScreenSize then pw, ph = GetPhysicalScreenSize() end
+    local s = table.concat({
+        tostring(NS.PixelSize(UIParent)), tostring(UIParent:GetEffectiveScale()),
+        tostring(pw), tostring(ph), tostring(STANDARD_TEXT_FONT),
+        Text(NS.db.textLayout), Text(NS.db.pandemicLook), Text(NS.db.glowLook),
+    }, "|")
+    if pass then pass.glob = s end
+    return s
+end
+
+-- a group's whole style and the media files its names resolve to now
+local function GroupSig(gid)
+    if pass and pass.grp[gid] then return pass.grp[gid] end
+    local st = NS.StyleOf(gid)
+    local M = NS.Media
+    local s = table.concat({
+        Text(st), tostring(M.Fetch("font", st.font)), tostring(M.Fetch("statusbar", st.texture)),
+        tostring(M.Fetch("statusbar", st.bgTexture)), GlobalSig(),
+    }, "|")
+    if pass then pass.grp[gid] = s end
+    return s
+end
+
+-- nil when it can't be worked out: the button is then styled every time
+local function ButtonSig(gid, cfg)
+    local ok, s = pcall(function()
+        -- a bar shared between specs is a link: a table holding only ref and
+        -- group, reading everything else through its metatable (pairs would not
+        -- see that). Take the real bar, plus the link's own group.
+        local mt = getmetatable(cfg)
+        local real = mt and mt.shared or cfg
+        return GroupSig(gid) .. "|" .. tostring(rawget(cfg, "group")) .. "|" .. Text(real)
+    end)
+    if ok then return s end
+    NS.Error("container signature", s)
+    return nil
+end
+
+local function LayoutSig(gid, i)
+    local ok, s = pcall(function() return GroupSig(gid) .. "|" .. i end)
+    return ok and s or nil
+end
+
+local function BeginPass() pass = { grp = {} } end
+local function EndPass() pass = nil end
+
+-- the button's own surroundings (not saved settings): its parent's frame level
+-- and its effective scale, both plain numbers; nil when not readable
+local function Env(button)
+    local ok, lvl, scale = pcall(function()
+        local par = button:GetParent()
+        return par and par:GetFrameLevel() or 0, button:GetEffectiveScale()
+    end)
+    if not ok or issecretvalue and (issecretvalue(lvl) or issecretvalue(scale)) then return nil end
+    return lvl, scale
+end
+
 -- force: styling from initializeFrame (allowed before the lock applies)
-function K.StyleButton(button, p, force)
+-- sig: the button's signature, when the caller has it already
+function K.StyleButton(button, p, force, sig)
     local cfg = K.cfgOf[p.key]
     if not cfg then return end
     if not force and K.Locked() then
         K.pending = K.pending or true
         return
     end
+    -- another bar on this button: its name lookup starts afresh
+    if p.cfg ~= cfg then p.nameTries = nil end
     p.cfg = cfg
+    if p.overlay then sig = nil else sig = sig or ButtonSig(p.gid, cfg) end
+    local lvl, scale = Env(button)
+    if sig and lvl and p.sig == sig and p.sigLvl == lvl and p.sigScale == scale then
+        K.stat.skipped = K.stat.skipped + 1
+        return
+    end
+    -- not remembered as done until it finished without error or deferral
+    p.sig = nil
+    local deferredBefore = K.deferred or 0
+    K.stat.styled = K.stat.styled + 1
     local ok, err = pcall(function()
         BindName(button, p, cfg)
         -- the timer text format changed: hand the text over again
@@ -744,12 +929,15 @@ function K.StyleButton(button, p, force)
         -- still turns it off. Set after StyleParts, which only reverses buffs.
         -- Plain widget setting on our own cooldown, no aura data is read.
         if p.cd then
-            pcall(p.cd.SetReverse, p.cd, NS.StyleOf(p.gid).buffSwipeReverse ~= false)
+            local okR, errR = pcall(p.cd.SetReverse, p.cd, NS.StyleOf(p.gid).buffSwipeReverse ~= false)
+            if not okR and K.Refused(errR) then Deferred() end
         end
         StylePandemic(p, cfg)
     end)
     if not ok then
         if K.Refused(err) then K.pending = K.pending or true else geterrorhandler()(err) end
+    elseif sig and lvl and (K.deferred or 0) == deferredBefore then
+        p.sig, p.sigLvl, p.sigScale = sig, lvl, scale
     end
 end
 
@@ -847,10 +1035,12 @@ end
 local function Configure(box, list)
     local f, gid, unit = box.frame, box.gid, box.unit
     ApplyFlow(f, NS.StyleOf(gid))
+    box.lsig = box.lsig or {}
     for i, cfg in ipairs(list) do
         local key = Key(gid, unit, i)
         K.cfgOf[key] = cfg
         local opts = GroupOptions(gid, unit, i, cfg)
+        box.lsig[key] = nil
         if i > box.made then
             f:AddAuraGroup(key, Filter(unit, cfg), opts)
             box.made = i
@@ -860,6 +1050,8 @@ local function Configure(box, list)
             f:SetAuraGroupLayout(key, opts.layout)
             f:SetAuraGroupEnabled(key, true)
         end
+        -- the layout just given: K.StyleAll need not set it again
+        box.lsig[key] = LayoutSig(gid, i)
     end
     -- groups are never removed (Blizzard keeps their frames); spare ones sleep
     for i = #list + 1, box.made do
@@ -889,17 +1081,20 @@ function K.Apply(lists)
         end
     end
     -- configure every container, emptying those nothing wants any more
+    BeginPass()
     for _, box in ipairs(EachBox()) do
         local units = NS.IsLiveGroup(box.gid) and lists[box.gid]
         local list = units and units[box.unit] or {}
         local ok, res = pcall(Configure, box, list)
         if not ok then
+            EndPass()
             geterrorhandler()(res)
             K.ok = false
             K.why = tostring(res)
             return false
         end
     end
+    EndPass()
     K.StyleAll()
     return true
 end
@@ -910,24 +1105,38 @@ function K.StyleAll()
         K.pending = K.pending or true
         return
     end
-    for _, box in ipairs(EachBox()) do
-        if NS.IsLiveGroup(box.gid) then
-            local okFlow, err = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid))
-            if not okFlow then geterrorhandler()(err) end
-            for i = 1, box.used do
-                local key = Key(box.gid, box.unit, i)
-                local cfg = K.cfgOf[key]
-                if cfg then
-                    pcall(box.frame.SetAuraGroupLayout, box.frame, key, GroupOptions(box.gid, box.unit, i, cfg).layout)
-                    for n = 1, box.frame:GetAuraGroupFrameCount(key) do
-                        local button = box.frame:GetAuraGroupFrame(key, n)
-                        local p = button and K.parts[button]
-                        if p then K.StyleButton(button, p) end
+    BeginPass()
+    local ok, err = pcall(function()
+        for _, box in ipairs(EachBox()) do
+            if NS.IsLiveGroup(box.gid) then
+                local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid))
+                if not okFlow then geterrorhandler()(errFlow) end
+                box.lsig = box.lsig or {}
+                for i = 1, box.used do
+                    local key = Key(box.gid, box.unit, i)
+                    local cfg = K.cfgOf[key]
+                    if cfg then
+                        -- the group's layout only depends on its style: set again
+                        -- only when that changed (or the last setting failed)
+                        local lsig = LayoutSig(box.gid, i)
+                        if not (lsig and box.lsig[key] == lsig) then
+                            local okL = pcall(box.frame.SetAuraGroupLayout, box.frame, key, GroupOptions(box.gid, box.unit, i, cfg).layout)
+                            box.lsig[key] = okL and lsig or nil
+                        end
+                        -- one signature per aura group, shared by its buttons
+                        local sig = ButtonSig(box.gid, cfg)
+                        for n = 1, box.frame:GetAuraGroupFrameCount(key) do
+                            local button = box.frame:GetAuraGroupFrame(key, n)
+                            local p = button and K.parts[button]
+                            if p then K.StyleButton(button, p, nil, sig) end
+                        end
                     end
                 end
             end
         end
-    end
+    end)
+    EndPass()
+    if not ok then geterrorhandler()(err) end
 end
 
 -- Place one bar group's containers in its stack after `slot` rows of our
@@ -1005,6 +1214,69 @@ function K.Refresh(unit)
     end
 end
 
+-- One full layout of every button after the first world entry of a game start
+-- or /reload, once things have settled (T-49): the buttons are first styled
+-- while the client is still loading, and a name laid out then can stay blank
+-- while later restyles skip (same signature). The signatures are forgotten
+-- (what a config change does) and our own names are blanked first, so the
+-- write that follows is a real change. Out of combat only; while locked it
+-- waits for RunPending (K.relayoutLate).
+local RELAYOUT_TRIES = 3
+function K.Relayout()
+    -- not before the bars are built either (a /reload in combat builds them at
+    -- combat end): the 10 s ticker looks at relayoutLate again
+    if K.Locked() or not (NS.Display and NS.Display.built) then
+        K.relayoutLate = true
+        return
+    end
+    K.relayoutLate = false
+    K.relayoutRan = (K.relayoutRan or 0) + 1
+    for _, p in pairs(K.parts) do
+        -- a button that shows no bar now (a spare, or another spec's) is not
+        -- restyled, so it is not blanked either
+        if K.cfgOf[p.key] then
+            p.sig = nil
+            if p.ownName then pcall(p.name.SetText, p.name, "") end
+        end
+    end
+    K.StyleAll()
+    -- the overlay buttons are in K.parts too: their names were blanked above and
+    -- only their own restyle writes them back
+    K.StyleOverlays()
+    -- and the placement, as every config change ends with it (re-anchors the
+    -- containers and sets their alpha)
+    local okL, errL = pcall(NS.Display.Layout)
+    if not okL then geterrorhandler()(errL) end
+    -- safety net: a name that has text but no width was not drawn
+    C_Timer.After(1.5, K.CheckNames)
+end
+
+-- Only plain values are compared: our own text is a saved setting, and a
+-- secret width or text (the game's name) is never looked at.
+function K.CheckNames()
+    if K.Locked() then return end
+    local bad = false
+    for _, p in pairs(K.parts) do
+        local own = p.ownName
+        if own and K.cfgOf[p.key] then
+            local ok, t, w, a = pcall(function()
+                return p.name:GetText(), p.name:GetStringWidth(), p.name:GetAlpha()
+            end)
+            -- a name should be there only where the layout shows it (an icon
+            -- group may hide it: alpha 0); then it is bad when blank or not drawn
+            if ok and not (issecretvalue and (issecretvalue(t) or issecretvalue(w) or issecretvalue(a)))
+                and a > 0 and ((t == own and w == 0) or t == nil or t == "") then
+                bad = true
+                break
+            end
+        end
+    end
+    if not bad then return end
+    if (K.relayoutRetries or 0) >= RELAYOUT_TRIES then return end
+    K.relayoutRetries = (K.relayoutRetries or 0) + 1
+    K.Relayout()
+end
+
 -- A rebuild or restyle asked for while locked runs when combat ends or the
 -- restriction (key, encounter...) lifts; the restriction event comes just
 -- before a lock starts or after it ends, so look again a moment later.
@@ -1020,16 +1292,24 @@ local function RunPending()
         NS.Display.Layout()
     end
     if K.ovlStyle and not K.Locked() then K.StyleOverlays() end
+    if K.relayoutLate and not K.Locked() then K.Relayout() end
 end
 
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("PLAYER_TARGET_CHANGED")
+ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("ADDON_RESTRICTION_STATE_CHANGED") then
     ev:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
 end
-ev:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_TARGET_CHANGED" then
+ev:SetScript("OnEvent", function(_, event, isLogin, isReload)
+    if event == "PLAYER_ENTERING_WORLD" then
+        -- once per session: the first world entry (login or /reload), not zoning
+        if (isLogin or isReload) and not K.relayoutScheduled then
+            K.relayoutScheduled = true
+            C_Timer.After(2.5, K.Relayout)
+        end
+    elseif event == "PLAYER_TARGET_CHANGED" then
         K.Refresh("target")
     elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
         C_Timer.After(0.5, RunPending)
@@ -1041,26 +1321,68 @@ end)
 -- and, while something waits out of combat (a key or an encounter keeps
 -- the buttons locked), try again every 10 seconds
 C_Timer.NewTicker(10, function()
-    if (K.pending == true or K.ovlStyle) and not InCombatLockdown() then RunPending() end
+    if (K.pending == true or K.ovlStyle or K.relayoutLate) and not InCombatLockdown() then RunPending() end
 end)
 
 -- /mab debug lines
 function K.Describe()
     local out = { ("aura container: %s%s"):format(tostring(K.ok), K.why and (" (" .. K.why .. ")") or "") }
+    out[#out + 1] = ("  name pass: scheduled=%s, ran=%d, retries=%d, late=%s"):format(
+        tostring(K.relayoutScheduled == true), K.relayoutRan or 0, K.relayoutRetries or 0, tostring(K.relayoutLate == true))
     for _, box in ipairs(EachBox()) do
         local shown = 0
+        local live, idle = {}, {}      -- name lines of bars showing now / of the rest
+        local function Plain(v)
+            if issecretvalue and issecretvalue(v) then return "secret" end
+            return tostring(v)
+        end
         for i = 1, box.used do
             local key = Key(box.gid, box.unit, i)
+            -- the game picks which of a group's buttons carries the aura: look at
+            -- the one showing, else at the first
+            local pick, pickShown
             for n = 1, box.frame:GetAuraGroupFrameCount(key) do
                 local b = box.frame:GetAuraGroupFrame(key, n)
                 -- a button's shown state is secret in combat
                 local okS, on = pcall(function() return b and b:IsShown() end)
-                if okS and not (issecretvalue and issecretvalue(on)) and on then shown = shown + 1 end
+                local isOn = okS and not (issecretvalue and issecretvalue(on)) and on == true
+                if isOn then shown = shown + 1 end
+                if b and K.parts[b] and (isOn and not pickShown or not pick) then
+                    pick, pickShown = b, isOn
+                end
+            end
+            local p = pick and K.parts[pick]
+            if p then
+                -- name state of that button: our text is a plain saved setting, so
+                -- it may be compared once it is known not to be secret
+                local okN, text, nShown, nVisible, nAlpha, strW, boxW, font = pcall(function()
+                    local t = p.name:GetText()
+                    local state = "ok"
+                    if issecretvalue and issecretvalue(t) then
+                        state = "secret"
+                    elseif t == nil or t == "" then
+                        state = "empty"
+                    elseif p.ownName and t ~= p.ownName then
+                        state = "other"
+                    end
+                    return state, p.name:IsShown(), p.name:IsVisible(), p.name:GetAlpha(),
+                        p.name:GetStringWidth(), p.name:GetWidth(), (p.name:GetFont())
+                end)
+                local line = ("    name %s: %s, own=%s, bound=%s, text=%s, shown=%s, visible=%s, alpha=%s, strW=%s, w=%s, font=%s"):format(
+                    key, tostring(p.cfg and p.cfg.name or "?"), tostring(p.ownName ~= nil), tostring(p.nameBound == true),
+                    okN and text or "?", okN and Plain(nShown) or "?", okN and Plain(nVisible) or "?",
+                    okN and Plain(nAlpha) or "?", okN and Plain(strW) or "?", okN and Plain(boxW) or "?",
+                    okN and Plain(font) or "?")
+                local list = pickShown and live or idle
+                list[#list + 1] = line
             end
         end
         local g = NS.Group(box.gid)
         out[#out + 1] = ("  %s / %s: %d bars configured, %d showing now"):format(g and g.name or "(deleted)",
             box.unit, box.used, shown)
+        -- bars showing first; the rest only when none shows (and a few at most)
+        local list = #live > 0 and live or idle
+        for i = 1, math.min(#list, 6) do out[#out + 1] = list[i] end
     end
     return out
 end
@@ -1220,6 +1542,9 @@ function STYLE.full(button, p, e, force)
     local o = e.bar
     p.gid = o.gid
     K.cfgOf[p.key] = e.cfg
+    -- laid over one of our own bars (its geometry is not in the signature):
+    -- always styled in full
+    p.overlay = true
     K.StyleButton(button, p, force)
     button:ClearAllPoints()
     button:SetAllPoints(o.f)

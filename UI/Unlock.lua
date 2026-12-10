@@ -98,10 +98,46 @@ end
 -- the frame a position hangs from: the screen, a group, or a named frame
 -- pos: the position asking; a group is reached by its whole box, except
 -- by positions saved before boxes existed (no pos.box), which keep the anchor
-function U.Resolve(relTo, pos)
+-- The resource, cast and GCD bars are the same in every spec, but groups
+-- belong to one. A position hanging from a group of another spec follows the
+-- group of the same name here (else this spec's first group), as shared auras
+-- do. Only looked at: the saved position is never rewritten.
+local function EffectiveGroup(gid)
+    local other = not U.extra[gid] and NS.Group(gid)
+    if other and NS.SpecReady() and not NS.HasGroup(gid) then
+        return NS.MatchGroup(nil, other.name) or gid
+    end
+    return gid
+end
+
+-- Would hanging from group `gid` lead back to the frame `asker` (or run in a
+-- circle)? Follows the saved anchors with the same substitution as Resolve.
+local function Reaches(gid, asker)
+    local seen = {}
+    while gid and not seen[gid] do
+        seen[gid] = true
+        local F = Frames(gid)
+        if F and asker and (F.anchor == asker or F.box == asker) then return true end
+        local g = Grp(gid)
+        local rel = g and g.pos and g.pos.relTo
+        local nxt = type(rel) == "string" and rel:match("^group:(.+)$")
+        if not nxt then return false end
+        gid = EffectiveGroup(nxt)
+    end
+    return gid ~= nil
+end
+
+-- asker: the frame being placed (optional; lets a substituted group that hangs
+-- from it be told apart from a real anchor)
+function U.Resolve(relTo, pos, asker)
     if relTo == nil or relTo == "UIParent" then return UIParent end
     local gid = type(relTo) == "string" and relTo:match("^group:(.+)$")
     if gid then
+        local use = EffectiveGroup(gid)
+        -- a substitute that hangs from the asker would be a loop (the game
+        -- refuses it and the bar would drop to the screen anyway): as before
+        if use ~= gid and Reaches(use, asker) then return UIParent end
+        gid = use
         local G = Frames(gid)
         if G and Live(gid) then
             if G.box and not (pos and not pos.box) then return G.box end
@@ -132,7 +168,7 @@ end
 -- PlaceGroup's sub-pixel alignment); never stored in pos
 function U.ApplyPos(anchor, pos, dx, dy)
     local point = pos.point or "CENTER"
-    local rel = U.Resolve(pos.relTo, pos)
+    local rel = U.Resolve(pos.relTo, pos, anchor)
     local x, y = (pos.x or 0) + (dx or 0), (pos.y or 0) + (dy or 0)
     anchor:ClearAllPoints()
     local ok = pcall(anchor.SetPoint, anchor, point, rel, pos.relPoint or point, x, y)
@@ -158,6 +194,7 @@ local function Loops(gid, relTo)
     while relTo do
         local other = type(relTo) == "string" and relTo:match("^group:(.+)$")
         if not other then return false end
+        other = EffectiveGroup(other)   -- the group this spec really hangs from
         if other == gid or seen[other] then return true end
         seen[other] = true
         local g = Grp(other)
