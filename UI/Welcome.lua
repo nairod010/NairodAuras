@@ -1237,6 +1237,17 @@ function W.AfterSettings()
     end)
 end
 
+-- Wait for Blizzard's settings window (it is open now) to close: the hook that
+-- brings the guide back (W.AfterSettings) is put on it once, whichever path
+-- starts the wait.
+local function WaitForSettings()
+    resume = "settings"
+    if not W.settingsHooked and SettingsPanel then
+        W.settingsHooked = true
+        SettingsPanel:HookScript("OnHide", function() W.AfterSettings() end)
+    end
+end
+
 -- Unlock mode has ended (U.Exit calls this, however it ended: Lock & save,
 -- Exit, Escape, /mab lock, right-click, combat, a profile change, a cog menu
 -- entry). Back on the same step, unless we are in combat (it comes back with
@@ -1260,11 +1271,7 @@ function W.AfterUnlock(wasActive)
             return
         end
         if SettingsPanel and SettingsPanel:IsShown() then
-            resume = "settings"                  -- comes back when it closes (W.AfterSettings)
-            if not W.settingsHooked then
-                W.settingsHooked = true
-                SettingsPanel:HookScript("OnHide", function() W.AfterSettings() end)
-            end
+            WaitForSettings()                    -- comes back when it closes (W.AfterSettings)
             return
         end
         state.stale = true
@@ -1296,11 +1303,7 @@ function W.AfterCooldownSettings()
             return
         end
         if SettingsPanel and SettingsPanel:IsShown() then
-            resume = "settings"
-            if not W.settingsHooked then
-                W.settingsHooked = true
-                SettingsPanel:HookScript("OnHide", function() W.AfterSettings() end)
-            end
+            WaitForSettings()
             return
         end
         if CooldownWindowShown() then            -- opened again meanwhile
@@ -1367,7 +1370,7 @@ ev:SetScript("OnEvent", function(_, event, arg1)
                 active = false
                 Listen(false)
             elseif SettingsPanel and SettingsPanel:IsShown() then
-                resume = "settings"
+                WaitForSettings()
             elseif CooldownWindowShown() then
                 resume = "cdm"                   -- Blizzard's window is still open: wait for it
                 W.WatchCooldownWindow()
