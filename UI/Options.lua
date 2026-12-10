@@ -62,6 +62,9 @@ O.editAll = false
 local GROUP_PAGES = { bars = true, icons = true, resources = true }
 local function IsGroupPage(id) return GROUP_PAGES[id] == true end
 local function KindOf(gid)
+    -- no group (a spec without any): no kind. NS.StyleOf(nil) is a fallback
+    -- style, which would pass for a Bar group.
+    if not gid then return nil end
     local d = NS.StyleOf(gid).display
     return (d == "icons" or d == "resources") and d or "bars"
 end
@@ -263,7 +266,7 @@ end
 -- "group" stands for the page matching the current group: Bar groups or Icon groups.
 -- Opening one of those with a group of the other kind picks one of its kind.
 local function ResolvePage(id)
-    if id == "group" then return KindOf(CurrentGroup()) end
+    if id == "group" then return KindOf(CurrentGroup()) or "bars" end
     if IsGroupPage(id) and KindOf(CurrentGroup()) ~= id then
         local list = GroupsOfKind(id)
         if list[1] then O.group = list[1] end
@@ -594,6 +597,12 @@ local function RefreshTabs(id)
     if not (set and pages[id] and pages[id].frame:IsShown()) then return end
     -- the aura page shows no tab while no aura is picked
     if id == "aura" and not Sel() then
+        for _, holder in pairs(set.holders) do holder:Hide() end
+        return
+    end
+    -- a group page with no group of its kind (a spec without any, say) shows
+    -- its empty state instead of tabs: the tabs' rows must not refresh
+    if IsGroupPage(id) and KindOf(CurrentGroup()) ~= id then
         for _, holder in pairs(set.holders) do holder:Hide() end
         return
     end
@@ -1843,8 +1852,11 @@ local function GroupRows(f, kind)
     end)
     f:Row("Frame name (for other addons)", function(cell)
         -- read-only: click, Ctrl+A, Ctrl+C
-        return UI.Edit(cell, 190, function() return "MyAuraBars_Group_" .. CurrentGroup() end, function() UI.RefreshAll() end)
-    end, OneGroup)
+        return UI.Edit(cell, 190, function()
+            local gid = CurrentGroup()
+            return gid and ("MyAuraBars_Group_" .. gid) or ""
+        end, function() UI.RefreshAll() end)
+    end, function() return OneGroup() and CurrentGroup() ~= nil end)
     f:Note(function()
         return "This frame covers the whole group (all its bars or icons). Other addons, and other groups, anchor to it."
     end)
