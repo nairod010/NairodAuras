@@ -191,6 +191,10 @@ local function FromViewer(viewerName)
     if not viewerName then return nil end        -- the pools have no viewer of their own
     local v = _G[viewerName]
     if not (C.CanTouch(v) and v.GetChildren) then return nil end
+    -- a hidden viewer (the Cooldown Manager is off, say) keeps its old items
+    -- until it is shown again: what it holds is not what the player has now
+    local okS, shown = pcall(v.IsShown, v)
+    if not okS or Readable(shown) == false or shown ~= true then return nil end
     local found = {}
     local function Take(child)
         if not C.CanTouch(child) then return end
@@ -301,7 +305,17 @@ function C.Lists()
                 end
             end
         else
-            for _, id in ipairs(FromViewer(kind.viewer) or FromCategory(kind)) do
+            local ids = FromViewer(kind.viewer)
+            if not ids and kind.viewer then
+                -- the viewer is hidden or empty (the Cooldown Manager is off):
+                -- the player's own layout, as the guide reads it, before the defaults
+                local av = C.Available(kind.key)
+                if type(av) == "table" then
+                    ids = {}
+                    for _, e in ipairs(av) do ids[#ids + 1] = e.id end
+                end
+            end
+            for _, id in ipairs(ids or FromCategory(kind)) do
                 local e = not dup[id] and not taken[id] and C.Entry(id)
                 if e and e.known then
                     dup[id] = true
