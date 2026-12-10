@@ -2800,6 +2800,20 @@ local function BuildGeneralPage()
         return "Blizzard's Tracked Bars must stay shown (visibility Always in Edit Mode) for copied bars to update; hiding sets their opacity to 0."
     end, 30)
     f:Section("This window")
+    f:Row("Welcome guide", function(cell)
+        return UI.Button(cell, "Show the welcome guide", 190, 22, function()
+            if NS.Welcome and NS.Welcome.Open then
+                if InCombatLockdown() then
+                    NS.welcomeRequested = true
+                    NS.Print("the welcome window opens when combat ends.")
+                else
+                    NS.welcomeRequested = nil
+                    local ok, err = pcall(NS.Welcome.Open)
+                    if not ok then NS.Error("welcome", err) end
+                end
+            end
+        end)
+    end, function() return NS.Welcome ~= nil end)
     f:Row("Window scale", Slider(0.6, 1.4, 0.05, function() return NS.acct.optScale or 1 end, function(v)
         NS.acct.optScale = v
         win:SetScale(v)
@@ -3277,6 +3291,8 @@ local function Build()
     NS.Profiles.Toggle = function() O.Open("profiles") end
 
     win:SetScript("OnShow", function()
+        -- never both windows at once (the guide isn't finished by this)
+        if NS.Welcome and NS.Welcome.Hide then NS.Welcome.Hide() end
         O.spec = NS.SpecKey()
         NS.Catalog.Dirty()
         if O.page == "aura" and not Sel() then O.page = "group" end
@@ -3299,6 +3315,11 @@ end
 
 function O.IsShown()
     return win ~= nil and win:IsShown()
+end
+
+-- (the welcome window closes the options when it opens: never both at once)
+function O.Close()
+    if win and win:IsShown() then win:Hide() end
 end
 
 function O.Toggle()

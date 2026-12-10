@@ -31,6 +31,7 @@ Features\Castbars.lua
 UI\Preview.lua
 UI\Layouts.lua
 UI\Options.lua
+UI\Welcome.lua
 UI\Profiles.lua
 # Debug
 Debug\Probe.lua
