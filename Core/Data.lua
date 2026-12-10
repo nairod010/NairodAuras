@@ -579,7 +579,12 @@ local function Upgrade(b)
         b.checked02 = true
         if b.source == "cdm" and NS.Catalog then
             for _, id in ipairs(b.spellIDs) do
-                if NS.Catalog.IsHarmful(id) then
+                -- the game counts summons as harmful: they get the totem source
+                if NS.Catalog.IsSummon and NS.Catalog.IsSummon(id) then
+                    b.source = "totem"
+                    b.pandemic = false
+                    break
+                elseif NS.Catalog.IsHarmful(id) then
                     b.source = "target"
                     break
                 end
@@ -640,6 +645,11 @@ function NS.AddBar(entry, kind, group, tag)
         source = "item"
     elseif kind == "essential" or kind == "utility" or entry.cooldownLike then
         source = "cooldown"
+    elseif entry.summon and (kind == "bars" or kind == "buffs" or kind == nil) then
+        -- a known summon (Catalog C.SUMMONS) fills a totem slot: the totem
+        -- source, with the Cooldown Manager on or off. Before "harmful": the game
+        -- calls a summon harmful, but it leaves no debuff on the target.
+        source = "totem"
     elseif entry.harmful then
         source = "target"
     elseif kind == "bars" and entry.id then
@@ -677,6 +687,39 @@ function NS.AddBar(entry, kind, group, tag)
     }
     RebuildIfCurrent(tag)
     return list[#list]
+end
+
+-- One bar made before summons had their own rule: a known summon (Catalog
+-- C.SUMMONS) saved as an aura bar ("target" or "player") becomes a totem bar,
+-- which shows the summon's timer instead of looking for an aura. Raw fields, links
+-- are skipped; "cooldown", "cdm" and "totem" bars stay. Also used on imported bars.
+function NS.FixSummonBar(b)
+    local C = NS.Catalog
+    if not (C and C.IsSummon) or type(b) ~= "table" or rawget(b, "ref") then return end
+    local src = rawget(b, "source")
+    if (src == "target" or src == "player")
+        and (C.IsSummon(rawget(b, "spellID")) or C.IsSummon(rawget(b, "castID"))) then
+        rawset(b, "source", "totem")
+        rawset(b, "pandemic", false)
+    end
+end
+
+-- One-time repair (Core.lua Prepare, flag summonsFixed83) of a profile's bars.
+-- Every spec's list and every class's shared bars of this profile are looked at
+-- directly (no spec or class entry is made; the shared bar a link points to is
+-- the one changed).
+function NS.RepairSummonBars(p)
+    if type(p) ~= "table" then return end
+    local function Fix(list)
+        if type(list) ~= "table" then return end
+        for _, b in ipairs(list) do NS.FixSummonBar(b) end
+    end
+    if type(p.specs) == "table" then
+        for _, spec in pairs(p.specs) do Fix(type(spec) == "table" and spec.bars) end
+    end
+    if type(p.classes) == "table" then
+        for _, cls in pairs(p.classes) do Fix(type(cls) == "table" and cls.bars) end
+    end
 end
 
 -- every spec of the class, with its list (resolved)

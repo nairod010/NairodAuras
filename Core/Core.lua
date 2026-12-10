@@ -213,6 +213,17 @@ local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
 end
 
+-- T-84: summons saved as target / player aura bars become totem bars, once per
+-- profile. Done here, not in Data.lua's per-bar Upgrade (which only sees the
+-- spec being played): every spec and class list of the profile is reached. The
+-- flag stops a later choice by the player being undone; a profile that is
+-- imported or copied in has the flag of its source, so an old one is repaired.
+function NS.FixSummons(p)
+    if p.summonsFixed83 or not (NS.RepairSummonBars and NS.Catalog) then return end
+    p.summonsFixed83 = true
+    NS.RepairSummonBars(p)
+end
+
 -- defaults and migrations for one profile
 local function Prepare(p)
     Merge(p, NS.DEFAULTS)
@@ -230,6 +241,7 @@ local function Prepare(p)
             if s.pandemicColor then L.color = NS.CopyTable(s.pandemicColor) end
         end
     end
+    NS.FixSummons(p)
     return p
 end
 
@@ -250,6 +262,11 @@ local function LoadStore()
         root.profiles = { Default = old }
     end
     root.chars = root.chars or {}
+    -- every saved profile, not only this character's: they are not prepared
+    -- until a character uses them
+    for _, prof in pairs(root.profiles) do
+        if type(prof) == "table" then NS.FixSummons(prof) end
+    end
     NS.acct = root
     NS.charKey = CharKey()
     local name = root.chars[NS.charKey]
@@ -586,6 +603,12 @@ function NS.Debug()
         local g = NS.Group(NS.GroupOf(b))
         P(("  %s [%s] group=%s %s active=%s %s"):format(tostring(b.name), b.source, g and g.name or "?",
             b.enabled and "" or "(off)", tostring(o.active == true), extra))
+        if b.id and NS.Catalog and NS.Catalog.DescribeFlags then
+            -- a bar from a Cooldown Manager entry: the game's plain flags for it
+            -- (out of combat; tells whether hasAura can be trusted)
+            local okF, flags = pcall(NS.Catalog.DescribeFlags, b.id)
+            if okF and type(flags) == "string" then P("    entry " .. b.id .. ": " .. flags) end
+        end
         if b.source == "cooldown" then
             -- what the swap check sees (Cooldowns.lua); a missing or failing describer is skipped
             local describe = NS.Cooldowns and NS.Cooldowns.DescribeSwap

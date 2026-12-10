@@ -82,6 +82,20 @@ function C.IsHarmful(id)
     return ok and Readable(v) and v == true
 end
 
+-- The player's spells the game counts as a totem: the summon fills a totem slot
+-- and that slot is its timer (Totems.lua), whatever C_Spell.IsSpellHarmful says
+-- about it (it says true for these: it is no debuff on the target). Add a spell
+-- here only when it was seen working in the game; nothing is guessed.
+local SUMMONS = {
+    [205180] = true,    -- Summon Darkglare
+    [265187] = true,    -- Summon Demonic Tyrant
+    [104316] = true,    -- Call Dreadstalkers
+}
+C.SUMMONS = SUMMONS
+function C.IsSummon(id)
+    return type(id) == "number" and Readable(id) and SUMMONS[id] == true
+end
+
 -- Spell-category entries (potions, healthstones: one shared cooldown for a
 -- whole kind of item), as the Manager's own table has them
 -- (CooldownViewerItemData.lua spellCategoryMetadataLookup). item = a fixed item
@@ -138,6 +152,10 @@ function C.Entry(cooldownID)
     -- the entry to a spell that could carry a buff.
     local hasAura = info.hasAura
     local noAura = Readable(hasAura) and hasAura == false and not hasLinked
+    -- a known summon, by the entry's own spells (override, tooltip, base), not
+    -- the linked ones
+    local summon = C.IsSummon(PlainNumber(info.overrideTooltipSpellID)) or C.IsSummon(PlainNumber(info.overrideSpellID))
+        or C.IsSummon(PlainNumber(info.spellID))
     -- helper entries the Manager itself hides from view
     local invisible = info.isInvisible
     if Readable(invisible) and invisible == true then return nil end
@@ -194,6 +212,8 @@ function C.Entry(cooldownID)
         -- read by NS.AddBar: with the Cooldown Manager off, a "bars" entry with
         -- no aura becomes a totem (summon) bar instead of an aura bar
         noAura = noAura,
+        -- read by NS.AddBar: one of the known summons (C.SUMMONS) -> the totem source
+        summon = summon,
         catID = catID,
     }
 end
@@ -539,7 +559,27 @@ function C.FromSpell(spellID)
         name = C.SpellName(spellID),
         icon = C.SpellIcon(spellID) or 134400,
         harmful = C.IsHarmful(spellID),
+        summon = C.IsSummon(spellID),
     }
+end
+
+-- /mab debug: the plain flags the game gives a Cooldown Manager entry, so we can
+-- see whether hasAura can be trusted. Out of combat only; secret values print
+-- as "secret"; nothing is compared.
+function C.DescribeFlags(cooldownID)
+    local CV = C_CooldownViewer
+    if InCombatLockdown() or not (CV and CV.GetCooldownViewerCooldownInfo) then return nil end
+    local ok, info = pcall(CV.GetCooldownViewerCooldownInfo, cooldownID)
+    if not ok or type(info) ~= "table" or not Readable(info) then return nil end
+    local function Plain(v)
+        if not Readable(v) then return "secret" end
+        return tostring(v)
+    end
+    local linked = info.linkedSpellIDs
+    local n = (type(linked) == "table" and Readable(linked)) and #linked or "?"
+    local spell = PlainNumber(info.spellID)
+    return ("hasAura=%s selfAura=%s linked=%s harmful=%s summon=%s"):format(Plain(info.hasAura), Plain(info.selfAura),
+        tostring(n), spell and tostring(C.IsHarmful(spell)) or "?", spell and tostring(C.IsSummon(spell)) or "?")
 end
 
 ----------------------------------------------------------------------------
