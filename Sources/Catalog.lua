@@ -125,9 +125,19 @@ function C.Entry(cooldownID)
     Take(info.overrideSpellID)
     Take(info.spellID)
     local linked = info.linkedSpellIDs
+    local hasLinked = true            -- unreadable counts as "has some": the safe side
     if type(linked) == "table" and Readable(linked) then
+        hasLinked = #linked > 0
         for _, v in ipairs(linked) do Take(v) end
     end
+    -- No aura at all, as the game's data says it plainly (a summon, a ground
+    -- effect). Blizzard's Tracked Bar item can only get a timer from an aura
+    -- matched by the entry's spell / linked spells, or from a totem slot
+    -- reporting that spell (CooldownViewer.lua:869-884, :1368-1413), so such an
+    -- entry works only through a totem slot. Counted only when nothing links
+    -- the entry to a spell that could carry a buff.
+    local hasAura = info.hasAura
+    local noAura = Readable(hasAura) and hasAura == false and not hasLinked
     -- helper entries the Manager itself hides from view
     local invisible = info.isInvisible
     if Readable(invisible) and invisible == true then return nil end
@@ -181,6 +191,9 @@ function C.Entry(cooldownID)
         itemID = itemID,
         equipSlot = slot,
         buffSlot = PlainNumber(info.buffSlot),
+        -- read by NS.AddBar: with the Cooldown Manager off, a "bars" entry with
+        -- no aura becomes a totem (summon) bar instead of an aura bar
+        noAura = noAura,
         catID = catID,
     }
 end
