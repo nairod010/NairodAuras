@@ -1343,87 +1343,14 @@ local function BuildAddPage()
     -- or not it's turned on), and you tick which ones
     f:Section("Cooldown Manager lists as icon groups")
     local cdmMsg = ""
-    local function Entries(key) return NS.Catalog.Available(key) end
-    -- The default layout: the icon groups centred under your resource bars
-    -- (Essential, then Utility, then Buffs, each under the one before), and
-    -- the Tracked Bars group growing up from the top right of the resources.
-    -- Groups made here remember their list (group.cdmList) to find each other.
-    local function CdmGroup(key)
-        for _, gid in ipairs(NS.GroupIDs(Spec())) do
-            local g = NS.Group(gid)
-            if g and g.cdmList == key then return gid end
-        end
-    end
-    -- The default layout, top to bottom:
-    --   Tracked bars (60 px left of the buffs)   Buffs
-    --                                            cast bar
-    --                                            resource bars
-    --                                            Essential (8 a row)
-    --                                            Utility (8 a row, icons 5 px smaller)
-    local function PlaceCdm(gid, key)
-        local g, st = NS.Group(gid), NS.StyleOf(gid)
-        local px = NS.PixelSize(UIParent)
-        local top, bottom = NS.Resources.Stack()
-        -- what sits right above the resources: the cast bar when it's on
-        local overRes = NS.db.castbars.cast.enabled and "group:res:cast" or top
-        if key == "bars" then
-            st.grow = "UP"
-            local buffs = CdmGroup("buffs")
-            if buffs and buffs ~= gid then
-                g.pos = { point = "BOTTOMRIGHT", relTo = "group:" .. buffs, relPoint = "BOTTOMLEFT", x = -60, y = 0, box = true }
-            elseif overRes then
-                g.pos = { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px, box = true }
-            else
-                g.pos = { point = "BOTTOMRIGHT", relTo = "UIParent", relPoint = "CENTER", x = -60, y = -150, box = true }
-            end
-            return
-        end
-        st.iconFlow, st.growH = nil, "CENTER"
-        if key == "buffs" then
-            -- above the cast bar (else the resources); more rows go up
-            st.growV = "UP"
-            g.pos = overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px, box = true }
-                or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
-            return
-        end
-        st.growV = "DOWN"
-        st.perRow = 8
-        local above = key == "utility" and CdmGroup("essential") or nil
-        if key == "utility" then
-            -- 5 px smaller than the Essential icons (or than its own size)
-            local ref = above and NS.StyleOf(above) or st
-            local w = (ref.iconWidth or ref.iconSize or 36)
-            local h = (ref.iconHeight or ref.iconSize or 36)
-            if ref.iconWidth == nil and ref.iconHeight == nil then
-                st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - 5), nil, nil
-            else
-                st.iconWidth, st.iconHeight = math.max(12, w - 5), math.max(12, h - 5)
-            end
-        end
-        local rel = (above and above ~= gid and ("group:" .. above)) or bottom
-        g.pos = rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px, box = true }
-            or { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230, box = true }
-    end
+    -- The default layout (where each group goes, how Utility is sized) lives
+    -- in UI/Layouts.lua, shared with the welcome window; this page keeps its
+    -- messages and the selection.
+    local function Entries(key) return NS.Layouts.Entries(key) end
     local function MakeGroup(key, name, chosen)
-        local display = key == "bars" and "bars" or "icons"
-        local same = GroupsOfKind(display)
-        local added = 0
-        NS.holdRebuild = true
-        local ok, gid = pcall(function()
-            local id = NS.AddGroup(name, same[#same], Spec())
-            NS.StyleOf(id).display = display
-            NS.Group(id).cdmList = key
-            PlaceCdm(id, key)
-            for _, e in ipairs(chosen) do
-                if not NS.HasBar(e, Spec()) and NS.AddBar(e, key, id, Spec()) then added = added + 1 end
-            end
-            return id
-        end)
-        NS.holdRebuild = nil
-        if not ok then geterrorhandler()(gid) return end
-        cdmMsg = ("|cff55ff55New %s group \"%s\": %d added.|r"):format(display == "bars" and "bar" or "icon", name, added)
-        NS.Display.Rebuild()
-        NS.Display.ApplyPositions()
+        local gid, added = NS.Layouts.Make(key, name, chosen, Spec())
+        if not gid then return end
+        cdmMsg = ("|cff55ff55New %s group \"%s\": %d added.|r"):format(key == "bars" and "bar" or "icon", name, added)
         O.SelectGroup(gid)
         UI.RefreshAll()
         return added
@@ -1489,23 +1416,20 @@ local function BuildAddPage()
     })
     f:Buttons({
         { "All four at once", function()
-            local made, total = 0, 0
-            for _, d in ipairs({ { "essential", "Essential cooldowns" }, { "utility", "Utility cooldowns" },
-                { "buffs", "Buffs" }, { "bars", "Tracked bars" } }) do
-                local list, why = Entries(d[1])
-                if not list then
-                    cdmMsg = "|cffff8080Can't read the Cooldown Manager right now (" .. (why or "?") .. ").|r"
-                    return
-                end
-                local fresh = {}
-                for _, e in ipairs(list) do if not NS.HasBar(e, Spec()) then fresh[#fresh + 1] = e end end
-                if #fresh > 0 then
-                    total = total + (MakeGroup(d[1], d[2], fresh) or 0)
-                    made = made + 1
-                end
+            local res = NS.Layouts.Build(nil, Spec())
+            local made = #res.made
+            if made > 0 then
+                -- the last one made is selected, as each group used to be in turn
+                O.SelectGroup(res.made[made].gid)
             end
-            cdmMsg = made == 0 and "|cffff8080Nothing new to add from the Cooldown Manager.|r"
-                or ("|cff55ff55%d groups made, %d entries added, laid out under your resource bars.|r"):format(made, total)
+            if res.aborted then
+                cdmMsg = "|cffff8080Can't read the Cooldown Manager right now (" .. (res.aborted.why or "?") .. ").|r"
+            elseif made == 0 then
+                cdmMsg = "|cffff8080Nothing new to add from the Cooldown Manager.|r"
+            else
+                cdmMsg = ("|cff55ff55%d groups made, %d entries added, laid out under your resource bars.|r"):format(made, res.entries)
+            end
+            UI.RefreshAll()
         end, nil, 160 },
     })
     f:Note(function() return cdmMsg end, 20)

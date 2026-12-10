@@ -204,7 +204,10 @@ end
 -- profile picked uses "Default".
 ----------------------------------------------------------------------------
 
-local ACCOUNT_KEYS = { optScale = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true }
+-- welcome: "pending" on a brand new install (the welcome window shows), "done"
+-- once it was finished or skipped; nil for everybody who had a save before
+local ACCOUNT_KEYS = { optScale = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
+    welcome = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
@@ -231,8 +234,12 @@ local function Prepare(p)
 end
 
 local function LoadStore()
+    -- no saved variables at all: a truly new install (an old save without a
+    -- profiles table, below, is an existing user and is not)
+    local isNew = MyAuraBarsDB == nil
     local root = MyAuraBarsDB or {}
     MyAuraBarsDB = root
+    if isNew then root.welcome = "pending" end
     if type(root.profiles) ~= "table" then
         -- 1.10: everything saved so far becomes the "Default" profile
         local old = {}
@@ -253,6 +260,31 @@ local function LoadStore()
 end
 
 function NS.ProfileName() return NS.acct.chars[NS.charKey] end
+
+-- The welcome window was finished or skipped: it doesn't come by itself again.
+function NS.WelcomeDone()
+    if NS.acct then NS.acct.welcome = "done" end
+end
+
+-- Opens the welcome window when it is due and nothing is in the way:
+-- UI/Welcome.lua defines NS.Welcome.Open (the addon loads without it), the spec
+-- is known, the bars are built and the player is out of combat. By itself once
+-- per session while the account flag is "pending"; /mab welcome asks for it
+-- (NS.welcomeRequested, set in combat) whatever the flag says.
+function NS.MaybeOpenWelcome()
+    local W = NS.Welcome
+    if not (W and type(W.Open) == "function") then return end
+    if InCombatLockdown() or NS.waitingForCombat then return end
+    if not (NS.SpecReady() and NS.Display and NS.Display.built) then return end
+    local auto = NS.acct and NS.acct.welcome == "pending" and not NS.welcomeAutoTried
+    if not (NS.welcomeRequested or auto) then return end
+    -- the automatic one doesn't open over the options window
+    if not NS.welcomeRequested and NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return end
+    NS.welcomeRequested = nil
+    NS.welcomeAutoTried = true
+    local ok, err = pcall(W.Open)
+    if not ok then NS.Error("welcome", err) end
+end
 
 function NS.ProfileList()
     local out = {}
@@ -430,8 +462,12 @@ ev:SetScript("OnEvent", function(self, event, arg1)
             NS.Mirror.ApplyHide()
         end
         if NS.openAfterCombat then
+            -- the options first; a welcome window asked for meanwhile waits for
+            -- the next chance (never both at once)
             NS.openAfterCombat = nil
             NS.Options.Open()
+        else
+            NS.MaybeOpenWelcome()
         end
         NS.Catalog.Dirty()
         NS.Mirror.Sync()
@@ -448,6 +484,13 @@ ev:SetScript("OnEvent", function(self, event, arg1)
     end
     NS.Mirror.ApplyHide()
     if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    -- the first run: once the spec is known and the bars are built; not while the
+    -- loading screen is still going, so a moment after entering the world
+    if event == "PLAYER_ENTERING_WORLD" then
+        C_Timer.After(1.5, NS.MaybeOpenWelcome)
+    else
+        NS.MaybeOpenWelcome()
+    end
 end)
 
 -- slash
@@ -472,6 +515,17 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "trace" then
         NS.Auras.trace = not NS.Auras.trace
         NS.Print("aura trace " .. (NS.Auras.trace and "ON: every target/player aura check is printed" or "off"))
+    elseif msg == "welcome" then
+        if not (NS.Welcome and type(NS.Welcome.Open) == "function") then
+            NS.Print("the welcome window is not available.")
+        elseif InCombatLockdown() then
+            NS.welcomeRequested = true
+            NS.Print("the welcome window opens when combat ends.")
+        else
+            NS.welcomeRequested = nil
+            local ok, err = pcall(NS.Welcome.Open)
+            if not ok then NS.Error("welcome", err) end
+        end
     elseif msg == "reset" then
         -- every group back near the centre, stacked so none overlap
         for i, id in ipairs(NS.GroupIDs()) do
