@@ -454,8 +454,11 @@ local function StyleIcon(f, si, M, w, h, e, fsz, ssz, aura)
     f.icon:SetPoint("BOTTOMRIGHT", -M.b, M.b)
     f.icon:SetTexture(e.icon or SAMPLE.icon)
     f.icon:SetTexCoord(NS.IconCoords(si, w, h))
-    SetFont(f.time, si.font, fsz, si.outline)
-    SetFont(f.stk, si.font, ssz, si.outline)
+    -- (T-155: the sizes drawn follow where the count stands, exactly as Render/Bars.lua does:
+    -- fsz / ssz are the settings)
+    local tsz, ssz2 = NS.IconTextSizes(si, aura == true and true or nil, h)
+    SetFont(f.time, si.font, tsz, si.outline)
+    SetFont(f.stk, si.font, ssz2, si.outline)
     -- the count where the Text tab puts it (above the icon: on the outer frame, so its
     -- right edge is the border's, as Render/Bars.lua StyleIcon does)
     -- (T-154: only the buff row, an aura group, has it above; the main and Utility icons get

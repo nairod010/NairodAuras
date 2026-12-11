@@ -1074,8 +1074,10 @@ end
 -- profile (roomSpecs marks it with the number STACK_ROOM_MARK, written when the spec is
 -- played), out of combat: StackChanged leaves a group the player moved alone and moves one
 -- still where the setup put it (a place a earlier catch-up laid counts: Free keeps `laid`).
--- The mark of the T-153 catch-up was `true`: it does not count, the branch was not released.
-local STACK_ROOM_MARK = 2
+-- The mark of the T-153 catch-up was `true`, T-154's 2: they do not count, the branch was not
+-- released. T-155 (3): the count went onto the border (ABOVERIGHT -2, -5), so the room above the
+-- buffs is smaller than the one laid out before.
+local STACK_ROOM_MARK = 3
 local function CatchUpStackRoom()
     local marks = NS.db and NS.db.roomSpecs
     if type(marks) ~= "table" or InCombatLockdown() then return end
