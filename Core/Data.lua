@@ -397,14 +397,33 @@ end
 -- setting (cfg.maxStacks), else the game's stack maximum for the spell
 -- (learned when it's readable, and kept), else 1: a single segment, full
 -- while the aura is up.
+--
+-- The learned maximum (cfg.autoMax) is kept: an unreadable or missing answer
+-- never loses it. A talent or spec change can move the maximum (a talent that
+-- adds a stack), so after one the game is asked again, once per aura, the next
+-- time it is needed out of combat, and a new plain answer above 1 replaces the
+-- old one. A maximum set by hand (cfg.maxStacks) is never touched or asked for.
+local maxEpoch, maxSeen = 1, setmetatable({}, { __mode = "k" })
+do
+    local f = CreateFrame("Frame")
+    for _, e in ipairs({ "PLAYER_TALENT_UPDATE", "ACTIVE_PLAYER_SPECIALIZATION_CHANGED", "TRAIT_CONFIG_UPDATED" }) do
+        pcall(f.RegisterEvent, f, e)
+    end
+    f:SetScript("OnEvent", function() maxEpoch = maxEpoch + 1 end)
+end
+
 function NS.MaxStacks(cfg)
     local n = tonumber(cfg.maxStacks)
     if not (n and n > 0) then
-        if not cfg.autoMax and C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
+        local fresh = maxSeen[cfg] == maxEpoch
+        if (not cfg.autoMax or (not fresh and not InCombatLockdown())) and C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
             local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
             if id then
                 local ok, m = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, id)
-                if ok and m ~= nil and not (issecretvalue and issecretvalue(m)) and m > 1 then cfg.autoMax = m end
+                if ok and m ~= nil and not (issecretvalue and issecretvalue(m)) then
+                    maxSeen[cfg] = maxEpoch
+                    if m > 1 then cfg.autoMax = m end
+                end
             end
         end
         n = cfg.autoMax or 1

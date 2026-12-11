@@ -506,6 +506,33 @@ function C.Available(key)
     return out, LayoutName(layout)
 end
 
+-- Every aura the Cooldown Manager lists for the spec played that the player
+-- really has (learned): the entries of both aura headings (Tracked Buffs and
+-- Tracked Bars) as the game defines them, the ones hidden by default too, in the
+-- game's order, each one once, as C.Entry gives them. Nothing of the player's own
+-- layout or of what is drawn matters. nil + why when it can't be read (in combat).
+function C.AuraPool()
+    if InCombatLockdown() then return nil, "in combat" end
+    local CV = C_CooldownViewer
+    if not (CV and CV.GetCooldownViewerCategorySet) then return nil, "no Cooldown Manager" end
+    local out, seen = {}, {}
+    for _, key in ipairs({ "buffs", "bars" }) do
+        local kind
+        for _, k in ipairs(C.KINDS) do if k.key == key then kind = k end end
+        local ok, set = pcall(CV.GetCooldownViewerCategorySet, CategoryValue(kind), true)
+        if ok and type(set) == "table" and Readable(set) then
+            for _, id in ipairs(set) do
+                if PlainNumber(id) and not seen[id] then
+                    seen[id] = true
+                    local e = C.Entry(id)
+                    if e and e.known then out[#out + 1] = e end
+                end
+            end
+        end
+    end
+    return out
+end
+
 function C.InTrackedBars(cooldownID)
     if not cooldownID then return false end
     for _, e in ipairs(C.Lists().bars) do
