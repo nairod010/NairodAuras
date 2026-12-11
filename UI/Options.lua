@@ -1589,9 +1589,10 @@ local function Points(prefix, label)
         { label .. "bottom left", prefix .. "BOTTOMLEFT" }, { label .. "bottom", prefix .. "BOTTOM" }, { label .. "bottom right", prefix .. "BOTTOMRIGHT" },
     }
 end
-local function Outside(out)
-    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Above" .. sd[1], "ABOVE" .. sd[2] } end
-    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Below" .. sd[1], "BELOW" .. sd[2] } end
+local function Outside(out, noun)
+    noun = noun or ""
+    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Above" .. noun .. sd[1], "ABOVE" .. sd[2] } end
+    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Below" .. noun .. sd[1], "BELOW" .. sd[2] } end
     return out
 end
 local BAR_POS = function()
@@ -1600,18 +1601,28 @@ local BAR_POS = function()
     return out
 end
 local ICON_POS = function()
-    local out = Outside(Points("", "On the icon: "))
+    local out = Outside(Points("", "On the icon: "), " the icon")
     out[#out + 1] = { "Left of the icon", "OUTLEFT" }
     out[#out + 1] = { "Right of the icon", "OUTRIGHT" }
     return out
 end
 
 -- one text's rows: where, and the X / Y nudge
+-- (T-153: the icon stack count above the icon leaves room for itself between the icon
+-- groups and what is above them: a change of where it sits, or of its Y nudge, lays the stack
+-- out again, once for a dragged slider and after a fight: Layouts.QueueStackChange)
+local function RoomChanged(kind, key)
+    if kind == "icons" and key == "stacks" and NS.Layouts and NS.Layouts.QueueStackChange then
+        local ok, err = pcall(NS.Layouts.QueueStackChange)
+        if not ok then NS.Error("options", err) end
+    end
+end
 local function TextRows(f, kind, key, label, items)
     local function E() return NS.db.textLayout[kind][key] end
-    f:Row(label .. " position", Drop(items, function() return E().pos end, function(v) E().pos = v; Restyle() end, 210), nil, true)
-    f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, function(v) E().x = v; Restyle() end))
-    f:Row(label .. " Y offset", Slider(-60, 60, 1, function() return E().y or 0 end, function(v) E().y = v; Restyle() end))
+    local function Set(field) return function(v) E()[field] = v; Restyle(); RoomChanged(kind, key) end end
+    f:Row(label .. " position", Drop(items, function() return E().pos end, Set("pos"), 210), nil, true)
+    f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, Set("x")))
+    f:Row(label .. " Y offset", Slider(-60, 60, 1, function() return E().y or 0 end, Set("y")))
 end
 
 ----------------------------------------------------------------------------
@@ -2091,8 +2102,13 @@ local function BuildDisplayPage(kind)
     end
     f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
     f:Section("Stacks")
-    f:Row("Show stacks", Toggle(StyleGet("showStacks"), StyleSet("showStacks")))
-    f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, StyleSet(NS.StackSizeKey(kind))),
+    -- (an icon group's stack count above the icon: its size and whether it shows change the room)
+    local function RoomSet(k)
+        local set = StyleSet(k)
+        return function(v) set(v); RoomChanged(kind, "stacks") end
+    end
+    f:Row("Show stacks", Toggle(StyleGet("showStacks"), RoomSet("showStacks")))
+    f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, RoomSet(NS.StackSizeKey(kind))),
         function() return Style().showStacks end)
     if not isBars then
         f:Row("Big stack number size (0 = auto)", Slider(0, 64, 1, StyleGet("bigStackSize"), StyleSet("bigStackSize")), nil, true)
@@ -2111,11 +2127,15 @@ local function BuildDisplayPage(kind)
         TextRows(f, "icons", "name", "Name", ICON_POS)
         TextRows(f, "icons", "time", "Duration", ICON_POS)
         TextRows(f, "icons", "stacks", "Stacks", ICON_POS)
+        f:Note(function()
+            return "Above the icon is for the aura groups (Buffs, your own aura icons): the count sits on the icon's top border, their time is drawn a little smaller, and room is left for it. The main, Utility and cooldown icons show the count inside the same top corner (a size that stays clear of the time), so the gaps between groups stay at one pixel."
+        end, 58)
     end
     f:Buttons({
         { "Reset text positions", function()
             NS.db.textLayout[kind] = NS.CopyTable(NS.DEFAULTS.textLayout[kind])
             Restyle()
+            RoomChanged(kind, "stacks")
         end, nil, 170 },
     })
     f:Finish()
@@ -2217,7 +2237,7 @@ end
 -- the player's power bar and class resource (Resources.lua)
 local function BuildPowerPage()
     local p = NewPage("power", "Resources", "Your power bar and class resource (combo points, holy power, runes...).")
-    local f = FormIn(p, "power", nil, 10, 20, FORM_W)
+    local f, content = FormIn(p, "power", nil, 10, 20, FORM_W)
     local function R() return NS.db.resources end
     -- groups matching a resource bar's width follow it
     local function Re() NS.Resources.Layout(); NS.Unlock.QueueSync() end
@@ -2320,6 +2340,121 @@ local function BuildPowerPage()
             Re()
         end, nil, 140 },
     })
+
+    -- Doom Winds (Enhancement shaman with Ascendance and Feral Spirit or Rolling Thunder): a
+    -- block at the very end of the page, so showing or hiding it moves nothing above it. It
+    -- is a form of its own in a holder; the page grows by its height while the spec has the bar.
+    f:NewLine()
+    local baseH = -f.y + 12
+    local blocks = {}
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not p:IsVisible() then return end
+        local extra = 0
+        for _, b in ipairs(blocks) do
+            local has = b.has()
+            b.holder:SetShown(has)
+            if has then extra = math.max(extra, b.h) end
+        end
+        content:SetHeight(baseH + extra)
+    end
+    -- A block of its own at the end of the page for a bar only some specs have: key = the
+    -- resources table, title = the section, has() = does this spec have the bar, fill(g, Get,
+    -- Set, On) = the rows after "Show the ... bar". The holders sit at the same place (a spec
+    -- has one of the bars at most); the page grows by the shown one's height. The form has the
+    -- page's scroll, the holder's distance from the top (UI.Reveal adds it to cell.y) and has()
+    -- as `available`, so the search skips its rows while the spec has no bar.
+    local function ExtraBlock(key, title, has, fill)
+        local holder = CreateFrame("Frame", nil, content)
+        holder:SetPoint("TOPLEFT", content, "TOPLEFT", 0, f.y)
+        holder:SetSize(FORM_W, 10)
+        local g = UI.Form(holder, FORM_W, "power", nil, f.scroll)
+        g.offset = -f.y
+        g.available = has
+        local function T() return R()[key] end
+        local function Get(k) return function() local t = T(); return t and t[k] end end
+        local function Set(k) return function(v) local t = T(); if t then t[k] = v; Re() end end end
+        local function On() local t = T(); return t ~= nil and t.enabled == true and NS.Resources.SpecOn(key) end
+        g:Section(title)
+        g:Row("Show the " .. title .. " bar", Toggle(On, function(v)
+            if NS.Resources.SetBarOn then NS.Resources.SetBarOn(key, v == true, NS.SpecKey()); Re() end
+        end))
+        fill(g, Get, Set, On)
+        g:Finish()
+        blocks[#blocks + 1] = { holder = holder, has = has, h = holder:GetHeight() }
+        holder:SetShown(false)
+    end
+    -- a setter for a value that changes how tall a bar is (a height, a display): what hangs above
+    -- it (cast bar, GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight
+    -- (Layouts.QueueStackChange); a group the player moved is left alone
+    local function QueuedSet(Set, key)
+        local set = Set(key)
+        return function(v)
+            set(v)
+            if NS.Layouts and NS.Layouts.QueueStackChange then
+                local ok, err = pcall(NS.Layouts.QueueStackChange)
+                if not ok then NS.Error("options", err) end
+            end
+        end
+    end
+    ExtraBlock("doomwinds", "Doom Winds", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasDoomWinds ~= nil and R_.HasDoomWinds() == true
+    end, function(g, Get, Set, On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Color when due", Swatch(Get("colorDue"), Set("colorDue"), true), On)
+        g:Note(function()
+            return "On 12.2 the percentage is an estimate from a measured sample (Blizzard hasn't published the rule). A \"?\" means the count isn't certain yet."
+        end, 30)
+    end)
+    -- Dominion of Argus (Demonology warlock with the talent): five segments, one per demon
+    ExtraBlock("dominion", "Dominion of Argus", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasDominion ~= nil and R_.HasDominion() == true
+    end, function(g, Get, Set, On)
+        -- (Set redraws the real bar at once: Re = Resources.Layout, also in the middle of a portal)
+        local function Demons() return On() and (Get("display")() or "demons") ~= "timer" end
+        -- the display and the two heights change how tall the bar is: what hangs above it (cast bar,
+        -- GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight; a group the
+        -- player moved is left alone
+        local function SetTall(key) return QueuedSet(Set, key) end
+        g:Row("Display", Drop(function()
+            return { { "Demons and portal timer", "demons" }, { "Portal timer only", "timer" } }
+        end, function() return Get("display")() or "demons" end, SetTall("display"), 220), On)
+        g:Row("Number", Drop(function()
+            return { { "Active / summoned", "both" }, { "Active", "active" }, { "Summoned", "summoned" }, { "None", "none" } }
+        end, function() return Get("count")() or "both" end, Set("count"), 180), Demons)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), SetTall("height")), On)
+        g:Row("Gap between segments", Slider(0, 12, 1, Get("gap"), Set("gap")), Demons)
+        g:Row("Portal timer height", Slider(2, 20, 1, Get("timerHeight"), SetTall("timerHeight")), Demons)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), Demons)
+        g:Row("Portal timer color", Swatch(Get("colorTimer"), Set("colorTimer"), true), On)
+        g:Note(function()
+            return "Summoned = all the demons that came since your last Tyrant, active = those still out. \"Portal timer only\" shows one bar: the portal's seconds on the left, the demons summoned on the right."
+        end, 30)
+        g:Note(function()
+            return "The number is counted from your own casts. A \"?\" means the count isn't certain, for example after a /reload while the portal is open."
+        end, 30)
+    end)
+    -- Soul Fragments (Devourer Demon Hunter): one bar right above the Fury bar
+    ExtraBlock("souls", "Soul Fragments", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasSouls ~= nil and R_.HasSouls() == true
+    end, function(g, Get, Set, On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), QueuedSet(Set, "height")), On)
+        g:Row("Text", Drop(function()
+            return { { "Current / needed", "full" }, { "Current", "value" }, { "None", "none" } }
+        end, function() return Get("text")() or "full" end, Set("text"), 180), On)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Color when ready", Swatch(Get("colorReady"), Set("colorReady"), true), On)
+        g:Row("Color for Collapsing Star", Swatch(Get("colorStar"), Set("colorStar"), true), On)
+        g:Note(function()
+            return "The bar fills until Void Metamorphosis can be used. During Metamorphosis it shows the souls towards Collapsing Star."
+        end, 30)
+    end)
     f:Finish()
 end
 
@@ -3062,7 +3197,9 @@ local function BuildSearch(parent)
         local n = 0
         for _, entry in ipairs(UI.index) do
             if n >= #buttons then break end
-            if entry.label:lower():find(q, 1, true) then
+            -- (a form with an `available` function, such as the Doom Winds block, only shows while it says true)
+            local avail = entry.form and entry.form.available
+            if (not avail or avail()) and entry.label:lower():find(q, 1, true) then
                 n = n + 1
                 local b = buttons[n]
                 b.entry = entry

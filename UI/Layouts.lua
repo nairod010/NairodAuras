@@ -147,6 +147,8 @@ local function ExtraChain(tag)
                         if rel:find("^group:res:") then
                             okRel = rel == "group:res:power" or rel == "group:res:class"
                                 or rel == "group:res:mana" or rel == "group:res:stagger"
+                                or rel == "group:res:doomwinds" or rel == "group:res:dominion"
+                                or rel == "group:res:souls"
                         else
                             local rg = rel:match("^group:(.+)$")
                             for _, c in ipairs(out) do if c == rg then okRel = true end end
@@ -219,6 +221,20 @@ end
 -- style. Place uses it; Relay uses it alone, so that a new look never undoes
 -- the player's style changes.
 local StackTop                                    -- defined with the cast bar's helpers below
+-- T-153 / T-154: the stack count of an AURA icon group (Buffs, a player-made group of auras)
+-- sits above its icons, in the space above its first line: what hangs from the group's top
+-- leaves that room free, and so does the group itself below what it hangs from. 0 for a bar
+-- group, the main / Utility / cooldown icon groups (their count is inside the icon), a group
+-- that shows no stacks or has them elsewhere (NS.StackRoom).
+local function RoomOf(gid)
+    if not gid or not NS.Group(gid) then return 0 end
+    return NS.StackRoom(NS.StyleOf(gid), nil, gid) or 0
+end
+local function RefRoom(ref)
+    local gid = type(ref) == "string" and ref:match("^group:(.+)$") or nil
+    if not gid or gid:find("^res:") then return 0 end
+    return RoomOf(gid)
+end
 local function PosFor(gid, key, tag, opts)
     local px = NS.PixelSize(UIParent)
     local top, bottom = NS.Resources.Stack()
@@ -247,7 +263,7 @@ local function PosFor(gid, key, tag, opts)
                 end
             end
         end
-        return rel and { point = "BOTTOM", relTo = rel, relPoint = "TOP", x = 0, y = px, box = true }
+        return rel and { point = "BOTTOM", relTo = rel, relPoint = "TOP", x = 0, y = px + RefRoom(rel), box = true }
             or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
     end
     if key == "bars" then
@@ -255,18 +271,19 @@ local function PosFor(gid, key, tag, opts)
         if buffs and buffs ~= gid then
             return { point = "BOTTOMRIGHT", relTo = "group:" .. buffs, relPoint = "BOTTOMLEFT", x = -60, y = 0, box = true }
         elseif overRes then
-            return { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px, box = true }
+            return { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px + RefRoom(overRes), box = true }
         end
         return { point = "BOTTOMRIGHT", relTo = "UIParent", relPoint = "CENTER", x = -60, y = -150, box = true }
     end
     if key == "buffs" then
         -- above the cast bar (else the resources); more rows go up
-        return overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px, box = true }
+        return overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px + RefRoom(overRes), box = true }
             or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
     end
     local above = key == "utility" and CdmGroup("essential", tag) or nil
     local rel = (above and above ~= gid and ("group:" .. above)) or bottom
-    return rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px, box = true }
+    -- (the count of this group's own first line sits in the space above it)
+    return rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px - RoomOf(gid), box = true }
         or { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230, box = true }
 end
 
@@ -659,12 +676,13 @@ ResSig = function(key, depth)
         if IsLaid(c) then return "laid" end
         return ChainSig(c.pos, depth)
     end
-    if name == "mana" or name == "stagger" then
-        -- the extra mana / Stagger bar has no place of its own (Resources.lua R.AutoPos): it
-        -- sits a pixel above the bar under it, so its signature is that bar's (the class resource's)
+    if name == "mana" or name == "stagger" or name == "doomwinds" or name == "dominion" or name == "souls" then
+        -- the extra mana / Stagger / Doom Winds / Dominion of Argus / Soul Fragments bar has no place of its own
+        -- (Resources.lua R.AutoPos): it sits a pixel above the bar under it, so its signature is that bar's
+        -- (the class resource's; the Fury bar's for Soul Fragments, which has no class resource under it)
         local t = NS.db.resources and NS.db.resources[name]
         if t and type(t.pos) == "table" and not t.pos.auto then return ChainSig(t.pos, depth) end
-        return "auto|" .. name .. "|" .. tostring(ResSig("group:res:class", depth + 1))
+        return "auto|" .. name .. "|" .. tostring(ResSig(name == "souls" and "group:res:power" or "group:res:class", depth + 1))
     end
     if name == "gcd" then
         -- the GCD bar that follows the cast bar has no place of its own: it
@@ -725,6 +743,9 @@ local function ResBarOn(key)
     if key == "class" then return R.ClassPower() ~= nil end
     if key == "mana" then return R.WantsExtraMana() end
     if key == "stagger" then return R.HasStagger() end
+    if key == "doomwinds" then return R.HasDoomWinds ~= nil and R.HasDoomWinds() == true end
+    if key == "dominion" then return R.HasDominion ~= nil and R.HasDominion() == true end
+    if key == "souls" then return R.HasSouls ~= nil and R.HasSouls() == true end
     return true
 end
 
@@ -736,7 +757,8 @@ local function RefDead(rel)
     if rel == "group:res:gcd" then return not (cb and cb.gcd and cb.gcd.enabled == true) end
     if rel == "group:res:cast" then return not (cb and cb.cast and cb.cast.enabled == true) end
     local key = type(rel) == "string" and rel:match("^group:res:(%a+)$")
-    if key == "power" or key == "class" or key == "mana" or key == "stagger" then return not ResBarOn(key) end
+    if key == "power" or key == "class" or key == "mana" or key == "stagger"
+        or key == "doomwinds" or key == "dominion" or key == "souls" then return not ResBarOn(key) end
     return false
 end
 
@@ -977,8 +999,107 @@ StaleCheck = function()
     return did
 end
 
+-- A profile set up before the extra bars (mana, Stagger, Doom Winds, Dominion) were part of
+-- the setup's width fit has bars of the fit's width and these at the default. Once per
+-- profile (barFit.extras marks it done): an extra bar still at the default width gets the
+-- fit's width, off or on. Every record L.Fit makes carries the mark, so a width the
+-- player sets to the default afterwards is never changed. A profile with no fit, or no
+-- plain width in it, is left as it is. Out of combat only (Scan runs again after it).
+local EXTRA_BARS = { "mana", "stagger", "doomwinds", "dominion", "souls" }
+local function CatchUpExtras()
+    local fit = NS.db and NS.db.barFit
+    if type(fit) ~= "table" or fit.extras == true or not Plain(fit.w) or InCombatLockdown() then return end
+    local res = NS.db.resources
+    local defs = NS.DEFAULTS and NS.DEFAULTS.resources
+    if type(res) ~= "table" or type(defs) ~= "table" then return end
+    local changed = false
+    for _, key in ipairs(EXTRA_BARS) do
+        local t, d = res[key], defs[key]
+        if type(t) == "table" and type(d) == "table" and Plain(t.width) and Plain(d.width)
+            and t.width == d.width and t.width ~= fit.w then
+            t.width = fit.w
+            changed = true
+        end
+    end
+    fit.extras = true
+    if changed then
+        if NS.Resources and NS.Resources.Layout then
+            local ok, err = pcall(NS.Resources.Layout)
+            if not ok then NS.Error("layouts", err) end
+        end
+        if NS.Unlock and NS.Unlock.QueueSync then
+            local ok, err = pcall(NS.Unlock.QueueSync)
+            if not ok then NS.Error("layouts", err) end
+        end
+    end
+end
+
+-- The Soul Fragments bar (Devourer) is on by default, so a profile set up before it simply
+-- gets it above the Fury bar, over the cast bar, the GCD bar and the buffs. Once per profile
+-- (barFit.souls marks it done), on the Devourer spec, out of combat: the stack is laid out
+-- again (StackChanged: what hangs above moves up for the new bar; a group the player moved is
+-- left alone). The bar gets the fit's width if it still has the default one, unless a fit has
+-- already looked at its width (barFit.soulsFit, written by L.Fit: a width set to the default
+-- by hand since then is the player's): then only the relay and the mark are done. A profile
+-- with no fit, or no plain width in it, is left as it is (nothing moves, no mark). Every
+-- L.Fit record keeps both fields.
+local function CatchUpSouls()
+    local fit = NS.db and NS.db.barFit
+    local R = NS.Resources
+    if type(fit) ~= "table" or fit.souls == true or not Plain(fit.w) or InCombatLockdown() then return end
+    if not (R and R.HasSouls and R.HasSouls() == true) then return end    -- (the spec played has the bar)
+    local res = NS.db.resources
+    local t = type(res) == "table" and res.souls or nil
+    if type(t) ~= "table" then return end
+    local defs = NS.DEFAULTS and NS.DEFAULTS.resources
+    local d = type(defs) == "table" and defs.souls or nil
+    if fit.soulsFit ~= true and type(d) == "table" and Plain(t.width) and Plain(d.width)
+        and t.width == d.width and t.width ~= fit.w then
+        t.width = fit.w
+    end
+    fit.souls = true
+    if t.enabled == true then
+        local ok, err = pcall(L.StackChanged)
+        if not ok then NS.Error("layouts", err) end
+    elseif R.Layout then
+        local ok, err = pcall(R.Layout)
+        if not ok then NS.Error("layouts", err) end
+    end
+end
+
+-- T-153 / T-154: the stack count of an aura icon group sits above its icons (Core.lua version
+-- 4) and only that group has room for it. A profile laid out before has its groups at the
+-- spacing of an earlier step (none; or the room of every icon group, T-153, which pushed the
+-- main and Utility rows down), so the stack is laid out again once for every spec of the
+-- profile (roomSpecs marks it with the number STACK_ROOM_MARK, written when the spec is
+-- played), out of combat: StackChanged leaves a group the player moved alone and moves one
+-- still where the setup put it (a place a earlier catch-up laid counts: Free keeps `laid`).
+-- The mark of the T-153 catch-up was `true`, T-154's 2: they do not count, the branch was not
+-- released. T-155 (3): the count went onto the border (ABOVERIGHT -2, -5), so the room above the
+-- buffs is smaller than the one laid out before. T-156 (4): -2, -2, the room grows by 3 units.
+-- T-157 (5): -4, -7, the room shrinks by 5 units against that.
+-- T-158 (6): -5, -8, one unit less again.
+local STACK_ROOM_MARK = 6
+local function CatchUpStackRoom()
+    local marks = NS.db and NS.db.roomSpecs
+    if type(marks) ~= "table" or InCombatLockdown() then return end
+    local tag = tostring(NS.SpecKey())
+    if marks[tag] == STACK_ROOM_MARK then return end
+    marks[tag] = STACK_ROOM_MARK
+    local ok, err = pcall(L.StackChanged)
+    if not ok then NS.Error("layouts", err) end
+end
+
 local function Scan()
     if not (NS.db and NS.SpecReady() and NS.Display and NS.Display.built) then return end
+    do
+        local okR, errR = pcall(CatchUpStackRoom)
+        if not okR then NS.Error("layouts", errR) end
+        local okC, errC = pcall(CatchUpExtras)
+        if not okC then NS.Error("layouts", errC) end
+        local okS, errS = pcall(CatchUpSouls)
+        if not okS then NS.Error("layouts", errS) end
+    end
     restaleHalt, restaleRuns = false, 0                  -- (an event: something new)
     local ok, again = pcall(StaleCheck)
     if not ok then NS.Error("layouts", again) elseif again then Restale(0.8) end
@@ -1022,6 +1143,22 @@ if NS.Castbars and type(NS.Castbars.Layout) == "function" then
     end)
 end
 
+-- L.QueueStackChange (below): a stack change that is asked for again and again (a slider
+-- dragged) or in a fight. stackAsk = who asked: the profile's table and the spec. One run
+-- 0.2 s after the last call (a call that is not the latest does nothing when its timer
+-- ends, so no timer is left waiting); in a fight it is only remembered, and the end of
+-- the fight runs it once. A stack that is not the one asked for any more is dropped.
+local stackAsk, stackGen = nil, 0
+local function RunQueuedStack()
+    local ask = stackAsk
+    if not ask then return end
+    if ask.db ~= NS.db or ask.tag ~= tostring(NS.SpecKey()) then stackAsk = nil; return end
+    if InCombatLockdown() then return end        -- (the end of the fight asks again)
+    stackAsk = nil
+    local ok, err = pcall(L.StackChanged)
+    if not ok then NS.Error("layouts", err) end
+end
+
 local freeEv = CreateFrame("Frame")
 freeEv:RegisterEvent("PLAYER_REGEN_ENABLED")
 freeEv:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -1029,6 +1166,7 @@ freeEv:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
 freeEv:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_ENABLED" then
         if next(pend) ~= nil or pendCast then Kick(0.3) end
+        RunQueuedStack()                         -- a height change asked for in the fight
         -- a spec change in the fight left the stack as the other spec had it
         C_Timer.After(1, function()
             local ok, err = pcall(Scan)
@@ -1396,6 +1534,45 @@ function L.SetCast(tag, place, gcdOn)
     return rec
 end
 
+-- A resource bar has just changed height (the Dominion bar's display): draw the bars
+-- again, lay out what still hangs from the stack as the setup left it (a group the player
+-- moved is never touched), make those plain places again once the layout has settled, and
+-- draw the cast bar (the buffs are measured against its place). Out of combat only.
+-- Returns the Relay record for L.UndoStackChange, or nil.
+function L.StackChanged()
+    if InCombatLockdown() then return nil end
+    local function Try(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
+    if NS.Resources then Try(NS.Resources.Layout) end
+    local okR, rec = pcall(L.Relay, NS.SpecKey(), { stack = true })
+    if not okR then NS.Error("layouts", rec); rec = nil end
+    if rec then L.Free(rec.gids, { cast = rec.cast ~= nil }) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
+    return rec
+end
+
+-- The same, asked for in the options: calls within 0.2 s of each other give one
+-- L.StackChanged; in a fight it waits for the end of it (PLAYER_REGEN_ENABLED); dropped if
+-- the profile or the spec is another one by then. (No record: nothing to undo.)
+function L.QueueStackChange()
+    stackAsk = { db = NS.db, tag = tostring(NS.SpecKey()) }
+    stackGen = stackGen + 1
+    local gen = stackGen
+    C_Timer.After(0.2, function()
+        if gen == stackGen then RunQueuedStack() end
+    end)
+end
+
+-- puts back what L.StackChanged laid out again (rec may be nil)
+function L.UndoStackChange(rec)
+    if not rec then return end
+    L.UndoRelay(rec)
+    local function Try(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
+    if NS.Resources then Try(NS.Resources.Layout) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
+end
+
 -- puts the cast bar and the GCD bar back as L.SetCast found them
 function L.UndoCast(rec)
     if not rec or rec.db ~= NS.db then return end
@@ -1697,9 +1874,17 @@ end
 --     build with no usable main row): the bars still at it are ours, but it is
 --     no model for another spec's icons (no fit to it), and a spec with a real
 --     main row takes the record over (def is nil again). nil otherwise.
+--     extras: true once the fit has looked at the extra bars (CatchUpExtras). souls: true once
+--     the Soul Fragments bar was caught up (CatchUpSouls). soulsFit: true once L.Fit has looked
+--     at the Soul Fragments bar's width (a width set to the default by hand afterwards is the
+--     player's: CatchUpSouls then leaves it and only lays the stack out). Every record L.Fit
+--     makes keeps all three.
 
 local FIT_MIN, FIT_MAX, FIT_CHANGE = 150, 420, 0.20
-local BAR_KEYS = { { "resources", "power" }, { "resources", "class" }, { "castbars", "cast" }, { "castbars", "gcd" } }
+-- (the extra bars too, off or on: a bar that is off gets the stored width for the day it is switched on)
+local BAR_KEYS = { { "resources", "power" }, { "resources", "class" }, { "castbars", "cast" }, { "castbars", "gcd" },
+    { "resources", "mana" }, { "resources", "stagger" }, { "resources", "doomwinds" }, { "resources", "dominion" },
+    { "resources", "souls" } }
 
 -- the icons the game shows in a group (Render/Bars.lua: the aura is switched on
 -- and its talent condition is met); the spec being played only: the talents of
@@ -1729,7 +1914,7 @@ local function EssentialRow(tag)
     local n = CountIn(gid, tag)
     if n < 1 then return nil end
     local s = NS.StyleOf(gid)
-    local lay = NS.IconLayout(s, n)
+    local lay = NS.IconLayout(s, n, gid)
     if lay.col or not Plain(lay.W) then return nil end
     local px = NS.PixelSize(UIParent)
     return math.floor(lay.W / px + 0.5) * px, gid, s, n, lay
@@ -1817,6 +2002,15 @@ function L.Fit(tag, first, copied)
     -- newW / newSpec: the width the bars have after this and the spec it came from
     -- newDef: the width is only the default times k (no main row gave it)
     local newW, newSpec, newDef
+    -- the record covers the extra bars once a fit has looked at them (see CatchUpExtras)
+    local covered = fit ~= nil and fit.extras == true
+    -- (the Soul Fragments bar's own mark, written by CatchUpSouls only after it laid the stack out for
+    -- the bar on the Devourer spec: a fit keeps it, never sets it: the width fit of another spec
+    -- does not move the cast bar, the GCD bar or the buffs for the new bar)
+    local keepSouls = fit ~= nil and fit.souls == true
+    -- (soulsFit: this fit looks at the Soul Fragments bar's width: see CatchUpSouls)
+    local keepSoulsFit = fit ~= nil and fit.soulsFit == true
+    local soulsLooked = false
     if fit and sameK and not first and not fit.def and fit.spec ~= nil and fit.spec ~= spec and Plain(fit.w) then
         -- (copied sizes keep the Utility step of the record's own factor)
         if copied then NS.Looks.UseStep(NS.Looks.UtilityStep(k)) end
@@ -1854,11 +2048,15 @@ function L.Fit(tag, first, copied)
             end
         end
         if W or byDefault then
+            covered = true
             for _, bk in ipairs(BAR_KEYS) do
-                local t = NS.db[bk[1]][bk[2]]
-                local def = NS.DEFAULTS[bk[1]][bk[2]].width
-                local want = W or NS.Looks.Scaled(def, k, "width")
-                if type(t) == "table" and t.width ~= want
+                -- (a section or a bar this version or profile doesn't have is skipped)
+                local sect, dsect = NS.db[bk[1]], NS.DEFAULTS[bk[1]]
+                local t = type(sect) == "table" and sect[bk[2]] or nil
+                local def = type(dsect) == "table" and type(dsect[bk[2]]) == "table" and dsect[bk[2]].width or nil
+                local want = def and (W or NS.Looks.Scaled(def, k, "width")) or nil
+                if def and bk[2] == "souls" and type(t) == "table" and Plain(t.width) then soulsLooked = true end
+                if def and type(t) == "table" and Plain(t.width) and t.width ~= want
                     and (t.width == def or (not byDefault and fit and fit.w and t.width == fit.w)) then
                     rec.widths[#rec.widths + 1] = { t = t, old = t.width, new = want }
                     t.width = want
@@ -1883,10 +2081,13 @@ function L.Fit(tag, first, copied)
         end
     end
     local same = fit and fit.w == newW and fit.spec == newSpec and fit.k == newK and fit.def == newDef
-    if not (rec.cls or rec.icons or #rec.widths > 0) and (same or (not fit and newW == nil)) then return nil end
+    -- (a fit that looked at the souls bar's width for the first time is a change of the record)
+    local newMark = soulsLooked and not keepSoulsFit
+    if not (rec.cls or rec.icons or #rec.widths > 0 or newMark) and (same or (not fit and newW == nil)) then return nil end
     rec.oldFit = fit
     local cls = rec.cls and { point = rec.cls.new.point, x = rec.cls.new.x, y = rec.cls.new.y } or (fit and fit.cls)
-    rec.newFit = { w = newW, spec = newSpec, cls = cls, k = newK, def = newDef }
+    rec.newFit = { w = newW, spec = newSpec, cls = cls, k = newK, def = newDef, extras = covered or nil,
+        souls = keepSouls or nil, soulsFit = (keepSoulsFit or soulsLooked) or nil }
     NS.db.barFit = rec.newFit
     -- draw it now (a look's Apply draws again after this, which does no harm; the
     -- guide does not): the groups' sizes, then the bars, which the free places
@@ -1933,6 +2134,8 @@ function L.UndoFit(rec)
     end
     local c = rec.cls
     if c and AtPlace(c.t.pos, c.new.point, c.new.x, c.new.y) then c.t.pos = c.old end
+    -- (the old record comes back with its own mark: a marked one stays marked, an unmarked
+    -- one is caught up by the next scan, as if this setup had not been made)
     if NS.db.barFit == rec.newFit then NS.db.barFit = rec.oldFit end
 end
 

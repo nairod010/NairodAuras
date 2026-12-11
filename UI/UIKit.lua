@@ -878,7 +878,8 @@ function UI.Reveal(entry)
     local cell = entry.cell
     if entry.form.scroll then
         local max = entry.form.scroll:GetVerticalScrollRange()
-        entry.form.scroll:SetVerticalScroll(math.max(0, math.min(max, -cell.y - 20)))
+        -- (form.offset: a form drawn inside a holder lower on the page, cell.y is measured in the holder)
+        entry.form.scroll:SetVerticalScroll(math.max(0, math.min(max, -cell.y - 20 + (entry.form.offset or 0))))
     end
     cell.flash:Show()
     cell.flash:SetAlpha(1)

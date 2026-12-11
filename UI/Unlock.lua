@@ -255,6 +255,9 @@ function U.Reanchor(gid, relTo, point, relPoint)
         if relTo == "MyAuraBars_GCDBar" then relTo = "group:res:gcd" end
         if relTo == "MyAuraBars_ExtraManaBar" then relTo = "group:res:mana" end
         if relTo == "MyAuraBars_StaggerBar" then relTo = "group:res:stagger" end
+        if relTo == "MyAuraBars_DoomWindsBar" then relTo = "group:res:doomwinds" end
+        if relTo == "MyAuraBars_DominionBar" then relTo = "group:res:dominion" end
+        if relTo == "MyAuraBars_SoulsBar" then relTo = "group:res:souls" end
     end
     if relTo == "group:" .. gid then
         NS.Print("that would anchor the group to itself")
@@ -581,7 +584,7 @@ function U.Extent(gid)
     end
     n = math.max(1, n)
     if s.display == "icons" then
-        local L = NS.IconLayout(s, n)
+        local L = NS.IconLayout(s, n, gid)
         return L.W, L.H, L.corner
     end
     local W, H, gap = NS.BarMetrics(s)

@@ -523,10 +523,16 @@ function Bar:StyleIcon(s)
         self.time:SetJustifyH("RIGHT")
         self.stk:Show()
     else
-        SetFont(self.time, fsz, s)
-        SetFont(self.stk, ssz, s)
+        -- (T-155: the drawn sizes follow where the count stands: a smaller time beside the
+        -- count on an aura icon's border, a count that stays clear of the time inside the others)
+        local tsz, ssz2 = NS.IconTextSizes(s, self.gid, ih)
+        SetFont(self.time, tsz, s)
+        SetFont(self.stk, ssz2, s)
         D.PlaceText(self.time, self.icon, TL.time)
-        D.PlaceText(self.stk, self.icon, TL.stacks)
+        -- above the icon (aura groups only: T-154, the others get the same corner inside the
+        -- icon): on the outer frame, so the count's right edge is the border's
+        local entry, above = NS.StackEntry(self.gid)
+        D.PlaceText(self.stk, above and f or self.icon, entry)
         self.stk:SetShown(s.showStacks)
     end
     self.time:SetShown(s.iconTimeText ~= false)
@@ -1009,7 +1015,7 @@ function D.Layout(light)
             local slot = slot0 - 1
             o.f:ClearAllPoints()
             if s.display == "icons" then
-                local x, y, point = D.IconCell(s, slot, #list)
+                local x, y, point = D.IconCell(s, slot, #list, gid)
                 -- a centred shared row: the icons hang from the point the row
                 -- starts at (Container.lua); a refused anchor ends the shared
                 -- row of this group
@@ -1140,13 +1146,13 @@ end
 -- Where icon number `slot` (from 0) of `total` in a group sits: rows of
 -- `perRow` icons growing left or right from the anchor's corner, or centred
 -- on the anchor (each row centred on its own count); more rows grow up or down.
-function D.IconCell(s, slot, total)
+function D.IconCell(s, slot, total, gid)
     local per = math.max(1, s.perRow or 8)
     if NS.IconColumns(s) then
         -- columns: down / up / centred within a column, new columns right or left
         local iw, ih = NS.IconDims(s)
         local gap = NS.IconGap(s)
-        local stepX, stepY = iw + gap, ih + gap
+        local stepX, stepY = iw + gap, ih + gap + NS.StackRoom(s, nil, gid)
         local k, line = slot % per, math.floor(slot / per)
         local right = s.growH ~= "LEFT"
         local x = (right and 1 or -1) * line * stepX
@@ -1160,7 +1166,7 @@ function D.IconCell(s, slot, total)
     end
     local iw, ih = NS.IconDims(s)
     local gap = NS.IconGap(s)
-    local stepX, stepY = iw + gap, ih + gap
+    local stepX, stepY = iw + gap, ih + gap + NS.StackRoom(s, nil, gid)
     local col, row = slot % per, math.floor(slot / per)
     local down = s.growV ~= "UP"
     local y = (down and -1 or 1) * row * stepY

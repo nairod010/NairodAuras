@@ -26,7 +26,10 @@ end
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 3,
+    version = 8,
+    -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
+    -- the icon stack counts (Layouts.lua CatchUpStackRoom)
+    roomSpecs = {},
     locked = true,
     hideBlizzard = true,
     -- a new group's starting position and look
@@ -101,7 +104,8 @@ NS.DEFAULTS = {
         icons = {
             name = { pos = "BELOW", x = 0, y = -2, show = false },
             time = { pos = "CENTER", x = 0, y = 0 },
-            stacks = { pos = "BOTTOMRIGHT", x = -1, y = 2 },
+            -- T-153: above the icon, top right (the count sat over the time)
+            stacks = { pos = "ABOVERIGHT", x = -5, y = -8 },
         },
     },
     -- the glow and pandemic looks, global (the defaults; groups and auras may have their own)
@@ -124,6 +128,16 @@ NS.DEFAULTS = {
             colorByType = true, color = { 0.30, 0.65, 1.00, 1 }, pos = { point = "CENTER", x = 0, y = -210 } },
         class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER",
             colorByType = true, color = { 1.00, 0.82, 0.20, 1 }, pos = { point = "CENTER", x = 0, y = -192 } },
+        -- the Soul Fragments bar (Devourer Demon Hunter, Resources.lua): the stacks
+        -- towards Void Metamorphosis, or towards Collapsing Star while in it. The
+        -- spec's class resource, so ON by default (a saved profile whose power bar is
+        -- off gets it off: Prepare). No pos: the automatic place above the Fury bar.
+        -- text: "full" ("32 / 50"), "value" ("32") or "none"; colorReady at the maximum
+        -- (Void Metamorphosis can be used / Collapsing Star can be cast), colorStar
+        -- while in Void Metamorphosis
+        souls = { enabled = true, width = 240, height = 12, text = "full", textPos = "CENTER",
+            color = { 0.45, 0.35, 0.95, 1 }, colorReady = { 0.80, 0.60, 1.00, 1 },
+            colorStar = { 0.30, 0.70, 1.00, 1 } },
         -- extra bars, off for everyone (Resources.lua). No default pos: nil = the
         -- automatic place, 1 pixel above the bar under it (a default table would
         -- merge into a plain place saved later)
@@ -134,6 +148,21 @@ NS.DEFAULTS = {
             -- colorMid from 30%, colorHigh from 60% (Blizzard's limits)
             color = { 0.52, 1.00, 0.52, 1 }, colorMid = { 1.00, 0.84, 0.25, 1 },
             colorHigh = { 1.00, 0.32, 0.28, 1 } },
+        -- the Doom Winds bar (Enhancement, DoomWinds.lua): the cards or stacks left to
+        -- the next proc; color normally, colorDue when a proc is due. No pos: it takes
+        -- the automatic place above the bar under it, like the extra mana / Stagger bar
+        doomwinds = { enabled = false, width = 240, height = 12,
+            color = { 0.30, 0.65, 1.00, 1 }, colorDue = { 1.00, 0.82, 0.20, 1 } },
+        -- the Dominion of Argus bar (Demonology, Dominion.lua): five segments, one per
+        -- demon, each draining its own time (height = the segments'); under them a strip
+        -- of its own, timerHeight high, in colorTimer, that drains with the portal.
+        -- No pos: the automatic place above the bar under it.
+        -- display: "demons" (segments and the strip) or "timer" (one bar: portal time
+        -- left, demons summoned). count, for "demons": "both" ("2 / 5": active /
+        -- summoned), "active", "summoned" or "none"; any other value counts as the default
+        dominion = { enabled = false, width = 240, height = 12, gap = 3, timerHeight = 4,
+            display = "demons", count = "both",
+            color = { 0.58, 0.85, 0.25, 1 }, colorTimer = { 1.00, 0.70, 0.20, 1 } },
     },
     -- the player cast bar and the GCD bar (Castbars.lua)
     castbars = {
@@ -238,6 +267,31 @@ end
 
 -- defaults and migrations for one profile
 local function Prepare(p)
+    -- T-148: a profile saved before the Soul Fragments bar whose power bar is off
+    -- (that player wants none of our resource bars) gets the new bar off too; any
+    -- other profile gets it on by the defaults. Before the defaults are merged:
+    -- afterwards "no souls table yet" can't be told any more.
+    local res = p.resources
+    if type(res) == "table" and type(res.souls) ~= "table"
+        and type(res.power) == "table" and res.power.enabled == false then
+        res.souls = { enabled = false }
+    end
+    -- T-153 / T-155 / T-156 / T-157 / T-158 (versions 4 to 8): the icon stack count moves above the
+    -- icon, onto its top border (ABOVERIGHT, -2, -5), and settles at -5, -8 (T-158). Only a
+    -- profile whose count is still exactly a former default (bottom right -1, 2 before T-153;
+    -- above the icon 0, 0 in T-153; -2, -5 in T-155; -2, -2 in T-156; -4, -7 in T-157) follows,
+    -- in one step whatever version it comes from; one the player placed is left alone.
+    -- Before the defaults are merged.
+    if (p.version or 0) < 8 then
+        local tl = type(p.textLayout) == "table" and p.textLayout.icons
+        local st = type(tl) == "table" and tl.stacks
+        if type(st) == "table" and ((st.pos == "BOTTOMRIGHT" and st.x == -1 and st.y == 2)
+            or (st.pos == "ABOVERIGHT" and ((st.x == 0 and st.y == 0) or (st.x == -2 and st.y == -5)
+                or (st.x == -2 and st.y == -2) or (st.x == -4 and st.y == -7)))) then
+            tl.stacks = NS.CopyTable(NS.DEFAULTS.textLayout.icons.stacks)
+        end
+        p.version = 8
+    end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
     -- 1.5: the pandemic look was per group: keep the first group's

@@ -317,3 +317,30 @@ function NS.Perf()
     end
     print("frames over 1 / 5 / 10 / 50 / 100 ms: " .. table.concat(c, " / "))
 end
+
+-- appended to /mab debug: the Doom Winds block while its bar is on (rule, state,
+-- stacks, procs and the last signals: how many stacks and seconds since the one
+-- before, how long after the spend, counted or ignored and why)
+local baseDebug = NS.Debug
+function NS.Debug()
+    baseDebug()
+    local DW = NS.DoomWinds
+    if DW and DW.DebugLines then
+        local ok, err = pcall(DW.DebugLines, NS.Print)
+        if not ok then NS.Error("Doom Winds debug", err) end
+    end
+    -- the Soul Fragments line while its bar is on: both counters (plain or secret,
+    -- value), both maxima, whether the Void Metamorphosis aura was plain, which is shown
+    local RS = NS.Resources
+    if RS and RS.SoulsDebug then
+        local ok, err = pcall(RS.SoulsDebug, NS.Print)
+        if not ok then NS.Error("Soul Fragments debug", err) end
+    end
+    -- the Dominion of Argus block while its bar is on: talent ranks, lengths used,
+    -- the last events with the time since the Tyrant (replaces the in-game check)
+    local DM = NS.Dominion
+    if DM and DM.DebugLines then
+        local ok, err = pcall(DM.DebugLines, NS.Print)
+        if not ok then NS.Error("Dominion debug", err) end
+    end
+end
