@@ -26,7 +26,10 @@ end
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 3,
+    version = 4,
+    -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
+    -- the icon stack counts (Layouts.lua CatchUpStackRoom)
+    roomSpecs = {},
     locked = true,
     hideBlizzard = true,
     -- a new group's starting position and look
@@ -101,7 +104,8 @@ NS.DEFAULTS = {
         icons = {
             name = { pos = "BELOW", x = 0, y = -2, show = false },
             time = { pos = "CENTER", x = 0, y = 0 },
-            stacks = { pos = "BOTTOMRIGHT", x = -1, y = 2 },
+            -- T-153: above the icon, top right (the count sat over the time)
+            stacks = { pos = "ABOVERIGHT", x = 0, y = 0 },
         },
     },
     -- the glow and pandemic looks, global (the defaults; groups and auras may have their own)
@@ -271,6 +275,17 @@ local function Prepare(p)
     if type(res) == "table" and type(res.souls) ~= "table"
         and type(res.power) == "table" and res.power.enabled == false then
         res.souls = { enabled = false }
+    end
+    -- T-153 (version 4): the icon stack count moves above the icon. Only a profile
+    -- whose count is still exactly the old default (bottom right, -1, 2) follows;
+    -- one the player placed is left alone. Before the defaults are merged.
+    if (p.version or 0) < 4 then
+        local tl = type(p.textLayout) == "table" and p.textLayout.icons
+        local st = type(tl) == "table" and tl.stacks
+        if type(st) == "table" and st.pos == "BOTTOMRIGHT" and st.x == -1 and st.y == 2 then
+            tl.stacks = NS.CopyTable(NS.DEFAULTS.textLayout.icons.stacks)
+        end
+        p.version = 4
     end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)

@@ -526,7 +526,9 @@ function Bar:StyleIcon(s)
         SetFont(self.time, fsz, s)
         SetFont(self.stk, ssz, s)
         D.PlaceText(self.time, self.icon, TL.time)
-        D.PlaceText(self.stk, self.icon, TL.stacks)
+        -- above the icon: on the outer frame, so the count's right edge is the border's
+        local above = type(TL.stacks.pos) == "string" and TL.stacks.pos:sub(1, 5) == "ABOVE"
+        D.PlaceText(self.stk, above and f or self.icon, TL.stacks)
         self.stk:SetShown(s.showStacks)
     end
     self.time:SetShown(s.iconTimeText ~= false)
@@ -1146,7 +1148,7 @@ function D.IconCell(s, slot, total)
         -- columns: down / up / centred within a column, new columns right or left
         local iw, ih = NS.IconDims(s)
         local gap = NS.IconGap(s)
-        local stepX, stepY = iw + gap, ih + gap
+        local stepX, stepY = iw + gap, ih + gap + NS.StackRoom(s)
         local k, line = slot % per, math.floor(slot / per)
         local right = s.growH ~= "LEFT"
         local x = (right and 1 or -1) * line * stepX
@@ -1160,7 +1162,7 @@ function D.IconCell(s, slot, total)
     end
     local iw, ih = NS.IconDims(s)
     local gap = NS.IconGap(s)
-    local stepX, stepY = iw + gap, ih + gap
+    local stepX, stepY = iw + gap, ih + gap + NS.StackRoom(s)
     local col, row = slot % per, math.floor(slot / per)
     local down = s.growV ~= "UP"
     local y = (down and -1 or 1) * row * stepY

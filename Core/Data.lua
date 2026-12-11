@@ -268,16 +268,18 @@ function NS.IconLayout(s, n)
     local per = math.max(1, s.perRow or 8)
     local iw, ih = NS.IconDims(s)
     local gap = NS.IconGap(s)
-    local L = { per = per, iw = iw, ih = ih, gap = gap, sx = iw + gap, sy = ih + gap, col = NS.IconColumns(s) }
+    -- T-153: the stack count sits above its icon: the lines are that much further apart
+    local gapV = gap + NS.StackRoom(s)
+    local L = { per = per, iw = iw, ih = ih, gap = gap, gapV = gapV, sx = iw + gap, sy = ih + gapV, col = NS.IconColumns(s) }
     n = math.max(1, n or 1)
     local inLine, lines = math.min(per, n), math.ceil(n / per)
     if L.col then
-        L.W, L.H = lines * L.sx - gap, inLine * L.sy - gap
+        L.W, L.H = lines * L.sx - gap, inLine * L.sy - gapV
         local h = s.growH == "LEFT" and "RIGHT" or "LEFT"
         local v = (s.growV == "UP" and "BOTTOM") or (s.growV == "CENTER" and "") or "TOP"
         L.corner = v .. h
     else
-        L.W, L.H = inLine * L.sx - gap, lines * L.sy - gap
+        L.W, L.H = inLine * L.sx - gap, lines * L.sy - gapV
         local v = s.growV == "UP" and "BOTTOM" or "TOP"
         local h = (s.growH == "LEFT" and "RIGHT") or (s.growH == "CENTER" and "") or "LEFT"
         L.corner = v .. h
@@ -293,7 +295,7 @@ function NS.IconTopLeft(s, L, slot, n)
     if L.col then
         local x = s.growH == "LEFT" and (L.W - L.iw - line * L.sx) or line * L.sx
         local y
-        if s.growV == "CENTER" then y = (L.H - (inLine * L.sy - L.gap)) / 2 + k * L.sy
+        if s.growV == "CENTER" then y = (L.H - (inLine * L.sy - L.gapV)) / 2 + k * L.sy
         elseif s.growV == "UP" then y = L.H - L.ih - k * L.sy
         else y = k * L.sy end
         return x, y
@@ -383,6 +385,21 @@ end
 -- the space between icons, in whole screen pixels (may be negative)
 function NS.IconGap(s)
     return math.floor((s.iconSpacing or 0) + 0.5) * NS.PixelSize(UIParent)
+end
+-- T-153: the height the stack count takes above an icon group's icons, in UI
+-- units on whole screen pixels: the count's height and one pixel, plus a
+-- positive Y nudge. 0 when the group is no icon group, shows no stacks, or the
+-- count is not placed above the icon (ABOVE*).
+-- (display nil: a look's icon style, which has none; f: the frame whose pixel size counts)
+function NS.StackRoom(s, f)
+    if not s or (s.display ~= nil and s.display ~= "icons") or s.showStacks == false then return 0 end
+    local tl = NS.db and NS.db.textLayout and NS.db.textLayout.icons
+    local e = tl and tl.stacks
+    if not e or type(e.pos) ~= "string" or e.pos:sub(1, 5) ~= "ABOVE" then return 0 end
+    local px = NS.PixelSize(f or UIParent)
+    -- the count's height, the 2 px PlaceText lifts it, one pixel, the nudge
+    local h = (NS.StackSize(s, "icons") or 12) + 2 + 1 + math.max(0, e.y or 0)
+    return math.ceil(h / px - 0.001) * px
 end
 local TRIM = 0.07   -- the dark rim every spell icon has
 function NS.IconCoords(s, w, h)
