@@ -12,8 +12,13 @@
 --                                screen positions once the layout has settled
 --   NS.Layouts.Relay(tag) / UndoRelay(rec)  a new look: lay out again the groups
 --                                still where a setup put them (see "Free positions")
+--   NS.Layouts.Fit(tag) / Refit(tag) / UndoFit(rec)  the shared bars as wide as
+--                                the Essential row, the class resource a pixel
+--                                above the power bar (see "Bars as wide as the icons")
 -- tag is the spec to build in. opts.look: see ApplyLook. opts.noFree: the
 -- caller frees the new groups itself (the welcome window, after its look).
+-- opts.barsAs = "icons": the "Tracked bars" list is built as icons, into the one
+-- "Buffs" group (see Build).
 local ADDON, NS = ...
 
 local L = {}
@@ -147,6 +152,9 @@ local function MakeRaw(key, name, chosen, tag, opts)
     local id = NS.AddGroup(name, last, tag)
     local style = NS.StyleOf(id)
     style.display = display
+    -- icons count the way the game's own do (whole seconds, then 1:24) unless
+    -- the group copied the style of the spec's last icon group: its choice stays
+    if display == "icons" and last == nil then style.timeFormat = "mmss" end
     NS.Group(id).cdmList = key
     ApplyLook(style, key, id, opts)
     Place(id, key, tag)
@@ -543,6 +551,187 @@ function L.UndoRelay(rec)
     end
 end
 
+----------------------------------------------------------------------------
+-- Bars as wide as the icons
+----------------------------------------------------------------------------
+-- The resource bars, the cast bar and the GCD bar are shared by all specs, so
+-- they cannot follow the icons of each one. A setup (the guide's build, and a
+-- look picked afterwards) makes them as wide as the first row of the Essential
+-- icons (NS.IconLayout with the icons the spec has now, in whole screen pixels),
+-- and puts the class resource exactly one screen pixel above the power bar
+-- whatever their heights are (a place worked out from the sizes, so nothing is
+-- measured). In another spec the bars stay: the Essential icons are made as
+-- wide as the bars instead, when that changes their size by 20 % or less.
+-- Only what is still the setup's is touched: a width that is the default or the
+-- one the setup gave, the class resource at its default place or the one the
+-- setup gave (and the power bar at its default place). A width over FIT_MAX or
+-- under FIT_MIN is left as it is (a row of two icons, or of 12 big ones, is not a
+-- width for bars).
+--
+-- Saved field (nil by default, so no migration; written only here):
+--   NS.db.barFit = { w, spec, cls = { point, x, y } }  per profile: w the width
+--     the setup gave the bars, spec the spec (tostring of its key) it was worked
+--     out for, cls the place it gave the class resource. A look picked later
+--     fits again only when barFit exists: a profile made before this is not changed.
+
+local FIT_MIN, FIT_MAX, FIT_CHANGE = 150, 420, 0.20
+local BAR_KEYS = { { "resources", "power" }, { "resources", "class" }, { "castbars", "cast" }, { "castbars", "gcd" } }
+
+-- the icons the game shows in a group (Render/Bars.lua: the aura is switched on
+-- and its talent condition is met); the spec being played only: the talents of
+-- another spec cannot be asked, so there every switched-on aura counts
+local function CountIn(gid, tag)
+    local n = 0
+    local played = tostring(tag) == tostring(NS.SpecKey())
+    for _, b in ipairs(NS.SpecData(tag).bars) do
+        if NS.GroupOf(b, tag) == gid and b.enabled then
+            local pass = true
+            if played and NS.Talents and NS.Talents.Pass then
+                local ok, p = pcall(NS.Talents.Pass, b)
+                if ok then pass = p ~= nil and p ~= false else pass = true end
+            end
+            if pass then n = n + 1 end
+        end
+    end
+    return n
+end
+
+-- The width of the first row of the spec's Essential icons in whole screen
+-- pixels, with its group, style, icon count and layout; nil if there is none
+-- (no group, no icons, or icons in a column).
+local function EssentialRow(tag)
+    local gid = CdmGroup("essential", tag)
+    if not gid then return nil end
+    local n = CountIn(gid, tag)
+    if n < 1 then return nil end
+    local s = NS.StyleOf(gid)
+    local lay = NS.IconLayout(s, n)
+    if lay.col or not Plain(lay.W) then return nil end
+    local px = NS.PixelSize(UIParent)
+    return math.floor(lay.W / px + 0.5) * px, gid, s, n, lay
+end
+
+-- is a saved place exactly this point of the screen's centre?
+local function AtPlace(p, point, x, y)
+    return type(p) == "table" and (p.relTo == nil or p.relTo == "UIParent")
+        and (p.relPoint == nil or p.relPoint == "CENTER") and (p.point or "CENTER") == point
+        and (p.x or 0) == x and (p.y or 0) == y
+end
+
+-- the class resource one pixel above the power bar, when both are still where
+-- they were set (not anchored, not moved): returns { t, old, new } or nil
+local function StackClass(fit)
+    local res = NS.db.resources
+    local pw, cl = res.power, res.class
+    if type(pw) ~= "table" or type(cl) ~= "table" or not NS.Resources then return nil end
+    local dp, dc = NS.DEFAULTS.resources.power.pos, NS.DEFAULTS.resources.class.pos
+    if not (pw.enabled and NS.Resources.SpecOn("power")) then return nil end
+    if not AtPlace(pw.pos, dp.point or "CENTER", dp.x or 0, dp.y or 0) then return nil end
+    local ours = AtPlace(cl.pos, dc.point or "CENTER", dc.x or 0, dc.y or 0)
+        or (fit and type(fit.cls) == "table" and AtPlace(cl.pos, fit.cls.point, fit.cls.x, fit.cls.y))
+    if not ours then return nil end
+    -- the power bar's height in whole pixels, as Resources.lua Layout works it out
+    local px, _, H = NS.SegmentRow(UIParent, pw.width or 240, pw.height or 14, 1, 1, res.border and res.borderSize or 0)
+    local new = { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = dp.x or 0, y = (dp.y or 0) + H / 2 + px }
+    if AtPlace(cl.pos, new.point, new.x, new.y) then return nil end
+    local rec = { t = cl, old = cl.pos, new = new }
+    cl.pos = new
+    return rec
+end
+
+-- the Essential icons as wide as the bars (another spec than the one that set
+-- them); the Utility icons stay 5 px smaller. nil when nothing changed.
+local function FitIcons(tag, fit)
+    local W, _, s, n, lay = EssentialRow(tag)
+    if not W or W == fit.w then return end
+    local inLine = math.min(lay.per, n)
+    local iw = (fit.w + lay.gap) / inLine - lay.gap        -- the icon width that gives that row
+    local k = iw / lay.iw
+    if iw < 12 or math.abs(k - 1) > FIT_CHANGE then return end
+    local px = NS.PixelSize(UIParent)
+    local size = math.floor(math.max(lay.iw, lay.ih) * k / px + 0.5) * px
+    local Lk = NS.Looks
+    if not (Lk and Lk.SetIconSize and Lk.UtilitySize) then return end
+    Lk.SetIconSize(s, size)
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = NS.Group(gid)
+        if g and g.cdmList == "utility" and g.style and g.style.display == "icons" then Lk.UtilitySize(g.style, s) end
+    end
+    return true
+end
+
+-- Works the shared bars out for the spec (out of combat). Returns a record for
+-- L.UndoFit, or nil when nothing changed. The Essential icons' sizes it may change
+-- are not in the record: the look's own undo puts those back.
+-- first: a new player's build (the guide's): the bars are set from this spec
+-- even if an older record from another one is left in the profile.
+function L.Fit(tag, first)
+    if not (NS.db and NS.db.resources and NS.db.castbars) or InCombatLockdown() then return nil end
+    local fit = NS.db.barFit
+    if type(fit) ~= "table" then fit = nil end
+    local spec = tostring(tag)
+    local rec = { db = NS.db, widths = {} }
+    rec.cls = StackClass(fit)
+    -- newW / newSpec: the width the bars have after this and the spec it came from
+    local newW, newSpec
+    if fit and not first and fit.spec ~= nil and fit.spec ~= spec and Plain(fit.w) then
+        if FitIcons(tag, fit) then rec.icons = true end
+        newW, newSpec = fit.w, fit.spec
+    else
+        local W = EssentialRow(tag)
+        if W and (W < FIT_MIN or W > FIT_MAX) then W = nil end
+        if W then
+            newW, newSpec = W, spec
+        elseif fit and Plain(fit.w) then
+            newW, newSpec = fit.w, fit.spec         -- no usable row here: the old width stays, from its own spec
+        else
+            newSpec = (fit and fit.spec) or spec
+        end
+        if W then
+            for _, k in ipairs(BAR_KEYS) do
+                local t = NS.db[k[1]][k[2]]
+                local def = NS.DEFAULTS[k[1]][k[2]].width
+                if type(t) == "table" and t.width ~= W and (t.width == def or (fit and fit.w and t.width == fit.w)) then
+                    rec.widths[#rec.widths + 1] = { t = t, old = t.width, new = W }
+                    t.width = W
+                end
+            end
+        end
+    end
+    local same = fit and fit.w == newW and fit.spec == newSpec
+    if not (rec.cls or rec.icons or #rec.widths > 0) and (same or (not fit and newW == nil)) then return nil end
+    rec.oldFit = fit
+    local cls = rec.cls and { point = rec.cls.new.point, x = rec.cls.new.x, y = rec.cls.new.y } or (fit and fit.cls)
+    rec.newFit = { w = newW, spec = newSpec, cls = cls }
+    NS.db.barFit = rec.newFit
+    -- draw it now (a look's Apply draws again after this, which does no harm; the
+    -- guide does not): the groups' sizes, then the bars, which the free places
+    -- are measured from
+    local function Try(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
+    if rec.icons and NS.Display and NS.Display.built then Try(NS.Display.StyleAll) end
+    if NS.Resources then Try(NS.Resources.Layout) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
+    return rec
+end
+
+-- A look picked after a setup fits again, but only for a profile that had one
+-- (barFit); a profile made before this is left as it is.
+function L.Refit(tag)
+    if NS.db and type(NS.db.barFit) == "table" then return L.Fit(tag) end
+end
+
+-- puts back what L.Fit changed, except for what the player has set since
+function L.UndoFit(rec)
+    if not rec or rec.db ~= NS.db then return end
+    for _, e in ipairs(rec.widths) do
+        if e.t.width == e.new then e.t.width = e.old end
+    end
+    local c = rec.cls
+    if c and AtPlace(c.t.pos, c.new.point, c.new.x, c.new.y) then c.t.pos = c.old end
+    if NS.db.barFit == rec.newFit then NS.db.barFit = rec.oldFit end
+end
+
 -- One group from `chosen` (a list of entries), rebuilt and positioned.
 -- Returns its id and the number of entries added; on an error it is reported
 -- and nothing is returned (the group may be half made, as before). The group
@@ -562,8 +751,12 @@ end
 -- entries not tracked yet. keys: a list of keys (nil: all four). One rebuild
 -- at the end: where a group goes comes from the data (the groups made before
 -- it, the resource bars' settings), never from a built frame.
+-- With opts.barsAs = "icons" and a Buffs group in the spec already, the buffs
+-- and tracked auras are added to THAT group (its style and place stay the
+-- player's; it is not freed): joined = { { key, name, gid, added } }.
 -- Returns { made = { { key, name, gid, added }, ... },
---           entries = total added,
+--           joined = { ... } as above (groups that took new entries, not made),
+--           entries = total added (made and joined),
 --           skipped = { { key, name, reason, why }, ... },
 --           aborted = { key, name, why } or nil }
 -- reason: "empty" (the Manager has nothing under it), "nothing new" (all
@@ -575,21 +768,59 @@ function L.Build(keys, tag, opts)
         want = {}
         for _, k in ipairs(keys) do want[k] = true end
     end
-    local res = { made = {}, entries = 0, skipped = {} }
+    local res = { made = {}, joined = {}, entries = 0, skipped = {} }
     NS.holdRebuild = true
     local ok, err = pcall(function()
+        -- barsAs "icons": the tracked bars are icons in the Buffs group (one
+        -- group, so one row of icons), the "bars" list is not built on its own
+        local asIcons = opts and opts.barsAs == "icons"
         for _, d in ipairs(L.LISTS) do
-            if not want or want[d.key] then
-                local list, why = L.Entries(d.key)
-                if not list then
-                    res.aborted = { key = d.key, name = d.name, why = why }
-                    return
+            local mine = not want or want[d.key]
+            local lists = { d.key }
+            if asIcons and d.key == "bars" then
+                mine = false
+            elseif asIcons and d.key == "buffs" then
+                lists = {}
+                if not want or want.buffs then lists[#lists + 1] = "buffs" end
+                if not want or want.bars then lists[#lists + 1] = "bars" end
+                mine = #lists > 0
+            end
+            if mine then
+                local list = {}
+                local why
+                for _, k in ipairs(lists) do
+                    local part
+                    part, why = L.Entries(k)
+                    if not part then
+                        res.aborted = { key = d.key, name = d.name, why = why }
+                        return
+                    end
+                    for _, e in ipairs(part) do list[#list + 1] = e end
                 end
                 local fresh = {}
                 for _, e in ipairs(list) do if not NS.HasBar(e, tag) then fresh[#fresh + 1] = e end end
                 if #fresh == 0 then
                     res.skipped[#res.skipped + 1] = { key = d.key, name = d.name,
                         reason = #list == 0 and "empty" or "nothing new" }
+                elseif asIcons and d.key == "buffs" and CdmGroup("buffs", tag) then
+                    -- the spec has its Buffs group already: the new auras join
+                    -- it (a second group would sit on top of it). Its style and
+                    -- place are the player's: nothing is changed, nothing freed.
+                    local gid = CdmGroup("buffs", tag)
+                    local joined, added = pcall(function()
+                        local n = 0
+                        for _, e in ipairs(fresh) do
+                            if not NS.HasBar(e, tag) and NS.AddBar(e, "buffs", gid, tag) then n = n + 1 end
+                        end
+                        return n
+                    end)
+                    if joined then
+                        res.joined[#res.joined + 1] = { key = d.key, name = d.name, gid = gid, added = added }
+                        res.entries = res.entries + added
+                    else
+                        geterrorhandler()(added)
+                        res.skipped[#res.skipped + 1] = { key = d.key, name = d.name, reason = "error", why = tostring(added) }
+                    end
                 else
                     local made, gid, added = pcall(MakeRaw, d.key, d.name, fresh, tag, opts)
                     if made then
@@ -607,9 +838,9 @@ function L.Build(keys, tag, opts)
     if not ok then geterrorhandler()(err) end
     res.gids = {}
     for _, m in ipairs(res.made) do res.gids[#res.gids + 1] = m.gid end
-    if #res.made > 0 then
+    if #res.made > 0 or #res.joined > 0 then
         Rebuild()
-        if not (opts and opts.noFree) then L.Free(res.gids) end
+        if #res.made > 0 and not (opts and opts.noFree) then L.Free(res.gids) end
     end
     return res
 end
