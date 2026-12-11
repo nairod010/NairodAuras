@@ -288,10 +288,24 @@ function NS.ProfileName() return NS.acct.chars[NS.charKey] end
 -- nor do the resource, cast and GCD bars); and the player has not closed the
 -- guide for this empty profile (db.guideClosed, set by the guide's X, Skip,
 -- Finish and Open options while the profile is still empty). It opens by
--- itself at login, /reload and after a loading screen (NS.MaybeOpenWelcome),
--- once per session, and again once after resetting the profile, deleting a
--- profile or switching to Default (NS.GuideMayBeDue). /mab welcome and the
--- General page open it by hand.
+-- itself at login, /reload and after a loading screen, once per session, and
+-- again after resetting the profile, deleting a profile or switching to
+-- Default (NS.GuideMayBeDue). /mab welcome and the General page open it by hand.
+--
+-- When it opens by itself (T-88): never before the world is really there
+-- (NS.worldReady: PLAYER_ENTERING_WORLD and the end of the loading screen,
+-- plus a second; Blizzard closes every special window on each
+-- PLAYER_ENTERING_WORLD, so a guide opened earlier is gone at once). While it
+-- is due and has not been shown, NS.GuideWatch checks about once a second
+-- (a C_Timer chain, no OnUpdate) and NS.MaybeOpenWelcome opens it as soon as
+-- nothing is in the way. "Tried" is set only when it was really shown (in
+-- W.Open); a failed opening is recorded and tried again, at most 3 times. If
+-- the game (not the player's Esc) closes it, it comes back, at most 3 times;
+-- the game also closes it when the player opens a Blizzard window (game menu,
+-- Edit Mode), so the automatic opening waits while one is open.
+local MAX_TRIES = 3
+local guide = { opened = 0, failed = 0, returns = 0 }
+NS.guideState = guide                           -- blocked / closed: set here and in Welcome.lua
 
 -- Has this profile no aura? Reads the tables as they are: NS.SpecData,
 -- NS.BarList and NS.GroupIDs would make entries for specs that do not exist.
@@ -310,18 +324,23 @@ function NS.ProfileIsEmpty(p)
     return true
 end
 
-function NS.WelcomeDue()
+-- Why the guide is not due, in plain words; nil when it is due. The one place
+-- of the rule (NS.WelcomeDue and the /mab debug line use it).
+function NS.WelcomeWhyNot()
     local acct, db = NS.acct, NS.db
-    if not (acct and db and type(acct.profiles) == "table") then return false end
+    if not (acct and db and type(acct.profiles) == "table") then return "the profiles are not loaded" end
     for name in pairs(acct.profiles) do
-        if name ~= "Default" then return false end
+        if name ~= "Default" then return "another profile exists" end
     end
     if not NS.ProfileIsEmpty(db) then
         db.guideClosed = nil                    -- it has auras now: an old "closed" mark is gone
-        return false
+        return "the profile has auras"
     end
-    return db.guideClosed ~= true
+    if db.guideClosed == true then return "closed by the player" end
+    return nil
 end
+
+function NS.WelcomeDue() return NS.WelcomeWhyNot() == nil end
 
 -- The guide was closed for good (X, Skip, Finish, Open options): remembered for
 -- this profile only while it is still empty, so it is respected, but a profile
@@ -332,33 +351,141 @@ function NS.WelcomeDone()
     if NS.ProfileIsEmpty(db) then db.guideClosed = true else db.guideClosed = nil end
 end
 
+-- Is the world there? (login, /reload and every loading screen: Blizzard
+-- closes all special windows on PLAYER_ENTERING_WORLD, our guide included.)
+-- Ready = PLAYER_ENTERING_WORLD seen and the loading screen over, plus a
+-- second; if LOADING_SCREEN_DISABLED was missed, 4 s after PLAYER_ENTERING_WORLD.
+-- A new loading screen makes it wait again. (A loading screen that ended before
+-- PLAYER_ENTERING_WORLD, as on /reload, counts as over.)
+local worldToken, screenEnded, enteredWorld = 0, false, false
+local function WorldWait(delay)
+    worldToken = worldToken + 1
+    local token = worldToken
+    C_Timer.After(delay, function()
+        if token ~= worldToken then return end
+        NS.worldReady = true
+        NS.GuideWatch()
+    end)
+end
+
+function NS.WorldEvent(event)
+    if event == "LOADING_SCREEN_ENABLED" then
+        NS.worldReady, screenEnded, enteredWorld = false, false, false
+        worldToken = worldToken + 1             -- drops a wait that is running
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        NS.worldReady, enteredWorld = false, true
+        WorldWait(screenEnded and 1 or 4)
+    elseif event == "LOADING_SCREEN_DISABLED" then
+        screenEnded = true
+        if enteredWorld then WorldWait(1) end
+    end
+end
+
+-- should it still open by itself? (due, never really shown yet, not failing)
+local function AutoWanted()
+    return not NS.welcomeAutoTried and guide.failed < MAX_TRIES and NS.WelcomeDue()
+end
+
+-- A light check about once a second while the guide is due and has not been
+-- shown; it stops by itself once it was shown or is no longer due. Nothing
+-- stays on after that.
+local watching = false
+function NS.GuideWatch()
+    -- a guide the game hid without a word is found gone here (it may then come back)
+    local W = NS.Welcome
+    if W and W.IsActive then W.IsActive() end
+    if watching or not AutoWanted() then return end
+    watching = true
+    local function Step()
+        if AutoWanted() then NS.MaybeOpenWelcome() end
+        if AutoWanted() then
+            C_Timer.After(1, Step)
+        else
+            watching = false
+        end
+    end
+    C_Timer.After(1, Step)
+end
+
+-- Is a Blizzard window open that closes our special windows when it opens (the
+-- game menu, Edit Mode, the settings...)? The guide must not come back on top
+-- of one: it waits (the watch asks again) until the player closes it. "center"
+-- and "fullscreen" are the panel areas of those windows (UIParentPanelManager).
+local function GameWindowOpen()
+    if type(GetUIPanel) == "function" then
+        for _, area in ipairs({ "center", "fullscreen" }) do
+            local ok, frame = pcall(GetUIPanel, area)
+            if ok and frame then return true end
+        end
+    end
+    for _, name in ipairs({ "GameMenuFrame", "SettingsPanel", "EditModeManagerFrame", "CooldownViewerSettings" }) do
+        local f = _G[name]
+        if type(f) == "table" and f.IsShown and f:IsShown() then return true end
+    end
+    return false
+end
+
 -- Opens the welcome window when it is due and nothing is in the way:
 -- UI/Welcome.lua defines NS.Welcome.Open (the addon loads without it), the spec
--- is known, the bars are built and the player is out of combat. By itself once
--- per session while it is due (NS.WelcomeDue); /mab welcome asks for it
--- (NS.welcomeRequested, set in combat) whatever the rule says. Never over the
--- options window or the guide itself.
+-- is known, the bars are built and the player is out of combat. By itself
+-- (NS.WelcomeDue, once the world is ready); /mab welcome asks for it
+-- (NS.welcomeRequested, set in combat) whatever the rule says. The automatic one
+-- is never over the options window, unlock mode or the guide itself; when
+-- something is in the way it records what (for /mab debug) and the watch above
+-- asks again.
 function NS.MaybeOpenWelcome()
     local W = NS.Welcome
     if not (W and type(W.Open) == "function") then return end
-    if InCombatLockdown() or NS.waitingForCombat then return end
-    if not (NS.SpecReady() and NS.Display and NS.Display.built) then return end
     if W.IsActive and W.IsActive() then
         NS.welcomeRequested = nil                -- the guide is here or coming back: the request is met
         return
     end
-    local auto = not NS.welcomeAutoTried and NS.WelcomeDue()
-    if not (NS.welcomeRequested or auto) then return end
-    -- the automatic one doesn't open over the options window or unlock mode
-    -- (it then waits for the next login)
-    if not NS.welcomeRequested then
-        if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return end
-        if NS.Unlock and NS.Unlock.active then return end
+    local asked = NS.welcomeRequested
+    if not (asked or AutoWanted()) then return end
+    if InCombatLockdown() or NS.waitingForCombat then guide.blocked = "combat" return end
+    if not NS.SpecReady() then guide.blocked = "the spec is not known yet" return end
+    if not (NS.Display and NS.Display.built) then guide.blocked = "the bars are not built yet" return end
+    if not asked then
+        if not NS.worldReady then guide.blocked = "the world is not ready yet" return end
+        if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then guide.blocked = "the options window is open" return end
+        if NS.Unlock and NS.Unlock.active then guide.blocked = "unlock mode is on" return end
+        if GameWindowOpen() then guide.blocked = "a game window is open" return end
     end
     NS.welcomeRequested = nil
-    NS.welcomeAutoTried = true
     local ok, err = pcall(W.Open)
-    if not ok then NS.Error("welcome", err) end
+    if ok and W.IsActive and W.IsActive() then
+        NS.guideAuto = not asked                 -- (W.Open clears it first): did it open by itself?
+        if not asked then guide.opened = guide.opened + 1 end
+    else
+        -- not shown: it is not "tried" (W.Open sets that when it shows), so the
+        -- watch tries again, up to MAX_TRIES times
+        guide.failed = guide.failed + 1
+        if ok then err = "the window did not show" end
+        guide.blocked = "error"
+        NS.Error("welcome", err)
+        if W.OpenFailed then pcall(W.OpenFailed) end
+    end
+end
+
+-- The GAME closed the guide (not the player, not us): Blizzard hides every
+-- special window on PLAYER_ENTERING_WORLD, PLAYER_CONTROL_LOST, PLAYER_DEAD and
+-- when the interface is shown again. If it had opened by itself it comes back,
+-- at most MAX_TRIES times a session, when nothing is in the way.
+function NS.GuideClosedByGame()
+    if not NS.guideAuto then return end
+    NS.guideAuto = nil
+    if guide.returns >= MAX_TRIES then guide.blocked = "the game closed it too often" return end
+    guide.returns = guide.returns + 1
+    NS.welcomeAutoTried = nil
+    NS.GuideWatch()
+end
+
+-- one line for /mab debug
+function NS.GuideDebugLine()
+    return ("welcome guide: %s | world ready: %s | opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
+        NS.WelcomeWhyNot() and ("not due (" .. NS.WelcomeWhyNot() .. ")") or "due",
+        tostring(NS.worldReady == true), guide.opened, guide.returns, guide.failed,
+        guide.blocked or "nothing", guide.closed or "not closed yet")
 end
 
 -- Resetting the profile, deleting a profile or switching to Default can make
@@ -370,6 +497,7 @@ function NS.GuideMayBeDue()
     if not NS.WelcomeDue() then return end
     NS.welcomeAutoTried = nil
     NS.guideWanted = true
+    NS.GuideWatch()
     if not (NS.Options and NS.Options.IsShown and NS.Options.IsShown()) then NS.OptionsClosed() end
 end
 
@@ -553,12 +681,19 @@ ev:SetScript("OnEvent", function(self, event, arg1)
         end
         self:RegisterEvent("PLAYER_ENTERING_WORLD")
         self:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
-        for _, e in ipairs({ "COOLDOWN_VIEWER_DATA_LOADED", "COOLDOWN_VIEWER_TABLE_HOTFIXED", "TRAIT_CONFIG_UPDATED" }) do
+        for _, e in ipairs({ "COOLDOWN_VIEWER_DATA_LOADED", "COOLDOWN_VIEWER_TABLE_HOTFIXED", "TRAIT_CONFIG_UPDATED",
+            "LOADING_SCREEN_ENABLED", "LOADING_SCREEN_DISABLED" }) do
             if Safe(e) then self:RegisterEvent(e) end
         end
         self:RegisterEvent("PLAYER_REGEN_ENABLED")
         return
     end
+    -- the loading screen: only tells the guide when the world is ready
+    if event == "LOADING_SCREEN_ENABLED" or event == "LOADING_SCREEN_DISABLED" then
+        NS.WorldEvent(event)
+        return
+    end
+    if event == "PLAYER_ENTERING_WORLD" then NS.WorldEvent(event) end
     if event == "PLAYER_REGEN_ENABLED" then
         if NS.waitingForCombat then
             NS.waitingForCombat = nil
@@ -588,13 +723,10 @@ ev:SetScript("OnEvent", function(self, event, arg1)
     end
     NS.Mirror.ApplyHide()
     if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
-    -- the first run: once the spec is known and the bars are built; not while the
-    -- loading screen is still going, so a moment after entering the world
-    if event == "PLAYER_ENTERING_WORLD" then
-        C_Timer.After(1.5, NS.MaybeOpenWelcome)
-    else
-        NS.MaybeOpenWelcome()
-    end
+    -- The guide never opens from these events (they can come before the world
+    -- is there, and Blizzard closes the windows on PLAYER_ENTERING_WORLD): the
+    -- watch opens it once the world is ready and the spec and bars are there.
+    NS.GuideWatch()
 end)
 
 -- slash
@@ -711,6 +843,7 @@ end
 local baseDebug = NS.Debug
 function NS.Debug()
     baseDebug()
+    NS.Print(NS.GuideDebugLine())
     if #NS.errors == 0 then
         NS.Print("no errors recorded")
         return

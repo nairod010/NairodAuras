@@ -15,9 +15,16 @@
 -- db.guideClosed, only while the profile is still empty):
 --   the X, Skip, Finish, Open options   closed: it doesn't come by itself again
 --                                         for this empty profile
---   Esc, the game closing special frames, Blizzard's settings window opening,
---   the options window opening           only hidden: not closed (it comes
+--   Esc, the options window opening      only hidden: not closed (it comes
 --                                         again at the next login)
+--   the GAME closing special frames (every loading screen, losing control,
+--   dying, showing the interface again, and the player opening a Blizzard
+--   window such as the game menu or Edit Mode): not closed; a guide that had
+--   opened by itself comes back (NS.GuideClosedByGame, at most 3 times a
+--   session), but only when no such window is open (NS.MaybeOpenWelcome).
+--   Esc is told apart by the key being down (IsKeyDown) when it hides.
+--   (Blizzard's settings window opening hides it for a while and brings it
+--   back when that window closes, see WaitForSettings.)
 --   combat starting, Blizzard's settings or Advanced Cooldown Settings window
 --   being open, unlock mode ("Move my bars")
 --                                         hidden for a while, back on the same
@@ -986,8 +993,15 @@ STEPS = {
 -- The window
 ----------------------------------------------------------------------------
 
-local function Finished()
+-- how it was last closed, in plain words, for /mab debug
+local function Closed(how)
+    if NS.guideState then NS.guideState.closed = how end
+    NS.guideAuto = nil
+end
+
+local function Finished(how)
     NS.WelcomeDone()
+    Closed(how)
 end
 
 -- closes the window for good (the flag is set by the caller)
@@ -1001,30 +1015,64 @@ local function Close()
     NS.Display.UpdatePreview()
 end
 
+-- Esc or the game? Esc comes with the key held down (the game menu's Esc
+-- handler closes the special windows on the key press). The game closes them on
+-- PLAYER_ENTERING_WORLD, PLAYER_CONTROL_LOST, PLAYER_DEAD, when the interface is
+-- shown again and when the player opens a Blizzard window such as the game menu
+-- or Edit Mode: then an automatic guide comes back (NS.GuideClosedByGame), but
+-- not while such a window is open (NS.MaybeOpenWelcome waits for it to close).
+-- When the key cannot be read, it counts as the player's (it does not come back).
+local function GuideGone(how)
+    resume = nil
+    active = false
+    Listen(false)
+    NS.Display.UpdatePreview()
+    local okKey, esc = pcall(IsKeyDown, "ESCAPE")
+    if how == nil and (not okKey or esc) then
+        Closed("Esc by the player")
+    else
+        local auto = NS.guideAuto
+        Closed(how or "by the game (a loading screen, losing control, dying, or a Blizzard window opening)")
+        if auto then
+            NS.guideAuto = auto
+            NS.GuideClosedByGame()
+        end
+    end
+end
+
 -- hidden from outside (Esc, special frames, Blizzard's settings window): not finished
 local function Dropped()
     -- (hiding the whole interface, Alt+Z or a cutscene, runs OnHide too while
     -- the frame is still "shown": that is not a close)
     if hiding or F:IsShown() then return end
-    resume = nil
-    active = false
+    GuideGone()
+end
+
+-- The guide could not be opened (an error inside W.Open): leave it as if it had
+-- never been opened, so that the next try starts clean.
+function W.OpenFailed()
+    resume, active = nil, false
     Listen(false)
-    NS.Display.UpdatePreview()
+    if F and F:IsShown() then
+        hiding = true
+        F:Hide()
+        hiding = false
+    end
 end
 
 function W.Finish()
-    Finished()
+    Finished("Finish or X by the player")
     Close()
 end
 
 function W.Skip()
-    Finished()
+    Finished("Skip by the player")
     Close()
     NS.Print("welcome guide skipped. You can bring it back from the General page in /mab.")
 end
 
 function W.OpenOptions()
-    Finished()
+    Finished("Open options by the player")
     Close()
     if NS.Options then
         local gid = state.firstGid
@@ -1041,6 +1089,7 @@ function W.Hide()
     HidePrompt()                                 -- the options opened: never two windows
     if not active then return end
     resume = nil
+    Closed("hidden because the options window opened")
     Close()
 end
 
@@ -1198,8 +1247,8 @@ end
 function W.Open(which)
     HidePrompt()
     NS.welcomeRequested = nil                    -- a request is met once it is open
-    NS.welcomeAutoTried = true                   -- however it was opened, it does not
-    NS.guideWanted = nil                        -- come a second time by itself
+    NS.guideWanted = nil                         -- (before the options close: no second opening)
+    NS.guideAuto = nil                           -- (NS.MaybeOpenWelcome sets it after)
     if not F then BuildWindow() end
     if NS.Options and NS.Options.IsShown and NS.Options.IsShown() and NS.Options.Close then NS.Options.Close() end
     local i = 1
@@ -1216,11 +1265,23 @@ function W.Open(which)
     Listen(true)
     if F:IsShown() then W.Update() else F:Show() end
     F:Raise()
+    -- "tried" only now that it is really shown (an error above leaves it for
+    -- another try); however it was opened, it does not come a second time by itself
+    NS.welcomeAutoTried = true
 end
 
 -- is the guide open, or hidden for a while and coming back? (NS.MaybeOpenWelcome
 -- does not open it a second time)
-function W.IsActive() return active == true end
+-- A guide that is "active" with nothing hidden by us (no resume) and no window on
+-- screen is gone: the game may have hidden it without an OnHide reaching us (the
+-- interface hidden or just shown again). It is cleaned up here, the same way as
+-- a hide from outside, and reported as not active.
+function W.IsActive()
+    if active and not resume and not hiding and F and not F:IsShown() then
+        GuideGone("by the game (the window was found gone)")
+    end
+    return active == true
+end
 
 -- Blizzard's settings window has closed. Its close then opens the game menu,
 -- and that closes every special frame (ours too) in the same call: so we wait
@@ -1416,7 +1477,7 @@ local lastSpec                                   -- the spec we saw last (nil: n
 local pending, pollToken, tries, nothing = nil, 0, 0, 0
 
 local function WindowInTheWay()
-    if active or resume or (F and F:IsShown()) then return true end
+    if W.IsActive() or resume or (F and F:IsShown()) then return true end
     if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return true end
     if NS.Unlock and NS.Unlock.active then return true end
     if SettingsPanel and SettingsPanel:IsShown() then return true end
