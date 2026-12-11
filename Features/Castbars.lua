@@ -990,7 +990,9 @@ ev:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     elseif e == "PLAYER_REGEN_ENABLED" then
         if blizzPending then CB.ApplyHideBlizzard() end
     elseif e == "UI_SCALE_CHANGED" or e == "DISPLAY_SIZE_CHANGED" then
-        C_Timer.After(0, CB.Layout)
+        -- a Lua function, not CB.Layout itself: another file hooks CB.Layout (hooksecurefunc
+        -- makes it a C function, which C_Timer.After refuses)
+        C_Timer.After(0, function() CB.Layout() end)
     end
 end)
 
@@ -1057,5 +1059,5 @@ function CB.Init()
     end
     Register("res:cast", "cast", "Cast bar", function() BuildCast(); return C.anchor end)
     Register("res:gcd", "gcd", "GCD bar", function() BuildGCD(); return G.anchor end)
-    C_Timer.After(0, CB.Layout)
+    C_Timer.After(0, function() CB.Layout() end)
 end
