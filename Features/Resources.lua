@@ -112,7 +112,7 @@ if PT.ComboPoints then
 end
 local lastMax = {}
 
-local function Plain(v) return v ~= nil and not issecret(v) end
+local function Plain(v) return not issecret(v) and v ~= nil end
 
 -- segment count and the raw units per segment (soul shards: 10 per shard)
 local function Segments(pt)
@@ -320,9 +320,11 @@ local function FillPower(F, cfg, pt, token)
     if mode ~= "value" and UnitPowerPercent and CurveConstants and CurveConstants.ScaleTo100 then
         pct = UnitPowerPercent("player", pt, false, CurveConstants.ScaleTo100)
     end
-    if mode == "percent" and pct ~= nil then
+    -- pct can be secret: ask issecret before the nil test
+    local havePct = issecret(pct) or pct ~= nil
+    if mode == "percent" and havePct then
         F.text:SetFormattedText("%.0f%%", pct)
-    elseif mode == "both" and pct ~= nil then
+    elseif mode == "both" and havePct then
         F.text:SetFormattedText("%s  |cffb0b4bc%.0f%%|r", AbbreviateNumbers(cur), pct)
     else
         F.text:SetText(AbbreviateNumbers(cur))
@@ -343,10 +345,97 @@ function R.UpdateMana()
     FillPower(F, DB().mana, PT.Mana, "MANA")
 end
 
--- The Stagger bar: UnitStagger over the player's maximum health, one colour
--- (as Blizzard's MonkAlternatePower.lua fills it). Both values can be secret:
--- they go to the bar and the text as they are, nothing is compared, divided
--- or turned into a percentage. A missing value leaves the bar as it was.
+-- The Stagger colour: Blizzard's rule (MonkStaggerBar.lua) is stagger / maximum
+-- health >= 0.60 red, >= 0.30 yellow, else green. The stagger can be secret, so
+-- it is never compared or divided here: a colour curve whose x is the stagger
+-- amount itself does it (C_CurveUtil.CreateColorCurve; EvaluateUnpacked takes
+-- the secret amount and SetStatusBarColor takes the secret colour back). The
+-- limits are 0.30 and 0.60 of the plain maximum health; Linear with a pair of
+-- points at each limit (just under: the old colour, at the limit: the new one)
+-- makes the steps sharp without relying on how a Step curve rounds. The curve is
+-- built again only when the maximum health or a colour changed (the update runs
+-- every frame), reusing the one curve and the one signature table.
+local STAG_LOW, STAG_MID, STAG_HIGH = { 0.52, 1.00, 0.52, 1 }, { 1.00, 0.84, 0.25, 1 }, { 1.00, 0.32, 0.28, 1 }
+local stagCurve, stagMax, stagBroken
+local stagSig = {}
+local stagNew = {}
+
+local function StagColor(c, i, d) return (c and c[i]) or d[i] end
+
+-- Is the curve still the one for this maximum health and these colours? Fills
+-- stagNew (reused) with the signature on the way.
+local function StagSame(mx, cfg)
+    local low, mid, high = cfg.color, cfg.colorMid, cfg.colorHigh
+    stagNew[1] = mx
+    for i = 1, 4 do
+        stagNew[1 + i] = StagColor(low, i, STAG_LOW)
+        stagNew[5 + i] = StagColor(mid, i, STAG_MID)
+        stagNew[9 + i] = StagColor(high, i, STAG_HIGH)
+    end
+    for i = 1, 13 do
+        if stagSig[i] ~= stagNew[i] then return false end
+    end
+    return stagCurve ~= nil
+end
+
+local function StagBuild(mx)
+    local CU = C_CurveUtil
+    if not (CU and CU.CreateColorCurve and CreateColor) then return end
+    local n = stagNew
+    local function Col(o) return CreateColor(n[o], n[o + 1], n[o + 2], n[o + 3]) end
+    local green, yellow, red = Col(2), Col(6), Col(10)
+    local c = stagCurve or CU.CreateColorCurve()
+    c:ClearPoints()
+    -- the gap of each pair grows with the health (a curve may keep x as a 32-bit
+    -- float: two points must stay apart); 0.01% of it can't be seen on screen
+    local e, y, r = mx * 0.0001, 0.30 * mx, 0.60 * mx
+    c:AddPoint(0, green)
+    c:AddPoint(y - e, green)
+    c:AddPoint(y, yellow)
+    c:AddPoint(r - e, yellow)
+    c:AddPoint(r, red)
+    c:AddPoint(mx * 100, red)   -- the stagger can pass the whole of the health
+    stagCurve = c
+    for i = 1, 13 do stagSig[i] = n[i] end
+end
+
+-- The colour for this stagger amount: true, r, g, b, a (the colour may be
+-- secret: only the plain true/false says whether there is one, the colour is
+-- never tested), or false when there is no usable curve (the caller keeps the
+-- plain colour). Any failure is reported once through NS.Error and not tried
+-- again until the maximum health changes.
+local function StaggerColor(cfg, st, mx)
+    if stagBroken then
+        -- a new (plain) maximum health gives it another try
+        if not (Plain(mx) and type(mx) == "number" and mx > 0 and stagMax ~= mx) then return false end
+        stagBroken = nil
+    end
+    if Plain(mx) and type(mx) == "number" and mx > 0 then
+        stagMax = mx
+        if not StagSame(mx, cfg) then
+            local ok, err = pcall(StagBuild, mx)
+            if not ok then
+                stagBroken = true
+                if NS.Error then NS.Error("stagger colour", err) end
+                return false
+            end
+        end
+    end
+    -- a secret / zero / missing maximum health: the last good curve stays
+    if not stagCurve then return false end
+    local ok, r, g, b, a = pcall(stagCurve.EvaluateUnpacked, stagCurve, st)
+    if not ok then
+        stagBroken = true
+        if NS.Error then NS.Error("stagger colour", r) end
+        return false
+    end
+    return true, r, g, b, a
+end
+
+-- The Stagger bar: UnitStagger over the player's maximum health, in the colour
+-- of the stagger level (above). Both values can be secret: they go to the bar,
+-- the curve and the text as they are, nothing is compared, divided or turned
+-- into a percentage. A missing value leaves the bar as it was.
 function R.UpdateStagger()
     local F = R.frames.stagger
     if not (F and F.bar and F.anchor:IsShown()) then return end
@@ -357,7 +446,9 @@ function R.UpdateStagger()
     local sb = F.bar.sb
     sb:SetMinMaxValues(0, mx)
     if DB().smooth and SMOOTH then sb:SetValue(st, SMOOTH) else sb:SetValue(st) end
-    sb:SetStatusBarColor(unpack(cfg.color))
+    -- the colour may be secret: only the plain flag is tested, never the colour
+    local have, r, g, b, a = StaggerColor(cfg, st, mx)
+    if have then sb:SetStatusBarColor(r, g, b, a) else sb:SetStatusBarColor(unpack(cfg.color)) end
     if cfg.text == "none" then F.text:SetText("") else F.text:SetText(AbbreviateNumbers(st)) end
 end
 

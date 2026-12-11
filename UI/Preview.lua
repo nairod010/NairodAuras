@@ -1189,7 +1189,7 @@ function Lay:Set(o)
             else
                 -- Stagger / extra mana: a bar in its colour with a number in the middle
                 local col = e.color or BAR_BLUE
-                style.color, style.fill = { col[1], col[2], col[3], 1 }, e.id == "stagger" and 0.35 or BAR_FILL
+                style.color, style.fill = { col[1], col[2], col[3], 1 }, e.id == "stagger" and 0.25 or BAR_FILL
                 StyleBar(bf, P.barW, r.h, px, style)
                 bf.innerW, bf.slot = nil, nil
                 bf.left:SetText("")

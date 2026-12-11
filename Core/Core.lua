@@ -130,7 +130,10 @@ NS.DEFAULTS = {
         mana = { enabled = false, width = 240, height = 10, text = "auto", textPos = "CENTER",
             colorByType = true, color = { 0.18, 0.47, 1.00, 1 } },
         stagger = { enabled = false, width = 240, height = 10, text = "value", textPos = "CENTER",
-            color = { 0.52, 1.00, 0.52, 1 } },
+            -- the colour of the stagger level: color below 30% of the player's health,
+            -- colorMid from 30%, colorHigh from 60% (Blizzard's limits)
+            color = { 0.52, 1.00, 0.52, 1 }, colorMid = { 1.00, 0.84, 0.25, 1 },
+            colorHigh = { 1.00, 0.32, 0.28, 1 } },
     },
     -- the player cast bar and the GCD bar (Castbars.lua)
     castbars = {
