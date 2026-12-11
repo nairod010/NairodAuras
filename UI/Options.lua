@@ -2127,6 +2127,9 @@ local function BuildDisplayPage(kind)
         TextRows(f, "icons", "name", "Name", ICON_POS)
         TextRows(f, "icons", "time", "Duration", ICON_POS)
         TextRows(f, "icons", "stacks", "Stacks", ICON_POS)
+        f:Note(function()
+            return "Above the icon is for the aura groups (Buffs, your own aura icons), which leave room for it. The main, Utility and cooldown icons show the count inside the same corner, so the gaps between groups stay at one pixel."
+        end, 42)
     end
     f:Buttons({
         { "Reset text positions", function()

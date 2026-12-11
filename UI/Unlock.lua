@@ -584,7 +584,7 @@ function U.Extent(gid)
     end
     n = math.max(1, n)
     if s.display == "icons" then
-        local L = NS.IconLayout(s, n)
+        local L = NS.IconLayout(s, n, gid)
         return L.W, L.H, L.corner
     end
     local W, H, gap = NS.BarMetrics(s)

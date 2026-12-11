@@ -138,7 +138,7 @@ function Panel:Layout()
     local cw, ch = 1, 1
     if n > 0 then
         if s.display == "icons" then
-            local L = NS.IconLayout(s, n)
+            local L = NS.IconLayout(s, n, self.gid)
             cw, ch = L.W, L.H
             for i = 1, n do
                 local o = self.bars[i]
@@ -289,7 +289,8 @@ local function Base(si, f)
     local w, h = si.iconWidth or si.iconSize or 36, si.iconHeight or si.iconSize or 36
     M.iw, M.ih = Snap(w), Snap(h)
     -- T-153: the stack count sits above its icon: the space the rows leave for it
-    M.room = NS.StackRoom(si, f)
+    -- (the buff row's alone: the main and Utility counts are inside their icons, T-154)
+    M.room = NS.StackRoom(si, f, true)
     -- a look's sizes are the unscaled ones (5 px less for Utility); the
     -- player's own style brings its real step (si.utilityStep, Welcome.lua OwnStyle)
     local step = si.utilityStep or 5
@@ -319,8 +320,8 @@ local function Measure(si, res, f)
     -- (the room above the first row too: the buffs' counts stand above it)
     M.y = { buffs = M.room }
     M.y.res = M.y.buffs + M.bh + px
-    M.y.main = M.y.res + M.rh + px + M.room
-    M.y.util = M.y.main + M.ih + px + M.room
+    M.y.main = M.y.res + M.rh + px
+    M.y.util = M.y.main + M.ih + px
     M.H = M.y.util + M.uh
     -- a row of n icons of width iw, centred, from the left in whole pixels
     function M.RowX(n, iw) return math.floor((M.W - RowW(n, iw)) / (2 * px)) * px end
@@ -440,7 +441,8 @@ local function StyleBar(bar, w, h, px, s)
 end
 
 -- one sample icon of entry e (name, icon) at size w x h, in icon style si
-local function StyleIcon(f, si, M, w, h, e, fsz, ssz)
+-- aura: a buff row's icon (its count may stand above it)
+local function StyleIcon(f, si, M, w, h, e, fsz, ssz, aura)
     if M.b > 0 then
         f.edge:SetColorTexture(unpack(si.borderColor or { 0, 0, 0, 1 }))
         f.edge:Show()
@@ -456,9 +458,9 @@ local function StyleIcon(f, si, M, w, h, e, fsz, ssz)
     SetFont(f.stk, si.font, ssz, si.outline)
     -- the count where the Text tab puts it (above the icon: on the outer frame, so its
     -- right edge is the border's, as Render/Bars.lua StyleIcon does)
-    local e = NS.db and NS.db.textLayout and NS.db.textLayout.icons and NS.db.textLayout.icons.stacks
-        or NS.DEFAULTS.textLayout.icons.stacks
-    local above = type(e.pos) == "string" and e.pos:sub(1, 5) == "ABOVE"
+    -- (T-154: only the buff row, an aura group, has it above; the main and Utility icons get
+    -- the same corner inside the icon)
+    local e, above = NS.StackEntry(aura == true and true or nil)
     NS.Display.PlaceText(f.stk, above and f or f.icon, e)
     f.stk:SetShown(si.showStacks ~= false)
     f.state = nil                      -- drawn again by the next tick
@@ -530,7 +532,7 @@ function Card:Set(o)
         f:SetSize(w, h)
         f:ClearAllPoints()
         f:SetPoint("TOPLEFT", c, "TOPLEFT", M.RowX(n, w) + k * (w + M.gap), -M.y[slot.row])
-        StyleIcon(f, si, M, w, h, e, fsz, ssz)
+        StyleIcon(f, si, M, w, h, e, fsz, ssz, slot.row == "buffs")
     end
     -- the resource bar: the look's texture, background, border and height
     local bar = self.bar
@@ -916,8 +918,8 @@ local function Plan(o, S, f)
     if P.cls then Row("rClass", P.cls.H) end
     if on.power then Row("rPower", P.powerH) end
     local lines = math.min(LAY.lines, math.ceil(#main / LAY.per))
-    if #main > 0 then y = y + M.room; Row("rMain", lines * M.ih + (lines - 1) * (M.gap + M.room)) end
-    if #util > 0 then y = y + M.room; Row("rUtil", M.uh) end
+    if #main > 0 then Row("rMain", lines * M.ih + (lines - 1) * M.gap) end
+    if #util > 0 then Row("rUtil", M.uh) end
     if castPlace == "below" then Row("rCast", P.castH) end
     local colH = math.max(0, y - px)
     local buffsW = #buffs > 0 and RowW(#buffs, M.bw) or 0
@@ -1304,7 +1306,7 @@ function Lay:Set(o)
     -- icons: one frame each, taken in order from the pool, the rest hidden
     wipe(self.act)
     local used = 0
-    local function Icon(e, w, h, x, y, slot)
+    local function Icon(e, w, h, x, y, slot, aura)
         used = used + 1
         local f = self.icons[used]
         if not f then
@@ -1315,7 +1317,7 @@ function Lay:Set(o)
         f:SetSize(w, h)
         f:ClearAllPoints()
         f:SetPoint("TOPLEFT", c, "TOPLEFT", x, -y)
-        StyleIcon(f, si, M, w, h, e or SAMPLE, fsz, ssz)
+        StyleIcon(f, si, M, w, h, e or SAMPLE, fsz, ssz, aura)
         f.slot = slot
         self.act[#self.act + 1] = f
     end
@@ -1326,16 +1328,18 @@ function Lay:Set(o)
             local inLine = math.min(LAY.per, n - line * LAY.per)
             local k = (i - 1) % LAY.per
             local x = P.dx + P.CenterX(M.RowW(inLine, iw)) + k * (iw + M.gap)
-            local y = P.dy + row.y + line * (ih + M.gap + M.room)
+            -- (the room between lines is the buff row's alone: T-154)
+            local y = P.dy + row.y + line * (ih + M.gap + (kind == "buffs" and M.room or 0))
             local slot
             if kind == "buffs" then
                 slot = { aura = true, len = 14 + (i * 5) % 11, off = i * 2.3, stacks = i == 2 or i == 5 }
             elseif kind == "main" then
-                slot = i == 1 and { ready = true } or { len = 5 + (i * 7) % 11, off = i * 1.9 }
+                -- (a charge count on the third icon: inside its top right)
+                slot = i == 1 and { ready = true } or { len = 5 + (i * 7) % 11, off = i * 1.9, stacks = i == 3 }
             else
                 slot = i == 2 and { ready = true } or { len = 6 + (i * 5) % 9, off = i * 2.7 }
             end
-            Icon(e, iw, ih, x, y, slot)
+            Icon(e, iw, ih, x, y, slot, kind == "buffs")
         end
     end
     if P.rBuffs then Row(P.buffs, P.rBuffs, M.bw, M.bh, "buffs") end

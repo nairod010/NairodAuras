@@ -221,14 +221,14 @@ end
 -- style. Place uses it; Relay uses it alone, so that a new look never undoes
 -- the player's style changes.
 local StackTop                                    -- defined with the cast bar's helpers below
--- T-153: the stack count of an icon group sits above its icons, in the space above its
--- first line: what hangs from the group's top (the extra resources, the buffs, the tracked
--- bars when the main icons are the top of the stack) leaves that room free, and so does the
--- group itself below what it hangs from. 0 for a bar group, a group that shows no stacks
--- or has them elsewhere (NS.StackRoom).
+-- T-153 / T-154: the stack count of an AURA icon group (Buffs, a player-made group of auras)
+-- sits above its icons, in the space above its first line: what hangs from the group's top
+-- leaves that room free, and so does the group itself below what it hangs from. 0 for a bar
+-- group, the main / Utility / cooldown icon groups (their count is inside the icon), a group
+-- that shows no stacks or has them elsewhere (NS.StackRoom).
 local function RoomOf(gid)
     if not gid or not NS.Group(gid) then return 0 end
-    return NS.StackRoom(NS.StyleOf(gid)) or 0
+    return NS.StackRoom(NS.StyleOf(gid), nil, gid) or 0
 end
 local function RefRoom(ref)
     local gid = type(ref) == "string" and ref:match("^group:(.+)$") or nil
@@ -1067,23 +1067,21 @@ local function CatchUpSouls()
     end
 end
 
--- T-153: the stack count of an icon group moved above its icons (Core.lua version 4), so a
--- profile laid out before it has its icon groups too close to what is above them. Once for
--- every spec of the profile (roomSpecs marks it, written when the spec is played), out of
--- combat: the stack is laid out again with the room (StackChanged: a group the player moved
--- is left alone, one still where the setup put it follows). A spec whose icon groups show no
--- count above the icons needs nothing; the mark is written all the same.
+-- T-153 / T-154: the stack count of an aura icon group sits above its icons (Core.lua version
+-- 4) and only that group has room for it. A profile laid out before has its groups at the
+-- spacing of an earlier step (none; or the room of every icon group, T-153, which pushed the
+-- main and Utility rows down), so the stack is laid out again once for every spec of the
+-- profile (roomSpecs marks it with the number STACK_ROOM_MARK, written when the spec is
+-- played), out of combat: StackChanged leaves a group the player moved alone and moves one
+-- still where the setup put it (a place a earlier catch-up laid counts: Free keeps `laid`).
+-- The mark of the T-153 catch-up was `true`: it does not count, the branch was not released.
+local STACK_ROOM_MARK = 2
 local function CatchUpStackRoom()
     local marks = NS.db and NS.db.roomSpecs
     if type(marks) ~= "table" or InCombatLockdown() then return end
     local tag = tostring(NS.SpecKey())
-    if marks[tag] == true then return end
-    marks[tag] = true
-    local need = false
-    for _, gid in ipairs(NS.GroupIDs()) do
-        if RoomOf(gid) > 0 then need = true end
-    end
-    if not need then return end
+    if marks[tag] == STACK_ROOM_MARK then return end
+    marks[tag] = STACK_ROOM_MARK
     local ok, err = pcall(L.StackChanged)
     if not ok then NS.Error("layouts", err) end
 end
@@ -1912,7 +1910,7 @@ local function EssentialRow(tag)
     local n = CountIn(gid, tag)
     if n < 1 then return nil end
     local s = NS.StyleOf(gid)
-    local lay = NS.IconLayout(s, n)
+    local lay = NS.IconLayout(s, n, gid)
     if lay.col or not Plain(lay.W) then return nil end
     local px = NS.PixelSize(UIParent)
     return math.floor(lay.W / px + 0.5) * px, gid, s, n, lay
