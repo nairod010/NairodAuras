@@ -90,6 +90,7 @@ function L.IsExtraGroup(g)
 end
 
 local Plain, IsLaid, IsPending                    -- defined with the cast bar's helpers below
+local EssentialBase                                  -- defined after PosFor
 
 -- the left, right, bottom and top of a placed group or resource bar on screen
 -- (offsets from the centre), or nil when it can't be read now
@@ -120,6 +121,10 @@ local COLUMN_UP, COLUMN_DOWN = 30, 6
 local function ExtraChain(tag)
     local out, unknown = {}, false
     local topKey = NS.Resources and NS.Resources.Stack and NS.Resources.Stack()
+    if not topKey then
+        local base = EssentialBase(tag)               -- (no bar: the column is that of the main icons)
+        topKey = base and ("group:" .. base) or nil
+    end
     local col = topKey and EdgesOf(topKey:match("^group:(.+)$"))
     local prevTop = col and col.t
     for _, key in ipairs(EXTRA_ORDER) do
@@ -145,6 +150,8 @@ local function ExtraChain(tag)
                         else
                             local rg = rel:match("^group:(.+)$")
                             for _, c in ipairs(out) do if c == rg then okRel = true end end
+                            -- (the main icons, the base of the stack while there is no bar)
+                            if not NS.Resources.Stack() and rg ~= nil and rg == EssentialBase(tag) then okRel = true end
                         end
                     end
                     if not okRel then inCol = false end
@@ -176,8 +183,13 @@ end
 
 -- the top of everything under the cast bar: the extra resources, else the top
 -- resource bar (Resources.lua R.Stack), else nil
+-- With no resource bar and no extra group at all, what is above is the top of the
+-- main icons (the Essential group, which then hangs from the screen: PosFor), else nil.
 local function ResTop(tag)
-    return ExtraTop(tag) or (NS.Resources.Stack())
+    local x = ExtraTop(tag) or (NS.Resources.Stack())
+    if x then return x end
+    local base = EssentialBase(tag)
+    return base and ("group:" .. base) or nil
 end
 
 -- is this reference one of the stack above the resources (the screen, a resource
@@ -186,8 +198,12 @@ local function InStackRef(ref)
     if type(ref) ~= "string" then return false end
     if ref == "UIParent" or ref:find("^group:res:") then return true end
     local gid = ref:match("^group:(.+)$")
+    if gid == nil then return false end
     -- (a group that is gone: an extra group whose last bar was unticked)
-    return gid ~= nil and (NS.Group(gid) == nil or L.IsExtraGroup(gid))
+    if NS.Group(gid) == nil or L.IsExtraGroup(gid) then return true end
+    -- the main icons are the top of the stack while the spec has no resource bar at all
+    -- (ResTop): what hung from the bars goes on them and back
+    return EssentialBase(NS.SpecKey()) == gid
 end
 
 -- The default layout: the icon groups centred under your resource bars
@@ -209,11 +225,19 @@ local function PosFor(gid, key, tag, opts)
     -- what sits right above the resources: the GCD bar (on, automatic, above the
     -- cast bar), else the cast bar when it is on and above the resources, else
     -- the top resource bar (a cast bar placed below or free is not in the stack)
-    local overRes = StackTop(opts, tag)
+    -- (worked out only for the groups that hang from it: StackTop asks for the main icons'
+    -- place when there is no bar, and theirs is worked out here)
+    local overRes
+    if key == "bars" or key == "buffs" then overRes = StackTop(opts, tag) end
     if EXTRA[key] then
         -- extra resources: the stacks right above the resource bars, the timers above
-        -- the stacks (else above the resource bars); a group grows up from its bottom
+        -- the stacks (else above the resource bars); a group grows up from its bottom.
+        -- With no resource bar: from the top of the main icons, not a place of the screen
         local rel = top
+        if not rel then
+            local base = EssentialBase(tag)
+            rel = base and ("group:" .. base) or nil
+        end
         if key == "resTime" then
             local stacks = CdmGroup("resStacks", tag)
             if stacks and stacks ~= gid then
@@ -244,6 +268,32 @@ local function PosFor(gid, key, tag, opts)
     local rel = (above and above ~= gid and ("group:" .. above)) or bottom
     return rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px, box = true }
         or { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230, box = true }
+end
+
+-- The group that is the top of the stack when the spec has no resource bar: its Essential
+-- group (else Utility), but only while it is where the setup put it (still laid, or laid
+-- and not yet freed, or the default place of a group made just now). One the player moved
+-- or hung from something by hand is nobody's base (the bars above must not follow it, nor
+-- hang from what hangs from them). Returns its id, or nil.
+EssentialBase = function(tag)
+    for _, key in ipairs({ "essential", "utility" }) do
+        local gid = CdmGroup(key, tag)
+        if gid then
+            local g = NS.Group(gid)
+            if g and type(g.pos) == "table" then
+                if IsLaid(g) or IsPending(g) then return gid end
+                if g.laid == nil then
+                    local want, p = PosFor(gid, key, tag), g.pos
+                    if p.relTo == want.relTo and p.point == want.point and p.relPoint == want.relPoint
+                        and p.x == want.x and p.y == want.y then
+                        return gid
+                    end
+                end
+            end
+            if key == "essential" then return nil end
+        end
+    end
+    return nil
 end
 
 -- A new group's grow directions, icons per row and (Utility) size, then its place.
@@ -553,6 +603,9 @@ end
 -- a hanging place that is to be made a plain one (castbars.cast.toFree).
 local function AboveCastPos(tag)
     local x = ExtraTop(tag)
+    -- no resource bar at all: its automatic place is the screen centre, where the main
+    -- icons are; it hangs from their top instead
+    if not x and not NS.Resources.Stack() then x = ResTop(tag) end
     if not x then return { auto = true }, false end
     local pos = { point = "BOTTOM", relTo = x, relPoint = "TOP", x = 0, y = NS.PixelSize(UIParent), box = true }
     local U = NS.Unlock
@@ -663,11 +716,27 @@ local function CastOffset(want)
     return rx + (p.x or 0) - ox, ry + (p.y or 0) - oy - h / 2 + (want == "TOP" and h or 0), p.relTo or "UIParent"
 end
 
--- is this place's target one of the cast bar or the GCD bar that is switched off?
+-- is this resource bar (power, class, mana, stagger) shown for this spec? The same
+-- rule as Resources.lua IsOn, from its public parts.
+local function ResBarOn(key)
+    local R = NS.Resources
+    local s = NS.db and NS.db.resources
+    if not (R and s and s[key] and s[key].enabled and R.SpecOn(key)) then return false end
+    if key == "class" then return R.ClassPower() ~= nil end
+    if key == "mana" then return R.WantsExtraMana() end
+    if key == "stagger" then return R.HasStagger() end
+    return true
+end
+
+-- is this place's target one of the cast bar, the GCD bar or a resource bar that is
+-- switched off? (it has no place: a group measured from it would be saved at the
+-- screen's edge)
 local function RefDead(rel)
     local cb = NS.db and NS.db.castbars
     if rel == "group:res:gcd" then return not (cb and cb.gcd and cb.gcd.enabled == true) end
     if rel == "group:res:cast" then return not (cb and cb.cast and cb.cast.enabled == true) end
+    local key = type(rel) == "string" and rel:match("^group:res:(%a+)$")
+    if key == "power" or key == "class" or key == "mana" or key == "stagger" then return not ResBarOn(key) end
     return false
 end
 
@@ -1010,6 +1079,50 @@ function L.Free(gids, opts)
     end
 end
 
+-- The groups a build has just made (ids), given their default place again for the
+-- stack as it is NOW, in LISTS order (what a group hangs from first). A build lays
+-- them out while the resource bars are as they were; the picks of the window then
+-- switch bars on or off (a bar that is off is no place to hang from: a group left on
+-- it would be saved at the screen's edge). Only a group that is not a plain place yet:
+-- the ones given, and any group a look has just laid out that Free has not made plain
+-- yet (the groups of the spec that hang from a bar that has just gone). Those are made
+-- plain places again by Free. opts: castPlace / castGcd, as for Build.
+-- Returns how many were laid out again.
+function L.Replace(gids, tag, opts)
+    if tostring(tag) ~= tostring(NS.SpecKey()) or type(gids) ~= "table" then return 0 end
+    local want = {}
+    for _, gid in ipairs(gids) do want[gid] = true end
+    -- a cast bar of the player's own is not in the stack: what hangs above it hangs from
+    -- the extras / resources, the same rule as Relay (WantPos)
+    local cs = L.CastState()
+    local ownCast = cs.castOn and cs.place == nil and not (opts and opts.castPlace)
+    local n, again = 0, {}
+    for _, d in ipairs(L.LISTS) do
+        for _, gid in ipairs(NS.GroupIDs(tag)) do
+            local g = NS.Group(gid)
+            -- (a pending group that is not one of the given is taken only when what it
+            -- hangs from has gone: Relay has laid out all the others)
+            if g and g.cdmList == d.key and type(g.pos) == "table" and not IsLaid(g)
+                and (want[gid] or (IsPending(g) and RefDead(g.pos.relTo))) then
+                local o = opts
+                if ownCast and (d.key == "buffs" or d.key == "bars") then o = { castPlace = "free" } end
+                g.pos = PosFor(gid, d.key, tag, o)
+                n = n + 1
+                again[#again + 1] = gid
+            end
+        end
+    end
+    if #again > 0 then
+        L.Free(again)
+        -- (the frames follow the saved places now, not whenever the caller redraws)
+        if NS.Display and NS.Display.ApplyPositions then
+            local okA, errA = pcall(NS.Display.ApplyPositions)
+            if not okA then NS.Error("layouts", errA) end
+        end
+    end
+    return n
+end
+
 -- A new look has changed sizes: lay out again, in LISTS order, the groups of
 -- this spec that are still exactly where the setup put them, and the cast bar
 -- if it is (only positions: the style stays as the player and the look have it).
@@ -1061,6 +1174,19 @@ function L.Relay(tag, opts)
     -- (the extra resources first: what the others hang from)
     local RELAY = { { key = "resStacks" }, { key = "resTime" } }
     for _, d in ipairs(L.LISTS) do RELAY[#RELAY + 1] = d end
+    -- The lowest group of the icons (Essential; Utility when the spec has no Essential)
+    -- hangs from the lowest resource bar, or from the screen with no bar: when a setup
+    -- changes the resource bars (opts.resources) and the group is still where the setup
+    -- put it, it follows the lowest bar (a ref that is a bar or the screen, a new place that
+    -- is one too). A group the player moved is not touched (it is neither laid nor pending).
+    local function BarRef(ref)
+        return ref == "UIParent" or (type(ref) == "string" and ref:find("^group:res:%a+$") ~= nil
+            and ref ~= "group:res:cast" and ref ~= "group:res:gcd")
+    end
+    local function LowestIcons(key)
+        return opts ~= nil and opts.resources == true
+            and (key == "essential" or (key == "utility" and CdmGroup("essential", tag) == nil))
+    end
     for _, d in ipairs(RELAY) do
         local stackable = d.key == "buffs" or d.key == "bars" or EXTRA[d.key] ~= nil
         for _, gid in ipairs(NS.GroupIDs(tag)) do
@@ -1069,6 +1195,7 @@ function L.Relay(tag, opts)
                 local own = OwnStack(d.key, g.laid.ref)
                 local new = WantPos(gid, d.key, g.laid.ref)
                 if RefOK(g.laid, new.relTo, okGroups)
+                    or (LowestIcons(d.key) and BarRef(g.laid.ref) and BarRef(new.relTo))
                     or ((EXTRA[d.key] and extrasOK or lenient or own) and stackable
                         and InStack(g.laid.ref) and InStack(new.relTo)) then
                     okGroups[gid] = true
@@ -1078,14 +1205,16 @@ function L.Relay(tag, opts)
                         toFree = g.toFree, new = new }
                     rec.gids[#rec.gids + 1] = gid
                 end
-            elseif g and g.cdmList == d.key and (EXTRA[d.key] and extrasOK or lenient or OwnStack(d.key, g.pos.relTo))
-                and IsPending(g) then
+            elseif g and g.cdmList == d.key and IsPending(g)
+                and (EXTRA[d.key] and extrasOK or lenient or OwnStack(d.key, g.pos.relTo)
+                    or (LowestIcons(d.key) and BarRef(g.pos.relTo))) then
                 -- a group that a setup or a look has just laid out and L.Free has not made a
                 -- plain place yet (it still hangs from what it was given): the stack
                 -- changed under it, so it gets the new place too
                 local new = WantPos(gid, d.key, g.pos.relTo)
                 local rel = g.pos.relTo
                 if (stackable and InStack(rel) and InStack(new.relTo))
+                    or (LowestIcons(d.key) and BarRef(rel) and BarRef(new.relTo))
                     or (rel == new.relTo and type(rel) == "string"
                         and okGroups[rel:match("^group:(.+)$") or ""] == true) then
                     okGroups[gid] = true

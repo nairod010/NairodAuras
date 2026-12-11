@@ -773,6 +773,9 @@ local function BuildAuraPage()
         if not InResources() then return "" end
         local c = Sel()
         if c and c.maxStacks then return "Set by hand. Each segment fills at one more stack." end
+        if c and c.maxRule then
+            return "The addon sets this number, because the game's own is too high or too low. The slider changes it."
+        end
         if c and c.autoMax then return ("The game says this aura stacks to %d."):format(c.autoMax) end
         return "The game doesn't report a stack maximum for this aura: it shows as one segment, full while it's up. Set the segments to its stack cap."
     end, 30)

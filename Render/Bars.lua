@@ -1406,11 +1406,15 @@ function D.Rebuild()
     NS.Unlock.QueueSync()
 end
 
--- Whether a talent change flips any bar's load condition.
+-- Whether a talent change flips any bar's load condition, or changes the number of
+-- segments of a loaded resource bar whose maximum follows a rule (Infusion of Light
+-- has 2 with its talent, else the game's number: R.HandMax, NS.MaxStacks). Nothing
+-- secret is read: the rule answers a plain number out of combat.
 function D.LoadChanged()
     for _, o in ipairs(D.objs) do
         local c = o.cfg
         if c and c.talent and (c.enabled and NS.Talents.Pass(c) and NS.IsLiveGroup(NS.GroupOf(c)) or false) ~= o.loaded then return true end
+        if c and o.loaded and o.resource and o.pipCount and c.maxRule and NS.MaxStacks(c) ~= o.pipCount then return true end
     end
     return false
 end
