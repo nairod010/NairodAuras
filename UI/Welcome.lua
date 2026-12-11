@@ -499,15 +499,17 @@ local function OtherSpecStyle(key)
         for _, gid in ipairs(type(spec) == "table" and spec.groupOrder or {}) do
             local g = NS.Group(gid)
             if g and type(g.style) == "table" and DisplayOf(g.style) == display then
-                if g.cdmList == key then return g.style, g.cdmList == "utility" end
+                if g.cdmList == key then return g.style, g.cdmList == "utility", g.cdmList end
                 if not any then any = g end
-                if not plain and g.cdmList ~= "utility" then plain = g end    -- Utility icons are a step smaller
+                -- Utility icons are a step smaller and Buffs icons 0.875: neither is
+                -- the model of a main icon group while a plain one exists
+                if not plain and g.cdmList ~= "utility" and g.cdmList ~= "buffs" then plain = g end
             end
         end
     end
     local pick = plain or any
     if not pick then return nil end
-    return pick.style, pick.cdmList == "utility"
+    return pick.style, pick.cdmList == "utility", pick.cdmList
 end
 
 -- The step between Essential and Utility icons of ANOTHER spec of the profile
@@ -546,16 +548,25 @@ end
 -- already have: a spec with no group of a kind takes it from your other specs
 local function KeepLook()
     if not CanBuild() then return end
-    local sources, small = {}, {}                -- found before building, so a new group is never one
+    local sources, small, kinds = {}, {}, {}     -- found before building, so a new group is never one
     for _, card in ipairs(CARDS) do
-        local style, isUtility = OtherSpecStyle(card.key)
-        sources[card.key], small[card.key] = style or false, isUtility == true
+        local style, isUtility, kind = OtherSpecStyle(card.key)
+        sources[card.key], small[card.key], kinds[card.key] = style or false, isUtility == true, kind
     end
     local function Copy(style, key)
         local src = sources[key]
         if not src then return end
         for k, v in pairs(src) do
             if k ~= "display" then style[k] = type(v) == "table" and NS.CopyTable(v) or v end
+        end
+        -- The Buffs group's icons are 0.875 of the main ones. A Buffs group copied
+        -- from another spec's Buffs group (or a Utility group) keeps its size as it
+        -- is; from a main or plain icon group it becomes the smaller size; and a
+        -- main icon group copied from a Buffs group (nothing else to copy) grows back.
+        if key == "buffs" then
+            if kinds[key] ~= "buffs" and kinds[key] ~= "utility" then NS.Looks.ToBuffs(style) end
+        elseif key ~= "bars" and kinds[key] == "buffs" then
+            NS.Looks.FromBuffs(style)
         end
         -- A Utility group copied from another spec's Utility group is already a
         -- step smaller than that spec's Essential. Layouts takes the step off once
@@ -736,18 +747,21 @@ end
 -- profile's resource and cast bars. What a spec lacks falls back to the default look.
 local function OwnStyle()
     local tag = NS.SpecKey()
-    local icons, bars
+    local icons, bars, iconsKind
     local g = NS.Layouts.CdmGroup("essential", tag)
-    if g then icons = NS.StyleOf(g) end
+    if g then icons, iconsKind = NS.StyleOf(g), "essential" end
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local st = NS.StyleOf(gid)
         if st.display == "icons" then
-            icons = icons or st
+            if not icons then icons, iconsKind = st, NS.Group(gid).cdmList end
         elseif st.display ~= "resources" then
             bars = bars or st
         end
     end
-    icons = icons or OtherSpecStyle("essential")
+    if not icons then
+        local other, _, kind = OtherSpecStyle("essential")
+        icons, iconsKind = other, kind
+    end
     bars = bars or OtherSpecStyle("bars")
     local look = NS.Looks.DEFAULT
     if icons then
@@ -759,6 +773,9 @@ local function OwnStyle()
         -- player's own style table is never written to.)
         local own = {}
         for key, v in pairs(icons) do own[key] = v end
+        -- the model of the main row is a Buffs group (no Essential group): the
+        -- build makes main icons at the main size, so the preview draws that
+        if iconsKind == "buffs" then NS.Looks.FromBuffs(own) end
         local step = NS.Looks.UtilityStep()
         local ug = NS.Layouts.CdmGroup("utility", tag)
         if g and ug then
@@ -768,6 +785,19 @@ local function OwnStyle()
             if e - u >= 0 then step = e - u end
         end
         own.utilityStep = step
+        -- The Buffs row: this spec's own Buffs group at its real size; else
+        -- another spec's Buffs group exactly (what "Keep my own look" copies);
+        -- else nothing: the preview takes 0.875 of the main icons.
+        local bg = NS.Layouts.CdmGroup("buffs", tag)
+        local bst = bg and NS.StyleOf(bg)
+        if not bst then
+            local other, _, kind = OtherSpecStyle("buffs")
+            if other and kind == "buffs" then bst = other end
+        end
+        if bst and DisplayOf(bst) == "icons" then
+            own.buffW = bst.iconWidth or bst.iconSize
+            own.buffH = bst.iconHeight or bst.iconSize
+        end
         icons = own
     end
     return {

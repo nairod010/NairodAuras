@@ -63,7 +63,7 @@ L.CdmGroup = CdmGroup                            -- the guide asks the same ques
 -- (Essential, then Utility, then Buffs, each under the one before), and the
 -- Tracked Bars group growing up from the top right of the resources.
 -- Top to bottom:
---   Tracked bars (60 px left of the buffs)   Buffs
+--   Tracked bars (60 px left of the buffs)   Buffs (icons 0.875 of the main ones)
 --                                            cast bar
 --                                            resource bars
 --                                            Essential (8 a row)
@@ -158,6 +158,21 @@ local function MakeRaw(key, name, chosen, tag, opts)
     -- look, applied below, writes its own); one that copies another keeps that
     -- group's sizes: no scaling twice
     if last == nil then NS.Looks.ScaleStyle(style) end
+    -- The Buffs group's icons are 0.875 of the main ones (Looks.lua BuffSize):
+    -- from the defaults, or a copy of a main / hand-made icon group, they shrink
+    -- once; a copy of a Buffs or Utility group keeps its size (never twice). A
+    -- look applied below overwrites this with its own Buffs size.
+    if key == "buffs" then
+        local from = last and NS.Group(last)
+        local kind = from and from.cdmList
+        if last == nil or (kind ~= "buffs" and kind ~= "utility") then NS.Looks.ToBuffs(style) end
+    elseif key == "essential" or key == "utility" then
+        -- and the other way: a main or Utility group that copies the Buffs group
+        -- (the spec has only that one) takes the main size back, not the
+        -- Buffs one (Utility then gets its own step from Place)
+        local from = last and NS.Group(last)
+        if from and from.cdmList == "buffs" then NS.Looks.FromBuffs(style) end
+    end
     style.display = display
     -- icons count the way the game's own do (whole seconds, then 1:24) unless
     -- the group copied the style of the spec's last icon group: its choice stays

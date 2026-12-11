@@ -230,7 +230,8 @@ end
 
 ----------------------------------------------------------------------------
 -- A look card (the welcome window's "Pick a look"): a small copy of the
--- standard layout, centred, drawn with the look's own values: two buff icons,
+-- standard layout, centred, drawn with the look's own values: two buff icons
+-- (0.875 of the main ones, NS.Looks.BuffSize),
 -- the resource bar (as wide as the main row), five main icons (one ready, the
 -- rest on a sample cooldown: dimmed and grey, with a timer), and three Utility
 -- icons 5 px smaller. One screen pixel between the rows, as in the game.
@@ -289,6 +290,15 @@ local function Base(si, f)
     -- player's own style brings its real step (si.utilityStep, Welcome.lua OwnStyle)
     local step = si.utilityStep or 5
     M.uw, M.uh = Snap(math.max(12, w - step)), Snap(math.max(12, h - step))
+    -- the Buffs row: 0.875 of the main icons (NS.Looks.BuffSize); for the
+    -- player's own style the real size of its Buffs group (si.buffW / buffH,
+    -- Welcome.lua OwnStyle) when it has one
+    local BS = NS.Looks and NS.Looks.BuffSize or function(v) return math.max(12, math.floor(v * 0.875 + 0.5)) end
+    if si.buffW or si.buffH then
+        M.bw, M.bh = Snap(si.buffW or si.buffH), Snap(si.buffH or si.buffW)
+    else
+        M.bw, M.bh = Snap(BS(w)), Snap(BS(h))
+    end
     function M.RowW(n, iw) return n * (iw + M.gap) - M.gap end
     return M
 end
@@ -300,9 +310,9 @@ local function Measure(si, res, f)
     M.rb = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
     M.rh = math.max(2 * M.rb + px, Whole(res["power.height"] or 14))
     M.rw = mainW                                -- the bar is as wide as the main row
-    M.W = math.max(mainW, RowW(ROW_N.buffs, M.iw), RowW(ROW_N.util, M.uw))
+    M.W = math.max(mainW, RowW(ROW_N.buffs, M.bw), RowW(ROW_N.util, M.uw))
     M.y = { buffs = 0 }
-    M.y.res = M.ih + px
+    M.y.res = M.bh + px
     M.y.main = M.y.res + M.rh + px
     M.y.util = M.y.main + M.ih + px
     M.H = M.y.util + M.uh
@@ -490,7 +500,8 @@ function Card:Set(o)
         local f = self.icons[i]
         local e = (o.entries and o.entries[i]) or SAMPLE
         local w, h = M.iw, M.ih
-        if slot.row == "util" then w, h = M.uw, M.uh end
+        if slot.row == "util" then w, h = M.uw, M.uh
+        elseif slot.row == "buffs" then w, h = M.bw, M.bh end
         local n = ROW_N[slot.row]
         local k = at[slot.row]
         at[slot.row] = k + 1
@@ -744,7 +755,7 @@ local function Plan(o, S, f)
     -- the column, top to bottom, a screen pixel between the rows
     local y = 0
     local function Row(key, h) P[key] = { y = y, h = h }; y = y + h + px end
-    if #buffs > 0 then Row("rBuffs", M.ih) end
+    if #buffs > 0 then Row("rBuffs", M.bh) end
     if on.cast then Row("rCast", P.castH) end
     if P.cls then Row("rClass", P.cls.H) end
     if on.power then Row("rPower", P.powerH) end
@@ -752,7 +763,7 @@ local function Plan(o, S, f)
     if #main > 0 then Row("rMain", lines * M.ih + (lines - 1) * M.gap) end
     if #util > 0 then Row("rUtil", M.uh) end
     local colH = math.max(0, y - px)
-    local buffsW = #buffs > 0 and RowW(#buffs, M.iw) or 0
+    local buffsW = #buffs > 0 and RowW(#buffs, M.bw) or 0
     local utilW = #util > 0 and RowW(#util, M.uw) or 0
     -- the bars' width only counts while one of them is drawn
     local barsDrawn = P.rCast or P.rClass or P.rPower
@@ -964,7 +975,7 @@ function Lay:Set(o)
             Icon(e, iw, ih, x, y, slot)
         end
     end
-    if P.rBuffs then Row(P.buffs, P.rBuffs, M.iw, M.ih, "buffs") end
+    if P.rBuffs then Row(P.buffs, P.rBuffs, M.bw, M.bh, "buffs") end
     if P.rMain then Row(P.main, P.rMain, M.iw, M.ih, "main") end
     if P.rUtil then Row(P.util, P.rUtil, M.uw, M.uh, "util") end
     for i = used + 1, #self.icons do self.icons[i]:Hide() end
