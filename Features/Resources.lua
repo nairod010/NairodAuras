@@ -345,8 +345,32 @@ local function Seg(F, i)
     return seg
 end
 
+-- The geometry of the Dominion of Argus bar, shared by the bar and the preview.
+-- Pure: no db reads, works on any frame f (its pixel size). W, H: width and the
+-- height of the SEGMENTS (UI units); gap, border: in pixels as NS.SegmentRow takes
+-- them; timerH: the portal strip's height in pixels, border included.
+-- Returns ONE table, all sizes in UI units and whole screen pixels:
+--   px            one screen pixel
+--   W             the row's (and so the bar's) width
+--   H             the TOTAL height: rowH + 1 px + timerH
+--   segs, segH, top, shared   as NS.SegmentRow (the five segments)
+--   rowH          the height of the segment row (its border included)
+--   timerY        distance of the strip's top from the top of the bar
+--   timerH        the strip's height, border included; never less than
+--                 2 border + 2 px, so 2 px of fill stay inside the border
+function R.DominionRow(f, W, H, gap, timerH, border)
+    local px, Wp, rowH, segs, segH, top, shared =
+        NS.SegmentRow(f, W, H, NS.Dominion.CFG.max, gap, border)
+    local b = math.max(0, math.floor(border + 0.5))
+    local tp = math.max(2 * b + 2, math.floor((timerH or 0) + 0.5))
+    local timerY = rowH + px
+    return { px = px, W = Wp, H = timerY + tp * px, segs = segs, segH = segH, top = top,
+        shared = shared, rowH = rowH, timerY = timerY, timerH = tp * px }
+end
+
 -- The Dominion of Argus bar: five bordered segments in a row (as the class
--- resource), one per demon; the portal line and the count sit on a holder above them.
+-- resource), one per demon; the count sits on a holder above them. Under them is
+-- the portal's strip, bordered like a segment, with its timer inside.
 local function BuildDominion()
     local F = Anchor("dominion")
     if F.segs then return F end
@@ -355,15 +379,15 @@ local function BuildDominion()
     -- it (unlock Resolve) must stay hidden
     F.anchor:Hide()
     for i = 1, NS.Dominion.CFG.max do F.segs[i] = Bordered(F.anchor) end
+    F.strip = Bordered(F.anchor)
+    F.portal = F.strip.sb
+    F.portal:SetMinMaxValues(0, 1)
+    F.portal:SetValue(0)
+    -- the count sits on the segments only (LayoutDominion sizes the holder to them)
     F.holder = CreateFrame("Frame", nil, F.anchor)
-    F.holder:SetAllPoints()
     F.holder:SetFrameLevel(F.anchor:GetFrameLevel() + 10)
     F.text = F.holder:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     SetFont(F.text, DB(), DB().fontSize)
-    F.portal = CreateFrame("StatusBar", nil, F.holder)
-    F.portal:SetMinMaxValues(0, 1)
-    F.portal:SetValue(0)
-    F.portal:Hide()
     return F
 end
 
@@ -666,7 +690,7 @@ function R.UpdateDominion()
     -- the portal
     local P = F.portal
     if v.portalStart then
-        P:SetStatusBarColor(unpack(cfg.colorPortal))
+        P:SetStatusBarColor(unpack(cfg.colorTimer))
         if F.portalStart ~= v.portalStart then
             P:SetMinMaxValues(0, 1)
             local dur = F.portalDur
@@ -677,13 +701,13 @@ function R.UpdateDominion()
             if not (dur and pcall(RunTimer, P, dur, v.portalStart, v.portalLen)) then P:SetValue(1) end
             F.portalStart = v.portalStart
         end
-        P:Show()
     else
+        -- no portal: the strip stays, empty
         if F.portalStart then
             StopTimer(P)
             F.portalStart = nil
         end
-        P:Hide()
+        P:SetValue(0)
     end
     -- the count on the right end: nothing at 0, "2?" when not sure
     if n > 0 then
@@ -783,7 +807,7 @@ local function Wanted()
     return true
 end
 
--- bottom to top: power, class points, extra mana, Stagger, Doom Winds
+-- bottom to top: power, class points, extra mana, Stagger, Doom Winds, Dominion of Argus
 local ORDER = { "power", "class", "mana", "stagger", "doomwinds", "dominion" }
 
 -- is this bar on (switched on, on for this spec, and the spec has it)?
@@ -866,13 +890,20 @@ local function LayoutDominion(s, show)
     F = BuildDominion()
     local n = #F.segs
     local bp = s.border and s.borderSize or 0
-    local px, W, H, segs, segH, top, shared = NS.SegmentRow(F.anchor, c.width, c.height, n, c.gap or 3, bp)
-    F.anchor:SetSize(W, H)
+    local g = R.DominionRow(F.anchor, c.width, c.height, c.gap or 3, c.timerHeight or 4, bp)
+    local px, W, segs, segH, top, shared = g.px, g.W, g.segs, g.segH, g.top, g.shared
+    F.anchor:SetSize(W, g.H)
     if not F.rowBorder then
         F.rowBorder = NS.Outline(F.anchor)
-        F.rowBorder:SetAllPoints()
         F.rowBorder:SetTexture(WHITE)
     end
+    -- the shared border goes round the segments only, not the strip
+    F.rowBorder:ClearAllPoints()
+    F.rowBorder:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", 0, 0)
+    F.rowBorder:SetSize(W, g.rowH)
+    F.holder:ClearAllPoints()
+    F.holder:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", 0, 0)
+    F.holder:SetSize(W, g.rowH)
     local bpx = math.floor(bp + 0.5) * px
     F.rowBorder:SetThickness(bpx)
     F.rowBorder:SetShown(shared and bp > 0)
@@ -893,15 +924,16 @@ local function LayoutDominion(s, show)
         seg:Show()
         seg.timedStart = nil          -- restyled: the timers are fed again
     end
-    -- the portal line: 2 screen pixels high along the bottom edge inside the bar
-    F.portal:ClearAllPoints()
-    F.portal:SetPoint("BOTTOMLEFT", F.anchor, "BOTTOMLEFT", bpx, bpx)
-    F.portal:SetSize(math.max(px, W - 2 * bpx), 2 * px)
-    F.portal:SetStatusBarTexture(WHITE)
+    -- the portal's strip under the segments: as wide as the bar, a segment's look
+    -- (its own border even at gap 0), the bar's texture with colorTimer inside
+    StyleBordered(F.strip, s, W, g.timerH, bpx)
+    F.strip:ClearAllPoints()
+    F.strip:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", 0, -g.timerY)
+    F.strip:Show()
     F.portalStart = nil
     SetFont(F.text, s, s.fontSize)
     F.text:ClearAllPoints()
-    F.text:SetPoint("RIGHT", F.anchor, "RIGHT", -4, 0)
+    F.text:SetPoint("RIGHT", F.holder, "RIGHT", -4, 0)
     F.anchor:SetShown(show)
 end
 
@@ -1018,6 +1050,14 @@ end
 -- what a resource covers, for unlock mode
 function R.Extent(key)
     local s = DB()[key]
+    if key == "dominion" and NS.Dominion then
+        -- the segments plus the portal strip, worked out as the layout does
+        local D = DB()
+        local F = R.frames.dominion
+        local g = R.DominionRow(F and F.anchor or UIParent, s.width, s.height, s.gap or 3,
+            s.timerHeight or 4, D.border and D.borderSize or 0)
+        return g.W, g.H, "CENTER"
+    end
     return s.width, s.height, "CENTER"
 end
 

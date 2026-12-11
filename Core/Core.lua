@@ -140,10 +140,11 @@ NS.DEFAULTS = {
         doomwinds = { enabled = false, width = 240, height = 12,
             color = { 0.30, 0.65, 1.00, 1 }, colorDue = { 1.00, 0.82, 0.20, 1 } },
         -- the Dominion of Argus bar (Demonology, Dominion.lua): five segments, one per
-        -- demon, each draining its own time; colorPortal for the thin line that drains
-        -- with the portal. No pos: the automatic place above the bar under it
-        dominion = { enabled = false, width = 240, height = 12, gap = 3,
-            color = { 0.58, 0.85, 0.25, 1 }, colorPortal = { 0.78, 0.45, 1.00, 1 } },
+        -- demon, each draining its own time (height = the segments'); under them a strip
+        -- of its own, timerHeight high, in colorTimer, that drains with the portal.
+        -- No pos: the automatic place above the bar under it
+        dominion = { enabled = false, width = 240, height = 12, gap = 3, timerHeight = 4,
+            color = { 0.58, 0.85, 0.25, 1 }, colorTimer = { 1.00, 0.70, 0.20, 1 } },
     },
     -- the player cast bar and the GCD bar (Castbars.lua)
     castbars = {

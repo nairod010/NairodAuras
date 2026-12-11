@@ -60,7 +60,11 @@ local extrasOn = false
 local world = { login = false, reload = false, t = -1000 }
 local view = { demons = pool, number = 0, pair = 0, portalStart = nil, portalLen = nil, sure = true, max = CFG.max }
 
-local RING = 20
+-- room for a whole Tyrant portal (25 s: each Hand, each demon expected and ended)
+local RING = 60
+-- the checking events (cooldown, totem) log once per id within SEEN_GAP seconds
+local SEEN_GAP = 0.5
+local seenCd, seenTotem = {}, {}
 local ring, ringN, ringPos = {}, 0, 0
 for i = 1, RING do ring[i] = { t = 0, since = nil, kind = "", a = nil, b = nil } end
 
@@ -336,9 +340,15 @@ local function Handle(event, a, b, c)
         if Cast(c, now) then Changed() end
     elseif event == "SPELL_UPDATE_COOLDOWN" then
         if issecret(a) or not CFG.summons[a] then return end
+        if seenCd[a] and now - seenCd[a] < SEEN_GAP then return end
+        seenCd[a] = now
         Log(now, "summon spell seen (cooldown)", a)
     elseif event == "PLAYER_TOTEM_UPDATE" then
         if issecret(a) then return end
+        if type(a) == "number" then
+            if seenTotem[a] and now - seenTotem[a] < SEEN_GAP then return end
+            seenTotem[a] = now
+        end
         Log(now, "totem slot", a)
     elseif event == "ENCOUNTER_START" or event == "CHALLENGE_MODE_START" then
         if event == "ENCOUNTER_START" then
