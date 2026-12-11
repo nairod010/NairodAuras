@@ -271,6 +271,12 @@ local function TakeLooks(looks)
     for _, k in ipairs(LOOK_KEYS) do
         if type(looks[k]) == "table" then NS.db[k] = NS.CopyTable(looks[k]) end
     end
+    -- T-153: the text layout may have moved the icon stack count above or off the icons: the
+    -- room for it changes, so the stack is laid out again (once, in a fight after it)
+    if type(looks.textLayout) == "table" and NS.Layouts and NS.Layouts.QueueStackChange then
+        local ok, err = pcall(NS.Layouts.QueueStackChange)
+        if not ok then NS.Error("profiles", err) end
+    end
 end
 
 -- opts: target "new" | "add" | "replace"; name (new profile); tag (the spec a

@@ -288,6 +288,8 @@ local function Base(si, f)
     local M = { px = px, b = b, gap = Whole(math.floor((si.iconSpacing or 0) + 0.5) * px), Whole = Whole, Snap = Snap }
     local w, h = si.iconWidth or si.iconSize or 36, si.iconHeight or si.iconSize or 36
     M.iw, M.ih = Snap(w), Snap(h)
+    -- T-153: the stack count sits above its icon: the space the rows leave for it
+    M.room = NS.StackRoom(si, f)
     -- a look's sizes are the unscaled ones (5 px less for Utility); the
     -- player's own style brings its real step (si.utilityStep, Welcome.lua OwnStyle)
     local step = si.utilityStep or 5
@@ -314,10 +316,11 @@ local function Measure(si, res, f)
     M.rh = math.max(2 * M.rb + px, Whole(res["power.height"] or 14))
     M.rw = mainW                                -- the bar is as wide as the main row
     M.W = math.max(mainW, RowW(ROW_N.buffs, M.bw), RowW(ROW_N.util, M.uw))
-    M.y = { buffs = 0 }
-    M.y.res = M.bh + px
-    M.y.main = M.y.res + M.rh + px
-    M.y.util = M.y.main + M.ih + px
+    -- (the room above the first row too: the buffs' counts stand above it)
+    M.y = { buffs = M.room }
+    M.y.res = M.y.buffs + M.bh + px
+    M.y.main = M.y.res + M.rh + px + M.room
+    M.y.util = M.y.main + M.ih + px + M.room
     M.H = M.y.util + M.uh
     -- a row of n icons of width iw, centred, from the left in whole pixels
     function M.RowX(n, iw) return math.floor((M.W - RowW(n, iw)) / (2 * px)) * px end
@@ -451,7 +454,14 @@ local function StyleIcon(f, si, M, w, h, e, fsz, ssz)
     f.icon:SetTexCoord(NS.IconCoords(si, w, h))
     SetFont(f.time, si.font, fsz, si.outline)
     SetFont(f.stk, si.font, ssz, si.outline)
-    f.state = nil                       -- drawn again by the next tick
+    -- the count where the Text tab puts it (above the icon: on the outer frame, so its
+    -- right edge is the border's, as Render/Bars.lua StyleIcon does)
+    local e = NS.db and NS.db.textLayout and NS.db.textLayout.icons and NS.db.textLayout.icons.stacks
+        or NS.DEFAULTS.textLayout.icons.stacks
+    local above = type(e.pos) == "string" and e.pos:sub(1, 5) == "ABOVE"
+    NS.Display.PlaceText(f.stk, above and f or f.icon, e)
+    f.stk:SetShown(si.showStacks ~= false)
+    f.state = nil                      -- drawn again by the next tick
 end
 
 -- one sample icon's made-up state at `now`: ready, running a cooldown (grey,
@@ -841,7 +851,9 @@ local function Plan(o, S, f)
         Row("rCast", P.castH)
         y = y + Whole(18)                             -- clear of the stack: it is somewhere by itself
     end
-    if #buffs > 0 then Row("rBuffs", M.bh) end
+    -- (T-153: the buffs' counts stand above their row, the main and Utility icons' in the
+    -- space left over them: M.room)
+    if #buffs > 0 then y = y + M.room; Row("rBuffs", M.bh) end
     if castPlace == "above" and o.gcd == true then Row("rGcd", P.gcdH) end
     if castPlace == "above" then Row("rCast", P.castH) end
     -- The extra resources (o.extras, entries of Resources.Choices()), between the cast
@@ -904,8 +916,8 @@ local function Plan(o, S, f)
     if P.cls then Row("rClass", P.cls.H) end
     if on.power then Row("rPower", P.powerH) end
     local lines = math.min(LAY.lines, math.ceil(#main / LAY.per))
-    if #main > 0 then Row("rMain", lines * M.ih + (lines - 1) * M.gap) end
-    if #util > 0 then Row("rUtil", M.uh) end
+    if #main > 0 then y = y + M.room; Row("rMain", lines * M.ih + (lines - 1) * (M.gap + M.room)) end
+    if #util > 0 then y = y + M.room; Row("rUtil", M.uh) end
     if castPlace == "below" then Row("rCast", P.castH) end
     local colH = math.max(0, y - px)
     local buffsW = #buffs > 0 and RowW(#buffs, M.bw) or 0
@@ -1314,7 +1326,7 @@ function Lay:Set(o)
             local inLine = math.min(LAY.per, n - line * LAY.per)
             local k = (i - 1) % LAY.per
             local x = P.dx + P.CenterX(M.RowW(inLine, iw)) + k * (iw + M.gap)
-            local y = P.dy + row.y + line * (ih + M.gap)
+            local y = P.dy + row.y + line * (ih + M.gap + M.room)
             local slot
             if kind == "buffs" then
                 slot = { aura = true, len = 14 + (i * 5) % 11, off = i * 2.3, stacks = i == 2 or i == 5 }

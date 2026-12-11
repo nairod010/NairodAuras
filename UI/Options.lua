@@ -1589,9 +1589,10 @@ local function Points(prefix, label)
         { label .. "bottom left", prefix .. "BOTTOMLEFT" }, { label .. "bottom", prefix .. "BOTTOM" }, { label .. "bottom right", prefix .. "BOTTOMRIGHT" },
     }
 end
-local function Outside(out)
-    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Above" .. sd[1], "ABOVE" .. sd[2] } end
-    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Below" .. sd[1], "BELOW" .. sd[2] } end
+local function Outside(out, noun)
+    noun = noun or ""
+    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Above" .. noun .. sd[1], "ABOVE" .. sd[2] } end
+    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Below" .. noun .. sd[1], "BELOW" .. sd[2] } end
     return out
 end
 local BAR_POS = function()
@@ -1600,18 +1601,28 @@ local BAR_POS = function()
     return out
 end
 local ICON_POS = function()
-    local out = Outside(Points("", "On the icon: "))
+    local out = Outside(Points("", "On the icon: "), " the icon")
     out[#out + 1] = { "Left of the icon", "OUTLEFT" }
     out[#out + 1] = { "Right of the icon", "OUTRIGHT" }
     return out
 end
 
 -- one text's rows: where, and the X / Y nudge
+-- (T-153: the icon stack count above the icon leaves room for itself between the icon
+-- groups and what is above them: a change of where it sits, or of its Y nudge, lays the stack
+-- out again, once for a dragged slider and after a fight: Layouts.QueueStackChange)
+local function RoomChanged(kind, key)
+    if kind == "icons" and key == "stacks" and NS.Layouts and NS.Layouts.QueueStackChange then
+        local ok, err = pcall(NS.Layouts.QueueStackChange)
+        if not ok then NS.Error("options", err) end
+    end
+end
 local function TextRows(f, kind, key, label, items)
     local function E() return NS.db.textLayout[kind][key] end
-    f:Row(label .. " position", Drop(items, function() return E().pos end, function(v) E().pos = v; Restyle() end, 210), nil, true)
-    f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, function(v) E().x = v; Restyle() end))
-    f:Row(label .. " Y offset", Slider(-60, 60, 1, function() return E().y or 0 end, function(v) E().y = v; Restyle() end))
+    local function Set(field) return function(v) E()[field] = v; Restyle(); RoomChanged(kind, key) end end
+    f:Row(label .. " position", Drop(items, function() return E().pos end, Set("pos"), 210), nil, true)
+    f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, Set("x")))
+    f:Row(label .. " Y offset", Slider(-60, 60, 1, function() return E().y or 0 end, Set("y")))
 end
 
 ----------------------------------------------------------------------------
@@ -2091,8 +2102,13 @@ local function BuildDisplayPage(kind)
     end
     f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
     f:Section("Stacks")
-    f:Row("Show stacks", Toggle(StyleGet("showStacks"), StyleSet("showStacks")))
-    f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, StyleSet(NS.StackSizeKey(kind))),
+    -- (an icon group's stack count above the icon: its size and whether it shows change the room)
+    local function RoomSet(k)
+        local set = StyleSet(k)
+        return function(v) set(v); RoomChanged(kind, "stacks") end
+    end
+    f:Row("Show stacks", Toggle(StyleGet("showStacks"), RoomSet("showStacks")))
+    f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, RoomSet(NS.StackSizeKey(kind))),
         function() return Style().showStacks end)
     if not isBars then
         f:Row("Big stack number size (0 = auto)", Slider(0, 64, 1, StyleGet("bigStackSize"), StyleSet("bigStackSize")), nil, true)
@@ -2116,6 +2132,7 @@ local function BuildDisplayPage(kind)
         { "Reset text positions", function()
             NS.db.textLayout[kind] = NS.CopyTable(NS.DEFAULTS.textLayout[kind])
             Restyle()
+            RoomChanged(kind, "stacks")
         end, nil, 170 },
     })
     f:Finish()

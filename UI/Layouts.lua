@@ -221,6 +221,20 @@ end
 -- style. Place uses it; Relay uses it alone, so that a new look never undoes
 -- the player's style changes.
 local StackTop                                    -- defined with the cast bar's helpers below
+-- T-153: the stack count of an icon group sits above its icons, in the space above its
+-- first line: what hangs from the group's top (the extra resources, the buffs, the tracked
+-- bars when the main icons are the top of the stack) leaves that room free, and so does the
+-- group itself below what it hangs from. 0 for a bar group, a group that shows no stacks
+-- or has them elsewhere (NS.StackRoom).
+local function RoomOf(gid)
+    if not gid or not NS.Group(gid) then return 0 end
+    return NS.StackRoom(NS.StyleOf(gid)) or 0
+end
+local function RefRoom(ref)
+    local gid = type(ref) == "string" and ref:match("^group:(.+)$") or nil
+    if not gid or gid:find("^res:") then return 0 end
+    return RoomOf(gid)
+end
 local function PosFor(gid, key, tag, opts)
     local px = NS.PixelSize(UIParent)
     local top, bottom = NS.Resources.Stack()
@@ -249,7 +263,7 @@ local function PosFor(gid, key, tag, opts)
                 end
             end
         end
-        return rel and { point = "BOTTOM", relTo = rel, relPoint = "TOP", x = 0, y = px, box = true }
+        return rel and { point = "BOTTOM", relTo = rel, relPoint = "TOP", x = 0, y = px + RefRoom(rel), box = true }
             or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
     end
     if key == "bars" then
@@ -257,18 +271,19 @@ local function PosFor(gid, key, tag, opts)
         if buffs and buffs ~= gid then
             return { point = "BOTTOMRIGHT", relTo = "group:" .. buffs, relPoint = "BOTTOMLEFT", x = -60, y = 0, box = true }
         elseif overRes then
-            return { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px, box = true }
+            return { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px + RefRoom(overRes), box = true }
         end
         return { point = "BOTTOMRIGHT", relTo = "UIParent", relPoint = "CENTER", x = -60, y = -150, box = true }
     end
     if key == "buffs" then
         -- above the cast bar (else the resources); more rows go up
-        return overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px, box = true }
+        return overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px + RefRoom(overRes), box = true }
             or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
     end
     local above = key == "utility" and CdmGroup("essential", tag) or nil
     local rel = (above and above ~= gid and ("group:" .. above)) or bottom
-    return rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px, box = true }
+    -- (the count of this group's own first line sits in the space above it)
+    return rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px - RoomOf(gid), box = true }
         or { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230, box = true }
 end
 
@@ -1052,9 +1067,32 @@ local function CatchUpSouls()
     end
 end
 
+-- T-153: the stack count of an icon group moved above its icons (Core.lua version 4), so a
+-- profile laid out before it has its icon groups too close to what is above them. Once for
+-- every spec of the profile (roomSpecs marks it, written when the spec is played), out of
+-- combat: the stack is laid out again with the room (StackChanged: a group the player moved
+-- is left alone, one still where the setup put it follows). A spec whose icon groups show no
+-- count above the icons needs nothing; the mark is written all the same.
+local function CatchUpStackRoom()
+    local marks = NS.db and NS.db.roomSpecs
+    if type(marks) ~= "table" or InCombatLockdown() then return end
+    local tag = tostring(NS.SpecKey())
+    if marks[tag] == true then return end
+    marks[tag] = true
+    local need = false
+    for _, gid in ipairs(NS.GroupIDs()) do
+        if RoomOf(gid) > 0 then need = true end
+    end
+    if not need then return end
+    local ok, err = pcall(L.StackChanged)
+    if not ok then NS.Error("layouts", err) end
+end
+
 local function Scan()
     if not (NS.db and NS.SpecReady() and NS.Display and NS.Display.built) then return end
     do
+        local okR, errR = pcall(CatchUpStackRoom)
+        if not okR then NS.Error("layouts", errR) end
         local okC, errC = pcall(CatchUpExtras)
         if not okC then NS.Error("layouts", errC) end
         local okS, errS = pcall(CatchUpSouls)
