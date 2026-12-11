@@ -1,5 +1,8 @@
--- Looks: six ready-made looks (Clean, Classic, Minimal, Big & clear, Compact,
--- Neon) and the code that applies one to a spec. Used by the welcome window.
+-- Looks: six ready-made looks (Clean, Crisp, Soft, Minimal, Big & clear,
+-- Compact) and the code that applies one to a spec. Used by the welcome window
+-- and the General page. A look is only a set of values copied onto the styles:
+-- no saved data holds a look's id, so removing one (Classic and Neon went) leaves
+-- bars styled with it exactly as they are.
 --   NS.Looks.LIST            { { id, name, desc }, ... } in the order shown
 --   NS.Looks.DEFAULT         "clean"
 --   NS.Looks.Get(id)         the look (its values), or nil
@@ -65,11 +68,11 @@ local BLACK = { 0, 0, 0, 1 }
 
 L.LIST = {
     { id = "clean", name = "Clean", desc = "Smooth bars in your class colour, a thin black edge." },
-    { id = "classic", name = "Classic", desc = "Close to the game's own bars and font." },
+    { id = "crisp", name = "Crisp", desc = "Flat class colours with sharp edges on a dark bar." },
+    { id = "soft", name = "Soft", desc = "Muted blue-grey on charcoal, calm for long sessions." },
     { id = "minimal", name = "Minimal", desc = "Thin, light bars with no border." },
     { id = "big", name = "Big & clear", desc = "Large bars and icons, thick text outline." },
     { id = "compact", name = "Compact", desc = "Small bars and icons that take little room." },
-    { id = "neon", name = "Neon", desc = "Cyan and pink on dark, with a glowing bar." },
 }
 
 local DATA = {
@@ -89,21 +92,44 @@ local DATA = {
         gcd = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
             color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK, height = 6 },
     },
-    classic = {
-        bars = { texture = "Blizzard", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.5 },
-            classColor = false, spark = false, border = true, borderSize = 1, borderColor = { 0.30, 0.30, 0.32, 1 },
-            font = "Friz Quadrata TT", outline = "OUTLINE", fontSize = 12, stackSize = 13,
-            width = 220, height = 22, spacing = 2, iconZoom = 7 },
-        icons = { border = true, borderSize = 1, borderColor = { 0.30, 0.30, 0.32, 1 }, font = "Friz Quadrata TT", outline = "OUTLINE",
-            iconFontSize = 14, iconStackSize = 14, iconSize = 36, iconZoom = 7, iconSpacing = 4 },
-        res = { texture = "Blizzard", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.5 }, border = true, borderSize = 1,
-            borderColor = { 0.30, 0.30, 0.32, 1 }, font = "Friz Quadrata TT", fontSize = 12, outline = "OUTLINE",
+    -- Flat fills in the class colour, a 1 px black edge, no gradient and no spark:
+    -- sharp and quiet. The text is Barlow (clear at small sizes) with an outline.
+    crisp = {
+        bars = { texture = "Flat", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0.07, 0.07, 0.08, 0.90 },
+            classColor = true, spark = false, border = true, borderSize = 1, borderColor = BLACK,
+            font = "Barlow", outline = "OUTLINE", fontSize = 12, stackSize = 13,
+            width = 220, height = 20, spacing = 1, iconZoom = 8 },
+        icons = { border = true, borderSize = 1, borderColor = BLACK, font = "Barlow", outline = "OUTLINE",
+            iconFontSize = 14, iconStackSize = 13, iconSize = 36, iconZoom = 8, iconSpacing = 2 },
+        res = { texture = "Flat", bgTexture = "Flat", bgColor = { 0.07, 0.07, 0.08, 0.90 }, border = true, borderSize = 1,
+            borderColor = BLACK, font = "Barlow", fontSize = 12, outline = "OUTLINE",
             ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
-        cast = { texture = "Blizzard", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, classColor = false,
-            color = { 1.00, 0.70, 0.00, 1 }, spark = true, border = true, borderSize = 1, borderColor = { 0.30, 0.30, 0.32, 1 },
-            font = "Friz Quadrata TT", outline = "OUTLINE", height = 22, nameSize = 12, timerSize = 12 },
-        gcd = { texture = "Blizzard", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, classColor = false,
-            color = { 0.60, 0.60, 0.65, 1 }, spark = false, border = true, borderSize = 1, borderColor = { 0.30, 0.30, 0.32, 1 }, height = 6 },
+        cast = { texture = "Flat", bgTexture = "Flat", bgColor = { 0.07, 0.07, 0.08, 0.90 }, classColor = true,
+            color = { 0.90, 0.73, 0.27, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK,
+            font = "Barlow", outline = "OUTLINE", height = 20, nameSize = 11, timerSize = 11 },
+        gcd = { texture = "Flat", bgTexture = "Flat", bgColor = { 0.07, 0.07, 0.08, 0.90 }, classColor = true,
+            color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK, height = 6 },
+    },
+    -- One quiet blue-grey instead of the class colour, on charcoal, with a soft
+    -- grey edge (no pure black) and the gentlest texture there is that is not
+    -- Flat: MAB Matte (its brightness varies by only about 10 % top to bottom;
+    -- Satin and Sheen have a visible highlight band, Smooth a clear gradient).
+    -- The cast bar is warm sand so a cast stands apart from the auras.
+    soft = {
+        bars = { texture = "MAB Matte", bgTexture = "Flat", fillColor = { 0.46, 0.61, 0.73, 1 }, bgColor = { 0.12, 0.13, 0.15, 0.85 },
+            classColor = false, spark = false, border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 },
+            font = "Poppins", outline = "OUTLINE", fontSize = 11, stackSize = 12,
+            width = 220, height = 20, spacing = 3, iconZoom = 8 },
+        icons = { border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 }, font = "Poppins", outline = "OUTLINE",
+            iconFontSize = 12, iconStackSize = 12, iconSize = 36, iconZoom = 8, iconSpacing = 4 },
+        res = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, border = true, borderSize = 1,
+            borderColor = { 0.23, 0.25, 0.28, 1 }, font = "Poppins", fontSize = 11, outline = "OUTLINE",
+            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
+        cast = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, classColor = false,
+            color = { 0.80, 0.69, 0.50, 1 }, spark = false, border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 },
+            font = "Poppins", outline = "OUTLINE", height = 20, nameSize = 11, timerSize = 11 },
+        gcd = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, classColor = false,
+            color = { 0.46, 0.61, 0.73, 1 }, spark = false, border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 }, height = 6 },
     },
     minimal = {
         bars = { texture = "MAB Minimal", bgTexture = "Flat", fillColor = { 0.85, 0.88, 0.92, 1 }, bgColor = { 0, 0, 0, 0.25 },
@@ -152,22 +178,6 @@ local DATA = {
             font = "PT Sans Narrow", outline = "OUTLINE", height = 14, nameSize = 10, timerSize = 10 },
         gcd = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
             color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK, height = 4 },
-    },
-    neon = {
-        bars = { texture = "MAB Halo", bgTexture = "Flat", fillColor = { 0.00, 0.90, 1.00, 1 }, bgColor = { 0.04, 0.02, 0.10, 0.85 },
-            classColor = false, spark = true, border = true, borderSize = 1, borderColor = { 1.00, 0.20, 0.65, 1 },
-            font = "Chakra Petch", outline = "OUTLINE", fontSize = 13, stackSize = 14,
-            width = 230, height = 22, spacing = 3, iconZoom = 8 },
-        icons = { border = true, borderSize = 1, borderColor = { 1.00, 0.20, 0.65, 1 }, font = "Chakra Petch", outline = "OUTLINE",
-            iconFontSize = 13, iconStackSize = 14, iconSize = 38, iconZoom = 8, iconSpacing = 5 },
-        res = { texture = "MAB Halo", bgTexture = "Flat", bgColor = { 0.04, 0.02, 0.10, 0.85 }, border = true, borderSize = 1,
-            borderColor = { 1.00, 0.20, 0.65, 1 }, font = "Chakra Petch", fontSize = 12, outline = "OUTLINE",
-            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
-        cast = { texture = "MAB Halo", bgTexture = "Flat", bgColor = { 0.04, 0.02, 0.10, 0.85 }, classColor = false,
-            color = { 1.00, 0.20, 0.65, 1 }, spark = true, border = true, borderSize = 1, borderColor = { 0.00, 0.90, 1.00, 1 },
-            font = "Chakra Petch", outline = "OUTLINE", height = 22, nameSize = 12, timerSize = 12 },
-        gcd = { texture = "MAB Halo", bgTexture = "Flat", bgColor = { 0.04, 0.02, 0.10, 0.85 }, classColor = false,
-            color = { 0.00, 0.90, 1.00, 1 }, spark = true, border = true, borderSize = 1, borderColor = { 1.00, 0.20, 0.65, 1 }, height = 6 },
     },
 }
 
