@@ -149,6 +149,9 @@ end
 -- Discover, then push every wanted entry's state to its bar.
 function Mx.Sync()
     Mx.Discover()
+    -- the first group was added or the last one removed: Blizzard's bars come
+    -- back or go (the alpha is written only when that changes)
+    if Mx.alphaHooked and Mx.WantHidden() ~= Mx.hidden then Mx.ApplyHide() end
     for _, w in pairs(Mx.watchers) do
         local id = w:Entry()
         if id and Mx.wanted[id] then w:Push() end
@@ -177,9 +180,23 @@ local function InEditMode()
     return EditModeManagerFrame ~= nil and EditModeManagerFrame:IsShown() == true
 end
 
+-- Whether Blizzard's bars should be hidden now: the setting is on AND this spec
+-- has a group to replace them (a new player has none, and would be left with
+-- nothing). While the spec isn't known yet the groups are not asked for (that
+-- would create a phantom "spec 0", see D.Rebuild): the setting alone decides.
+function Mx.WantHidden()
+    if not NS.db or not NS.db.hideBlizzard then return false end
+    if not NS.SpecReady() then return true end
+    local ok, ids = pcall(NS.GroupIDs)
+    if not ok or type(ids) ~= "table" then return true end
+    return #ids > 0
+end
+
 function Mx.ApplyHide()
     local v = _G[Mx.VIEWER]
     if not C.CanTouch(v) then return end
+    -- worked out once per call; the SetAlpha hook below reads the answer
+    Mx.hidden = Mx.WantHidden()
     if not Mx.alphaHooked then
         Mx.alphaHooked = true
         local a = v:GetAlpha()
@@ -187,7 +204,7 @@ function Mx.ApplyHide()
         hooksecurefunc(v, "SetAlpha", function(self, alpha)
             if Mx.writing then return end
             if not issecret(alpha) then Mx.ownAlpha = alpha end
-            if NS.db.hideBlizzard and not InEditMode() then
+            if Mx.hidden and not InEditMode() then
                 Mx.writing = true
                 self:SetAlpha(0)
                 Mx.writing = false
@@ -199,6 +216,49 @@ function Mx.ApplyHide()
         end
     end
     Mx.writing = true
-    v:SetAlpha((NS.db.hideBlizzard and not InEditMode()) and 0 or (Mx.ownAlpha or 1))
+    v:SetAlpha((Mx.hidden and not InEditMode()) and 0 or (Mx.ownAlpha or 1))
     Mx.writing = false
+end
+
+----------------------------------------------------------------------------
+-- Is the Cooldown Manager on? (for the welcome window)
+-- Blizzard's own code: the switch is the CVar "cooldownViewerEnabled"
+-- (Blizzard_CooldownViewer/CooldownViewer.lua:1690, read at :1972), and the
+-- game can refuse the whole system: C_CooldownViewer.IsCooldownViewerAvailable()
+-- returns isAvailable, failureReason (CooldownViewerDocumentation.lua:76).
+-- The checkbox lives in the Advanced options category
+-- (Blizzard_SettingsDefinitions_Frame/AdvancedOptions.lua:8 and :331), which
+-- the Cooldown Manager's own "options" link opens with
+-- Settings.OpenToCategory(Settings.ADVANCED_OPTIONS_CATEGORY_ID)
+-- (Blizzard_CooldownViewer/CooldownViewerSettings.lua:2193).
+----------------------------------------------------------------------------
+
+-- "on" | "off" | "unknown", and a short reason when it isn't "on"/"off" because
+-- of the game ("unavailable: ...") or of a missing API.
+function Mx.CooldownManagerState()
+    local cv = C_CooldownViewer
+    if cv and cv.IsCooldownViewerAvailable then
+        local ok, avail, reason = pcall(cv.IsCooldownViewerAvailable)
+        if ok and avail == false then
+            return "unknown", "unavailable" .. ((type(reason) == "string" and not issecret(reason) and reason ~= "") and (": " .. reason) or "")
+        end
+    end
+    local get = (C_CVar and C_CVar.GetCVarBool) or GetCVarBool
+    if not get then return "unknown", "no CVar API" end
+    local ok, on = pcall(get, "cooldownViewerEnabled")
+    if not ok or issecret(on) or on == nil then return "unknown", "CVar not readable" end
+    return on and "on" or "off"
+end
+
+-- Opens the Advanced options at the Cooldown Manager's checkbox; the player
+-- switches it, we never do. false when it can't be opened now (in combat the
+-- settings panel is restricted, or Blizzard's settings are missing).
+function Mx.OpenCooldownManagerSetting()
+    if InCombatLockdown() then return false end
+    local S = Settings
+    if not (S and S.OpenToCategory and S.ADVANCED_OPTIONS_CATEGORY_ID) then return false end
+    -- the checkbox's label is its name in the list: the panel scrolls to it
+    local label = type(ENABLE_COOLDOWN_VIEWER) == "string" and ENABLE_COOLDOWN_VIEWER or nil
+    local ok = pcall(S.OpenToCategory, S.ADVANCED_OPTIONS_CATEGORY_ID, label)
+    return ok
 end

@@ -1407,6 +1407,8 @@ end
 
 function D.UpdatePreview()
     local want = (NS.Options and NS.Options.IsShown and NS.Options.IsShown()) or not NS.db.locked
+        -- the welcome window's last step shows the result with sample timers
+        or (NS.Welcome and NS.Welcome.WantsPreview and NS.Welcome.WantsPreview()) or false
     NS.Castbars.SetPreview(want)
     if NS.Resources.forceShow ~= want then
         NS.Resources.forceShow = want
