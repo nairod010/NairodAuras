@@ -79,7 +79,19 @@ local state = {
     look = NS.Looks.DEFAULT,                     -- step 3: the look picked (kept going back)
     fresh = true,                                -- step 3: the profile has no groups yet
     partial = false,                             -- step 3: a build made groups but did not finish
+    toFree = {},                                 -- ids of the groups built here that still hang from others
 }
+
+-- Make the groups built here plain screen positions (Layouts.lua: nothing may
+-- stay anchored after a setup). Called once the look is on, or when the guide
+-- closes first; the cast bar too only after a new player's build (withCast).
+local function FreeBuilt(withCast)
+    local gids = state.toFree
+    state.toFree = {}
+    if #gids == 0 and not withCast then return end
+    local ok, err = pcall(NS.Layouts.Free, gids, { cast = withCast == true })
+    if not ok then NS.Error("welcome", err) end
+end
 local active = false                             -- open, or waiting to come back
 local resume = nil                               -- nil | "combat" | "settings"
 local hiding = false                             -- we are hiding it ourselves
@@ -571,9 +583,11 @@ local function RunBuild(look)
     end
     if #keys == 0 then return "nothing" end
     building = true
-    local opts
-    if type(look) == "function" then opts = { look = look }
-    elseif look then opts = { look = NS.Looks.ForBuild(look) } end
+    -- noFree: the groups are freed after the look is on (FreeBuilt), because the
+    -- look changes the sizes of the bars they hang from
+    local opts = { noFree = true }
+    if type(look) == "function" then opts.look = look
+    elseif look then opts.look = NS.Looks.ForBuild(look) end
     local ok, res = pcall(NS.Layouts.Build, keys, NS.SpecKey(), opts)
     building = false
     state.stale = true                           -- what is tracked has changed
@@ -585,6 +599,7 @@ local function RunBuild(look)
     if #res.made > 0 then
         state.partial = true
         if not state.firstGid then state.firstGid = res.made[1].gid end
+        for _, m in ipairs(res.made) do state.toFree[#state.toFree + 1] = m.gid end
     end
     local problem
     if res.aborted then
@@ -635,6 +650,7 @@ local function BuildNew()
         W.Update()
         return
     end
+    FreeBuilt(true)                              -- the look is on: now they can be plain places
     W.Go(state.step + 1)
 end
 
@@ -712,6 +728,7 @@ local function KeepLook()
         end
     end
     if RunBuild(Copy) == "failed" then W.Update() return end
+    FreeBuilt(false)
     W.Go(state.step + 1)
 end
 
@@ -742,6 +759,7 @@ local function UseLook()
                 W.Update()
                 return
             end
+            FreeBuilt(false)                     -- (groups made before were freed again by Looks.Apply)
             W.Go(state.step + 1)
         end,
     })
@@ -1013,6 +1031,7 @@ local function Close()
     active = false
     Listen(false)
     NS.Display.UpdatePreview()
+    FreeBuilt(false)                             -- a partial build left unfinished: nothing stays anchored
 end
 
 -- Esc or the game? Esc comes with the key held down (the game menu's Esc
@@ -1027,6 +1046,7 @@ local function GuideGone(how)
     active = false
     Listen(false)
     NS.Display.UpdatePreview()
+    FreeBuilt(false)                             -- (a guide the game closes may come back: the groups are free all the same)
     local okKey, esc = pcall(IsKeyDown, "ESCAPE")
     if how == nil and (not okKey or esc) then
         Closed("Esc by the player")

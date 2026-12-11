@@ -188,6 +188,26 @@ local function PointXY(f, point)
     return x, y
 end
 
+-- Where a frame's point is on screen, as an offset from the screen's centre in
+-- UIParent units. NOT rounded: a 1-pixel gap and the sub-pixel alignment must
+-- survive (U.Reanchor rounds to whole units, which is fine for a drag but not
+-- for a layout). nil when it can't be read (not laid out yet, or secret): the
+-- caller leaves things as they are; it is never 0, 0 for "unknown".
+function U.ScreenOffset(f, point)
+    if not f then return nil end
+    local x, y = PointXY(f, point)
+    local cx, cy = PointXY(UIParent, "CENTER")
+    if not (x and y and cx and cy) then return nil end
+    local dx, dy = x - cx, y - cy
+    if dx ~= dx or dy ~= dy or math.abs(dx) > 20000 or math.abs(dy) > 20000 then return nil end
+    return dx, dy
+end
+
+-- the same for a group's placed frame (its box) or a resource / cast bar
+function U.PlacedOffset(gid, point)
+    return U.ScreenOffset(Placed(gid), point)
+end
+
 -- would anchoring gid to relTo loop back to gid?
 local function Loops(gid, relTo)
     local seen = {}

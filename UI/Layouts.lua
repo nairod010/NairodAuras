@@ -8,7 +8,12 @@
 --   NS.Layouts.Make(key, name, chosen, tag, opts)  one group; returns its id
 --                                and how many entries it got (nil on error)
 --   NS.Layouts.Build(keys, tag, opts)  several lists in one go (see below)
--- tag is the spec to build in. opts.look: see ApplyLook.
+--   NS.Layouts.Free(gids, { cast = bool })  make groups (and the cast bar) plain
+--                                screen positions once the layout has settled
+--   NS.Layouts.Relay(tag) / UndoRelay(rec)  a new look: lay out again the groups
+--                                still where a setup put them (see "Free positions")
+-- tag is the spec to build in. opts.look: see ApplyLook. opts.noFree: the
+-- caller frees the new groups itself (the welcome window, after its look).
 local ADDON, NS = ...
 
 local L = {}
@@ -57,49 +62,61 @@ L.CdmGroup = CdmGroup                            -- the guide asks the same ques
 --                                            resource bars
 --                                            Essential (8 a row)
 --                                            Utility (8 a row, icons 5 px smaller)
-local function Place(gid, key, tag)
-    local g, st = NS.Group(gid), NS.StyleOf(gid)
+-- Where the default layout puts a group: only the position (a new table), no
+-- style. Place uses it; Relay uses it alone, so that a new look never undoes
+-- the player's style changes.
+local function PosFor(gid, key, tag)
     local px = NS.PixelSize(UIParent)
     local top, bottom = NS.Resources.Stack()
     -- what sits right above the resources: the cast bar when it's on
     local overRes = NS.db.castbars.cast.enabled and "group:res:cast" or top
     if key == "bars" then
-        st.grow = "UP"
         local buffs = CdmGroup("buffs", tag)
         if buffs and buffs ~= gid then
-            g.pos = { point = "BOTTOMRIGHT", relTo = "group:" .. buffs, relPoint = "BOTTOMLEFT", x = -60, y = 0, box = true }
+            return { point = "BOTTOMRIGHT", relTo = "group:" .. buffs, relPoint = "BOTTOMLEFT", x = -60, y = 0, box = true }
         elseif overRes then
-            g.pos = { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px, box = true }
-        else
-            g.pos = { point = "BOTTOMRIGHT", relTo = "UIParent", relPoint = "CENTER", x = -60, y = -150, box = true }
+            return { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px, box = true }
         end
-        return
+        return { point = "BOTTOMRIGHT", relTo = "UIParent", relPoint = "CENTER", x = -60, y = -150, box = true }
     end
-    st.iconFlow, st.growH = nil, "CENTER"
     if key == "buffs" then
         -- above the cast bar (else the resources); more rows go up
-        st.growV = "UP"
-        g.pos = overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px, box = true }
+        return overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px, box = true }
             or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
-        return
     end
-    st.growV = "DOWN"
-    st.perRow = 8
     local above = key == "utility" and CdmGroup("essential", tag) or nil
-    if key == "utility" then
-        -- 5 px smaller than the Essential icons (or than its own size)
-        local ref = above and NS.StyleOf(above) or st
-        local w = (ref.iconWidth or ref.iconSize or 36)
-        local h = (ref.iconHeight or ref.iconSize or 36)
-        if ref.iconWidth == nil and ref.iconHeight == nil then
-            st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - 5), nil, nil
+    local rel = (above and above ~= gid and ("group:" .. above)) or bottom
+    return rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px, box = true }
+        or { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230, box = true }
+end
+
+-- A new group's grow directions, icons per row and (Utility) size, then its place.
+local function Place(gid, key, tag)
+    local g, st = NS.Group(gid), NS.StyleOf(gid)
+    if key == "bars" then
+        st.grow = "UP"
+    else
+        st.iconFlow, st.growH = nil, "CENTER"
+        if key == "buffs" then
+            st.growV = "UP"
         else
-            st.iconWidth, st.iconHeight = math.max(12, w - 5), math.max(12, h - 5)
+            st.growV = "DOWN"
+            st.perRow = 8
+            if key == "utility" then
+                local above = CdmGroup("essential", tag)
+                -- 5 px smaller than the Essential icons (or than its own size)
+                local ref = above and NS.StyleOf(above) or st
+                local w = (ref.iconWidth or ref.iconSize or 36)
+                local h = (ref.iconHeight or ref.iconSize or 36)
+                if ref.iconWidth == nil and ref.iconHeight == nil then
+                    st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - 5), nil, nil
+                else
+                    st.iconWidth, st.iconHeight = math.max(12, w - 5), math.max(12, h - 5)
+                end
+            end
         end
     end
-    local rel = (above and above ~= gid and ("group:" .. above)) or bottom
-    g.pos = rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px, box = true }
-        or { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230, box = true }
+    g.pos = PosFor(gid, key, tag)
 end
 
 -- The place for a look (part 2 of the welcome window): opts.look is a
@@ -144,15 +161,400 @@ local function Rebuild()
     NS.Display.ApplyPositions()
 end
 
+----------------------------------------------------------------------------
+-- Free positions: after a setup nothing hangs from anything
+----------------------------------------------------------------------------
+-- Place works the layout out (each group hangs from another, so a first look
+-- is right whatever the sizes), but a layout that stays anchored is a trap:
+-- dragging one group drags the others, and "Anchor to" runs into "that would
+-- anchor the group to itself". So once the build and the look are final, each
+-- group made by it becomes a plain screen position: relTo "UIParent", relPoint
+-- "CENTER", the same point Place gave it, x / y measured from where the box
+-- really is (not rounded, so the 1-pixel gaps and the sub-pixel alignment stay;
+-- nothing moves). The cast bar too, when asked (the guide's build for a new
+-- player), as BOTTOM of the screen centre (never "CENTER 0, -250": CB.Init
+-- turns that back into the automatic place).
+--
+-- Saved fields (all nil by default, so no migration; they are written only by
+-- this file and never copied into a group made from an import or a copy, which
+-- are made from pos and style alone):
+--   g.laid = { point, x, y, ref, sig }  on a group, and the same on the cast bar's
+--     settings (castbars.cast.laid): the place the setup gave it. A group is
+--     "still where the setup put it" while its pos is still exactly that; a new
+--     look then lays it out again (L.Relay) and frees it again. ref is what it
+--     hung from while it was laid out ("UIParent", "group:<gid>", "group:res:power",
+--     ...) and sig the saved place of that resource / cast bar then (ResSig), so a
+--     later look can tell "the reference is where it was" from "the player moved it".
+--   g.toFree = { point, relTo, relPoint, x, y }  on a group, and castbars.cast.toFree
+--     = true: "still to be made a plain position". Set when L.Free is asked,
+--     cleared when it is done, or when the place is no longer the one built. It
+--     survives a /reload and a group of a spec that is not being played: L.Scan
+--     asks again when the spec is played (login, spec change).
+-- A look lays a group out again only when it and what it hangs from are where
+-- the setup left them (a group: laid too, in the same record; a resource or cast
+-- bar: its sig is unchanged). If it hangs from something else now (another top
+-- resource bar, the cast bar switched on or off) it is left where it is. A group
+-- or cast bar the player moved or anchored is never touched.
+
+local function Plain(v) return type(v) == "number" and not (issecretvalue and issecretvalue(v)) end
+
+-- a group, or the cast bar's settings, still at the place the setup gave it
+local function IsLaid(t)
+    local l, p = t.laid, t.pos
+    if type(l) ~= "table" or type(p) ~= "table" or not (Plain(l.x) and Plain(l.y)) then return false end
+    if p.relTo ~= "UIParent" or p.relPoint ~= "CENTER" or p.point ~= l.point then return false end
+    return math.abs((p.x or 0) - l.x) < 0.01 and math.abs((p.y or 0) - l.y) < 0.01
+end
+
+-- Is the cast bar in its automatic place (hanging from the top resource bar)?
+-- On a new or reset profile castbars.cast.pos is NIL (Core.lua DEFAULTS: "no
+-- pos: above the resource bars"), and Castbars.lua CB.CastPos treats nil and
+-- { auto = true } alike, so both count here.
+local function CastAuto(cast)
+    local p = cast and cast.pos
+    if p == nil then return true end
+    return type(p) == "table" and p.auto ~= nil and p.auto ~= false
+end
+
+local function PosSig(p)
+    return table.concat({ tostring(p.point), tostring(p.relTo), tostring(p.relPoint), tostring(p.x), tostring(p.y) }, "|")
+end
+
+-- What a resource bar or the cast bar "is" for a group that hangs from it:
+-- something a look does not change (a bar's size is not its place), and that
+-- changes when the bar's place does, even if its own saved place does not:
+--   a resource bar, or a cast bar with a place of its own: its saved place, and
+--     what that hangs from ("group:res:..." its signature, "group:<gid>" that
+--     group's place and so on; 8 steps at most, so a loop can't hang);
+--   the automatic cast bar: it has no place of its own, it hangs from the top
+--     resource bar, so "auto" and that bar's signature;
+--   a cast bar a setup freed ("laid"): it hangs from the screen, nothing more.
+-- nil for anything else (the screen, a group, unknown).
+local ResSig
+
+local function ChainSig(pos, depth)
+    local s = PosSig(pos)
+    local rel = pos.relTo
+    if depth < 8 and type(rel) == "string" then
+        if rel:find("^group:res:") then
+            s = s .. "<" .. tostring(ResSig(rel, depth + 1))
+        else
+            local gid = rel:match("^group:(.+)$")
+            local g = gid and NS.Group(gid)
+            if g and type(g.pos) == "table" then s = s .. "<" .. ChainSig(g.pos, depth + 1) end
+        end
+    end
+    return s
+end
+
+ResSig = function(key, depth)
+    depth = depth or 0
+    local name = type(key) == "string" and key:match("^group:res:(.+)$")
+    if not name or not NS.db or depth > 8 then return nil end
+    if name == "cast" then
+        local c = NS.db.castbars and NS.db.castbars.cast
+        if not c then return nil end
+        if CastAuto(c) then
+            local top = NS.Resources.Stack()
+            if top then return "auto|" .. top .. "|" .. tostring(ResSig(top, depth + 1)) end
+            return "auto"
+        end
+        if IsLaid(c) then return "laid" end
+        return ChainSig(c.pos, depth)
+    end
+    local t = NS.db.resources and NS.db.resources[name]
+    if t and type(t.pos) == "table" then return ChainSig(t.pos, depth) end
+    return nil
+end
+
+-- Does what a laid group hangs from now (relTo of its new place) match what it
+-- hung from at the setup, and is that still where it was? okGroups: the groups
+-- of this record that are laid out again (a group it hangs from must be one).
+local function RefOK(laid, relTo, okGroups)
+    if type(laid.ref) ~= "string" or relTo ~= laid.ref then return false end
+    if relTo == "UIParent" then return true end
+    if relTo:find("^group:res:") then
+        local sig = ResSig(relTo)
+        return sig ~= nil and sig == laid.sig
+    end
+    local gid = relTo:match("^group:(.+)$")
+    return gid ~= nil and okGroups[gid] == true
+end
+
+-- The BOTTOM of the cast bar as an offset from the screen's centre, worked out
+-- from where its automatic place puts it (the bar itself is hidden when it is
+-- not casting, so it is not measured): the place of what it hangs from, plus
+-- its offset, moved from its own point to its bottom middle. nil if unknown.
+local function CastOffset()
+    local U, CB = NS.Unlock, NS.Castbars
+    local rec = U and U.extra and U.extra["res:cast"]
+    local a = rec and rec.anchor and rec.anchor()
+    if not (a and CB and CB.CastPos) then return nil end
+    local p = CB.CastPos()
+    local rel = U.Resolve(p.relTo, p, a)
+    local rx, ry = U.ScreenOffset(rel, p.relPoint or p.point or "CENTER")
+    local ok, w, h = pcall(function() return a:GetWidth(), a:GetHeight() end)
+    if not (rx and ok and Plain(w) and Plain(h) and Plain(p.x or 0) and Plain(p.y or 0)) then return nil end
+    local point = p.point or "CENTER"
+    local ox = point:find("LEFT", 1, true) and -w / 2 or (point:find("RIGHT", 1, true) and w / 2 or 0)
+    local oy = point:find("TOP", 1, true) and h / 2 or (point:find("BOTTOM", 1, true) and -h / 2 or 0)
+    -- (the cast bar and the groups are children of the screen: the same scale)
+    return rx + (p.x or 0) - ox, ry + (p.y or 0) - oy - h / 2, p.relTo or "UIParent"
+end
+
+local pend, pendCast, pendTries, timerOn, waits = {}, nil, 0, false, 0
+local RunFree
+
+local function Kick(delay)
+    if timerOn then return end
+    timerOn = true
+    C_Timer.After(delay, function()
+        timerOn = false
+        local ok, err = pcall(RunFree)
+        if not ok then NS.Error("layouts", err) end
+    end)
+end
+
+-- Measures every waiting group, then writes all of them (nothing is applied
+-- between, so one write can't change another's measure), then places once.
+RunFree = function()
+    if next(pend) == nil and not pendCast then pendTries = 0 return end
+    if InCombatLockdown() then return end                -- the end of the fight asks again
+    -- a rebuild or a layout still running: wait (everything queued by the
+    -- build runs within a few frames: Resources / Castbars layout next frame,
+    -- the width sync after 0.1 s); not for ever (the marks are still saved)
+    if NS.holdRebuild or not (NS.Display and NS.Display.built) then
+        waits = waits + 1
+        if waits < 40 then Kick(0.3) else wipe(pend) pendCast, waits = nil, 0 end
+        return
+    end
+    waits = 0
+    local U = NS.Unlock
+    local unknown, wrote = false, false
+    local freed, castFreed = {}, nil
+    for gid, e in pairs(pend) do
+        local g = NS.Group(gid)
+        local p = g and g.pos
+        if g ~= e.g or p ~= e.pos or p.point ~= e.point or p.relTo ~= e.relTo or p.relPoint ~= e.relPoint
+            or p.x ~= e.x or p.y ~= e.y then
+            pend[gid] = nil                              -- gone, or somebody set another place meanwhile
+            -- (a place of somebody's own: not ours to free). Only this very group:
+            -- after a profile switch the same id is another profile's group
+            if g and g == e.g then g.toFree = nil end
+        else
+            local point = e.pos.point or "CENTER"
+            local x, y = U.PlacedOffset(gid, point)
+            if x then
+                g.pos = { point = point, relTo = "UIParent", relPoint = "CENTER", x = x, y = y, box = true }
+                g.laid = { point = point, x = x, y = y }
+                g.toFree = nil
+                freed[#freed + 1] = { g = g, ref = e.relTo }
+                pend[gid] = nil
+                wrote = true
+            else
+                unknown = true                           -- can't be read now: it stays as it is, and is asked again
+            end
+        end
+    end
+    if pendCast then
+        local c = pendCast
+        local cast = NS.db and NS.db.castbars and NS.db.castbars.cast
+        if cast ~= c.t or cast.pos ~= c.pos or not cast.enabled or not CastAuto(cast) then
+            pendCast = nil
+            if cast == c.t and not CastAuto(cast) then cast.toFree = nil end
+        else
+            local x, y, ref = CastOffset()
+            if x then
+                cast.pos = { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = x, y = y }
+                cast.laid = { point = "BOTTOM", x = x, y = y }
+                cast.toFree = nil
+                castFreed = { cast = cast, ref = ref }
+                pendCast = nil
+                wrote = true
+            else
+                unknown = true
+            end
+        end
+    end
+    -- what each one hung from, and that thing's place, now that all are written
+    -- (a group that hung from the cast bar freed in this pass sees it as "laid")
+    for _, f in ipairs(freed) do
+        f.g.laid.ref, f.g.laid.sig = f.ref, ResSig(f.ref)
+    end
+    if castFreed then
+        castFreed.cast.laid.ref, castFreed.cast.laid.sig = castFreed.ref, ResSig(castFreed.ref)
+    end
+    if wrote then
+        NS.Display.ApplyPositions()                      -- (also the resource and cast bars)
+        if U.active then U.Refresh() end
+    end
+    if unknown then
+        pendTries = pendTries + 1
+        if pendTries < 6 then
+            Kick(0.5)
+        else
+            wipe(pend)                                   -- still anchored; their marks stay (L.Scan asks again later)
+            pendCast, pendTries = nil, 0
+        end
+    else
+        pendTries = 0
+    end
+end
+
+-- Asks again for everything marked to be freed in the spec being played: after
+-- a login or reload, a spec change, or a build made for a spec that was not being
+-- played (the groups have no frames until it is). A mark whose place is not the
+-- one built any more was changed by the player: it is dropped, not used.
+local function Scan()
+    if not (NS.db and NS.SpecReady() and NS.Display and NS.Display.built) then return end
+    for _, gid in ipairs(NS.GroupIDs()) do
+        local g = NS.Group(gid)
+        local m, p = g and g.toFree, g and g.pos
+        if type(m) == "table" then
+            if type(p) == "table" and p.point == m.point and p.relTo == m.relTo and p.relPoint == m.relPoint
+                and p.x == m.x and p.y == m.y then
+                pend[gid] = { g = g, pos = p, point = m.point, relTo = m.relTo, relPoint = m.relPoint, x = m.x, y = m.y }
+            else
+                g.toFree = nil
+            end
+        end
+    end
+    local cast = NS.db.castbars and NS.db.castbars.cast
+    if cast and cast.toFree then
+        if not CastAuto(cast) then
+            cast.toFree = nil
+        elseif cast.enabled then
+            pendCast = { t = cast, pos = cast.pos }
+        end
+    end
+    if next(pend) ~= nil or pendCast then
+        pendTries = 0
+        Kick(0.3)
+    end
+end
+
+local freeEv = CreateFrame("Frame")
+freeEv:RegisterEvent("PLAYER_REGEN_ENABLED")
+freeEv:RegisterEvent("PLAYER_ENTERING_WORLD")
+freeEv:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
+freeEv:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_REGEN_ENABLED" then
+        if next(pend) ~= nil or pendCast then Kick(0.3) end
+    else
+        -- once the bars are built (Core rebuilds on these events)
+        C_Timer.After(2, function()
+            local ok, err = pcall(Scan)
+            if not ok then NS.Error("layouts", err) end
+        end)
+    end
+end)
+
+-- Make these groups (ids) plain screen positions once the layout has settled
+-- (a third of a second later; after a fight if one starts). opts.cast: the cast
+-- bar too, if its place is still the automatic one. A group whose place is
+-- changed by anybody before that is left alone.
+function L.Free(gids, opts)
+    for _, gid in ipairs(gids or {}) do
+        local g = NS.Group(gid)
+        if g and type(g.pos) == "table" then
+            -- the place as built, saved: it survives a reload and a spec that is
+            -- not being played (L.Scan); it is also what a drag or a nudge, which
+            -- change the table in place, is told apart by
+            local p = g.pos
+            g.toFree = { point = p.point, relTo = p.relTo, relPoint = p.relPoint, x = p.x, y = p.y }
+            -- a group of a spec that is not being played has no frames yet
+            if NS.HasGroup(gid) then
+                pend[gid] = { g = g, pos = p, point = p.point, relTo = p.relTo, relPoint = p.relPoint, x = p.x, y = p.y }
+            end
+        end
+    end
+    if opts and opts.cast then
+        local cast = NS.db and NS.db.castbars and NS.db.castbars.cast
+        if cast and cast.enabled and CastAuto(cast) then
+            cast.toFree = true
+            pendCast = { t = cast, pos = cast.pos }
+        end
+    end
+    if next(pend) ~= nil or pendCast then
+        pendTries = 0
+        Kick(0.3)
+    end
+end
+
+-- A new look has changed sizes: lay out again, in LISTS order, the groups of
+-- this spec that are still exactly where the setup put them, and the cast bar
+-- if it is (only positions: the style stays as the player and the look have it).
+-- They hang from each other again until L.Free has measured them. Returns a
+-- record for L.UndoRelay and for L.Free (rec.gids, rec.cast), or nil.
+function L.Relay(tag)
+    -- only the spec being played: the groups of another spec have no frames to
+    -- measure, and would be left hanging
+    if tostring(tag) ~= tostring(NS.SpecKey()) then return nil end
+    local rec = { groups = {}, gids = {} }
+    -- Decide first, change after: every test reads the places as they are now.
+    -- LISTS order, so what a group hangs from (Essential, Buffs) is decided
+    -- before it (Utility, Tracked bars).
+    local okGroups = {}
+    for _, d in ipairs(L.LISTS) do
+        for _, gid in ipairs(NS.GroupIDs(tag)) do
+            local g = NS.Group(gid)
+            if g and g.cdmList == d.key and IsLaid(g) then
+                local new = PosFor(gid, d.key, tag)
+                if RefOK(g.laid, new.relTo, okGroups) then
+                    okGroups[gid] = true
+                    rec.groups[#rec.groups + 1] = { gid = gid, g = g, pos = NS.CopyTable(g.pos),
+                        laid = NS.CopyTable(g.laid), new = new }
+                    rec.gids[#rec.gids + 1] = gid
+                end
+            end
+        end
+    end
+    -- the cast bar: it hangs from the top resource bar (or the screen); it goes
+    -- back to the automatic place only if that is the bar it hung from, and the
+    -- bar is where it was
+    local cast = NS.db and NS.db.castbars and NS.db.castbars.cast
+    local castNew
+    if cast and cast.enabled and IsLaid(cast) then
+        local top = NS.Resources.Stack() or "UIParent"
+        if RefOK(cast.laid, top, okGroups) then
+            castNew = { auto = true }
+            rec.cast = { t = cast, pos = NS.CopyTable(cast.pos), laid = NS.CopyTable(cast.laid), new = castNew }
+        end
+    end
+    for _, e in ipairs(rec.groups) do e.g.pos = e.new end
+    if castNew then cast.pos = castNew end
+    if #rec.groups == 0 and not rec.cast then return nil end
+    return rec
+end
+
+-- puts back what L.Relay changed, except for a place the player has set since
+function L.UndoRelay(rec)
+    if not rec then return end
+    for _, e in ipairs(rec.groups) do
+        local g = NS.Group(e.gid)
+        if g == e.g and (g.pos == e.new or IsLaid(g)) then
+            g.pos, g.laid, g.toFree = e.pos, e.laid, nil
+        end
+    end
+    local c = rec.cast
+    local cast = NS.db and NS.db.castbars and NS.db.castbars.cast
+    if c and cast == c.t and (cast.pos == c.new or IsLaid(cast)) then
+        cast.pos, cast.laid, cast.toFree = c.pos, c.laid, nil
+    end
+end
+
 -- One group from `chosen` (a list of entries), rebuilt and positioned.
 -- Returns its id and the number of entries added; on an error it is reported
--- and nothing is returned (the group may be half made, as before).
+-- and nothing is returned (the group may be half made, as before). The group
+-- is freed (see above) unless opts.noFree: then the caller frees it with
+-- L.Free once the look is applied.
 function L.Make(key, name, chosen, tag, opts)
     NS.holdRebuild = true
     local ok, gid, added = pcall(MakeRaw, key, name, chosen, tag, opts)
     NS.holdRebuild = nil
     if not ok then geterrorhandler()(gid) return end
     Rebuild()
+    if not (opts and opts.noFree) then L.Free({ gid }) end
     return gid, added
 end
 
@@ -203,6 +605,11 @@ function L.Build(keys, tag, opts)
     end)
     NS.holdRebuild = nil
     if not ok then geterrorhandler()(err) end
-    if #res.made > 0 then Rebuild() end
+    res.gids = {}
+    for _, m in ipairs(res.made) do res.gids[#res.gids + 1] = m.gid end
+    if #res.made > 0 then
+        Rebuild()
+        if not (opts and opts.noFree) then L.Free(res.gids) end
+    end
     return res
 end
