@@ -1416,7 +1416,7 @@ local function BuildAddPage()
         end)
     end
     f:Note(function()
-        return "Each button lists what your Cooldown Manager has under that heading and you've learned with your current talents (it doesn't need to be turned on). Tick what you want and a new group is made with it: Essential and Utility (8 a row, Utility 5 px smaller) under your resource bars, Buffs above the cast bar, Tracked bars 60 px to the left of the Buffs."
+        return "Each button lists what your Cooldown Manager has under that heading and you've learned with your current talents (it doesn't need to be turned on). Tick what you want and a new group is made with it: Essential and Utility (8 a row, Utility 5 px smaller) under your resource bars, Buffs above the cast bar. \"Tracked bars...\" makes a group of bars 60 px to the left of the Buffs; \"All four at once\" makes the tracked auras icons too, in the Buffs group (a Buffs group you already have takes them; it stays where it is)."
     end, 40)
     f:Buttons({
         { "Essential cooldowns...", function(btn) OpenPicker(btn, "essential", "Essential cooldowns") end, nil, 170 },
@@ -1426,16 +1426,21 @@ local function BuildAddPage()
     })
     f:Buttons({
         { "All four at once", function()
-            local res = NS.Layouts.Build(nil, Spec())
-            local made = #res.made
+            -- the standard layout: the tracked auras are icons, in the Buffs group
+            local res = NS.Layouts.Build(nil, Spec(), { barsAs = "icons" })
+            local made, joined = #res.made, #res.joined
             if made > 0 then
                 -- the last one made is selected, as each group used to be in turn
                 O.SelectGroup(res.made[made].gid)
+            elseif joined > 0 then
+                O.SelectGroup(res.joined[joined].gid)
             end
             if res.aborted then
                 cdmMsg = "|cffff8080Can't read the Cooldown Manager right now (" .. (res.aborted.why or "?") .. ").|r"
-            elseif made == 0 then
+            elseif made == 0 and joined == 0 then
                 cdmMsg = "|cffff8080Nothing new to add from the Cooldown Manager.|r"
+            elseif joined > 0 then
+                cdmMsg = ("|cff55ff55%d groups made, %d entries added (new buffs went into your Buffs group, which stays where it is).|r"):format(made, res.entries)
             else
                 cdmMsg = ("|cff55ff55%d groups made, %d entries added, laid out under your resource bars.|r"):format(made, res.entries)
             end

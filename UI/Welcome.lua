@@ -62,7 +62,7 @@ local CARDS = {
     { key = "essential", title = "Main cooldowns" },
     { key = "utility", title = "Utility" },
     { key = "buffs", title = "Buffs" },
-    { key = "bars", title = "Tracked bars" },
+    { key = "bars", title = "Tracked auras" },       -- shown as icons (in the Buffs group) or as bars
 }
 local MAX_ICONS = 6
 
@@ -80,6 +80,7 @@ local state = {
     fresh = true,                                -- step 3: the profile has no groups yet
     partial = false,                             -- step 3: a build made groups but did not finish
     toFree = {},                                 -- ids of the groups built here that still hang from others
+    barsAs = "icons",                            -- step 2: the "Tracked auras" card is built as "icons" (into the Buffs group) or "bars"
 }
 
 -- Make the groups built here plain screen positions (Layouts.lua: nothing may
@@ -514,6 +515,22 @@ local function BuildCard(S, card)
         W.Update()
     end)
     b.key = card.key
+    if card.key == "bars" then
+        -- "Show as: Icons | Bars": the selected one is the accent button
+        b.as = {}
+        b.asText = UI.Text(b, "Show as", 12, C.dim, "RIGHT")
+        b.asText:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -12 - 2 * 62, 12)
+        for i, opt in ipairs({ { "icons", "Icons" }, { "bars", "Bars" } }) do
+            local function Choose()
+                if building or state.barsAs == opt[1] then return end
+                state.barsAs = opt[1]
+                W.Update()
+            end
+            local pair = { plain = UI.Button(b, opt[2], 56, 20, Choose), sel = UI.Button(b, opt[2], 56, 20, Choose, "accent") }
+            for _, bt in pairs(pair) do bt:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -12 - (2 - i) * 62, 8) end
+            b.as[opt[1]] = pair
+        end
+    end
     return b
 end
 
@@ -544,6 +561,14 @@ local function UpdateStep2(S)
         end
         b.why:SetShown(not info.enabled)
         b.why:SetText(info.why or "")
+        if b.as then
+            b.asText:SetShown(info.enabled == true)
+            for id, pair in pairs(b.as) do
+                local picked = state.barsAs == id
+                pair.sel:SetShown(info.enabled == true and picked)
+                pair.plain:SetShown(info.enabled == true and not picked)
+            end
+        end
         -- the title keeps clear of the count, whatever the font
         b.title:SetWidth(math.max(40, CW - 52 - 12 - TextW(count, 12) - 10))
     end
@@ -581,11 +606,12 @@ local function RunBuild(look)
         local info = state.lists[card.key]
         if info and info.enabled and state.ticks[card.key] then keys[#keys + 1] = card.key end
     end
+    state.builtEssential = false                 -- set below: did THIS build make the Essential group?
     if #keys == 0 then return "nothing" end
     building = true
     -- noFree: the groups are freed after the look is on (FreeBuilt), because the
     -- look changes the sizes of the bars they hang from
-    local opts = { noFree = true }
+    local opts = { noFree = true, barsAs = state.barsAs }
     if type(look) == "function" then opts.look = look
     elseif look then opts.look = NS.Looks.ForBuild(look) end
     local ok, res = pcall(NS.Layouts.Build, keys, NS.SpecKey(), opts)
@@ -596,15 +622,21 @@ local function RunBuild(look)
         state.msg = Red("Something went wrong while building. Nothing more was added.")
         return "failed"
     end
+    state.builtEssential = false
     if #res.made > 0 then
         state.partial = true
         if not state.firstGid then state.firstGid = res.made[1].gid end
-        for _, m in ipairs(res.made) do state.toFree[#state.toFree + 1] = m.gid end
+        for _, m in ipairs(res.made) do
+            state.toFree[#state.toFree + 1] = m.gid
+            if m.key == "essential" then state.builtEssential = true end
+        end
     end
+    -- (res.joined: new auras added to a group the spec had; nothing to free there)
+    local didSomething = #res.made > 0 or #res.joined > 0
     local problem
     if res.aborted then
         problem = "Couldn't read the Cooldown Manager" .. (res.aborted.why and (" (" .. tostring(res.aborted.why) .. ")") or "") .. ". "
-            .. ((#res.made > 0) and "What was read is built; try again for the rest." or "Nothing was built.")
+            .. (didSomething and "What was read is built; try again for the rest." or "Nothing was built.")
     else
         for _, s in ipairs(res.skipped) do
             if s.reason == "error" then problem = "Something went wrong building " .. s.name .. "; the others are done." end
@@ -614,7 +646,7 @@ local function RunBuild(look)
         state.msg = Red(problem)
         return "failed"
     end
-    return #res.made > 0 and "done" or "nothing"
+    return didSomething and "done" or "nothing"
 end
 
 -- common start of the three buttons: nothing in combat, one at a time
@@ -650,6 +682,10 @@ local function BuildNew()
         W.Update()
         return
     end
+    -- the bars as wide as the main icon row, the class resource a pixel above the
+    -- power bar (what the look has not already done); then everything is freed
+    local okF, errF = pcall(NS.Layouts.Fit, NS.SpecKey(), true)
+    if not okF then NS.Error("welcome", errF) end
     FreeBuilt(true)                              -- the look is on: now they can be plain places
     W.Go(state.step + 1)
 end
@@ -728,6 +764,14 @@ local function KeepLook()
         end
     end
     if RunBuild(Copy) == "failed" then W.Update() return end
+    -- another spec of a profile the guide set up: the main icons as wide as the
+    -- bars (nothing for a profile made before this: Refit needs the record).
+    -- Only when this build made the Essential group: icons the player already
+    -- has are not resized by "keep my look".
+    if state.builtEssential then
+        local okF, errF = pcall(NS.Layouts.Refit, NS.SpecKey())
+        if not okF then NS.Error("welcome", errF) end
+    end
     FreeBuilt(false)
     W.Go(state.step + 1)
 end

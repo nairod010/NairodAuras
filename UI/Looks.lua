@@ -82,10 +82,10 @@ local DATA = {
             font = "Fira Sans", outline = "OUTLINE", fontSize = 12, stackSize = 13,
             width = 220, height = 20, spacing = 2, iconZoom = 8 },
         icons = { border = true, borderSize = 1, borderColor = BLACK, font = "Fira Sans", outline = "OUTLINE",
-            iconFontSize = 13, iconStackSize = 14, iconSize = 36, iconZoom = 8, iconSpacing = 4 },
+            iconFontSize = 13, iconStackSize = 14, iconSize = 36, iconZoom = 8, iconSpacing = 1 },
         res = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, border = true, borderSize = 1,
             borderColor = BLACK, font = "Fira Sans", fontSize = 12, outline = "OUTLINE",
-            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
+            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 1 },
         cast = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
             color = { 0.90, 0.73, 0.27, 1 }, spark = true, border = true, borderSize = 1, borderColor = BLACK,
             font = "Fira Sans", outline = "OUTLINE", height = 20, nameSize = 11, timerSize = 11 },
@@ -100,10 +100,10 @@ local DATA = {
             font = "Barlow", outline = "OUTLINE", fontSize = 12, stackSize = 13,
             width = 220, height = 20, spacing = 1, iconZoom = 8 },
         icons = { border = true, borderSize = 1, borderColor = BLACK, font = "Barlow", outline = "OUTLINE",
-            iconFontSize = 14, iconStackSize = 13, iconSize = 36, iconZoom = 8, iconSpacing = 2 },
+            iconFontSize = 14, iconStackSize = 13, iconSize = 36, iconZoom = 8, iconSpacing = 1 },
         res = { texture = "Flat", bgTexture = "Flat", bgColor = { 0.07, 0.07, 0.08, 0.90 }, border = true, borderSize = 1,
             borderColor = BLACK, font = "Barlow", fontSize = 12, outline = "OUTLINE",
-            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
+            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 1 },
         cast = { texture = "Flat", bgTexture = "Flat", bgColor = { 0.07, 0.07, 0.08, 0.90 }, classColor = true,
             color = { 0.90, 0.73, 0.27, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK,
             font = "Barlow", outline = "OUTLINE", height = 20, nameSize = 11, timerSize = 11 },
@@ -121,10 +121,10 @@ local DATA = {
             font = "Poppins", outline = "OUTLINE", fontSize = 11, stackSize = 12,
             width = 220, height = 20, spacing = 3, iconZoom = 8 },
         icons = { border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 }, font = "Poppins", outline = "OUTLINE",
-            iconFontSize = 12, iconStackSize = 12, iconSize = 36, iconZoom = 8, iconSpacing = 4 },
+            iconFontSize = 12, iconStackSize = 12, iconSize = 36, iconZoom = 8, iconSpacing = 2 },
         res = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, border = true, borderSize = 1,
             borderColor = { 0.23, 0.25, 0.28, 1 }, font = "Poppins", fontSize = 11, outline = "OUTLINE",
-            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
+            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 1 },
         cast = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, classColor = false,
             color = { 0.80, 0.69, 0.50, 1 }, spark = false, border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 },
             font = "Poppins", outline = "OUTLINE", height = 20, nameSize = 11, timerSize = 11 },
@@ -137,10 +137,10 @@ local DATA = {
             font = "Barlow Condensed", outline = "", fontSize = 12, stackSize = 12,
             width = 200, height = 12, spacing = 3, iconZoom = 12 },
         icons = { border = false, borderSize = 1, borderColor = BLACK, font = "Barlow Condensed", outline = "",
-            iconFontSize = 12, iconStackSize = 12, iconSize = 32, iconZoom = 12, iconSpacing = 3 },
+            iconFontSize = 12, iconStackSize = 12, iconSize = 32, iconZoom = 12, iconSpacing = 2 },
         res = { texture = "MAB Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, border = false, borderSize = 1,
             borderColor = BLACK, font = "Barlow Condensed", fontSize = 11, outline = "",
-            ["power.height"] = 8, ["class.height"] = 6, ["class.gap"] = 2 },
+            ["power.height"] = 8, ["class.height"] = 6, ["class.gap"] = 1 },
         cast = { texture = "MAB Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, classColor = true,
             color = { 0.85, 0.88, 0.92, 1 }, spark = false, border = false, borderSize = 1, borderColor = BLACK,
             font = "Barlow Condensed", outline = "", height = 12, nameSize = 11, timerSize = 11 },
@@ -153,10 +153,10 @@ local DATA = {
             font = "Lato", outline = "THICKOUTLINE", fontSize = 16, stackSize = 16,
             width = 260, height = 30, spacing = 3, iconZoom = 6 },
         icons = { border = true, borderSize = 2, borderColor = BLACK, font = "Lato", outline = "THICKOUTLINE",
-            iconFontSize = 20, iconStackSize = 20, iconSize = 46, iconZoom = 6, iconSpacing = 6 },
+            iconFontSize = 20, iconStackSize = 20, iconSize = 46, iconZoom = 6, iconSpacing = 2 },
         res = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, border = true, borderSize = 2,
             borderColor = BLACK, font = "Lato", fontSize = 15, outline = "THICKOUTLINE",
-            ["power.height"] = 20, ["class.height"] = 14, ["class.gap"] = 4 },
+            ["power.height"] = 20, ["class.height"] = 14, ["class.gap"] = 2 },
         cast = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.75 }, classColor = true,
             color = { 0.95, 0.75, 0.20, 1 }, spark = false, border = true, borderSize = 2, borderColor = BLACK,
             font = "Lato", outline = "THICKOUTLINE", height = 28, nameSize = 15, timerSize = 15 },
@@ -169,10 +169,10 @@ local DATA = {
             font = "PT Sans Narrow", outline = "OUTLINE", fontSize = 11, stackSize = 11,
             width = 170, height = 14, spacing = 1, iconZoom = 9 },
         icons = { border = true, borderSize = 1, borderColor = BLACK, font = "PT Sans Narrow", outline = "OUTLINE",
-            iconFontSize = 11, iconStackSize = 11, iconSize = 28, iconZoom = 9, iconSpacing = 2 },
+            iconFontSize = 11, iconStackSize = 11, iconSize = 28, iconZoom = 9, iconSpacing = 1 },
         res = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, border = true, borderSize = 1,
             borderColor = BLACK, font = "PT Sans Narrow", fontSize = 10, outline = "OUTLINE",
-            ["power.height"] = 10, ["class.height"] = 8, ["class.gap"] = 2 },
+            ["power.height"] = 10, ["class.height"] = 8, ["class.gap"] = 1 },
         cast = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
             color = { 0.90, 0.73, 0.27, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK,
             font = "PT Sans Narrow", outline = "OUTLINE", height = 14, nameSize = 10, timerSize = 10 },
@@ -277,6 +277,9 @@ local function UtilitySize(style, essential)
         style.iconSize = size
     end
 end
+
+-- for Layouts.lua Fit: the Essential icons made as wide as the shared bars
+L.SetIconSize, L.UtilitySize = SetIconSize, UtilitySize
 
 ----------------------------------------------------------------------------
 -- For the welcome window
@@ -411,6 +414,10 @@ function L.Apply(id, tag)
     -- freed again once the layout has settled. A place the player chose stays.
     -- (Positions only: the styles are as they are now.)
     snap.relay = NS.Layouts.Relay(tag)
+    -- (after Relay, which tests the places as the setup left them) the shared
+    -- bars as wide as the Essential row, the class resource a pixel above the
+    -- power bar: only what the setup made and the player did not change
+    snap.fit = NS.Layouts.Refit(tag)
 
     snapshot = snap
     Redraw()
@@ -453,6 +460,7 @@ function L.Undo()
         if live[b.rec.t] then Restore(b.rec, b.keys) end
     end
     NS.Layouts.UndoRelay(snap.relay)        -- the places the look laid out again, as they were
+    NS.Layouts.UndoFit(snap.fit)            -- the widths and the class resource's place, as they were
     Redraw()
     return true
 end
