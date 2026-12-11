@@ -206,6 +206,16 @@ local function IsLaid(t)
     return math.abs((p.x or 0) - l.x) < 0.01 and math.abs((p.y or 0) - l.y) < 0.01
 end
 
+-- Is the cast bar in its automatic place (hanging from the top resource bar)?
+-- On a new or reset profile castbars.cast.pos is NIL (Core.lua DEFAULTS: "no
+-- pos: above the resource bars"), and Castbars.lua CB.CastPos treats nil and
+-- { auto = true } alike, so both count here.
+local function CastAuto(cast)
+    local p = cast and cast.pos
+    if p == nil then return true end
+    return type(p) == "table" and p.auto ~= nil and p.auto ~= false
+end
+
 local function PosSig(p)
     return table.concat({ tostring(p.point), tostring(p.relTo), tostring(p.relPoint), tostring(p.x), tostring(p.y) }, "|")
 end
@@ -243,8 +253,8 @@ ResSig = function(key, depth)
     if not name or not NS.db or depth > 8 then return nil end
     if name == "cast" then
         local c = NS.db.castbars and NS.db.castbars.cast
-        if not (c and type(c.pos) == "table") then return nil end
-        if c.pos.auto then
+        if not c then return nil end
+        if CastAuto(c) then
             local top = NS.Resources.Stack()
             if top then return "auto|" .. top .. "|" .. tostring(ResSig(top, depth + 1)) end
             return "auto"
@@ -349,9 +359,9 @@ RunFree = function()
     if pendCast then
         local c = pendCast
         local cast = NS.db and NS.db.castbars and NS.db.castbars.cast
-        if cast ~= c.t or type(cast.pos) ~= "table" or cast.pos ~= c.pos or not cast.enabled or not cast.pos.auto then
+        if cast ~= c.t or cast.pos ~= c.pos or not cast.enabled or not CastAuto(cast) then
             pendCast = nil
-            if cast == c.t and not (type(cast.pos) == "table" and cast.pos.auto) then cast.toFree = nil end
+            if cast == c.t and not CastAuto(cast) then cast.toFree = nil end
         else
             local x, y, ref = CastOffset()
             if x then
@@ -411,7 +421,7 @@ local function Scan()
     end
     local cast = NS.db.castbars and NS.db.castbars.cast
     if cast and cast.toFree then
-        if type(cast.pos) ~= "table" or not cast.pos.auto then
+        if not CastAuto(cast) then
             cast.toFree = nil
         elseif cast.enabled then
             pendCast = { t = cast, pos = cast.pos }
@@ -460,7 +470,7 @@ function L.Free(gids, opts)
     end
     if opts and opts.cast then
         local cast = NS.db and NS.db.castbars and NS.db.castbars.cast
-        if cast and cast.enabled and type(cast.pos) == "table" and cast.pos.auto then
+        if cast and cast.enabled and CastAuto(cast) then
             cast.toFree = true
             pendCast = { t = cast, pos = cast.pos }
         end
