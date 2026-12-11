@@ -6,14 +6,18 @@
 -- hides, and comes back on step 2 when that window closes. Step 2 only
 -- chooses; step 3 builds what is ticked in the look picked (a new player), or
 -- asks before it changes the look of groups you already have ("Use this
--- look" / "Keep my look"). It opens by itself once on a new install
--- (NS.MaybeOpenWelcome), from /mab welcome and from the General page.
+-- look" / "Keep my look"). It opens by itself whenever it is due
+-- (NS.WelcomeDue in Core.lua: only the Default profile exists and it has no
+-- aura at all; NS.MaybeOpenWelcome), the same for every empty profile, and
+-- from /mab welcome and the General page by hand (never needed).
 --
--- How it closes, and what that does to the "finished" flag (NS.WelcomeDone):
---   the X, Skip, Finish, Open options   finished: it doesn't come by itself again
+-- How it closes, and what that does to the "closed" mark (NS.WelcomeDone sets
+-- db.guideClosed, only while the profile is still empty):
+--   the X, Skip, Finish, Open options   closed: it doesn't come by itself again
+--                                         for this empty profile
 --   Esc, the game closing special frames, Blizzard's settings window opening,
---   the options window opening           only hidden: not finished (a new
---                                         player sees it again at the next login)
+--   the options window opening           only hidden: not closed (it comes
+--                                         again at the next login)
 --   combat starting, Blizzard's settings or Advanced Cooldown Settings window
 --   being open, unlock mode ("Move my bars")
 --                                         hidden for a while, back on the same
@@ -413,15 +417,11 @@ local function EnsureLists()
     return false
 end
 
--- does the profile have a group in any spec? (a new player has none)
-local function AnyGroups()
-    local specs = NS.db and NS.db.specs
-    if type(specs) == "table" then
-        for _, spec in pairs(specs) do
-            if type(spec) == "table" and type(spec.groupOrder) == "table" and #spec.groupOrder > 0 then return true end
-        end
-    end
-    return #NS.GroupIDs(NS.SpecKey()) > 0
+-- does the profile have an aura anywhere (any spec, any class)? The same rule
+-- as the one that makes the guide due (NS.ProfileIsEmpty): groups do not count,
+-- so a profile with only empty groups is a new player's too.
+local function HasAuras()
+    return not NS.ProfileIsEmpty(NS.db)
 end
 
 local function AnyTicked()
@@ -672,11 +672,8 @@ end
 
 -- does this spec have an Essential group? (Layouts sizes Utility from it)
 local function HasEssential()
-    for _, gid in ipairs(NS.GroupIDs(NS.SpecKey())) do
-        local g = NS.Group(gid)
-        if g and g.cdmList == "essential" then return true end
-    end
-    return false
+    -- the same test as Layouts uses: a group with no aura does not count
+    return NS.Layouts.CdmGroup("essential", NS.SpecKey()) ~= nil
 end
 
 -- groups exist, "Keep my look": build what is ticked with the look you already
@@ -755,7 +752,7 @@ end
 local function UpdateStepLook(S)
     if EnsureLists() then S.picker:Invalidate() end
     -- after a build that made groups the profile has some, but the step stays as it was
-    if not state.partial then state.fresh = not AnyGroups() end
+    if not state.partial then state.fresh = not HasAuras() end
     local text = state.fresh
         and "Pick a look for your bars. You can change it later in the options."
         or "Pick a look, or keep your own. A look replaces the fonts, textures and colours of this spec's groups."
@@ -957,7 +954,7 @@ STEPS = {
     { id = "choose", title = "Choose what to show", build = BuildStep2, update = UpdateStep2,
       footer = function()
         -- you can go on with nothing ticked once you have groups of your own
-        local can = AnyTicked() or AllHave() or AnyGroups()
+        local can = AnyTicked() or AllHave() or HasAuras()
         return { back = true, skip = true,
             primary = { "Next", function() W.Go(state.step + 1) end, can } }
       end },
@@ -1200,6 +1197,9 @@ end
 -- Open the guide (at a step: a number or an id). The options close first.
 function W.Open(which)
     HidePrompt()
+    NS.welcomeRequested = nil                    -- a request is met once it is open
+    NS.welcomeAutoTried = true                   -- however it was opened, it does not
+    NS.guideWanted = nil                        -- come a second time by itself
     if not F then BuildWindow() end
     if NS.Options and NS.Options.IsShown and NS.Options.IsShown() and NS.Options.Close then NS.Options.Close() end
     local i = 1
@@ -1217,6 +1217,10 @@ function W.Open(which)
     if F:IsShown() then W.Update() else F:Show() end
     F:Raise()
 end
+
+-- is the guide open, or hidden for a while and coming back? (NS.MaybeOpenWelcome
+-- does not open it a second time)
+function W.IsActive() return active == true end
 
 -- Blizzard's settings window has closed. Its close then opens the game menu,
 -- and that closes every special frame (ours too) in the same call: so we wait
@@ -1457,6 +1461,7 @@ end
 local function PromptCheck()
     local key = NS.SpecKey()
     if key ~= pending then return "drop" end
+    if NS.WelcomeDue() then return "drop" end    -- the guide is due: never both
     if InCombatLockdown() then return "combat" end
     if not (NS.SpecReady() and NS.Display and NS.Display.built and NS.db) then return "wait" end
     local spec = SpecEntry(key)

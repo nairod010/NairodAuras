@@ -27,13 +27,26 @@ L.LISTS = {
 -- not it's turned on): list, source  -  or nil, reason
 function L.Entries(key) return NS.Catalog.Available(key) end
 
--- Groups made here remember their list (group.cdmList) to find each other.
+-- does the group hold an aura for this spec?
+local function GroupHasAuras(gid, tag)
+    for _, b in ipairs(NS.SpecData(tag).bars) do
+        if NS.GroupOf(b, tag) == gid then return true end
+    end
+    return false
+end
+
+-- Groups made here remember their list (group.cdmList) to find each other. A
+-- group with no aura in it is not returned (it is invisible, so a new group
+-- would be placed against nothing); it is not removed either: it is the
+-- player's. Groups made earlier in the same build always have auras: MakeRaw
+-- only runs for a list with something to add, and adds it right after Place.
 local function CdmGroup(key, tag)
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local g = NS.Group(gid)
-        if g and g.cdmList == key then return gid end
+        if g and g.cdmList == key and GroupHasAuras(gid, tag) then return gid end
     end
 end
+L.CdmGroup = CdmGroup                            -- the guide asks the same question
 
 -- The default layout: the icon groups centred under your resource bars
 -- (Essential, then Utility, then Buffs, each under the one before), and the

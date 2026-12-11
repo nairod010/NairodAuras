@@ -204,8 +204,10 @@ end
 -- profile picked uses "Default".
 ----------------------------------------------------------------------------
 
--- welcome: "pending" on a brand new install (the welcome window shows), "done"
--- once it was finished or skipped; nil for everybody who had a save before
+-- welcome: an old account key (the welcome window used to be due by it). It is
+-- no longer used and is cleared at load; it stays in this list so that an old
+-- save without a profiles table does not move it into the profile. Whether the
+-- welcome window is due now comes from the profile: NS.WelcomeDue, below.
 local ACCOUNT_KEYS = { optScale = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
     welcome = true }
 
@@ -246,12 +248,8 @@ local function Prepare(p)
 end
 
 local function LoadStore()
-    -- no saved variables at all: a truly new install (an old save without a
-    -- profiles table, below, is an existing user and is not)
-    local isNew = MyAuraBarsDB == nil
     local root = MyAuraBarsDB or {}
     MyAuraBarsDB = root
-    if isNew then root.welcome = "pending" end
     if type(root.profiles) ~= "table" then
         -- 1.10: everything saved so far becomes the "Default" profile
         local old = {}
@@ -261,6 +259,7 @@ local function LoadStore()
         for k in pairs(old) do root[k] = nil end
         root.profiles = { Default = old }
     end
+    root.welcome = nil                          -- the old account flag (see ACCOUNT_KEYS)
     root.chars = root.chars or {}
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
@@ -274,33 +273,118 @@ local function LoadStore()
     root.profiles[name] = root.profiles[name] or {}
     root.chars[NS.charKey] = name
     NS.db = Prepare(root.profiles[name])
+    -- a profile with an aura is no longer "empty": a "closed" mark from when it
+    -- was empty is forgotten (building and later removing everything makes the
+    -- guide due again)
+    if not NS.ProfileIsEmpty(NS.db) then NS.db.guideClosed = nil end
 end
 
 function NS.ProfileName() return NS.acct.chars[NS.charKey] end
 
--- The welcome window was finished or skipped: it doesn't come by itself again.
+-- The welcome guide: when it is due, and when it comes by itself.
+--
+-- It is due when ALL of these hold: the account has no profile with a name
+-- other than "Default"; that profile has no aura at all (groups do not count,
+-- nor do the resource, cast and GCD bars); and the player has not closed the
+-- guide for this empty profile (db.guideClosed, set by the guide's X, Skip,
+-- Finish and Open options while the profile is still empty). It opens by
+-- itself at login, /reload and after a loading screen (NS.MaybeOpenWelcome),
+-- once per session, and again once after resetting the profile, deleting a
+-- profile or switching to Default (NS.GuideMayBeDue). /mab welcome and the
+-- General page open it by hand.
+
+-- Has this profile no aura? Reads the tables as they are: NS.SpecData,
+-- NS.BarList and NS.GroupIDs would make entries for specs that do not exist.
+function NS.ProfileIsEmpty(p)
+    if type(p) ~= "table" then return true end
+    for _, key in ipairs({ "specs", "classes" }) do
+        local t = p[key]
+        if type(t) == "table" then
+            for _, entry in pairs(t) do
+                if type(entry) == "table" and type(entry.bars) == "table" and next(entry.bars) ~= nil then
+                    return false
+                end
+            end
+        end
+    end
+    return true
+end
+
+function NS.WelcomeDue()
+    local acct, db = NS.acct, NS.db
+    if not (acct and db and type(acct.profiles) == "table") then return false end
+    for name in pairs(acct.profiles) do
+        if name ~= "Default" then return false end
+    end
+    if not NS.ProfileIsEmpty(db) then
+        db.guideClosed = nil                    -- it has auras now: an old "closed" mark is gone
+        return false
+    end
+    return db.guideClosed ~= true
+end
+
+-- The guide was closed for good (X, Skip, Finish, Open options): remembered for
+-- this profile only while it is still empty, so it is respected, but a profile
+-- that is reset or emptied later gets the guide again.
 function NS.WelcomeDone()
-    if NS.acct then NS.acct.welcome = "done" end
+    local db = NS.db
+    if not db then return end
+    if NS.ProfileIsEmpty(db) then db.guideClosed = true else db.guideClosed = nil end
 end
 
 -- Opens the welcome window when it is due and nothing is in the way:
 -- UI/Welcome.lua defines NS.Welcome.Open (the addon loads without it), the spec
 -- is known, the bars are built and the player is out of combat. By itself once
--- per session while the account flag is "pending"; /mab welcome asks for it
--- (NS.welcomeRequested, set in combat) whatever the flag says.
+-- per session while it is due (NS.WelcomeDue); /mab welcome asks for it
+-- (NS.welcomeRequested, set in combat) whatever the rule says. Never over the
+-- options window or the guide itself.
 function NS.MaybeOpenWelcome()
     local W = NS.Welcome
     if not (W and type(W.Open) == "function") then return end
     if InCombatLockdown() or NS.waitingForCombat then return end
     if not (NS.SpecReady() and NS.Display and NS.Display.built) then return end
-    local auto = NS.acct and NS.acct.welcome == "pending" and not NS.welcomeAutoTried
+    if W.IsActive and W.IsActive() then
+        NS.welcomeRequested = nil                -- the guide is here or coming back: the request is met
+        return
+    end
+    local auto = not NS.welcomeAutoTried and NS.WelcomeDue()
     if not (NS.welcomeRequested or auto) then return end
-    -- the automatic one doesn't open over the options window
-    if not NS.welcomeRequested and NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return end
+    -- the automatic one doesn't open over the options window or unlock mode
+    -- (it then waits for the next login)
+    if not NS.welcomeRequested then
+        if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return end
+        if NS.Unlock and NS.Unlock.active then return end
+    end
     NS.welcomeRequested = nil
     NS.welcomeAutoTried = true
     local ok, err = pcall(W.Open)
     if not ok then NS.Error("welcome", err) end
+end
+
+-- Resetting the profile, deleting a profile or switching to Default can make
+-- the guide due during play. Then it may open again once: as soon as the
+-- options window is really closed (NS.OptionsClosed, one frame later). Only
+-- these three do this; deleting the last aura by hand waits for the next
+-- login, so the guide does not jump up while somebody is rearranging things.
+function NS.GuideMayBeDue()
+    if not NS.WelcomeDue() then return end
+    NS.welcomeAutoTried = nil
+    NS.guideWanted = true
+    if not (NS.Options and NS.Options.IsShown and NS.Options.IsShown()) then NS.OptionsClosed() end
+end
+
+-- The options window was closed (called from its OnHide when it is really not
+-- shown). The guide, if it is wanted, comes a frame later, once.
+function NS.OptionsClosed()
+    if not NS.guideWanted then return end
+    C_Timer.After(0, function()
+        if not NS.guideWanted then return end
+        if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return end
+        -- in combat it stays wanted: the end of the fight asks again
+        if InCombatLockdown() or NS.waitingForCombat then return end
+        NS.guideWanted = nil
+        NS.MaybeOpenWelcome()
+    end)
 end
 
 function NS.ProfileList()
@@ -354,6 +438,7 @@ function NS.SetProfile(name)
     NS.db = Prepare(NS.acct.profiles[name])
     Reload()
     NS.Print("profile: " .. name)
+    if name == "Default" then NS.GuideMayBeDue() end   -- an empty Default: the guide may come
     return true
 end
 
@@ -406,6 +491,7 @@ function NS.ResetProfile()
     Prepare(NS.db)
     Reload()
     NS.Print("profile " .. NS.ProfileName() .. " reset")
+    NS.GuideMayBeDue()                          -- reset wiped the "closed" mark too
     return true
 end
 
@@ -434,6 +520,7 @@ function NS.DeleteProfile(name)
         if p == name then NS.acct.chars[char] = nil end
     end
     if NS.Options and NS.Options.ProfileChanged then NS.Options.ProfileChanged() end
+    NS.GuideMayBeDue()                          -- the last other profile may be gone
     return true
 end
 

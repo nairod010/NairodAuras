@@ -3381,7 +3381,12 @@ local function Build()
         O.ShowPage(O.page)
         NS.Display.UpdatePreview()
     end)
-    win:SetScript("OnHide", function() NS.Display.UpdatePreview() end)
+    win:SetScript("OnHide", function()
+        NS.Display.UpdatePreview()
+        -- really closed, not just hidden with the rest of the interface: the guide
+        -- may come now if a reset / delete / switch made it due (NS.GuideMayBeDue)
+        if not win:IsShown() and NS.OptionsClosed then NS.OptionsClosed() end
+    end)
 end
 
 -- Game events can come in bursts: refresh the window once, on the next frame.
