@@ -147,9 +147,16 @@ function Bar:Grey(on)
 end
 
 -- grey: recovering (group option), the item's own "grey out when" conditions
--- (D.CheckConditions), or a greyed "show while missing" copy
+-- (D.CheckConditions), or a greyed "show while missing" copy.
+-- The cooldown grey is skipped while the game shows another, ready spell in
+-- place of this one (self.swapped, set by Cooldowns.lua) if the group keeps its
+-- colour then and the bar follows the spell's current icon (a pinned icon stays grey).
 function Bar:ApplyGrey()
-    local cd = self.cdGrey and Icons(self) and S(self).iconDesaturate == true
+    local s = S(self)
+    local cd = self.cdGrey and Icons(self) and s.iconDesaturate == true
+    if cd and self.swapped == true and s.iconSwapColor == true and self.cfg and D.Follows(self.cfg) then
+        cd = false
+    end
     self.icon:SetDesaturated((cd or self.condGrey or self.alwaysShow) and true or false)
 end
 
@@ -776,6 +783,7 @@ function Bar:Bind(cfg)
     self.cfg = cfg
     self.gid = NS.GroupOf(cfg)
     self.active = nil
+    self.swapped = nil
     self.f:SetParent(D.Group(self.gid).anchor)
     self.f:Show()
     self.icon:SetTexture(D.IconOf(cfg))
@@ -804,6 +812,7 @@ function Bar:BindPreview(cfg, gid)
     self.gid = gid
     self.alwaysShow = nil
     self.active = nil
+    self.swapped = nil
     self.ready = nil
     self.f:Show()
     self.icon:SetTexture(D.IconOf(cfg))
@@ -818,6 +827,7 @@ function Bar:Release()
     self.f:Hide()
     self.cfg = nil
     self.active = nil
+    self.swapped = nil
 end
 
 ----------------------------------------------------------------------------

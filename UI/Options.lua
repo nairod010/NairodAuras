@@ -2099,6 +2099,11 @@ local function BuildDisplayPage(kind)
         f:Row("Buffs and debuffs: swipe starts clear", Toggle(StyleGet("buffSwipeReverse"), StyleSet("buffSwipeReverse")),
             function() return Style().iconSwipe ~= false end)
         f:Row("Grey while on cooldown", Toggle(StyleGet("iconDesaturate"), StyleSet("iconDesaturate")))
+        f:Row("Keep colour while the spell is swapped", Toggle(StyleGet("iconSwapColor"), StyleSet("iconSwapColor")),
+            function() return Style().iconDesaturate == true end)
+        f:Note(function()
+            return "When a talent or buff turns the spell into another one you can use (Summon Darkglare, for example), its icon stays in colour although the main spell is on cooldown."
+        end, 34)
     end
     f:Section("Border")
     f:Row("Border", Toggle(StyleGet("border"), StyleSet("border")))

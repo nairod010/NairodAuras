@@ -77,7 +77,10 @@ NS.DEFAULTS = {
         buffSwipeReverse = true,
         iconTimeText = true,
         iconDesaturate = true,
-        bigStackSize = 0,       -- big stack numbers: 0 = half the icon size
+        -- a cooldown icon the game swapped for another, ready spell (a talent or
+        -- buff turns Summon Darkglare into something else) stays in colour
+        iconSwapColor = true,
+        bigStackSize = 0,      -- big stack numbers: 0 = half the icon size
 
         pandemicStyle = "border",   -- "border" | "dots" | "flash"
         pandemicColor = { 1, 0.85, 0.1, 1 },
@@ -529,6 +532,14 @@ function NS.Debug()
         local g = NS.Group(NS.GroupOf(b))
         P(("  %s [%s] group=%s %s active=%s %s"):format(tostring(b.name), b.source, g and g.name or "?",
             b.enabled and "" or "(off)", tostring(o.active == true), extra))
+        if b.source == "cooldown" then
+            -- what the swap check sees (Cooldowns.lua); a missing or failing describer is skipped
+            local describe = NS.Cooldowns and NS.Cooldowns.DescribeSwap
+            if type(describe) == "function" then
+                local ok, txt = pcall(describe, o)
+                if ok and type(txt) == "string" and txt ~= "" then P("    swap: " .. txt) end
+            end
+        end
     end
 end
 
