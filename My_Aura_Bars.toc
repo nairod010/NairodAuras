@@ -29,6 +29,8 @@ UI\Unlock.lua
 Features\Resources.lua
 Features\Castbars.lua
 UI\Preview.lua
+UI\Looks.lua
+UI\LookPicker.lua
 UI\Layouts.lua
 UI\Options.lua
 UI\Welcome.lua

@@ -2790,6 +2790,70 @@ local function BuildProfilesPage()
     f:Finish()
 end
 
+-- "Ready-made looks": the six live cards (the welcome window's grid), then
+-- "Use this look" (after a question) and "Undo". Built with the page, on its
+-- first view. Nothing says which look is "current": it isn't saved.
+local function BuildLooksSection(f)
+    if not (NS.Looks and NS.LookPicker) then return end
+    local msg = ""                                -- the one short line under the buttons
+    local picker
+    local function Say(text, bad)
+        msg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
+    end
+    local function Why(why)
+        if why == "in combat" then return "Not in combat. Try again when it ends." end
+        if why == "the profile changed" then return "The profile changed since, so there is nothing to put back." end
+        return "Couldn't do that now (" .. tostring(why) .. ")."
+    end
+    local function NoGroups() return #NS.GroupIDs(Spec()) == 0 end
+
+    f:Section("Ready-made looks")
+    f:Note(function() return "Click a look, then use it for this spec's groups and for the resource, cast and GCD bars." end, 18)
+    f:NewLine()
+    picker = NS.LookPicker.New(f.parent, {
+        cols = 3, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = false,
+        onSelect = function() msg = ""; UI.RefreshAll() end,
+    })
+    picker.frame:SetPoint("TOPLEFT", f.parent, "TOPLEFT", 0, f.y)
+    f.y = f.y - picker.height - 10
+    -- the sample spells come from the played spec: read them again when it changes
+    local seen = NS.SpecKey()
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not picker.frame:IsVisible() then return end
+        local now = NS.SpecKey()
+        if now ~= seen then seen = now; picker:Invalidate() end
+        picker:Refresh()
+    end
+
+    f:Buttons({
+        { "Use this look", function()
+            local id = picker:GetSelected()
+            if not id then return end
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            local tag = Spec()
+            local text = NoGroups()
+                and "This spec has no groups yet, so only the resource, cast and GCD bars of the whole profile change (fonts, textures, colours and sizes). Positions stay."
+                or ("This replaces the look (fonts, textures, colours and sizes) of all groups of " .. NS.SpecName(tag)
+                    .. " and of the resource, cast and GCD bars of the whole profile. Spells and positions stay.")
+            Confirm("Use this look?", text, function()
+                if InCombatLockdown() then Say(Why("in combat"), true) return end
+                local ok, why = NS.Looks.Apply(id, tag)
+                if ok then Say("Look applied.") else Say(Why(why), true) end
+            end, "Use this look")
+        end, function() return picker:GetSelected() ~= nil end, 150, "accent" },
+        { "Undo", function()
+            local ok, why = NS.Looks.Undo()
+            if ok then Say("Put back.") else Say(Why(why), true) end
+        end, function() return NS.Looks.CanUndo() end, 90 },
+    })
+    f:Note(function()
+        local t = "Undo puts back the look from before, including look settings you changed since, and only until the next /reload."
+        if NoGroups() then t = t .. " This spec has no groups: only the resource, cast and GCD bars change." end
+        return t
+    end, 30)
+    f:Note(function() return msg end, 18)
+end
+
 local function BuildGeneralPage()
     local p = NewPage("general", "General", "Moving the groups, Blizzard's own bars, and this window.")
     local f = FormIn(p, "general", nil, 10, 20, FORM_W)
@@ -2798,6 +2862,7 @@ local function BuildGeneralPage()
     f:Row("Reset group positions", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.MYAURABARS("reset") end)
     end)
+    BuildLooksSection(f)
     f:Section("Blizzard")
     f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
         function(v) NS.db.hideBlizzard = v; NS.Mirror.ApplyHide() end))

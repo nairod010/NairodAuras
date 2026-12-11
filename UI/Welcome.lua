@@ -1,5 +1,8 @@
 -- Welcome: a short guide in the options window's look that builds a new
--- player's bars in three steps (welcome, choose what to show, done). It opens
+-- player's bars in four steps (welcome, choose what to show, pick a look,
+-- done). Step 2 only chooses; step 3 builds what is ticked in the look picked
+-- (a new player), or asks before it changes the look of groups you already
+-- have ("Use this look" / "Keep my look"). It opens
 -- by itself once on a new install (NS.MaybeOpenWelcome), from /mab welcome
 -- and from the General page.
 --
@@ -20,7 +23,7 @@ local C = UI.C
 local W = {}
 NS.Welcome = W
 
-local WIN_W, PAD = 520, 24
+local WIN_W, PAD = 640, 24                        -- wide enough for three look cards in a row
 local CW = WIN_W - 2 * PAD                       -- content width
 local HEAD_H, FOOT_H = 78, 62
 
@@ -43,9 +46,12 @@ local state = {
     step = 1,
     ticks = {},                                  -- key -> true / false
     lists = {},                                  -- key -> { list, why, fresh, total, icons }
-    msg = nil,                                   -- step 2: what the last build said
+    msg = nil,                                   -- step 3: what the last build said
     openFailed = false,                          -- step 1: the setting would not open
     firstGid = nil,                              -- the first group built here
+    look = NS.Looks.DEFAULT,                     -- step 3: the look picked (kept going back)
+    fresh = true,                                -- step 3: the profile has no groups yet
+    partial = false,                             -- step 3: a build made groups but did not finish
 }
 local active = false                             -- open, or waiting to come back
 local resume = nil                               -- nil | "combat" | "settings"
@@ -175,7 +181,7 @@ end
 
 local function UpdateStep1(S)
     local y = 0
-    y = y + SetPara(S.text, "NairodCDM takes the abilities and buffs in Blizzard's Cooldown Manager and shows them as your own bars and icons. Three quick steps set it up.") + 12
+    y = y + SetPara(S.text, "NairodCDM takes the abilities and buffs in Blizzard's Cooldown Manager and shows them as your own bars and icons. A few quick steps set it up.") + 12
 
     local st, reason = CooldownManagerState()
     local msg, canOpen
@@ -257,6 +263,28 @@ local function ReadLists()
     end
 end
 
+-- the lists are read when a step shows and when the game's data changes, not
+-- on every tick of a box. Returns true when they were read again.
+local function EnsureLists()
+    if state.stale or not state.lists.essential then
+        ReadLists()
+        state.stale = false
+        return true
+    end
+    return false
+end
+
+-- does the profile have a group in any spec? (a new player has none)
+local function AnyGroups()
+    local specs = NS.db and NS.db.specs
+    if type(specs) == "table" then
+        for _, spec in pairs(specs) do
+            if type(spec) == "table" and type(spec.groupOrder) == "table" and #spec.groupOrder > 0 then return true end
+        end
+    end
+    return #NS.GroupIDs(NS.SpecKey()) > 0
+end
+
 local function AnyTicked()
     for _, card in ipairs(CARDS) do
         local info = state.lists[card.key]
@@ -335,16 +363,10 @@ local function BuildStep2(S)
     S.cards = {}
     for i, card in ipairs(CARDS) do S.cards[i] = BuildCard(S, card) end
     S.note = Para(S, 12, C.dim)
-    S.msgText = Para(S, 12)
 end
 
 local function UpdateStep2(S)
-    -- the lists are read when the step shows and when the game's data changes,
-    -- not on every tick of a box
-    if state.stale or not state.lists.essential then
-        ReadLists()
-        state.stale = false
-    end
+    EnsureLists()
     local y = 0
     for i, card in ipairs(CARDS) do
         local b, info = S.cards[i], state.lists[card.key]
@@ -382,6 +404,202 @@ local function UpdateStep2(S)
     else
         S.note:Hide()
     end
+    return y
+end
+
+----------------------------------------------------------------------------
+-- Step 3: pick a look, and build
+----------------------------------------------------------------------------
+
+local function Red(text) return "|cffff8080" .. text .. "|r" end
+
+-- The ticked lists, built in the given look: a look id, a function(style, key)
+-- (as Layouts' opts.look takes) or nil (as Layouts makes them without one).
+-- Returns "done" (something was built), "nothing" (nothing ticked or nothing
+-- new) or "failed" (state.msg says why; whatever was made stays). Out of
+-- combat only; a second call only makes what is still missing.
+local function RunBuild(look)
+    EnsureLists()
+    local keys = {}
+    for _, card in ipairs(CARDS) do
+        local info = state.lists[card.key]
+        if info and info.enabled and state.ticks[card.key] then keys[#keys + 1] = card.key end
+    end
+    if #keys == 0 then return "nothing" end
+    building = true
+    local opts
+    if type(look) == "function" then opts = { look = look }
+    elseif look then opts = { look = NS.Looks.ForBuild(look) } end
+    local ok, res = pcall(NS.Layouts.Build, keys, NS.SpecKey(), opts)
+    building = false
+    state.stale = true                           -- what is tracked has changed
+    if not ok then
+        NS.Error("welcome", res)
+        state.msg = Red("Something went wrong while building. Nothing more was added.")
+        return "failed"
+    end
+    if #res.made > 0 then
+        state.partial = true
+        if not state.firstGid then state.firstGid = res.made[1].gid end
+    end
+    local problem
+    if res.aborted then
+        problem = "Couldn't read the Cooldown Manager" .. (res.aborted.why and (" (" .. tostring(res.aborted.why) .. ")") or "") .. ". "
+            .. ((#res.made > 0) and "What was read is built; try again for the rest." or "Nothing was built.")
+    else
+        for _, s in ipairs(res.skipped) do
+            if s.reason == "error" then problem = "Something went wrong building " .. s.name .. "; the others are done." end
+        end
+    end
+    if problem then
+        state.msg = Red(problem)
+        return "failed"
+    end
+    return #res.made > 0 and "done" or "nothing"
+end
+
+-- common start of the three buttons: nothing in combat, one at a time
+local function CanBuild()
+    if building then return false end
+    if InCombatLockdown() then
+        state.msg = Red("Not in combat. Try again when it ends.")
+        W.Update()
+        return false
+    end
+    state.msg = nil
+    return true
+end
+
+-- a new player: build what is ticked in the look, then the same look for the
+-- resource, cast and GCD bars
+local function BuildNew()
+    if not CanBuild() then return end
+    -- a retry after a partial build: the groups made before may have another
+    -- look (a different one was picked meanwhile), so the whole spec gets it
+    local again = state.partial
+    local r = RunBuild(state.look)
+    if r == "failed" then W.Update() return end
+    if r == "nothing" and not state.partial then
+        state.msg = Red("Nothing new to add.")
+        W.Update()
+        return
+    end
+    local ok, why
+    if again then ok, why = NS.Looks.Apply(state.look, NS.SpecKey()) else ok, why = NS.Looks.ApplyBars(state.look) end
+    if not ok then
+        state.msg = Red("Your bars are built, but the look couldn't be set on the resource and cast bars (" .. tostring(why) .. "). Try again.")
+        W.Update()
+        return
+    end
+    W.Go(state.step + 1)
+end
+
+-- "bars" or "icons" (a resource group is neither): what Layouts matches on
+local function DisplayOf(style)
+    local d = style and style.display
+    return d == "icons" and "icons" or (d ~= "resources" and "bars" or nil)
+end
+
+-- the style of one of your groups in ANOTHER spec to copy for a new group of
+-- this list, when this spec has no group shown that way (Layouts only looks
+-- in the spec it builds in, and would fall back to the plain defaults). The
+-- same list first, else any group shown that way; specs in a fixed order.
+local function OtherSpecStyle(key)
+    local display = key == "bars" and "bars" or "icons"
+    local here = NS.SpecKey()
+    for _, gid in ipairs(NS.GroupIDs(here)) do
+        local g = NS.Group(gid)
+        if g and DisplayOf(g.style) == display then return nil end    -- Layouts copies from it
+    end
+    local specs = NS.db and NS.db.specs
+    if type(specs) ~= "table" then return nil end
+    local names = {}
+    for name in pairs(specs) do if tostring(name) ~= here then names[#names + 1] = tostring(name) end end
+    table.sort(names)
+    local any
+    for _, name in ipairs(names) do
+        local spec = specs[name] or specs[tonumber(name)]
+        for _, gid in ipairs(type(spec) == "table" and spec.groupOrder or {}) do
+            local g = NS.Group(gid)
+            if g and type(g.style) == "table" and DisplayOf(g.style) == display then
+                if g.cdmList == key then return g.style end
+                any = any or g.style
+            end
+        end
+    end
+    return any
+end
+
+-- groups exist, "Keep my look": build what is ticked with the look you already
+-- have: a spec with no group of a kind takes it from your other specs
+local function KeepLook()
+    if not CanBuild() then return end
+    local sources = {}                           -- found before building, so a new group is never one
+    for _, card in ipairs(CARDS) do sources[card.key] = OtherSpecStyle(card.key) or false end
+    local function Copy(style, key)
+        local src = sources[key]
+        if not src then return end
+        for k, v in pairs(src) do
+            if k ~= "display" then style[k] = type(v) == "table" and NS.CopyTable(v) or v end
+        end
+    end
+    if RunBuild(Copy) == "failed" then W.Update() return end
+    W.Go(state.step + 1)
+end
+
+-- groups exist, "Use this look": after the player agrees, build what is
+-- ticked and put the look on every group of this spec and the profile's bars
+local function UseLook()
+    if building then return end
+    if InCombatLockdown() then
+        state.msg = Red("Not in combat. Try again when it ends.")
+        W.Update()
+        return
+    end
+    local id = state.look
+    UI.Dialog({
+        owner = F,
+        title = "Use this look?",
+        text = "This replaces the look (fonts, textures, colours and sizes) of all groups of this spec and of the resource, cast and GCD bars. Your spells and positions stay.",
+        accept = "Use this look",
+        cancel = "Cancel",
+        danger = true,
+        onAccept = function()
+            if not (F and F:IsShown() and active) then return end
+            if not CanBuild() then return end
+            if RunBuild(nil) == "failed" then W.Update() return end
+            local ok, why = NS.Looks.Apply(id, NS.SpecKey())
+            if not ok then
+                state.msg = Red("The look couldn't be set (" .. tostring(why) .. "). Try again.")
+                W.Update()
+                return
+            end
+            W.Go(state.step + 1)
+        end,
+    })
+end
+
+local function BuildStepLook(S)
+    S.text = Para(S, 13)
+    S.picker = NS.LookPicker.New(S, {
+        cols = 3, gap = 12, cardW = math.floor((CW - 24) / 3), previewH = 96,
+        onSelect = function(id) state.look = id end,
+    })
+    S.msgText = Para(S, 12)
+end
+
+local function UpdateStepLook(S)
+    if EnsureLists() then S.picker:Invalidate() end
+    -- after a build that made groups the profile has some, but the step stays as it was
+    if not state.partial then state.fresh = not AnyGroups() end
+    local text = state.fresh
+        and "Pick a look for your bars. You can change it later in the options."
+        or "Pick a look, or keep your own. A look replaces the fonts, textures and colours of this spec's groups."
+    local y = SetPara(S.text, text) + 10
+    Place(S.text, S, 0, 0)
+    S.picker:SetSelected(state.look)
+    Place(S.picker.frame, S, 0, y)
+    y = y + S.picker.height + 10
     if state.msg then
         local h = SetPara(S.msgText, state.msg, CW)
         Place(S.msgText, S, 0, y)
@@ -393,55 +611,8 @@ local function UpdateStep2(S)
     return y
 end
 
--- the next step, or stay and say what happened
-local function BuildBars()
-    if building then return end
-    if InCombatLockdown() then
-        state.msg = "|cffff8080Not in combat. Try again when it ends.|r"
-        W.Update()
-        return
-    end
-    if AllHave() then W.Go(state.step + 1) return end
-    local keys = {}
-    for _, card in ipairs(CARDS) do
-        local info = state.lists[card.key]
-        if info and info.enabled and state.ticks[card.key] then keys[#keys + 1] = card.key end
-    end
-    if #keys == 0 then return end
-    building = true
-    local ok, res = pcall(NS.Layouts.Build, keys, NS.SpecKey())
-    building = false
-    state.stale = true                           -- what is tracked has changed
-    if not ok then
-        NS.Error("welcome", res)
-        state.msg = "|cffff8080Something went wrong while building. Nothing more was added.|r"
-        W.Update()
-        return
-    end
-    if #res.made > 0 and not state.firstGid then state.firstGid = res.made[1].gid end
-    local problem
-    if res.aborted then
-        problem = "Couldn't read the Cooldown Manager" .. (res.aborted.why and (" (" .. tostring(res.aborted.why) .. ")") or "") .. ". "
-            .. ((#res.made > 0) and "What was read is built; try again for the rest." or "Nothing was built.")
-    else
-        for _, s in ipairs(res.skipped) do
-            if s.reason == "error" then problem = "Something went wrong building " .. s.name .. "; the others are done." end
-        end
-    end
-    if problem then
-        state.msg = "|cffff8080" .. problem .. "|r"
-        W.Update()
-    elseif #res.made == 0 then
-        state.msg = "|cffff8080Nothing new to add.|r"
-        W.Update()
-    else
-        state.msg = nil
-        W.Go(state.step + 1)
-    end
-end
-
 ----------------------------------------------------------------------------
--- Step 3: done
+-- Step 4: done
 ----------------------------------------------------------------------------
 
 local function BuildStep3(S)
@@ -484,9 +655,21 @@ STEPS = {
       end },
     { id = "choose", title = "Choose what to show", build = BuildStep2, update = UpdateStep2,
       footer = function()
-        local all = AllHave()
+        -- you can go on with nothing ticked once you have groups of your own
+        local can = AnyTicked() or AllHave() or AnyGroups()
         return { back = true, skip = true,
-            primary = { all and "Next" or "Build my bars", BuildBars, all or (AnyTicked() and not building) } }
+            primary = { "Next", function() W.Go(state.step + 1) end, can } }
+      end },
+    { id = "look", title = "Pick a look", build = BuildStepLook, update = UpdateStepLook,
+      after = function(S) S.picker:Refresh() end,
+      footer = function()
+        if state.fresh then
+            return { back = true, skip = true,
+                primary = { "Build my bars", BuildNew, (AnyTicked() or state.partial) and not building } }
+        end
+        return { back = true, skip = true,
+            second = { "Keep my look", KeepLook },
+            primary = { "Use this look", UseLook, not building } }
       end },
     { id = "done", title = "You're all set", build = BuildStep3, update = UpdateStep3,
       footer = function()
@@ -589,6 +772,17 @@ local function Footer(cfg)
     end
 end
 
+-- the window scale from the options (as the options window), smaller when the
+-- window would not fit the screen (a tall step at a big scale, a small UI)
+local function FitScale()
+    local want = NS.acct and NS.acct.optScale or 1
+    local h, w = F:GetHeight(), F:GetWidth()
+    local room = UIParent:GetHeight() - 80      -- the window sits 70 below the top
+    local s = math.min(want, room / math.max(1, h), (UIParent:GetWidth() - 40) / math.max(1, w))
+    s = math.max(0.5, s)
+    if math.abs(F:GetScale() - s) > 0.001 then F:SetScale(s) end
+end
+
 -- redraw the current step and fit the window to it
 function W.Update()
     if not F then return end
@@ -611,12 +805,15 @@ function W.Update()
     S:SetHeight(math.max(1, h))
     Footer(step.footer())
     F:SetHeight(HEAD_H + h + FOOT_H)
+    FitScale()
+    -- after the window has its final scale (the cards snap to screen pixels)
+    if step.after then step.after(S) end
 end
 
 function W.Go(i)
     if i < 1 or i > #STEPS then return end
     state.step = i
-    state.msg, state.stale = nil, true
+    state.msg, state.stale, state.partial = nil, true, false
     W.Update()
     NS.Display.UpdatePreview()
 end
@@ -699,7 +896,7 @@ function W.Open(which)
         for n, s in ipairs(STEPS) do if s.id == which then i = n end end
     end
     state.step = math.max(1, math.min(#STEPS, i))
-    state.msg, state.openFailed, state.stale = nil, false, true
+    state.msg, state.openFailed, state.stale, state.partial = nil, false, true, false
     Place0()
     resume = nil
     active = true

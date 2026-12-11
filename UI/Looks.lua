@@ -1,0 +1,436 @@
+-- Looks: six ready-made looks (Clean, Classic, Minimal, Big & clear, Compact,
+-- Neon) and the code that applies one to a spec. Used by the welcome window.
+--   NS.Looks.LIST            { { id, name, desc }, ... } in the order shown
+--   NS.Looks.DEFAULT         "clean"
+--   NS.Looks.Get(id)         the look (its values), or nil
+--   NS.Looks.ForBuild(id)    opts.look for NS.Layouts.Build / Make
+--   NS.Looks.StyleFor(id, display)  a complete group style, for preview cards
+--   NS.Looks.Apply(id, tag)  every group of a spec, the resource bars, the cast
+--                            bar and the GCD bar (out of combat); Undo()
+--   NS.Looks.ApplyBars(id)   only the resource, cast and GCD bars
+--   NS.Looks.CanUndo() / Undo()  put back what the last Apply changed (this
+--                            session only, nothing is saved)
+--
+-- A look changes how things LOOK, never what they are or where they sit: no
+-- spells, positions, anchors, grow directions, icons per row, what is shown
+-- (names, times, stacks, idle bars), no aura's own colours and looks, no
+-- pandemic / glow looks, no text layout, no on / off of the resource and cast
+-- bars, no width of those bars, no colour by power type.
+local ADDON, NS = ...
+
+local L = {}
+NS.Looks = L
+
+L.DEFAULT = "clean"
+
+----------------------------------------------------------------------------
+-- The keys a look sets: ONE list per kind of thing, and every look must give
+-- every key (checked once when the file loads), so going from one look to
+-- another leaves nothing behind.
+----------------------------------------------------------------------------
+
+local KEYS = {
+    -- a bar group's style
+    bars = { "texture", "bgTexture", "fillColor", "bgColor", "classColor", "spark",
+        "border", "borderSize", "borderColor", "font", "outline", "fontSize", "stackSize",
+        "width", "height", "spacing", "iconZoom" },
+    -- an icon group's style
+    icons = { "border", "borderSize", "borderColor", "font", "outline",
+        "iconFontSize", "iconStackSize", "iconSize", "iconZoom", "iconSpacing" },
+    -- the resource bars (NS.db.resources); a dot is a step into a table
+    res = { "texture", "bgTexture", "bgColor", "border", "borderSize", "borderColor",
+        "font", "fontSize", "outline", "power.height", "class.height", "class.gap" },
+    -- the cast bar (NS.db.castbars.cast) and the GCD bar (.gcd)
+    cast = { "texture", "bgTexture", "bgColor", "classColor", "color", "spark",
+        "border", "borderSize", "borderColor", "font", "outline", "height", "nameSize", "timerSize" },
+    gcd = { "texture", "bgTexture", "bgColor", "classColor", "color", "spark",
+        "border", "borderSize", "borderColor", "height" },
+}
+-- a group with a non-square icon is scaled, so these change as well (undo them)
+local ICON_SIDES = { "iconWidth", "iconHeight" }
+-- a resource-display group (stack segments) takes these from the bar values
+local SEGMENT_KEYS = { "texture", "bgTexture", "fillColor", "bgColor", "classColor",
+    "border", "borderSize", "borderColor", "font", "outline" }
+
+----------------------------------------------------------------------------
+-- The looks. Colours are {r, g, b, a}; fonts and textures are names from
+-- Media/Files.lua or the game's own ("Blizzard", "Flat", "Friz Quadrata TT").
+----------------------------------------------------------------------------
+
+local BLACK = { 0, 0, 0, 1 }
+
+L.LIST = {
+    { id = "clean", name = "Clean", desc = "Smooth bars in your class colour, a thin black edge." },
+    { id = "classic", name = "Classic", desc = "Close to the game's own bars and font." },
+    { id = "minimal", name = "Minimal", desc = "Thin, light bars with no border." },
+    { id = "big", name = "Big & clear", desc = "Large bars and icons, thick text outline." },
+    { id = "compact", name = "Compact", desc = "Small bars and icons that take little room." },
+    { id = "neon", name = "Neon", desc = "Cyan and pink on dark, with a glowing bar." },
+}
+
+local DATA = {
+    clean = {
+        bars = { texture = "MAB Smooth", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.55 },
+            classColor = true, spark = true, border = true, borderSize = 1, borderColor = BLACK,
+            font = "Fira Sans", outline = "OUTLINE", fontSize = 12, stackSize = 13,
+            width = 220, height = 20, spacing = 2, iconZoom = 8 },
+        icons = { border = true, borderSize = 1, borderColor = BLACK, font = "Fira Sans", outline = "OUTLINE",
+            iconFontSize = 13, iconStackSize = 14, iconSize = 36, iconZoom = 8, iconSpacing = 4 },
+        res = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, border = true, borderSize = 1,
+            borderColor = BLACK, font = "Fira Sans", fontSize = 12, outline = "OUTLINE",
+            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
+        cast = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
+            color = { 0.90, 0.73, 0.27, 1 }, spark = true, border = true, borderSize = 1, borderColor = BLACK,
+            font = "Fira Sans", outline = "OUTLINE", height = 20, nameSize = 11, timerSize = 11 },
+        gcd = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
+            color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK, height = 6 },
+    },
+    classic = {
+        bars = { texture = "Blizzard", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.5 },
+            classColor = false, spark = false, border = true, borderSize = 1, borderColor = { 0.30, 0.30, 0.32, 1 },
+            font = "Friz Quadrata TT", outline = "OUTLINE", fontSize = 12, stackSize = 13,
+            width = 220, height = 22, spacing = 2, iconZoom = 7 },
+        icons = { border = true, borderSize = 1, borderColor = { 0.30, 0.30, 0.32, 1 }, font = "Friz Quadrata TT", outline = "OUTLINE",
+            iconFontSize = 14, iconStackSize = 14, iconSize = 36, iconZoom = 7, iconSpacing = 4 },
+        res = { texture = "Blizzard", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.5 }, border = true, borderSize = 1,
+            borderColor = { 0.30, 0.30, 0.32, 1 }, font = "Friz Quadrata TT", fontSize = 12, outline = "OUTLINE",
+            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
+        cast = { texture = "Blizzard", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, classColor = false,
+            color = { 1.00, 0.70, 0.00, 1 }, spark = true, border = true, borderSize = 1, borderColor = { 0.30, 0.30, 0.32, 1 },
+            font = "Friz Quadrata TT", outline = "OUTLINE", height = 22, nameSize = 12, timerSize = 12 },
+        gcd = { texture = "Blizzard", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, classColor = false,
+            color = { 0.60, 0.60, 0.65, 1 }, spark = false, border = true, borderSize = 1, borderColor = { 0.30, 0.30, 0.32, 1 }, height = 6 },
+    },
+    minimal = {
+        bars = { texture = "MAB Minimal", bgTexture = "Flat", fillColor = { 0.85, 0.88, 0.92, 1 }, bgColor = { 0, 0, 0, 0.25 },
+            classColor = true, spark = false, border = false, borderSize = 1, borderColor = BLACK,
+            font = "Barlow Condensed", outline = "", fontSize = 12, stackSize = 12,
+            width = 200, height = 12, spacing = 3, iconZoom = 12 },
+        icons = { border = false, borderSize = 1, borderColor = BLACK, font = "Barlow Condensed", outline = "",
+            iconFontSize = 12, iconStackSize = 12, iconSize = 32, iconZoom = 12, iconSpacing = 3 },
+        res = { texture = "MAB Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, border = false, borderSize = 1,
+            borderColor = BLACK, font = "Barlow Condensed", fontSize = 11, outline = "",
+            ["power.height"] = 8, ["class.height"] = 6, ["class.gap"] = 2 },
+        cast = { texture = "MAB Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, classColor = true,
+            color = { 0.85, 0.88, 0.92, 1 }, spark = false, border = false, borderSize = 1, borderColor = BLACK,
+            font = "Barlow Condensed", outline = "", height = 12, nameSize = 11, timerSize = 11 },
+        gcd = { texture = "MAB Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, classColor = true,
+            color = { 0.85, 0.88, 0.92, 1 }, spark = false, border = false, borderSize = 1, borderColor = BLACK, height = 3 },
+    },
+    big = {
+        bars = { texture = "MAB Matte", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.70 },
+            classColor = true, spark = false, border = true, borderSize = 2, borderColor = BLACK,
+            font = "Lato", outline = "THICKOUTLINE", fontSize = 16, stackSize = 16,
+            width = 260, height = 30, spacing = 3, iconZoom = 6 },
+        icons = { border = true, borderSize = 2, borderColor = BLACK, font = "Lato", outline = "THICKOUTLINE",
+            iconFontSize = 20, iconStackSize = 20, iconSize = 46, iconZoom = 6, iconSpacing = 6 },
+        res = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, border = true, borderSize = 2,
+            borderColor = BLACK, font = "Lato", fontSize = 15, outline = "THICKOUTLINE",
+            ["power.height"] = 20, ["class.height"] = 14, ["class.gap"] = 4 },
+        cast = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.75 }, classColor = true,
+            color = { 0.95, 0.75, 0.20, 1 }, spark = false, border = true, borderSize = 2, borderColor = BLACK,
+            font = "Lato", outline = "THICKOUTLINE", height = 28, nameSize = 15, timerSize = 15 },
+        gcd = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.75 }, classColor = true,
+            color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 2, borderColor = BLACK, height = 9 },
+    },
+    compact = {
+        bars = { texture = "MAB Satin", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.60 },
+            classColor = true, spark = false, border = true, borderSize = 1, borderColor = BLACK,
+            font = "PT Sans Narrow", outline = "OUTLINE", fontSize = 11, stackSize = 11,
+            width = 170, height = 14, spacing = 1, iconZoom = 9 },
+        icons = { border = true, borderSize = 1, borderColor = BLACK, font = "PT Sans Narrow", outline = "OUTLINE",
+            iconFontSize = 11, iconStackSize = 11, iconSize = 28, iconZoom = 9, iconSpacing = 2 },
+        res = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, border = true, borderSize = 1,
+            borderColor = BLACK, font = "PT Sans Narrow", fontSize = 10, outline = "OUTLINE",
+            ["power.height"] = 10, ["class.height"] = 8, ["class.gap"] = 2 },
+        cast = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
+            color = { 0.90, 0.73, 0.27, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK,
+            font = "PT Sans Narrow", outline = "OUTLINE", height = 14, nameSize = 10, timerSize = 10 },
+        gcd = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
+            color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK, height = 4 },
+    },
+    neon = {
+        bars = { texture = "MAB Halo", bgTexture = "Flat", fillColor = { 0.00, 0.90, 1.00, 1 }, bgColor = { 0.04, 0.02, 0.10, 0.85 },
+            classColor = false, spark = true, border = true, borderSize = 1, borderColor = { 1.00, 0.20, 0.65, 1 },
+            font = "Chakra Petch", outline = "OUTLINE", fontSize = 13, stackSize = 14,
+            width = 230, height = 22, spacing = 3, iconZoom = 8 },
+        icons = { border = true, borderSize = 1, borderColor = { 1.00, 0.20, 0.65, 1 }, font = "Chakra Petch", outline = "OUTLINE",
+            iconFontSize = 13, iconStackSize = 14, iconSize = 38, iconZoom = 8, iconSpacing = 5 },
+        res = { texture = "MAB Halo", bgTexture = "Flat", bgColor = { 0.04, 0.02, 0.10, 0.85 }, border = true, borderSize = 1,
+            borderColor = { 1.00, 0.20, 0.65, 1 }, font = "Chakra Petch", fontSize = 12, outline = "OUTLINE",
+            ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 3 },
+        cast = { texture = "MAB Halo", bgTexture = "Flat", bgColor = { 0.04, 0.02, 0.10, 0.85 }, classColor = false,
+            color = { 1.00, 0.20, 0.65, 1 }, spark = true, border = true, borderSize = 1, borderColor = { 0.00, 0.90, 1.00, 1 },
+            font = "Chakra Petch", outline = "OUTLINE", height = 22, nameSize = 12, timerSize = 12 },
+        gcd = { texture = "MAB Halo", bgTexture = "Flat", bgColor = { 0.04, 0.02, 0.10, 0.85 }, classColor = false,
+            color = { 0.00, 0.90, 1.00, 1 }, spark = true, border = true, borderSize = 1, borderColor = { 1.00, 0.20, 0.65, 1 }, height = 6 },
+    },
+}
+
+-- every look gives every key: a missing one is a mistake in this file
+for _, entry in ipairs(L.LIST) do
+    local d = DATA[entry.id]
+    for kind, keys in pairs(KEYS) do
+        for _, k in ipairs(keys) do
+            if d == nil or d[kind] == nil or d[kind][k] == nil then
+                if NS.Error then NS.Error("looks", ("look %s lacks %s.%s"):format(entry.id, kind, k)) end
+            end
+        end
+    end
+end
+
+function L.Get(id)
+    local d = DATA[id]
+    if not d then return nil end
+    for _, e in ipairs(L.LIST) do
+        if e.id == id then return { id = id, name = e.name, desc = e.desc, data = d } end
+    end
+end
+
+----------------------------------------------------------------------------
+-- Writing values (tables are always copied: a look's colour is never shared)
+----------------------------------------------------------------------------
+
+local function Copy(v)
+    if type(v) == "table" then return NS.CopyTable(v) end
+    return v
+end
+
+-- "power.height" -> t.power.height; reads and writes through the path
+local function Split(path)
+    local a, b = path:match("^([^.]+)%.(.+)$")
+    if a then return a, b end
+    return nil, path
+end
+local function PathGet(t, path)
+    local a, b = Split(path)
+    if a then
+        local sub = t[a]
+        if type(sub) ~= "table" then return nil end
+        return sub[b]                   -- a false stays false
+    end
+    return t[b]
+end
+local function PathSet(t, path, v)
+    local a, b = Split(path)
+    if a then
+        if type(t[a]) ~= "table" then t[a] = {} end
+        t[a][b] = v
+    else
+        t[b] = v
+    end
+end
+
+local function SetKeys(t, keys, values)
+    for _, k in ipairs(keys) do PathSet(t, k, Copy(values[k])) end
+end
+
+-- icon size: square groups get iconSize; a group with its own width / height
+-- keeps its proportions (the longer side becomes the look's size)
+local function SetIconSize(style, size)
+    if style.iconWidth ~= nil or style.iconHeight ~= nil then
+        local w, h = style.iconWidth or style.iconSize or size, style.iconHeight or style.iconSize or size
+        local k = size / math.max(w, h)
+        style.iconWidth, style.iconHeight = math.max(12, math.floor(w * k + 0.5)), math.max(12, math.floor(h * k + 0.5))
+    else
+        style.iconSize = size
+    end
+end
+
+-- a group style gets the look for its display ("bars" | "icons" | "resources")
+local function StyleApply(style, d, display)
+    if display == "icons" then
+        for _, k in ipairs(KEYS.icons) do
+            if k == "iconSize" then SetIconSize(style, d.icons.iconSize) else style[k] = Copy(d.icons[k]) end
+        end
+    elseif display == "resources" then
+        SetKeys(style, SEGMENT_KEYS, d.bars)
+    else
+        SetKeys(style, KEYS.bars, d.bars)
+    end
+end
+
+-- Utility is 5 px smaller than Essential (as Layouts places it): from the
+-- Essential group's size in this spec, or from its own size without one
+local function UtilitySize(style, essential)
+    local ref = essential or style
+    local w = ref.iconWidth or ref.iconSize or 36
+    local h = ref.iconHeight or ref.iconSize or 36
+    local size = math.max(12, math.max(w, h) - 5)
+    if style.iconWidth ~= nil or style.iconHeight ~= nil then
+        SetIconSize(style, size)        -- its own proportions stay; longer side = Essential's - 5
+    else
+        style.iconSize = size
+    end
+end
+
+----------------------------------------------------------------------------
+-- For the welcome window
+----------------------------------------------------------------------------
+
+-- opts.look for NS.Layouts.Build / Make: called with each new group's style
+-- after its display is set and before its place and the Utility size are
+-- worked out (Layouts.lua Place makes Utility 5 px smaller than Essential)
+function L.ForBuild(id)
+    local look = L.Get(id)
+    if not look then return nil end
+    return function(style, key)
+        StyleApply(style, look.data, key == "bars" and "bars" or "icons")
+    end
+end
+
+-- a complete style (the defaults plus the look) for a card, tied to no group
+function L.StyleFor(id, display)
+    local look = L.Get(id or L.DEFAULT) or L.Get(L.DEFAULT)
+    local style = NS.CopyTable(NS.DEFAULTS.style)
+    display = display == "icons" and "icons" or "bars"
+    style.display = display
+    StyleApply(style, look.data, display)
+    return style
+end
+
+----------------------------------------------------------------------------
+-- Apply and undo
+----------------------------------------------------------------------------
+
+local snapshot                                   -- the last Apply, for Undo (not saved)
+
+-- what to put back for these keys of t: values, and which were really set
+local function Capture(t, keys)
+    local rec = { t = t, vals = {}, had = {} }
+    for _, k in ipairs(keys) do
+        local v = PathGet(t, k)
+        if v ~= nil then rec.had[k] = true; rec.vals[k] = Copy(v) end
+    end
+    return rec
+end
+
+local function Restore(rec, keys)
+    for _, k in ipairs(keys) do
+        -- not "had and value or nil": a saved false must go back as false
+        if rec.had[k] then PathSet(rec.t, k, Copy(rec.vals[k])) else PathSet(rec.t, k, nil) end
+    end
+end
+
+local function Concat(...)
+    local out = {}
+    for _, list in ipairs({ ... }) do
+        for _, k in ipairs(list) do out[#out + 1] = k end
+    end
+    return out
+end
+local STYLE_SNAP = Concat(KEYS.bars, KEYS.icons, ICON_SIDES)
+
+local function Redraw()
+    local function Try(fn, ...)
+        if not fn then return end
+        local ok, err = pcall(fn, ...)
+        if not ok then NS.Error("looks", err) end
+    end
+    if NS.Display and NS.Display.built then Try(NS.Display.StyleAll) end
+    if NS.Preview then Try(NS.Preview.RestyleAll) end
+    if NS.Resources then Try(NS.Resources.Layout) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
+    if NS.UI then Try(NS.UI.RefreshAll) end
+end
+
+local function Ready()
+    if InCombatLockdown() then return false, "in combat" end
+    if not (NS.db and NS.db.resources and NS.db.castbars) then return false, "not ready" end
+    return true
+end
+
+-- the profile-wide bars: resource bars, cast bar, GCD bar
+local function BarTargets()
+    local cb = NS.db.castbars
+    return { { NS.db.resources, KEYS.res, "res" }, { cb.cast, KEYS.cast, "cast" }, { cb.gcd, KEYS.gcd, "gcd" } }
+end
+
+local function ApplyBarsTo(d, snap)
+    for _, tgt in ipairs(BarTargets()) do
+        local t, keys, kind = tgt[1], tgt[2], tgt[3]
+        if type(t) == "table" then
+            if kind == "gcd" and t.orientation ~= nil and t.orientation ~= "HORIZONTAL" then
+                -- a vertical GCD bar: "height" is its length, which a look never changes
+                local own = {}
+                for _, k in ipairs(keys) do if k ~= "height" then own[#own + 1] = k end end
+                keys = own
+            end
+            if snap then snap.bars[#snap.bars + 1] = { rec = Capture(t, keys), keys = keys } end
+            SetKeys(t, keys, d[kind])
+        end
+    end
+end
+
+-- Every group of the spec, the resource bars, the cast bar and the GCD bar.
+-- Returns true, or false and why (in combat). One redraw at the end.
+function L.Apply(id, tag)
+    local look = L.Get(id)
+    if not look then return false, "unknown look" end
+    local ok, why = Ready()
+    if not ok then return false, why end
+    tag = tag or NS.SpecKey()
+    local d = look.data
+    local snap = { db = NS.db, tag = tag, groups = {}, bars = {} }
+
+    local essential
+    local utilities = {}
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = NS.Group(gid)
+        local style = g and g.style
+        if style then
+            snap.groups[#snap.groups + 1] = { gid = gid, g = g, style = style, rec = Capture(style, STYLE_SNAP) }
+            local display = style.display == "icons" and "icons" or (style.display == "resources" and "resources" or "bars")
+            StyleApply(style, d, display)
+            if display == "icons" then
+                if g.cdmList == "essential" and not essential then essential = style end
+                if g.cdmList == "utility" then utilities[#utilities + 1] = style end
+            end
+        end
+    end
+    for _, style in ipairs(utilities) do UtilitySize(style, essential) end
+    ApplyBarsTo(d, snap)
+
+    snapshot = snap
+    Redraw()
+    return true
+end
+
+-- Only the resource, cast and GCD bars (the welcome window's build makes the
+-- groups with ForBuild). Out of combat only.
+function L.ApplyBars(id)
+    local look = L.Get(id)
+    if not look then return false, "unknown look" end
+    local ok, why = Ready()
+    if not ok then return false, why end
+    ApplyBarsTo(look.data, nil)
+    Redraw()
+    return true
+end
+
+-- Is there something to put back? Only for the profile it was taken in.
+function L.CanUndo()
+    return snapshot ~= nil and snapshot.db == NS.db and NS.db ~= nil
+end
+
+-- Puts back what the last Apply changed. A group that is gone (or is another
+-- one now) and bars of a profile that was replaced are left alone.
+function L.Undo()
+    if not snapshot then return false, "nothing to undo" end
+    if snapshot.db ~= NS.db then snapshot = nil return false, "the profile changed" end
+    local ok, why = Ready()
+    if not ok then return false, why end
+    local snap = snapshot
+    snapshot = nil
+    for _, r in ipairs(snap.groups) do
+        if NS.Group(r.gid) == r.g and r.g.style == r.style then Restore(r.rec, STYLE_SNAP) end
+    end
+    local live = {}
+    for _, tgt in ipairs(BarTargets()) do live[tgt[1]] = true end
+    for _, b in ipairs(snap.bars) do
+        if live[b.rec.t] then Restore(b.rec, b.keys) end
+    end
+    Redraw()
+    return true
+end
