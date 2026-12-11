@@ -418,7 +418,39 @@ end
 -- Ironfur 8, Infusion of Light 2 with its talent). It is asked each time, so it
 -- follows a talent change, and it comes after a number the player set by hand
 -- (cfg.maxStacks) and before the game's answer. No rule answer = the game's answer.
+--
+-- cfg.charges (nil by default; set by Resources.AddChoice for a charge spell's resource
+-- bar, source "cooldown"): the number of segments is the spell's maxCharges
+-- (C_Spell.GetSpellCharges, never secret), always: a number set by hand is ignored,
+-- the game's number is right. The last plain answer is kept (cfg.autoMax) for a moment
+-- the game doesn't answer.
 function NS.MaxStacks(cfg)
+    if cfg.charges then
+        local id = cfg.castID or cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
+        local ids = NS.Cooldowns and NS.Cooldowns.Candidates and NS.Cooldowns.Candidates(cfg) or { id }
+        for _, sid in ipairs(ids) do
+            local ok, ch = pcall(C_Spell.GetSpellCharges, sid)
+            local m = ok and type(ch) == "table" and not (issecretvalue and issecretvalue(ch)) and ch.maxCharges
+            if type(m) == "number" and not (issecretvalue and issecretvalue(m)) and m >= 1 then
+                cfg.autoMax = m > 1 and m or nil
+                return math.max(1, math.min(20, math.floor(m)))
+            end
+        end
+        -- no charges answered: when the cooldown does answer out of combat, the spell
+        -- has one use (the extra charge's talent is gone); keep autoMax only when the
+        -- game doesn't answer at all (login, combat)
+        if not InCombatLockdown() then
+            for _, sid in ipairs(ids) do
+                local ok, info = pcall(C_Spell.GetSpellCooldown, sid)
+                if ok and type(info) == "table" and not (issecretvalue and issecretvalue(info))
+                    and type(info.isActive) == "boolean" then
+                    cfg.autoMax = nil
+                    return 1
+                end
+            end
+        end
+        return math.max(1, math.min(20, math.floor(cfg.autoMax or 2)))
+    end
     local n = tonumber(cfg.maxStacks)
     if not (n and n > 0) and cfg.maxRule then
         local R = NS.Resources
@@ -662,6 +694,8 @@ end
 
 -- The same Cooldown Manager entry, or the same lone spell, is added once.
 local function SameBar(b, entry)
+    -- a charge spell's resource bar is another bar than the spell's icon
+    if (b.charges == true) ~= (entry.charges == true) then return false end
     if entry.slot then return b.slot == entry.slot end
     if entry.itemID then return b.itemID == entry.itemID end
     if b.slot or b.itemID then return false end
@@ -697,7 +731,7 @@ function NS.AddBar(entry, kind, group, tag, opts)
         return
     end
     local source
-    if opts and (opts.source == "player" or opts.source == "target") then
+    if opts and (opts.source == "player" or opts.source == "target" or (opts.source == "cooldown" and opts.charges)) then
         source = opts.source
     elseif kind == "item" or entry.itemID or entry.slot then
         source = "item"
@@ -736,6 +770,8 @@ function NS.AddBar(entry, kind, group, tag, opts)
         itemID = entry.itemID, slot = entry.slot,
         -- opts.maxRule: see NS.MaxStacks
         maxRule = opts and opts.maxRule or nil,
+        -- opts.charges: a charge spell's resource bar (nil by default; see NS.MaxStacks)
+        charges = opts and opts.charges or nil,
         catID = entry.catID, equipSlot = entry.equipSlot, groupBuff = entry.groupBuff,
         -- a group buff is cast by anyone in the group: no "mine only" filter
         source = source, mineOnly = not entry.groupBuff,

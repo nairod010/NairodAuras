@@ -109,12 +109,25 @@ local AURAS = {
     ["SHAMAN:2"] = { A("maelstromWeapon", { 344179 }, "stacks", { core = true }) },
     ["SHAMAN:3"] = { A("tidalWaves", { 53390 }, "stacks") },
     ["WARLOCK:2"] = { A("demonicCore", { 264173 }, "stacks") },
-    ["WARLOCK:3"] = { A("backdraft", { 117828 }, "stacks") },
+    -- (Destruction's bar is Conflagrate's charges, see CHARGES; Backdraft is a buff icon, not a resource)
     -- Overpower's stacks are the buff Martial Prowess; Sweeping Strikes counts hits left
     ["WARRIOR:1"] = { A("martialProwess", { 316440 }, "stacks"), A("colossusSmash", { 208086 }, "time", { source = "target" }),
         A("sweepingStrikes", { 260708 }, "stacks") },
     ["WARRIOR:2"] = { A("enrage", { 184362 }, "time", { core = true }), A("whirlwind", { 85739 }, "stacks") },
     ["WARRIOR:3"] = {},
+}
+
+-- Charge spells shown as segments (one segment per charge), by spec: { key, spell ID, core }.
+-- Listed only when the player knows the spell and the game says it has more than one
+-- charge (read out of combat). Conflagrate has 2 charges, 3 with Improved Conflagrate
+-- (231793): the number always comes from the game.
+local CHARGES = {
+    ["WARLOCK:3"] = { { "conflagrate", 17962, true } },
+    ["MAGE:2"] = { { "fireBlast", 108853, false } },
+    ["HUNTER:1"] = { { "barbedShot", 217200, false } },
+    ["MONK:1"] = { { "purifyingBrew", 119582, false } },
+    ["WARRIOR:3"] = { { "shieldBlock", 2565, false } },
+    ["ROGUE:3"] = { { "shadowDanceCharges", 185313, false } },
 }
 
 -- the game's own (localised) word for a power; the English one when it has none
@@ -249,6 +262,35 @@ local function AuraEntries(rows, out)
     end
 end
 
+-- the charge spells of the spec as entries: the player knows the spell (the talent
+-- tree first, then the spellbook) and maxCharges (never secret) is above 1
+local function ChargeEntries(rows, out)
+    local Cat = NS.Catalog
+    for _, row in ipairs(rows or {}) do
+        local key, id, core = row[1], row[2], row[3]
+        local known = NS.Talents and NS.Talents.Has and NS.Talents.Has(id) == true
+        local okC, charges = pcall(C_Spell.GetSpellCharges, id)
+        local maxC = okC and type(charges) == "table" and not issecret(charges) and charges.maxCharges
+        if known and type(maxC) == "number" and not issecret(maxC) and maxC > 1 then
+            out[#out + 1] = {
+                id = "charges:" .. key,
+                kind = "stacks",
+                charges = true,
+                name = NameOf(id) or key,
+                icon = Cat and Cat.SpellIcon and Cat.SpellIcon(id),
+                color = nil,
+                core = core == true,
+                max = maxC,
+                maxStacks = maxC,
+                on = false,
+                source = "cooldown",
+                unit = "player",
+                spellIDs = { id },
+            }
+        end
+    end
+end
+
 -- The list for the spec played now, in the order to show (every core entry,
 -- then the rest), or nil + why when it can't be worked out (in combat, spec
 -- unknown). Entry:
@@ -319,6 +361,9 @@ function R.Choices()
     -- auras: an error here costs the auras, not the powers, and shows in /mab debug
     local ok, err = pcall(AuraEntries, AURAS[key], list)
     if not ok and NS.Error then NS.Error("Resources.Choices", err) end
+    -- charge spells (one segment per charge)
+    local okC, errC = pcall(ChargeEntries, CHARGES[key], list)
+    if not okC and NS.Error then NS.Error("Resources.Choices", errC) end
 
     -- every core entry first, the rest after, each group in the order found
     local ordered = {}
@@ -366,7 +411,7 @@ function R.ChoiceIn(choice, gid, tag)
     for _, b in ipairs(NS.BarList(tag)) do
         local first = b.spellIDs and b.spellIDs[1] or b.spellID
         if first == id and b.id == nil and not b.slot and not b.itemID and b.source == choice.source
-            and NS.GroupOf(b, tag) == gid then
+            and (b.charges == true) == (choice.charges == true) and NS.GroupOf(b, tag) == gid then
             return b
         end
     end
@@ -384,15 +429,21 @@ function R.AddChoice(choice, gid, tag)
     if type(choice) ~= "table" or (choice.kind ~= "stacks" and choice.kind ~= "time") then return nil, "not an aura" end
     local ids = choice.spellIDs
     if type(ids) ~= "table" or type(ids[1]) ~= "number" then return nil, "no spell" end
-    if choice.source ~= "player" and choice.source ~= "target" then return nil, "source not supported" end
+    local charges = choice.charges == true
+    -- a charge spell's bar has the source "cooldown" (its segments are the charges)
+    if not (choice.source == "player" or choice.source == "target" or (charges and choice.source == "cooldown")) then
+        return nil, "source not supported"
+    end
+    if charges and choice.source ~= "cooldown" then return nil, "source not supported" end
     if gid and not NS.HasGroup(gid, tag) then return nil, "no such group" end
     local have = R.ChoiceIn(choice, gid, tag)
     if have then return have end
     local copy = {}
     for i, v in ipairs(ids) do copy[i] = v end
     local entry = { spellID = ids[1], castID = ids[1], spellIDs = copy, name = choice.name, icon = choice.icon,
-        harmful = choice.source == "target" }
-    local cfg = NS.AddBar(entry, nil, gid, tag, { again = true, source = choice.source, maxRule = choice.maxRule == true or nil })
+        harmful = choice.source == "target", charges = charges or nil }
+    local cfg = NS.AddBar(entry, nil, gid, tag, { again = true, source = choice.source,
+        maxRule = choice.maxRule == true or nil, charges = charges or nil })
     if not cfg then return nil, "could not add" end
     return cfg
 end

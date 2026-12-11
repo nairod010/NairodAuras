@@ -584,6 +584,27 @@ function Bar:ResourceSample()
     local n = self.pipCount or 0
     local k = math.max(1, math.ceil(n * 0.6))
     local s = S(self)
+    if self.charges and not on then
+        -- a charge spell's bar is live: the segments are the spell's charges
+        -- (Cooldowns.lua), asked again here as a restyle makes them new
+        -- "only show while the aura is up" has no meaning here: for an aura bar our
+        -- segments are the empty background, for a charges bar they are the fill
+        for i = 1, n do self.pips[i]:SetAlpha(1) end
+        self.border:SetAlpha(1)
+        self.stk:SetShown(s.resShowCount ~= false)
+        if NS.Cooldowns and NS.Cooldowns.UpdateBar then pcall(NS.Cooldowns.UpdateBar, self) end
+        return
+    end
+    if self.chargesDrawn then
+        -- the preview after live charges: the segments are plain again
+        self.chargesDrawn = nil
+        for i = 1, n do
+            local pip = self.pips[i]
+            pip.timed = nil
+            pip.sb:SetAlpha(1)
+            if pip.sb.ClearTimerDuration then pcall(pip.sb.ClearTimerDuration, pip.sb) end
+        end
+    end
     for i = 1, n do
         local pip = self.pips[i]
         pip.sb:SetMinMaxValues(0, 1)
@@ -594,6 +615,50 @@ function Bar:ResourceSample()
     self.border:SetAlpha((on or not s.resHideMissing) and 1 or 0)
     self.stk:SetText(on and k or "")
     self.stk:SetShown(on and s.resShowCount ~= false)
+end
+
+-- The live segments of a charge spell's bar (Cooldowns.lua): n segments, `full` of
+-- them full when that is known (nil: only "some, not none, not all" is known: the
+-- first one full, the last empty, the ones between half bright, never drawn as if
+-- certain), the next one filling up as the charge recharges: the StatusBar runs the
+-- spell's charge duration object by itself, nothing of it is read. `cur`: the count,
+-- plain or secret, only handed to the text.
+function Bar:FeedCharges(n, full, dur, cur)
+    if not (self.pips and self.pipCount == n) then return end   -- styled for another count: a rebuild follows
+    local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
+    self.chargesDrawn = true
+    for i = 1, n do
+        local sb = self.pips[i].sb
+        local pip = self.pips[i]
+        local value, alpha, run = 0, 1, false
+        if full ~= nil then
+            if i <= full then
+                value = 1
+            elseif i == full + 1 and (issecret(dur) or dur ~= nil) then
+                run = true
+            end
+        elseif i == 1 then
+            value = 1
+        elseif i < n then
+            value, alpha = 1, 0.45
+        end
+        if pip.timed and not run and sb.ClearTimerDuration then pcall(sb.ClearTimerDuration, sb) end
+        pip.timed = nil
+        sb:SetAlpha(alpha)
+        if run then
+            sb:SetMinMaxValues(0, 1)
+            if pcall(sb.SetTimerDuration, sb, dur, I and I.Immediate, T and T.ElapsedTime) then
+                pip.timed = true
+            else
+                sb:SetValue(0)
+            end
+        else
+            sb:SetMinMaxValues(0, 1)
+            sb:SetValue(value)
+        end
+    end
+    if issecret(cur) or cur ~= nil then self:FeedText("stack", true, "%d", cur) end
+    self.stk:SetShown(S(self).resShowCount ~= false)
 end
 
 function Bar:StyleResource(s)
@@ -1279,6 +1344,9 @@ local function RebuildBody()
         D.objs[#D.objs + 1] = o
         o.viaContainer = nil
         o.resource = NS.StyleOf(NS.GroupOf(cfg)).display == "resources" or nil
+        -- a charge spell's bar in a resource group: its segments are fed by
+        -- Cooldowns.lua (the charges), not by the aura container
+        o.charges = (o.resource and cfg.charges == true and cfg.source == "cooldown") or nil
         -- a buff / debuff shown greyed while missing: our own copy stays up,
         -- the game's live aura is laid over it (Container.lua, "full" overlay)
         o.alwaysShow = not o.resource and useContainer and cfg.showMissing == true
@@ -1289,7 +1357,9 @@ local function RebuildBody()
         -- enabled, and its talent condition (if any) met
         o.loaded = cfg.enabled and NS.Talents.Pass(cfg) and NS.IsLiveGroup(NS.GroupOf(cfg)) or false
         if o.loaded and o.resource then
-            -- filled by the aura container's segment slots (overlays below)
+            -- filled by the aura container's segment slots (overlays below); a charge
+            -- spell's segments by Cooldowns.lua
+            if o.charges then NS.Cooldowns.Add(o) end
         elseif o.loaded then
             if cfg.source == "cdm" then
                 if cfg.id then NS.Mirror.Want(cfg.id, o) end
@@ -1334,11 +1404,13 @@ local function RebuildBody()
         for _, o in ipairs(D.objs) do
             local c = o.loaded and o.cfg
             if c and o.resource then
-                local ids = c.spellIDs or { c.spellID }
-                local n = o.pipCount or NS.MaxStacks(c)
-                for i = 1, n do
-                    overlays[#overlays + 1] = { kind = "pip", bar = o, unit = c.source == "target" and "target" or "player",
-                        ids = ids, mine = c.mineOnly ~= false, cfg = c, pip = i, n = n }
+                if not o.charges then
+                    local ids = c.spellIDs or { c.spellID }
+                    local n = o.pipCount or NS.MaxStacks(c)
+                    for i = 1, n do
+                        overlays[#overlays + 1] = { kind = "pip", bar = o, unit = c.source == "target" and "target" or "player",
+                            ids = ids, mine = c.mineOnly ~= false, cfg = c, pip = i, n = n }
+                    end
                 end
             elseif c then
                 local sa = c.stackAura
@@ -1414,7 +1486,7 @@ function D.LoadChanged()
     for _, o in ipairs(D.objs) do
         local c = o.cfg
         if c and c.talent and (c.enabled and NS.Talents.Pass(c) and NS.IsLiveGroup(NS.GroupOf(c)) or false) ~= o.loaded then return true end
-        if c and o.loaded and o.resource and o.pipCount and c.maxRule and NS.MaxStacks(c) ~= o.pipCount then return true end
+        if c and o.loaded and o.resource and o.pipCount and (c.maxRule or c.charges) and NS.MaxStacks(c) ~= o.pipCount then return true end
     end
     return false
 end
