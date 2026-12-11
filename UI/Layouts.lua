@@ -734,6 +734,11 @@ function L.Fit(tag, first, copied)
                 -- next to the scaled texts)
                 byDefault = true
                 newW, newSpec = NS.Looks.Scaled(NS.DEFAULTS.resources.power.width, k, "width"), spec
+            elseif fit and Plain(fit.w) then
+                -- an older record (another factor), no usable row, factor 1 now:
+                -- its width stays usable, with its own spec and factor, so the
+                -- bars still at that width are still known
+                newW, newSpec, newK = fit.w, fit.spec, fit.k
             end
         end
         if W or byDefault then
