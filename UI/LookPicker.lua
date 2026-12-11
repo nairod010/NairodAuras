@@ -1,7 +1,12 @@
 -- LookPicker: the grid of six look cards (3 x 2) shared by the welcome window's
 -- "Pick a look" step and the General page. Each card draws the look live
--- (NS.Preview.NewCard) with the same real spells of your spec on all six, so
--- only the look differs, and shows its name and one line. One click selects.
+-- (NS.Preview.NewCard) as a small copy of the standard layout (buff icons,
+-- resource bar, main icons, utility icons) with the same real spells of your
+-- spec on all six, so only the look differs, and shows its name and one line.
+-- One click selects. Reads from the look: icons (NS.Looks.StyleFor(id, "icons"):
+-- iconSize, iconSpacing, iconZoom, border*, font, outline, iconFontSize,
+-- iconStackSize, iconDesaturate) and res (NS.Looks.Get(id).data.res: texture,
+-- bgTexture, bgColor, border*, font, fontSize, outline, "power.height").
 --   local pk = NS.LookPicker.New(parent, { cardW = n, previewH = n, cols = 3,
 --                                          gap = 12, selected = id | false,
 --                                          onSelect = function(id) end })
@@ -27,13 +32,13 @@ Picker.__index = Picker
 
 local PAD = 8
 
--- The five sample entries of the cards (two bars, three icons) from the
--- Manager's lists for this spec: tracked bars (else buffs) for the bars, main
--- cooldowns (else utility) for the icons. A missing one is false (the card
--- then draws its own sample). Returns the list and a text that changes when
--- any of them does.
+-- The ten sample entries of the cards from the Manager's lists for this spec:
+-- 2 buff icons (the buffs list, then the tracked bars), 5 main icons (the
+-- essential list) and 3 utility icons (the utility list). A missing one is
+-- false (the card then draws its own sample icon). Returns the list and a text
+-- that changes when any of them does.
 function P.ReadEntries()
-    local out, sig = { false, false, false, false, false }, {}
+    local out, sig = { false, false, false, false, false, false, false, false, false, false }, {}
     if InCombatLockdown() or not (NS.Layouts and NS.Layouts.Entries) then return out, "none" end
     local function List(key)
         local ok, list = pcall(NS.Layouts.Entries, key)
@@ -53,8 +58,9 @@ function P.ReadEntries()
             end
         end
     end
-    Take(List("bars"), List("buffs"), 2, "aura", 1)
-    Take(List("essential"), List("utility"), 3, "cooldown", 3)
+    Take(List("buffs"), List("bars"), 2, "aura", 1)
+    Take(List("essential"), {}, 5, "cooldown", 3)
+    Take(List("utility"), {}, 3, "cooldown", 8)
     return out, table.concat(sig, "|")
 end
 
@@ -142,12 +148,15 @@ function Picker:Refresh()
     local sig = tostring(self.frame:GetEffectiveScale()) .. "|" .. self.entrySig
     if sig == self.sig then return end
     self.sig = sig
+    -- the card draws the standard layout with the look's icon style and its
+    -- resource values (NS.Looks.Get(id).data.res)
     local styles = {}
     for i, b in ipairs(self.cards) do
-        styles[i] = { bars = NS.Looks.StyleFor(b.id, "bars"), icons = NS.Looks.StyleFor(b.id, "icons") }
+        local look = NS.Looks.Get(b.id)
+        styles[i] = { icons = NS.Looks.StyleFor(b.id, "icons"), res = look and look.data.res or {} }
     end
     local scale = NS.Preview.CardScale(styles, self.boxW, self.boxH)
     for i, b in ipairs(self.cards) do
-        b.card:Set({ bars = styles[i].bars, icons = styles[i].icons, entries = self.entries, scale = scale })
+        b.card:Set({ icons = styles[i].icons, res = styles[i].res, entries = self.entries, scale = scale })
     end
 end
