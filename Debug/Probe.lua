@@ -329,4 +329,11 @@ function NS.Debug()
         local ok, err = pcall(DW.DebugLines, NS.Print)
         if not ok then NS.Error("Doom Winds debug", err) end
     end
+    -- the Dominion of Argus block while its bar is on: talent ranks, lengths used,
+    -- the last events with the time since the Tyrant (replaces the in-game check)
+    local DM = NS.Dominion
+    if DM and DM.DebugLines then
+        local ok, err = pcall(DM.DebugLines, NS.Print)
+        if not ok then NS.Error("Dominion debug", err) end
+    end
 end

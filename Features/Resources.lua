@@ -95,6 +95,18 @@ function R.HasDoomWinds(forSpec)
     return DW ~= nil and DW.Available() == true
 end
 
+-- Demonology warlock with one of the Dominion of Argus talents (Dominion.lua): the
+-- Dominion of Argus bar. forSpec as for HasDoomWinds.
+function R.HasDominion(forSpec)
+    local _, class = UnitClass("player")
+    if class ~= "WARLOCK" then return false end
+    local cur = SpecIndex()
+    if (forSpec or cur) ~= 2 then return false end
+    if forSpec and forSpec ~= cur then return true end
+    local DM = NS.Dominion
+    return DM ~= nil and DM.Available() == true
+end
+
 -- Per spec on / off: specOff[tag] = { power = true, class = true } turns a
 -- bar off for that spec (nothing stored: on). tag: NS.SpecKey(), default the spec played.
 function R.SpecOn(key, tag)
@@ -249,11 +261,11 @@ end
 local FRAME_NAMES = {
     power = "MyAuraBars_PowerBar", class = "MyAuraBars_ClassResource",
     mana = "MyAuraBars_ExtraManaBar", stagger = "MyAuraBars_StaggerBar",
-    doomwinds = "MyAuraBars_DoomWindsBar",
+    doomwinds = "MyAuraBars_DoomWindsBar", dominion = "MyAuraBars_DominionBar",
 }
 
--- the one-bar resources with an automatic place and nothing built while off
-local AUTO = { mana = true, stagger = true, doomwinds = true }
+-- the resources with an automatic place and nothing built while off
+local AUTO = { mana = true, stagger = true, doomwinds = true, dominion = true }
 
 local function Anchor(key)
     local F = R.frames[key]
@@ -331,6 +343,28 @@ local function Seg(F, i)
         F.segs[i] = seg
     end
     return seg
+end
+
+-- The Dominion of Argus bar: five bordered segments in a row (as the class
+-- resource), one per demon; the portal line and the count sit on a holder above them.
+local function BuildDominion()
+    local F = Anchor("dominion")
+    if F.segs then return F end
+    F.segs, F.durs = {}, {}
+    -- shown by R.Layout only when on: a frame built because a group is anchored to
+    -- it (unlock Resolve) must stay hidden
+    F.anchor:Hide()
+    for i = 1, NS.Dominion.CFG.max do F.segs[i] = Bordered(F.anchor) end
+    F.holder = CreateFrame("Frame", nil, F.anchor)
+    F.holder:SetAllPoints()
+    F.holder:SetFrameLevel(F.anchor:GetFrameLevel() + 10)
+    F.text = F.holder:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    SetFont(F.text, DB(), DB().fontSize)
+    F.portal = CreateFrame("StatusBar", nil, F.holder)
+    F.portal:SetMinMaxValues(0, 1)
+    F.portal:SetValue(0)
+    F.portal:Hide()
+    return F
 end
 
 ----------------------------------------------------------------------------
@@ -574,6 +608,91 @@ local function LayoutDoom(E, c, W, H, b, px)
     end
 end
 
+-- The Dominion of Argus bar (the numbers come from Dominion.lua, all plain; it
+-- calls this once for each change, nothing runs per frame). Each demon's segment
+-- drains by itself: a duration object made from our own plain start time and
+-- length runs the StatusBar (SetTimerDuration, RemainingTime), one object per
+-- segment, reused. The first to leave is on the left. After the 1st cast of a
+-- pair the next empty segment is half filled in a dim colour. A thin line along
+-- the bottom drains with the portal. Not sure: grey segments, "?" after the count.
+local DIM = 0.45
+local function RunTimer(sb, dur, start, len)
+    local I, T = Enum.StatusBarInterpolation, Enum.StatusBarTimerDirection
+    dur:SetTimeFromStart(start, len)
+    sb:SetTimerDuration(dur, I and I.Immediate, T and T.RemainingTime)
+end
+
+local function StopTimer(sb)
+    if sb.ClearTimerDuration then pcall(sb.ClearTimerDuration, sb) end
+end
+
+function R.UpdateDominion()
+    local F = R.frames.dominion
+    if not (F and F.segs and F.holder and F.anchor:IsShown()) then return end
+    local cfg = DB().dominion
+    local v = NS.Dominion.Get()
+    local c = v.sure and cfg.color or GREY
+    local n = v.number
+    local a = c[4] or 1
+    for i, seg in ipairs(F.segs) do
+        local sb = seg.sb
+        if i <= n then
+            local d = v.demons[i]
+            sb:SetStatusBarColor(c[1], c[2], c[3], a)
+            if seg.timedStart ~= d.start then
+                sb:SetMinMaxValues(0, 1)
+                local dur = F.durs[i]
+                if not dur and C_DurationUtil and C_DurationUtil.CreateDuration then
+                    dur = C_DurationUtil.CreateDuration()
+                    F.durs[i] = dur
+                end
+                if not (dur and pcall(RunTimer, sb, dur, d.start, d.len)) then sb:SetValue(1) end
+                seg.timedStart = d.start
+            end
+        else
+            if seg.timedStart then
+                StopTimer(sb)
+                seg.timedStart = nil
+            end
+            sb:SetMinMaxValues(0, 1)
+            if i == n + 1 and v.pair == 1 then
+                sb:SetStatusBarColor(c[1], c[2], c[3], a * DIM)
+                sb:SetValue(0.5)
+            else
+                sb:SetValue(0)
+            end
+        end
+    end
+    -- the portal
+    local P = F.portal
+    if v.portalStart then
+        P:SetStatusBarColor(unpack(cfg.colorPortal))
+        if F.portalStart ~= v.portalStart then
+            P:SetMinMaxValues(0, 1)
+            local dur = F.portalDur
+            if not dur and C_DurationUtil and C_DurationUtil.CreateDuration then
+                dur = C_DurationUtil.CreateDuration()
+                F.portalDur = dur
+            end
+            if not (dur and pcall(RunTimer, P, dur, v.portalStart, v.portalLen)) then P:SetValue(1) end
+            F.portalStart = v.portalStart
+        end
+        P:Show()
+    else
+        if F.portalStart then
+            StopTimer(P)
+            F.portalStart = nil
+        end
+        P:Hide()
+    end
+    -- the count on the right end: nothing at 0, "2?" when not sure
+    if n > 0 then
+        F.text:SetText(v.sure and tostring(n) or (tostring(n) .. "?"))
+    else
+        F.text:SetText(v.sure and "" or "?")
+    end
+end
+
 local runeTicker
 local function UpdateRunes(F)
     local s, now = DB(), GetTime()
@@ -665,7 +784,7 @@ local function Wanted()
 end
 
 -- bottom to top: power, class points, extra mana, Stagger, Doom Winds
-local ORDER = { "power", "class", "mana", "stagger", "doomwinds" }
+local ORDER = { "power", "class", "mana", "stagger", "doomwinds", "dominion" }
 
 -- is this bar on (switched on, on for this spec, and the spec has it)?
 -- The rules of the moment (combat, vehicle) are not part of it.
@@ -676,6 +795,7 @@ local function IsOn(key)
     if key == "mana" then return R.WantsExtraMana() end
     if key == "stagger" then return R.HasStagger() end
     if key == "doomwinds" then return R.HasDoomWinds() end
+    if key == "dominion" then return R.HasDominion() end
     return true
 end
 
@@ -696,6 +816,7 @@ function R.AutoPos(key)
     if key == "mana" and not R.HasExtraMana() then return spot end
     if key == "stagger" and not R.HasStagger() then return spot end
     if key == "doomwinds" and not R.HasDoomWinds() then return spot end
+    if key == "dominion" and not R.HasDominion() then return spot end
     if not under then return spot end
     local pos = { point = "BOTTOM", relTo = "group:res:" .. under, relPoint = "TOP", x = 0, y = NS.PixelSize(UIParent) }
     local U = NS.Unlock
@@ -731,6 +852,57 @@ function R.Stack()
         end
     end
     return top, bottom
+end
+
+-- The Dominion of Argus bar's row of segments, as the class resource lays it out:
+-- whole pixels, gap respected, the border like there (gap 0: one border round the row).
+local function LayoutDominion(s, show)
+    local c = s.dominion
+    local F = R.frames.dominion
+    if not IsOn("dominion") then
+        if F then F.anchor:Hide() end
+        return
+    end
+    F = BuildDominion()
+    local n = #F.segs
+    local bp = s.border and s.borderSize or 0
+    local px, W, H, segs, segH, top, shared = NS.SegmentRow(F.anchor, c.width, c.height, n, c.gap or 3, bp)
+    F.anchor:SetSize(W, H)
+    if not F.rowBorder then
+        F.rowBorder = NS.Outline(F.anchor)
+        F.rowBorder:SetAllPoints()
+        F.rowBorder:SetTexture(WHITE)
+    end
+    local bpx = math.floor(bp + 0.5) * px
+    F.rowBorder:SetThickness(bpx)
+    F.rowBorder:SetShown(shared and bp > 0)
+    F.rowBorder:SetVertexColor(unpack(s.borderColor))
+    local own = shared and 0 or bpx
+    for i = 1, n do
+        local seg = F.segs[i]
+        StyleBordered(seg, s, segs[i].w, segH, own)
+        if shared and bpx > 0 then
+            seg.border:ClearAllPoints()
+            seg.border:SetPoint("TOPLEFT", -bpx, bpx)
+            seg.border:SetPoint("BOTTOMRIGHT", bpx, -bpx)
+            seg.border:SetThickness(bpx)
+            seg.border:Show()
+        end
+        seg:ClearAllPoints()
+        seg:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", segs[i].x, -top)
+        seg:Show()
+        seg.timedStart = nil          -- restyled: the timers are fed again
+    end
+    -- the portal line: 2 screen pixels high along the bottom edge inside the bar
+    F.portal:ClearAllPoints()
+    F.portal:SetPoint("BOTTOMLEFT", F.anchor, "BOTTOMLEFT", bpx, bpx)
+    F.portal:SetSize(math.max(px, W - 2 * bpx), 2 * px)
+    F.portal:SetStatusBarTexture(WHITE)
+    F.portalStart = nil
+    SetFont(F.text, s, s.fontSize)
+    F.text:ClearAllPoints()
+    F.text:SetPoint("RIGHT", F.anchor, "RIGHT", -4, 0)
+    F.anchor:SetShown(show)
 end
 
 function R.Layout()
@@ -830,6 +1002,8 @@ function R.Layout()
     -- the Doom Winds counting runs only while its bar is on (a talent change that
     -- makes the bar appear or go comes here through the layout)
     if NS.DoomWinds then NS.DoomWinds.SetActive(IsOn("doomwinds")) end
+    LayoutDominion(s, show)
+    if NS.Dominion then NS.Dominion.SetActive(IsOn("dominion")) end
 
     R.ApplyPositions()
     R.UpdatePower()
@@ -837,6 +1011,7 @@ function R.Layout()
     R.UpdateMana()
     R.UpdateStagger()
     R.UpdateDoomWinds()
+    R.UpdateDominion()
     if NS.Unlock.active then NS.Unlock.Refresh() end
 end
 
@@ -926,12 +1101,13 @@ function R.Init()
     pcall(ev.RegisterUnitEvent, ev, "UNIT_ENTERED_VEHICLE", "player")
     pcall(ev.RegisterUnitEvent, ev, "UNIT_EXITED_VEHICLE", "player")
     local LABELS = { power = "Power bar", class = "Class resource", mana = "Extra mana bar", stagger = "Stagger bar",
-        doomwinds = "Doom Winds bar" }
+        doomwinds = "Doom Winds bar", dominion = "Dominion of Argus bar" }
     for _, key in ipairs(ORDER) do
         local auto = AUTO[key] == true
         NS.Unlock.Register("res:" .. key, {
             name = LABELS[key],
             anchor = function()
+                if key == "dominion" then return BuildDominion().anchor end
                 if auto then return BuildBar(key).anchor end
                 return Anchor(key).anchor
             end,

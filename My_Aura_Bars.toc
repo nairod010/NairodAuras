@@ -28,6 +28,7 @@ UI\UIKit.lua
 UI\Unlock.lua
 Features\Resources.lua
 Features\DoomWinds.lua
+Features\Dominion.lua
 Features\ResourceChoices.lua
 Features\Castbars.lua
 UI\Preview.lua
