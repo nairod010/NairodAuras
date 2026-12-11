@@ -233,6 +233,7 @@ local function ApplySpec(tag, data, mode, sharedUIDs)
             local c = NS.CopyTable(b)
             c.uid, c.ref = nil, nil
             c.group = map[b.group] or first
+            NS.FixSummonBar(c)
             if mode == "replace" or not NS.HasBar(c, tag) then
                 spec.bars[#spec.bars + 1] = c
                 added = added + 1
@@ -255,6 +256,7 @@ local function ApplyInto(t, mode, tag)
         for i, b in ipairs(t.shared or {}) do
             local c = NS.CopyTable(b)
             c.uid = NS.NewUID()
+            NS.FixSummonBar(c)
             shared[#shared + 1] = c
             uids[i] = c.uid
         end
