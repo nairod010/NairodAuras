@@ -12,10 +12,14 @@
 --                            session only, nothing is saved)
 --
 -- A look changes how things LOOK, never what they are or where they sit: no
--- spells, positions, anchors, grow directions, icons per row, what is shown
+-- spells, anchors the player set, grow directions, icons per row, what is shown
 -- (names, times, stacks, idle bars), no aura's own colours and looks, no
 -- pandemic / glow looks, no text layout, no on / off of the resource and cast
 -- bars, no width of those bars, no colour by power type.
+-- One exception, for places: a group (or the cast bar) that is still exactly
+-- where a setup put it (Layouts.lua: g.laid) is laid out again for the new
+-- sizes, so that bigger icons don't overlap; Undo puts that back too. Anything
+-- the player moved or anchored is left where it is.
 local ADDON, NS = ...
 
 local L = {}
@@ -392,8 +396,15 @@ function L.Apply(id, tag)
     for _, style in ipairs(utilities) do UtilitySize(style, essential) end
     ApplyBarsTo(d, snap)
 
+    -- The sizes have changed: groups (and the cast bar) that are still exactly
+    -- where a setup put them are laid out again, so they don't overlap, and are
+    -- freed again once the layout has settled. A place the player chose stays.
+    -- (Positions only: the styles are as they are now.)
+    snap.relay = NS.Layouts.Relay(tag)
+
     snapshot = snap
     Redraw()
+    if snap.relay then NS.Layouts.Free(snap.relay.gids, { cast = snap.relay.cast ~= nil }) end
     return true
 end
 
@@ -431,6 +442,7 @@ function L.Undo()
     for _, b in ipairs(snap.bars) do
         if live[b.rec.t] then Restore(b.rec, b.keys) end
     end
+    NS.Layouts.UndoRelay(snap.relay)        -- the places the look laid out again, as they were
     Redraw()
     return true
 end
