@@ -256,6 +256,8 @@ local SAMPLE = { name = "Sample", icon = 134400 }
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local BAR_BLUE = { 0.30, 0.65, 1.00 }       -- a look never sets power colours: the power bar's default blue
 local BAR_FILL = 0.7                        -- how full the sample resource bar is
+local SOULS_COLOR = { 0.64, 0.19, 0.79 }    -- the Soul Fragments bar's colour when the entry has none
+local SOULS_VALUE, SOULS_MAX = 32, 50       -- its sample: 32 of 50 (scaled to the entry's maximum)
 -- the sample slots in order. row: buffs | main | util. len: the sample's length
 -- in seconds (the timer counts it down, then 2 s of "ready" / gap), off: a
 -- head start so the icons don't move together; ready: always ready, no timer.
@@ -676,6 +678,20 @@ local function Dim(res, flat, group, key, default)
     return v or default
 end
 
+-- The Soul Fragments settings a sample follows: the player's own (NS.db.resources.souls: a
+-- look carries none of them), else what the look's values give (the defaults)
+local function SoulsCfg(res)
+    local t = NS.db and NS.db.resources and NS.db.resources.souls
+    if type(t) == "table" then return t end
+    local d = res and res.souls
+    return type(d) == "table" and d or {}
+end
+local function SoulsVal(res, key, default)
+    local v = SoulsCfg(res)[key]
+    if v == nil then return default end
+    return v
+end
+
 -- The Dominion of Argus settings a sample follows: the player's own (NS.db.resources.dominion:
 -- a look carries none of them), else what the look's values give (the defaults)
 local function DominionCfg(res)
@@ -833,7 +849,7 @@ local function Plan(o, S, f)
     -- then the stacks (one bar of segments each), Stagger, extra mana; one row each
     P.xrows = {}
     do
-        local xt, xs, xstag, xmana, xdoom, xdom = {}, {}, nil, nil, nil, nil
+        local xt, xs, xstag, xmana, xdoom, xdom, xsouls = {}, {}, nil, nil, nil, nil, nil
         for _, e in ipairs(type(o.extras) == "table" and o.extras or {}) do
             -- (Dominion of Argus: kind "points" but not the class resource: an extra bar by its id)
             if e.kind == "points" and e.id == "dominion" then xdom = e
@@ -841,7 +857,8 @@ local function Plan(o, S, f)
             elseif e.kind == "stacks" and #xs < LAY.extraMax then xs[#xs + 1] = e
             elseif e.kind == "bar" and e.id == "doomwinds" then xdoom = e
             elseif e.kind == "bar" and e.id == "stagger" then xstag = e
-            elseif e.kind == "bar" and e.id == "mana" then xmana = e end
+            elseif e.kind == "bar" and e.id == "mana" then xmana = e
+            elseif e.kind == "bar" and e.id == "souls" then xsouls = e end
         end
         local function XRow(kind, e, h, geo)
             P.xrows[#P.xrows + 1] = { kind = kind, e = e, y = y, h = h, geo = geo }
@@ -881,6 +898,8 @@ local function Plan(o, S, f)
         if xdoom then XRow("bar", xdoom, Height(res, Dim(res, "doomwinds.height", "doomwinds", "height", 12), 12)) end
         if xstag then XRow("bar", xstag, Height(res, Dim(res, "stagger.height", "stagger", "height", 10), 10)) end
         if xmana then XRow("bar", xmana, Height(res, Dim(res, "mana.height", "mana", "height", 10), 10)) end
+        -- (Soul Fragments: right above the power bar, below the other extra bars: Resources.lua's order)
+        if xsouls then XRow("bar", xsouls, Height(res, SoulsVal(res, "height", 12), 12)) end
     end
     if P.cls then Row("rClass", P.cls.H) end
     if on.power then Row("rPower", P.powerH) end
@@ -1445,6 +1464,26 @@ function Lay:Set(o)
                 BarText(bf.left, res.font, res.fontSize or 12, res.outline, "LEFT", px, math.max(20, P.barW / 3))
                 BarText(bf.right, res.font, res.fontSize or 12, res.outline, "RIGHT", px, math.max(20, P.barW / 3))
                 DoomDraw(bf, mode, rb, inner, r.h, px)
+            elseif e.id == "souls" then
+                if bf.dwMarks then HideDoom(bf) end
+                -- Soul Fragments: 32 of 50 (scaled to the entry's maximum: 35 or 50), the text from
+                -- Resources.SoulsText with the player's own setting
+                local col = e.color or SOULS_COLOR
+                local max = math.max(1, math.floor(tonumber(e.max) or SOULS_MAX))
+                local value = math.max(0, math.min(max, math.floor(SOULS_VALUE / SOULS_MAX * max + 0.5)))
+                style.color, style.fill = { col[1], col[2], col[3], 1 }, value / max
+                StyleBar(bf, P.barW, r.h, px, style)
+                bf.innerW, bf.slot = nil, nil
+                bf.left:SetText("")
+                bf.right:SetText("")
+                SetFont(bf.num, res.font, res.fontSize or 12, res.outline)
+                local text = value .. " / " .. max
+                local R_ = NS.Resources
+                if R_ and R_.SoulsText then
+                    local okT, t = pcall(R_.SoulsText, SoulsCfg(res), value, max, true)
+                    if okT and type(t) == "string" then text = t end
+                end
+                bf.num:SetText(text)
             else
                 if bf.dwMarks then HideDoom(bf) end
                 -- Stagger / extra mana: a bar in its colour with a number in the middle

@@ -2363,6 +2363,19 @@ local function BuildPowerPage()
         blocks[#blocks + 1] = { holder = holder, has = has, h = holder:GetHeight() }
         holder:SetShown(false)
     end
+    -- a setter for a value that changes how tall a bar is (a height, a display): what hangs above
+    -- it (cast bar, GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight
+    -- (Layouts.QueueStackChange); a group the player moved is left alone
+    local function QueuedSet(Set, key)
+        local set = Set(key)
+        return function(v)
+            set(v)
+            if NS.Layouts and NS.Layouts.QueueStackChange then
+                local ok, err = pcall(NS.Layouts.QueueStackChange)
+                if not ok then NS.Error("options", err) end
+            end
+        end
+    end
     ExtraBlock("doomwinds", "Doom Winds", function()
         local R_ = NS.Resources
         return R_ ~= nil and R_.HasDoomWinds ~= nil and R_.HasDoomWinds() == true
@@ -2385,16 +2398,7 @@ local function BuildPowerPage()
         -- the display and the two heights change how tall the bar is: what hangs above it (cast bar,
         -- GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight; a group the
         -- player moved is left alone
-        local function SetTall(key)
-            local set = Set(key)
-            return function(v)
-                set(v)
-                if NS.Layouts and NS.Layouts.QueueStackChange then
-                    local ok, err = pcall(NS.Layouts.QueueStackChange)
-                    if not ok then NS.Error("options", err) end
-                end
-            end
-        end
+        local function SetTall(key) return QueuedSet(Set, key) end
         g:Row("Display", Drop(function()
             return { { "Demons and portal timer", "demons" }, { "Portal timer only", "timer" } }
         end, function() return Get("display")() or "demons" end, SetTall("display"), 220), On)
@@ -2412,6 +2416,23 @@ local function BuildPowerPage()
         end, 30)
         g:Note(function()
             return "The number is counted from your own casts. A \"?\" means the count isn't certain, for example after a /reload while the portal is open."
+        end, 30)
+    end)
+    -- Soul Fragments (Devourer Demon Hunter): one bar right above the Fury bar
+    ExtraBlock("souls", "Soul Fragments", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasSouls ~= nil and R_.HasSouls() == true
+    end, function(g, Get, Set, On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), QueuedSet(Set, "height")), On)
+        g:Row("Text", Drop(function()
+            return { { "Current / needed", "full" }, { "Current", "value" }, { "None", "none" } }
+        end, function() return Get("text")() or "full" end, Set("text"), 180), On)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Color when ready", Swatch(Get("colorReady"), Set("colorReady"), true), On)
+        g:Row("Color for Collapsing Star", Swatch(Get("colorStar"), Set("colorStar"), true), On)
+        g:Note(function()
+            return "The bar fills until Void Metamorphosis can be used. During Metamorphosis it shows the souls towards Collapsing Star."
         end, 30)
     end)
     f:Finish()

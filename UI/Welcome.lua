@@ -1478,6 +1478,8 @@ end
 -- text depends on the game version)
 local RES_TIPS = {
     doomwinds = DoomWindsTip,
+    souls = "Shows your Soul Fragments in one bar right above the Fury bar. It fills until Void Metamorphosis can be used; "
+        .. "during Metamorphosis it shows the souls towards Collapsing Star. All its options are in /mab > Resources.",
     dominion = "Shows the demons that come through the Dominion of Argus portal, one segment each, with the time they have left. "
         .. "A half filled segment means one more Hand of Gul'dan brings a demon. "
         .. "Once ticked, click the chip to switch between DEMONS (segments and the timer) and TIMER (one bar with the portal's seconds and the demons summoned). "
