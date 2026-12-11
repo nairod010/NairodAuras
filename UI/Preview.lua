@@ -285,7 +285,10 @@ local function Base(si, f)
     local M = { px = px, b = b, gap = Whole(math.floor((si.iconSpacing or 0) + 0.5) * px), Whole = Whole, Snap = Snap }
     local w, h = si.iconWidth or si.iconSize or 36, si.iconHeight or si.iconSize or 36
     M.iw, M.ih = Snap(w), Snap(h)
-    M.uw, M.uh = Snap(math.max(12, w - 5)), Snap(math.max(12, h - 5))
+    -- a look's sizes are the unscaled ones (5 px less for Utility); the
+    -- player's own style brings its real step (si.utilityStep, Welcome.lua OwnStyle)
+    local step = si.utilityStep or 5
+    M.uw, M.uh = Snap(math.max(12, w - step)), Snap(math.max(12, h - step))
     function M.RowW(n, iw) return n * (iw + M.gap) - M.gap end
     return M
 end
@@ -566,6 +569,9 @@ end
 --                                   that is off is left out and the rows close up;
 --     powerColor = {r, g, b},       default the power bar's blue;
 --     box = { w =, h = },           the pane to fit in (default 510 x 290);
+--     k = number,                   the screen factor of the style's sizes (only
+--                                   with style = the player's own: the 150-420 limits
+--                                   of the bars' width are multiplied by it); default 1;
 --     maxScale = 1.3 }
 --   lay:Set returns scale, w, h: the scale used (the largest that fits, at most
 --   maxScale, the sizes snapped to whole screen pixels at it) and the drawing's
@@ -711,7 +717,10 @@ local function Plan(o, S, f)
     local line1 = math.min(LAY.per, #main)
     local mainW = line1 > 0 and RowW(line1, M.iw) or nil
     P.barW = Whole(LAY.defaultBarW)
-    if mainW and mainW >= LAY.fitMin and mainW <= LAY.fitMax then P.barW = mainW end
+    -- (the limits follow the screen factor like Layouts.lua Fit: the player's own
+    -- style has scaled sizes, o.k; a look is drawn unscaled, so 1)
+    local fk = type(o.k) == "number" and o.k >= 1 and o.k or 1
+    if mainW and mainW >= LAY.fitMin * fk and mainW <= LAY.fitMax * fk then P.barW = mainW end
 
     local function Height(s, v, default)
         local b = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) * px or 0

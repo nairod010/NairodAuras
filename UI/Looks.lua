@@ -13,6 +13,12 @@
 --   NS.Looks.ApplyBars(id)   only the resource, cast and GCD bars
 --   NS.Looks.CanUndo() / Undo()  put back what the last Apply changed (this
 --                            session only, nothing is saved)
+--   NS.Looks.ScreenFactor()  k = UI height / 1080, between 1 and 2 (1 when the
+--                            height is unknown): what Apply, ApplyBars and
+--                            ForBuild multiply sizes by (see "Sizes follow the
+--                            screen" below); Get and StyleFor stay at k = 1
+--   NS.Looks.UtilityStep(k)  the Utility icons' step below Essential: 5 at k = 1
+--   NS.Looks.ScaleStyle(style)  the sizes of a style that starts from the defaults
 --
 -- A look changes how things LOOK, never what they are or where they sit: no
 -- spells, anchors the player set, grow directions, icons per row, what is shown
@@ -235,8 +241,72 @@ local function PathSet(t, path, v)
     end
 end
 
-local function SetKeys(t, keys, values)
-    for _, k in ipairs(keys) do PathSet(t, k, Copy(values[k])) end
+----------------------------------------------------------------------------
+-- Sizes follow the screen: k = the UI's height / 1080, between 1 and 2 (about
+-- 1.34 at UI scale 0.53 on a 1440p screen, 1 at the usual scales). A look or a
+-- setup works it out when it is applied and writes plain whole numbers; nothing
+-- changes later by itself. The DATA tables stay at k = 1 (cards and the big
+-- preview fit their box themselves): only what is WRITTEN is scaled.
+-- Scaled: icon sizes, text sizes, bar widths and heights. Not scaled (they count
+-- in screen pixels or are not sizes): borders, spacing, icon spacing, class.gap,
+-- zoom, colours, offsets, places, icons per row.
+----------------------------------------------------------------------------
+
+local SCALED = { iconSize = true, iconWidth = true, iconHeight = true, iconFontSize = true,
+    iconStackSize = true, fontSize = true, stackSize = true, width = true, height = true,
+    nameSize = true, timerSize = true, ["power.height"] = true, ["class.height"] = true }
+
+-- the factor, 1 when the height is nil, zero, secret or not a number
+function L.ScreenFactor()
+    local h = UIParent and UIParent.GetHeight and UIParent:GetHeight()
+    if h == nil or (issecretvalue and issecretvalue(h)) or type(h) ~= "number" or h <= 0 then return 1 end
+    local k = h / 1080
+    if k < 1 then k = 1 elseif k > 2 then k = 2 end
+    return math.floor(k * 1000 + 0.5) / 1000        -- the same number every time, to compare
+end
+
+-- the options sliders' largest values: a scaled size stays inside them
+local MAXV = { iconSize = 128, iconWidth = 128, iconHeight = 128, iconFontSize = 32, iconStackSize = 32,
+    fontSize = 32, stackSize = 32, width = 600, height = 60, nameSize = 32, timerSize = 32,
+    ["power.height"] = 60, ["class.height"] = 60 }
+
+-- v times k in whole numbers; key (a size key) keeps it inside the slider
+local function Scaled(v, k, key)
+    if k == nil or k == 1 or type(v) ~= "number" then return v end
+    local s = math.floor(v * k + 0.5)
+    local top = key and MAXV[key]
+    if top and s > top then s = math.max(v, top) end        -- (never below what it was)
+    return s
+end
+L.Scaled = Scaled
+
+-- the Utility step: 5 px smaller than Essential at k = 1, round(5 * k) otherwise.
+-- Layouts.lua Place, SetIconSize / UtilitySize here and the guide all use this.
+-- L.UseStep(n) holds another step for a while ("Keep my own look" copies sizes
+-- that have their own step: the guide sets it while it builds, then L.UseStep(nil)).
+local heldStep
+function L.UtilityStep(k)
+    if k == nil and heldStep then return heldStep end
+    return Scaled(5, k or L.ScreenFactor())
+end
+function L.UseStep(n) heldStep = type(n) == "number" and n >= 0 and n or nil end
+
+-- a style that starts from the defaults (a new group copying nothing) gets
+-- the sizes of the screen too; a copy of an existing group is never passed here
+function L.ScaleStyle(style, k)
+    k = k or L.ScreenFactor()
+    if k == 1 or type(style) ~= "table" then return end
+    for key in pairs(SCALED) do
+        if not key:find(".", 1, true) and type(style[key]) == "number" then style[key] = Scaled(style[key], k, key) end
+    end
+end
+
+local function SetKeys(t, keys, values, k)
+    for _, key in ipairs(keys) do
+        local v = Copy(values[key])
+        if SCALED[key] then v = Scaled(v, k, key) end
+        PathSet(t, key, v)
+    end
 end
 
 -- icon size: square groups get iconSize; a group with its own width / height
@@ -252,25 +322,33 @@ local function SetIconSize(style, size)
 end
 
 -- a group style gets the look for its display ("bars" | "icons" | "resources")
-local function StyleApply(style, d, display)
+-- k: the screen factor (nil: 1, the look's own sizes, for cards and previews)
+local function StyleApply(style, d, display, k)
     if display == "icons" then
-        for _, k in ipairs(KEYS.icons) do
-            if k == "iconSize" then SetIconSize(style, d.icons.iconSize) else style[k] = Copy(d.icons[k]) end
+        for _, key in ipairs(KEYS.icons) do
+            if key == "iconSize" then
+                SetIconSize(style, Scaled(d.icons.iconSize, k, "iconSize"))
+            else
+                local v = Copy(d.icons[key])
+                if SCALED[key] then v = Scaled(v, k, key) end
+                style[key] = v
+            end
         end
     elseif display == "resources" then
-        SetKeys(style, SEGMENT_KEYS, d.bars)
+        SetKeys(style, SEGMENT_KEYS, d.bars, k)
     else
-        SetKeys(style, KEYS.bars, d.bars)
+        SetKeys(style, KEYS.bars, d.bars, k)
     end
 end
 
--- Utility is 5 px smaller than Essential (as Layouts places it): from the
--- Essential group's size in this spec, or from its own size without one
+-- Utility is a step smaller than Essential (L.UtilityStep: 5 px at k = 1, as
+-- Layouts places it): from the Essential group's size in this spec, or from its
+-- own size without one
 local function UtilitySize(style, essential)
     local ref = essential or style
     local w = ref.iconWidth or ref.iconSize or 36
     local h = ref.iconHeight or ref.iconSize or 36
-    local size = math.max(12, math.max(w, h) - 5)
+    local size = math.max(12, math.max(w, h) - L.UtilityStep())
     if style.iconWidth ~= nil or style.iconHeight ~= nil then
         SetIconSize(style, size)        -- its own proportions stay; longer side = Essential's - 5
     else
@@ -291,8 +369,9 @@ L.SetIconSize, L.UtilitySize = SetIconSize, UtilitySize
 function L.ForBuild(id)
     local look = L.Get(id)
     if not look then return nil end
+    local k = L.ScreenFactor()                   -- worked out once for the whole build
     return function(style, key)
-        StyleApply(style, look.data, key == "bars" and "bars" or "icons")
+        StyleApply(style, look.data, key == "bars" and "bars" or "icons", k)
     end
 end
 
@@ -364,7 +443,7 @@ local function BarTargets()
     return { { NS.db.resources, KEYS.res, "res" }, { cb.cast, KEYS.cast, "cast" }, { cb.gcd, KEYS.gcd, "gcd" } }
 end
 
-local function ApplyBarsTo(d, snap)
+local function ApplyBarsTo(d, snap, k)
     for _, tgt in ipairs(BarTargets()) do
         local t, keys, kind = tgt[1], tgt[2], tgt[3]
         if type(t) == "table" then
@@ -375,7 +454,7 @@ local function ApplyBarsTo(d, snap)
                 keys = own
             end
             if snap then snap.bars[#snap.bars + 1] = { rec = Capture(t, keys), keys = keys } end
-            SetKeys(t, keys, d[kind])
+            SetKeys(t, keys, d[kind], k)
         end
     end
 end
@@ -390,6 +469,7 @@ function L.Apply(id, tag)
     tag = tag or NS.SpecKey()
     local d = look.data
     local snap = { db = NS.db, tag = tag, groups = {}, bars = {} }
+    local k = L.ScreenFactor()                   -- the sizes of this screen, worked out now
 
     local essential
     local utilities = {}
@@ -399,7 +479,7 @@ function L.Apply(id, tag)
         if style then
             snap.groups[#snap.groups + 1] = { gid = gid, g = g, style = style, rec = Capture(style, STYLE_SNAP) }
             local display = style.display == "icons" and "icons" or (style.display == "resources" and "resources" or "bars")
-            StyleApply(style, d, display)
+            StyleApply(style, d, display, k)
             if display == "icons" then
                 if g.cdmList == "essential" and not essential then essential = style end
                 if g.cdmList == "utility" then utilities[#utilities + 1] = style end
@@ -407,7 +487,7 @@ function L.Apply(id, tag)
         end
     end
     for _, style in ipairs(utilities) do UtilitySize(style, essential) end
-    ApplyBarsTo(d, snap)
+    ApplyBarsTo(d, snap, k)
 
     -- The sizes have changed: groups (and the cast bar) that are still exactly
     -- where a setup put them are laid out again, so they don't overlap, and are
@@ -418,6 +498,10 @@ function L.Apply(id, tag)
     -- bars as wide as the Essential row, the class resource a pixel above the
     -- power bar: only what the setup made and the player did not change
     snap.fit = NS.Layouts.Refit(tag)
+    -- taller bars may touch: the class resource goes a pixel above the power bar
+    -- when both are still at their default places (the fit did it already if it
+    -- moved the class resource); Undo puts it back
+    if not (snap.fit and snap.fit.cls) then snap.stack = NS.Layouts.Separate() end
 
     snapshot = snap
     Redraw()
@@ -432,7 +516,7 @@ function L.ApplyBars(id)
     if not look then return false, "unknown look" end
     local ok, why = Ready()
     if not ok then return false, why end
-    ApplyBarsTo(look.data, nil)
+    ApplyBarsTo(look.data, nil, L.ScreenFactor())
     Redraw()
     return true
 end
@@ -460,6 +544,7 @@ function L.Undo()
         if live[b.rec.t] then Restore(b.rec, b.keys) end
     end
     NS.Layouts.UndoRelay(snap.relay)        -- the places the look laid out again, as they were
+    NS.Layouts.UndoSeparate(snap.stack)     -- the class resource's place, as it was
     NS.Layouts.UndoFit(snap.fit)            -- the widths and the class resource's place, as they were
     Redraw()
     return true

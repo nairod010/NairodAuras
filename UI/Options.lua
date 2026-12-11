@@ -1623,9 +1623,10 @@ end
 local function NewGroupOfKind(kind)
     local gid = NS.AddGroup(nil, nil, Spec())
     local st = NS.StyleOf(gid)
+    NS.Looks.ScaleStyle(st)                  -- from the defaults: the sizes of this screen
     st.display = kind
     if kind == "resources" then
-        st.height, st.spacing, st.pipGap = 12, 6, 2
+        st.height, st.spacing, st.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
         NS.Group(gid).name = "Resources"
     end
     NS.Display.Rebuild()
@@ -2230,7 +2231,7 @@ local function BuildPowerPage()
             return (m and m.adjust) or 0
         end, function(v) NS.Unlock.SetMatch("res:" .. key, nil, v) end), function() return on() and Matching(key) end)
     end
-    f:Row("Width", Slider(40, 600, 1, Get("power", "width"), Set("power", "width")), function() return PowerOn() and not Matching("power") end)
+    f:Row("Width", Slider(40, 800, 1, Get("power", "width"), Set("power", "width")), function() return PowerOn() and not Matching("power") end)
     MatchRows("power", PowerOn)
     f:Row("Height", Slider(2, 60, 1, Get("power", "height"), Set("power", "height")), PowerOn)
     f:Row("Text", Drop(function()
@@ -2249,7 +2250,7 @@ local function BuildPowerPage()
         if HasClass() then return "Shown as segments, one per point. Runes recharge in their segment." end
         return "|cffffd100This spec has no class resource to show|r (combo points, holy power, chi, soul shards, arcane charges, essence or runes)."
     end, 26)
-    f:Row("Width", Slider(40, 600, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") end)
+    f:Row("Width", Slider(40, 800, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") end)
     MatchRows("class", ClassOn)
     f:Row("Height", Slider(2, 60, 1, Get("class", "height"), Set("class", "height")), ClassOn)
     f:Row("Gap between segments", Slider(0, 12, 1, Get("class", "gap"), Set("class", "gap")), ClassOn)
@@ -3247,7 +3248,14 @@ local function Build()
     sep:SetPoint("BOTTOMRIGHT", barsNav, "TOPRIGHT", -14, 6)
     sep:SetHeight(1)
     local newGroup = UI.Button(side, "+ New group", (SIDE_W - 42) / 2, 24, function()
-        O.SelectGroup(NS.AddGroup(nil, CurrentGroup(), Spec()))
+        local from = CurrentGroup()
+        local gid = NS.AddGroup(nil, from, Spec())
+        -- a copy keeps its sizes; only a group from the defaults gets the screen's
+        if not (from and NS.Group(from)) then
+            NS.Looks.ScaleStyle(NS.StyleOf(gid))
+            NS.Display.Rebuild()
+        end
+        O.SelectGroup(gid)
     end)
     newGroup:SetPoint("BOTTOMLEFT", sep, "TOPLEFT", 4, 8)
     local addAura = UI.Button(side, "+ Add aura", (SIDE_W - 42) / 2, 24, function() O.ShowPage("add") end, "accent")

@@ -110,14 +110,16 @@ local function Place(gid, key, tag)
             st.perRow = 8
             if key == "utility" then
                 local above = CdmGroup("essential", tag)
-                -- 5 px smaller than the Essential icons (or than its own size)
+                -- a step smaller than the Essential icons (or than its own
+                -- size): 5 px at k = 1, round(5 * k) on a big screen (Looks.lua)
+                local step = NS.Looks.UtilityStep()
                 local ref = above and NS.StyleOf(above) or st
                 local w = (ref.iconWidth or ref.iconSize or 36)
                 local h = (ref.iconHeight or ref.iconSize or 36)
                 if ref.iconWidth == nil and ref.iconHeight == nil then
-                    st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - 5), nil, nil
+                    st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - step), nil, nil
                 else
-                    st.iconWidth, st.iconHeight = math.max(12, w - 5), math.max(12, h - 5)
+                    st.iconWidth, st.iconHeight = math.max(12, w - step), math.max(12, h - step)
                 end
             end
         end
@@ -152,6 +154,10 @@ local function MakeRaw(key, name, chosen, tag, opts)
     local added = 0
     local id = NS.AddGroup(name, last, tag)
     local style = NS.StyleOf(id)
+    -- a group that starts from the defaults gets the sizes of the screen (a
+    -- look, applied below, writes its own); one that copies another keeps that
+    -- group's sizes: no scaling twice
+    if last == nil then NS.Looks.ScaleStyle(style) end
     style.display = display
     -- icons count the way the game's own do (whole seconds, then 1:24) unless
     -- the group copied the style of the spec's last icon group: its choice stays
@@ -567,13 +573,20 @@ end
 -- one the setup gave, the class resource at its default place or the one the
 -- setup gave (and the power bar at its default place). A width over FIT_MAX or
 -- under FIT_MIN is left as it is (a row of two icons, or of 12 big ones, is not a
--- width for bars).
+-- width for bars). FIT_MIN and FIT_MAX are for k = 1 and follow the screen
+-- factor k (Looks.lua ScreenFactor): "Big & clear" at 62 px icons is a row of
+-- about 510 and is fitted at k = 1.34, as its 382 are at k = 1.
 --
 -- Saved field (nil by default, so no migration; written only here):
---   NS.db.barFit = { w, spec, cls = { point, x, y } }  per profile: w the width
+--   NS.db.barFit = { w, spec, cls = { point, x, y }, k }  per profile: w the width
 --     the setup gave the bars, spec the spec (tostring of its key) it was worked
---     out for, cls the place it gave the class resource. A look picked later
---     fits again only when barFit exists: a profile made before this is not changed.
+--     out for, cls the place it gave the class resource, k the screen factor the
+--     sizes were made with (nil: 1). A look picked later fits again only when
+--     barFit exists: a profile made before this is not changed. A record with
+--     another k than the screen has now is outdated: the sizes just picked win,
+--     so the bars' width is worked out from this spec's main row again (only
+--     bars still at the default or at w), and the icons are not pulled back to
+--     the old width.
 
 local FIT_MIN, FIT_MAX, FIT_CHANGE = 150, 420, 0.20
 local BAR_KEYS = { { "resources", "power" }, { "resources", "class" }, { "castbars", "cast" }, { "castbars", "gcd" } }
@@ -621,7 +634,10 @@ end
 
 -- the class resource one pixel above the power bar, when both are still where
 -- they were set (not anchored, not moved): returns { t, old, new } or nil
-local function StackClass(fit)
+-- onlyOverlap (a look that made the bars taller): only when the two would touch
+-- or overlap at their default places (less than one pixel between them), and
+-- only for a class resource still at its default place
+local function StackClass(fit, onlyOverlap)
     local res = NS.db.resources
     local pw, cl = res.power, res.class
     if type(pw) ~= "table" or type(cl) ~= "table" or not NS.Resources then return nil end
@@ -633,6 +649,11 @@ local function StackClass(fit)
     if not ours then return nil end
     -- the power bar's height in whole pixels, as Resources.lua Layout works it out
     local px, _, H = NS.SegmentRow(UIParent, pw.width or 240, pw.height or 14, 1, 1, res.border and res.borderSize or 0)
+    if onlyOverlap then
+        local _, _, Hc = NS.SegmentRow(UIParent, cl.width or 240, cl.height or 10, 1, 1, res.border and res.borderSize or 0)
+        local gap = ((dc.y or 0) - (dp.y or 0)) - (H + Hc) / 2     -- the space between the two bars
+        if gap >= px then return nil end
+    end
     local new = { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = dp.x or 0, y = (dp.y or 0) + H / 2 + px }
     if AtPlace(cl.pos, new.point, new.x, new.y) then return nil end
     local rec = { t = cl, old = cl.pos, new = new }
@@ -666,44 +687,73 @@ end
 -- are not in the record: the look's own undo puts those back.
 -- first: a new player's build (the guide's): the bars are set from this spec
 -- even if an older record from another one is left in the profile.
-function L.Fit(tag, first)
+-- copied: the spec's sizes were copied from another spec ("Keep my own look"),
+-- not picked now at this screen's factor: the record's own factor is the one
+-- that holds (the bars stay, the icons fit, as with the same factor) and the
+-- record keeps it.
+function L.Fit(tag, first, copied)
     if not (NS.db and NS.db.resources and NS.db.castbars) or InCombatLockdown() then return nil end
     local fit = NS.db.barFit
     if type(fit) ~= "table" then fit = nil end
     local spec = tostring(tag)
     local rec = { db = NS.db, widths = {} }
     rec.cls = StackClass(fit)
+    -- k: the screen factor now; a record made with another one is outdated (the
+    -- sizes just picked win: this spec's main row decides, nothing is pulled back)
+    local k = NS.Looks.ScreenFactor()
+    if copied and fit then k = fit.k or 1 end
+    local newK = k ~= 1 and k or nil
+    local sameK = fit == nil or (fit.k or 1) == k
     -- newW / newSpec: the width the bars have after this and the spec it came from
     local newW, newSpec
-    if fit and not first and fit.spec ~= nil and fit.spec ~= spec and Plain(fit.w) then
-        if FitIcons(tag, fit) then rec.icons = true end
+    if fit and sameK and not first and fit.spec ~= nil and fit.spec ~= spec and Plain(fit.w) then
+        -- (copied sizes keep the Utility step of the record's own factor)
+        if copied then NS.Looks.UseStep(NS.Looks.UtilityStep(k)) end
+        local okI, fitted = pcall(FitIcons, tag, fit)
+        if copied then NS.Looks.UseStep(nil) end
+        if not okI then geterrorhandler()(fitted) elseif fitted then rec.icons = true end
         newW, newSpec = fit.w, fit.spec
     else
         local W = EssentialRow(tag)
-        if W and (W < FIT_MIN or W > FIT_MAX) then W = nil end
+        if W and (W < FIT_MIN * k or W > FIT_MAX * k) then W = nil end
+        local byDefault = false
         if W then
             newW, newSpec = W, spec
-        elseif fit and Plain(fit.w) then
+        elseif fit and sameK and Plain(fit.w) then
             newW, newSpec = fit.w, fit.spec         -- no usable row here: the old width stays, from its own spec
+        elseif fit and not sameK and not first then
+            -- an outdated record and no usable row here: the record stays as it
+            -- is (width, spec AND factor), so it still knows its bars, and the
+            -- next spec with a row fits them
+            newW, newSpec, newK = fit.w, fit.spec, fit.k
         else
             newSpec = (fit and fit.spec) or spec
+            if first and k ~= 1 then
+                -- a new player's build with no usable main row: the bars at the
+                -- default width get the default times k (they would look thin
+                -- next to the scaled texts)
+                byDefault = true
+                newW, newSpec = NS.Looks.Scaled(NS.DEFAULTS.resources.power.width, k, "width"), spec
+            end
         end
-        if W then
-            for _, k in ipairs(BAR_KEYS) do
-                local t = NS.db[k[1]][k[2]]
-                local def = NS.DEFAULTS[k[1]][k[2]].width
-                if type(t) == "table" and t.width ~= W and (t.width == def or (fit and fit.w and t.width == fit.w)) then
-                    rec.widths[#rec.widths + 1] = { t = t, old = t.width, new = W }
-                    t.width = W
+        if W or byDefault then
+            for _, bk in ipairs(BAR_KEYS) do
+                local t = NS.db[bk[1]][bk[2]]
+                local def = NS.DEFAULTS[bk[1]][bk[2]].width
+                local want = W or NS.Looks.Scaled(def, k, "width")
+                if type(t) == "table" and t.width ~= want
+                    and (t.width == def or (not byDefault and fit and fit.w and t.width == fit.w)) then
+                    rec.widths[#rec.widths + 1] = { t = t, old = t.width, new = want }
+                    t.width = want
                 end
             end
         end
     end
-    local same = fit and fit.w == newW and fit.spec == newSpec
+    local same = fit and fit.w == newW and fit.spec == newSpec and fit.k == newK
     if not (rec.cls or rec.icons or #rec.widths > 0) and (same or (not fit and newW == nil)) then return nil end
     rec.oldFit = fit
     local cls = rec.cls and { point = rec.cls.new.point, x = rec.cls.new.x, y = rec.cls.new.y } or (fit and fit.cls)
-    rec.newFit = { w = newW, spec = newSpec, cls = cls }
+    rec.newFit = { w = newW, spec = newSpec, cls = cls, k = newK }
     NS.db.barFit = rec.newFit
     -- draw it now (a look's Apply draws again after this, which does no harm; the
     -- guide does not): the groups' sizes, then the bars, which the free places
@@ -718,8 +768,28 @@ end
 
 -- A look picked after a setup fits again, but only for a profile that had one
 -- (barFit); a profile made before this is left as it is.
-function L.Refit(tag)
-    if NS.db and type(NS.db.barFit) == "table" then return L.Fit(tag) end
+function L.Refit(tag, copied)
+    if NS.db and type(NS.db.barFit) == "table" then return L.Fit(tag, nil, copied) end
+end
+
+-- After a look made the bars taller: the class resource one pixel above the
+-- power bar when the two would touch or overlap at their default places (a
+-- profile without barFit gets no fit that does it). Nothing when they have
+-- room, or when the player moved one of them. Returns a record for
+-- L.UndoSeparate, or nil.
+function L.Separate()
+    if not (NS.db and NS.db.resources) or InCombatLockdown() then return nil end
+    local rec = StackClass(nil, true)
+    if rec then
+        local Try = function(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
+        if NS.Resources then Try(NS.Resources.Layout) end
+    end
+    return rec
+end
+
+function L.UndoSeparate(rec)
+    if not rec or rec.t ~= (NS.db and NS.db.resources and NS.db.resources.class) then return end
+    if AtPlace(rec.t.pos, rec.new.point, rec.new.x, rec.new.y) then rec.t.pos = rec.old end
 end
 
 -- puts back what L.Fit changed, except for what the player has set since
