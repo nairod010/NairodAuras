@@ -223,6 +223,11 @@ local function Loops(gid, relTo)
     return false
 end
 
+-- for the cast / GCD bars' automatic places (Castbars.lua CB.GCDPos): would
+-- hanging gid from relTo lead back to gid? Follows the same saved anchors, with
+-- the same substitution, as the check when a group is anchored by hand.
+function U.WouldLoop(gid, relTo) return Loops(gid, relTo) end
+
 -- Hang a group from a new frame / points, keeping it where it is on screen.
 function U.Reanchor(gid, relTo, point, relPoint)
     local g, G = Grp(gid), Frames(gid)
