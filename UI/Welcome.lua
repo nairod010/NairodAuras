@@ -57,6 +57,7 @@ local active = false                             -- open, or waiting to come bac
 local resume = nil                               -- nil | "combat" | "settings"
 local hiding = false                             -- we are hiding it ourselves
 local building = false
+local HidePrompt = function() end                -- the "Set up this spec?" prompt (end of the file)
 
 local ev = CreateFrame("Frame")
 local EVENTS = { "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "CVAR_UPDATE",
@@ -516,31 +517,58 @@ local function OtherSpecStyle(key)
     local names = {}
     for name in pairs(specs) do if tostring(name) ~= here then names[#names + 1] = tostring(name) end end
     table.sort(names)
-    local any
+    local any, plain
     for _, name in ipairs(names) do
         local spec = specs[name] or specs[tonumber(name)]
         for _, gid in ipairs(type(spec) == "table" and spec.groupOrder or {}) do
             local g = NS.Group(gid)
             if g and type(g.style) == "table" and DisplayOf(g.style) == display then
-                if g.cdmList == key then return g.style end
-                any = any or g.style
+                if g.cdmList == key then return g.style, g.cdmList == "utility" end
+                if not any then any = g end
+                if not plain and g.cdmList ~= "utility" then plain = g end    -- Utility icons are 5 px smaller
             end
         end
     end
-    return any
+    local pick = plain or any
+    if not pick then return nil end
+    return pick.style, pick.cdmList == "utility"
+end
+
+-- does this spec have an Essential group? (Layouts sizes Utility from it)
+local function HasEssential()
+    for _, gid in ipairs(NS.GroupIDs(NS.SpecKey())) do
+        local g = NS.Group(gid)
+        if g and g.cdmList == "essential" then return true end
+    end
+    return false
 end
 
 -- groups exist, "Keep my look": build what is ticked with the look you already
 -- have: a spec with no group of a kind takes it from your other specs
 local function KeepLook()
     if not CanBuild() then return end
-    local sources = {}                           -- found before building, so a new group is never one
-    for _, card in ipairs(CARDS) do sources[card.key] = OtherSpecStyle(card.key) or false end
+    local sources, small = {}, {}                -- found before building, so a new group is never one
+    for _, card in ipairs(CARDS) do
+        local style, isUtility = OtherSpecStyle(card.key)
+        sources[card.key], small[card.key] = style or false, isUtility == true
+    end
     local function Copy(style, key)
         local src = sources[key]
         if not src then return end
         for k, v in pairs(src) do
             if k ~= "display" then style[k] = type(v) == "table" and NS.CopyTable(v) or v end
+        end
+        -- A Utility group copied from another spec's Utility group is already 5 px
+        -- smaller than that spec's Essential. Layouts takes 5 px off once more
+        -- when this spec has no Essential group to size it from (its own size
+        -- is the reference then): add the 5 back so the icons end up the same.
+        if key == "utility" and small[key] and not HasEssential() then
+            if style.iconWidth == nil and style.iconHeight == nil then
+                style.iconSize = (style.iconSize or 36) + 5
+            else
+                local w, h = style.iconWidth or style.iconSize or 36, style.iconHeight or style.iconSize or 36
+                style.iconWidth, style.iconHeight = w + 5, h + 5
+            end
         end
     end
     if RunBuild(Copy) == "failed" then W.Update() return end
@@ -612,7 +640,70 @@ local function UpdateStepLook(S)
 end
 
 ----------------------------------------------------------------------------
--- Step 4: done
+-- Step 4: put them where you want ("Move my bars" opens unlock mode)
+----------------------------------------------------------------------------
+
+local function ClearHint()
+    if NS.Unlock and NS.Unlock.SetHint then NS.Unlock.SetHint(nil) end
+end
+
+-- is there a group of this spec on screen to move?
+local function AnyVisibleGroup()
+    for _, gid in ipairs(NS.GroupIDs(NS.SpecKey())) do
+        if NS.IsLiveGroup(gid) then return true end
+    end
+    return false
+end
+
+-- Hide the guide ourselves (not finished, the same step afterwards) and open
+-- unlock mode with its one-line hint. The guide comes back from
+-- W.AfterUnlock, which U.Exit calls however unlock mode ends.
+local function MoveBars()
+    if building then return end
+    local U = NS.Unlock
+    if not (U and U.SetHint and U.OnExit) then return end
+    if InCombatLockdown() then
+        state.msg = Red("Not in combat. Try again when it ends.")
+        W.Update()
+        return
+    end
+    state.msg = nil
+    resume, hiding = "unlock", true
+    F:Hide()
+    hiding = false
+    U.SetHint("Drag a group, then press Lock & save.")
+    NS.Display.SetLocked(false)
+    if not U.active then                         -- it would not open: stay as we were
+        ClearHint()
+        resume = nil
+        if active and not F:IsShown() then F:Show() end
+    end
+end
+
+local function BuildStepPlace(S)
+    S.text = Para(S, 13)
+    S.msgText = Para(S, 12)
+end
+
+local function UpdateStepPlace(S)
+    local text = AnyVisibleGroup()
+        and "Your bars are under the middle of the screen. You can drag them anywhere."
+        or "There are no groups in this spec to move yet. Go on to the next step."
+    local y = SetPara(S.text, text) + 10
+    Place(S.text, S, 0, 0)
+    if state.msg then
+        local h = SetPara(S.msgText, state.msg, CW)
+        Place(S.msgText, S, 0, y)
+        S.msgText:Show()
+        y = y + h + 4
+    else
+        S.msgText:Hide()
+    end
+    return y
+end
+
+----------------------------------------------------------------------------
+-- Step 5: done
 ----------------------------------------------------------------------------
 
 local function BuildStep3(S)
@@ -671,6 +762,12 @@ STEPS = {
             second = { "Keep my look", KeepLook },
             primary = { "Use this look", UseLook, not building } }
       end },
+    { id = "place", title = "Put them where you want", build = BuildStepPlace, update = UpdateStepPlace,
+      footer = function()
+        return { back = true, skip = true,
+            second = { "Move my bars", MoveBars, AnyVisibleGroup() and not building },
+            primary = { "Next", function() W.Go(state.step + 1) end } }
+      end },
     { id = "done", title = "You're all set", build = BuildStep3, update = UpdateStep3,
       footer = function()
         return { back = true, second = { "Open options", function() W.OpenOptions() end },
@@ -688,6 +785,7 @@ end
 
 -- closes the window for good (the flag is set by the caller)
 local function Close()
+    ClearHint()
     resume, hiding = nil, true
     if F then F:Hide() end
     hiding = false
@@ -733,6 +831,7 @@ end
 
 -- close without finishing (the options window opened)
 function W.Hide()
+    HidePrompt()                                 -- the options opened: never two windows
     if not active then return end
     resume = nil
     Close()
@@ -742,13 +841,15 @@ function W.IsShown() return F ~= nil and F:IsShown() end
 
 -- the result is shown with sample timers while the last step is open
 function W.WantsPreview()
-    return F ~= nil and F:IsShown() and STEPS[state.step] ~= nil and STEPS[state.step].id == "done"
+    local s = F ~= nil and F:IsShown() and STEPS[state.step]
+    return s ~= nil and s ~= false and (s.id == "place" or s.id == "done")
 end
 
 local function Footer(cfg)
     F.back:SetShown(cfg.back == true)
     F.skip:SetShown(cfg.skip == true)
     F.second:SetShown(cfg.second ~= nil)
+    if cfg.second then F.second:Enable(cfg.second[3] ~= false) end
     local p = cfg.primary
     FitButton(F.primary, p[1], 110)
     F.primary.onClick = p[2]
@@ -888,6 +989,7 @@ end
 
 -- Open the guide (at a step: a number or an id). The options close first.
 function W.Open(which)
+    HidePrompt()
     if not F then BuildWindow() end
     if NS.Options and NS.Options.IsShown and NS.Options.IsShown() and NS.Options.Close then NS.Options.Close() end
     local i = 1
@@ -898,6 +1000,7 @@ function W.Open(which)
     state.step = math.max(1, math.min(#STEPS, i))
     state.msg, state.openFailed, state.stale, state.partial = nil, false, true, false
     Place0()
+    ClearHint()
     resume = nil
     active = true
     Listen(true)
@@ -924,6 +1027,42 @@ function W.AfterSettings()
     end)
 end
 
+-- Unlock mode has ended (U.Exit calls this, however it ended: Lock & save,
+-- Exit, Escape, /mab lock, right-click, combat, a profile change, a cog menu
+-- entry). Back on the same step, unless we are in combat (it comes back with
+-- PLAYER_REGEN_ENABLED) or the options took over (they close the guide as
+-- not finished). It waits one frame, as after Blizzard's settings: a cog
+-- menu's "Group options" exits first and opens the options right after.
+function W.AfterUnlock(wasActive)
+    if resume ~= "unlock" or not wasActive then return end
+    ClearHint()
+    if not active then resume = nil return end
+    if InCombatLockdown() then resume = "combat" return end
+    resume = "unlocked"
+    C_Timer.After(0, function()
+        if resume ~= "unlocked" then return end
+        resume = nil
+        if not active then return end
+        if InCombatLockdown() then resume = "combat" return end
+        if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then
+            active = false
+            Listen(false)
+            return
+        end
+        if SettingsPanel and SettingsPanel:IsShown() then
+            resume = "settings"                  -- comes back when it closes (W.AfterSettings)
+            if not W.settingsHooked then
+                W.settingsHooked = true
+                SettingsPanel:HookScript("OnHide", function() W.AfterSettings() end)
+            end
+            return
+        end
+        state.stale = true
+        if not F:IsShown() then F:Show() end
+    end)
+end
+if NS.Unlock and NS.Unlock.OnExit then NS.Unlock.OnExit(function(was) W.AfterUnlock(was) end) end
+
 local reloadToken = 0
 local function QueueReload()
     reloadToken = reloadToken + 1
@@ -942,10 +1081,17 @@ ev:SetScript("OnEvent", function(_, event, arg1)
             F:Hide()
             hiding = false
             NS.Display.UpdatePreview()
-        elseif resume == "settings" then
+        elseif resume == "settings" or resume == "unlocked" then
             resume = "combat"
         end
+        -- (resume == "unlock": unlock mode closes itself on this same event and
+        -- tells us through W.AfterUnlock, whichever of us hears it first)
     elseif event == "PLAYER_REGEN_ENABLED" then
+        -- unlock mode is gone but never told us (it can't happen, but never wait forever)
+        if resume == "unlock" and not (NS.Unlock and NS.Unlock.active) then
+            ClearHint()
+            resume = "combat"
+        end
         if resume == "combat" then
             resume = nil
             if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then
@@ -961,5 +1107,248 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         if arg1 == "cooldownViewerEnabled" and F and F:IsShown() then W.Update() end
     else
         QueueReload()
+    end
+end)
+
+----------------------------------------------------------------------------
+-- "Set up this spec?": a small prompt after a real change to a spec with no
+-- groups. It lives here (its own event frame) and not in Core.lua: the guide
+-- already owns the questions "is it busy", "is a window in the way" and "what
+-- is there to build", and Core's spec-change code stays as it is.
+--
+-- Shows only when all of these hold, polled every half second after the change
+-- (the bars are rebuilt by Core's own handler of the same event meanwhile):
+--   a real change of spec during play (not login, /reload or a loading screen:
+--   PLAYER_ENTERING_WORLD forgets any wait; not a profile change either,
+--   nothing changes the spec then); the spec is known and the bars are built;
+--   this spec's entry exists and has no group (it is only LOOKED at, never made:
+--   NS.SpecData would make it, see the "phantom spec 0" in D.Rebuild); another
+--   spec of the profile has groups (a new player gets the guide, a player who
+--   skipped it is not asked at every change); the spec's noSetup flag is not
+--   set; the lists can be read and have something to add; out of combat; and
+--   no guide, options, unlock mode or Blizzard settings window is open.
+-- It takes no keyboard focus and has no catcher; it hides when combat starts
+-- (and comes back after it if the spec and the rest still hold).
+----------------------------------------------------------------------------
+
+local PROMPT_POLL, PROMPT_TRIES, PROMPT_NOTHING = 0.5, 40, 3
+local prompt, promptSpec                         -- the frame, the spec it asks about
+local lastSpec                                   -- the spec we saw last (nil: not known yet)
+local pending, pollToken, tries, nothing = nil, 0, 0, 0
+
+local function WindowInTheWay()
+    if active or resume or (F and F:IsShown()) then return true end
+    if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return true end
+    if NS.Unlock and NS.Unlock.active then return true end
+    if SettingsPanel and SettingsPanel:IsShown() then return true end
+    return false
+end
+
+-- this spec's entry, only if it already exists (never made by looking)
+local function SpecEntry(key)
+    local specs = NS.db and NS.db.specs
+    local spec = type(specs) == "table" and specs[key] or nil
+    if type(spec) == "table" and type(spec.groupOrder) == "table" then return spec end
+    return nil
+end
+
+local function OtherSpecHasGroups(key)
+    for name, spec in pairs(NS.db.specs) do
+        if tostring(name) ~= key and type(spec) == "table" and type(spec.groupOrder) == "table"
+            and #spec.groupOrder > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+-- is there something to add from the Cooldown Manager? true / false, or nil
+-- when a list can't be read now
+local function SomethingToBuild(key)
+    NS.Catalog.Dirty()
+    for _, card in ipairs(CARDS) do
+        local list = NS.Layouts.Entries(card.key)
+        if not list then return nil end
+        for _, e in ipairs(list) do
+            if not NS.HasBar(e, key) then return true end
+        end
+    end
+    return false
+end
+
+-- "show", "wait" (try again soon), "combat" (the end of combat tries again)
+-- or "drop" (not for this change)
+local function PromptCheck()
+    local key = NS.SpecKey()
+    if key ~= pending then return "drop" end
+    if InCombatLockdown() then return "combat" end
+    if not (NS.SpecReady() and NS.Display and NS.Display.built and NS.db) then return "wait" end
+    local spec = SpecEntry(key)
+    if not spec then return "wait" end           -- the rebuild has not made it yet
+    if #spec.groupOrder > 0 or spec.noSetup == true then return "drop" end
+    if not OtherSpecHasGroups(key) then return "drop" end
+    if WindowInTheWay() then return "wait" end
+    local can = SomethingToBuild(key)
+    if can == nil then return "wait" end
+    if can == false then
+        -- an empty list may only mean the data is not there yet: a few looks
+        nothing = nothing + 1
+        return nothing >= PROMPT_NOTHING and "drop" or "wait"
+    end
+    return "show"
+end
+
+local function BuildPrompt()
+    local P = CreateFrame("Frame", "MyAuraBarsSetupPrompt", UIParent)
+    P:SetFrameStrata("DIALOG")
+    P:SetToplevel(true)
+    P:SetClampedToScreen(true)
+    P:EnableMouse(true)                          -- only over itself: no catcher, no keyboard
+    P:Hide()
+    for i = 1, 6 do
+        local sh = P:CreateTexture(nil, "BACKGROUND", nil, -8)
+        sh:SetColorTexture(0, 0, 0, 0.07 - i * 0.009)
+        sh:SetPoint("TOPLEFT", -i * 1.5, i * 1.5)
+        sh:SetPoint("BOTTOMRIGHT", i * 1.5, -i * 1.5 - 2)
+    end
+    UI.Tex(P, "BACKGROUND", C.bg):SetAllPoints()
+    UI.Outline(P, { 1, 1, 1, 0.09 })
+    local top = UI.Tex(P, "OVERLAY", C.accent)
+    top:SetPoint("TOPLEFT", 1, -1)
+    top:SetPoint("TOPRIGHT", -1, -1)
+    top:SetHeight(2)
+    P.measure = P:CreateFontString(nil, "OVERLAY")
+    UI.SetFont(P.measure, 12)
+    P.measure:SetWordWrap(false)
+    P.measure:SetAlpha(0)
+    P.title = UI.Text(P, "Set up this spec?", 14, C.text)
+    P.body = UI.Text(P, "This spec has no bars yet.", 12, C.dim)
+    P.body:SetWordWrap(true)
+    P.body:SetJustifyV("TOP")
+
+    local function Answer(fn)
+        return function()
+            local key = promptSpec
+            pending = nil
+            P:Hide()
+            fn(key)
+        end
+    end
+    P.yes = UI.Button(P, "Set it up", 90, 26, Answer(function()
+        if InCombatLockdown() then return end
+        local ok, err = pcall(W.Open, "choose")
+        if not ok then NS.Error("welcome", err) end
+    end), "accent")
+    P.later = UI.Button(P, "Not now", 90, 26, Answer(function() end))
+    P.never = UI.Button(P, "Don't ask again", 90, 26, Answer(function(key)
+        local spec = key and SpecEntry(key)       -- kept in the spec's own entry
+        if spec then spec.noSetup = true end
+    end))
+
+    -- stays only while it still holds: the same spec, no group, no window in the way
+    local acc = 0
+    P:SetScript("OnUpdate", function(self, dt)
+        acc = acc + dt
+        if acc < 0.5 then return end
+        acc = 0
+        local spec = SpecEntry(NS.SpecKey())
+        if NS.SpecKey() ~= promptSpec or not spec or #spec.groupOrder > 0 or WindowInTheWay() then
+            pending = nil
+            self:Hide()
+        end
+    end)
+    return P
+end
+
+local function ShowPrompt(key)
+    prompt = prompt or BuildPrompt()
+    local P = prompt
+    promptSpec = key
+    P:SetScale(NS.acct and NS.acct.optScale or 1)
+    local function W12(text)
+        P.measure:SetText(text)
+        return math.ceil(P.measure:GetStringWidth()) + 28
+    end
+    local w1, w2, w3 = math.max(80, W12("Set it up")), math.max(80, W12("Not now")), math.max(80, W12("Don't ask again"))
+    P.yes:SetWidth(w1); P.later:SetWidth(w2); P.never:SetWidth(w3)
+    local width = math.max(320, w1 + w2 + w3 + 16 + 32)
+    P:SetWidth(width)
+    P.title:ClearAllPoints()
+    P.title:SetPoint("TOPLEFT", 16, -16)
+    P.title:SetPoint("RIGHT", P, "RIGHT", -16, 0)
+    P.body:ClearAllPoints()
+    P.body:SetPoint("TOPLEFT", 16, -42)
+    P.body:SetWidth(width - 32)
+    P.body:SetText("This spec has no bars yet.")
+    local bodyH = math.ceil(P.body:GetStringHeight()) + 2
+    P.yes:ClearAllPoints()
+    P.yes:SetPoint("BOTTOMLEFT", P, "BOTTOMLEFT", 16, 16)
+    P.later:ClearAllPoints()
+    P.later:SetPoint("LEFT", P.yes, "RIGHT", 8, 0)
+    P.never:ClearAllPoints()
+    P.never:SetPoint("LEFT", P.later, "RIGHT", 8, 0)
+    P:SetHeight(42 + bodyH + 14 + 26 + 16)
+    -- near the top of the screen, like the guide: not in the middle
+    P:ClearAllPoints()
+    P:SetPoint("TOP", UIParent, "TOP", 0, -110)
+    P:Show()
+end
+
+local function PromptStep(token)
+    if token ~= pollToken or not pending then return end
+    local r = PromptCheck()
+    if r == "show" then
+        local key = pending
+        ShowPrompt(key)
+    elseif r == "wait" then
+        tries = tries + 1
+        if tries > PROMPT_TRIES then pending = nil return end
+        C_Timer.After(PROMPT_POLL, function() PromptStep(token) end)
+    elseif r == "drop" then
+        pending = nil
+    end
+    -- "combat": nothing more until PLAYER_REGEN_ENABLED
+end
+
+local function PromptStart()
+    pollToken = pollToken + 1
+    tries, nothing = 0, 0
+    local token = pollToken
+    C_Timer.After(PROMPT_POLL, function() PromptStep(token) end)
+end
+
+HidePrompt = function()
+    pending = nil
+    pollToken = pollToken + 1
+    if prompt and prompt:IsShown() then prompt:Hide() end
+end
+
+local pev = CreateFrame("Frame")
+pev:RegisterEvent("PLAYER_ENTERING_WORLD")
+pev:RegisterEvent("PLAYER_REGEN_DISABLED")
+pev:RegisterEvent("PLAYER_REGEN_ENABLED")
+pev:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
+pev:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_ENTERING_WORLD" then
+        -- login, /reload, a loading screen: never ask for these
+        HidePrompt()
+        lastSpec = NS.SpecReady() and NS.SpecKey() or nil
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        if prompt and prompt:IsShown() then
+            pending = promptSpec                 -- asks again after combat if it still holds
+            prompt:Hide()
+        end
+        pollToken = pollToken + 1                -- no polling during combat
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if pending then PromptStart() end
+    else
+        if not NS.SpecReady() then return end
+        local key = NS.SpecKey()
+        if lastSpec == nil then lastSpec = key return end       -- the first we hear of it
+        if key == lastSpec then return end                      -- talents, not a new spec
+        lastSpec = key
+        HidePrompt()
+        pending = key
+        PromptStart()
     end
 end)
