@@ -966,6 +966,18 @@ local function GroupOptions(gid, unit, i, cfg)
             elementHeight = select(2, NS.IconDims(s)),
             layoutIndex = i,
         }
+        if not NS.IconColumns(s) then
+            -- Rows: the gap between two rows (and to the next container, K.Place)
+            -- lives inside each row's cell, not in an anchor offset, so a container
+            -- with no icon takes no room (the game keeps it 1 high: the +1 here,
+            -- taken back by the -1 line spacing and K.Place's one-unit offset).
+            -- A container of n rows is n * (icon + gap) + 1 high. Every icon keeps
+            -- its place; the button keeps its own size (the layout only uses
+            -- elementHeight to space the rows, CustomAuraContainerFlowLayoutMixin).
+            layout.elementHeight = math.max(0, layout.elementHeight + NS.IconGap(s) + 1)
+            layout.lineSpacing = -1
+            layout.groupLineSpacing = -1
+        end
     else
         -- the same whole-pixel sizes as our own bars (Data.lua)
         local W, H, gap = NS.BarMetrics(s)
@@ -1175,6 +1187,11 @@ function K.Place(gid, slot, shown)
     local corner = v .. h
     local far = (up and "TOP" or "BOTTOM") .. h
     local dx, dy, fx, fy = 0, up and reach or -reach, 0, up and gap or -gap
+    if s.display == "icons" and not cols then
+        -- the gap is inside each row's cell (GroupOptions): one unit back
+        -- from the container before, whatever it holds
+        fy = up and -1 or 1
+    end
     if cols then
         -- columns: the game's containers line up sideways after ours
         local right = h ~= "RIGHT"
