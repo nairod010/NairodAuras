@@ -450,7 +450,9 @@ function L.ForBuild(id)
     if not look then return nil end
     local k = L.ScreenFactor()                   -- worked out once for the whole build
     return function(style, key)
-        StyleApply(style, look.data, key == "bars" and "bars" or "icons", k, key == "buffs" and "buffs" or nil)
+        -- (the extra resource groups: stacks are segments, timers are bars)
+        local display = key == "resStacks" and "resources" or ((key == "bars" or key == "resTime") and "bars" or "icons")
+        StyleApply(style, look.data, display, k, key == "buffs" and "buffs" or nil)
     end
 end
 
@@ -574,6 +576,9 @@ function L.Apply(id, tag)
     end
     for _, style in ipairs(utilities) do UtilitySize(style, essential) end
     ApplyBarsTo(d, snap, k)
+    -- the extra resource groups are as high and as wide as the resource bars they
+    -- sit next to, whatever the look gave their style (the snapshot above has the old sizes)
+    if NS.Layouts and NS.Layouts.SizeExtras then NS.Layouts.SizeExtras(tag) end
 
     -- The sizes have changed: groups (and the cast bar) that are still exactly
     -- where a setup put them are laid out again, so they don't overlap, and are
@@ -603,6 +608,7 @@ function L.ApplyBars(id)
     local ok, why = Ready()
     if not ok then return false, why end
     ApplyBarsTo(look.data, nil, L.ScreenFactor())
+    if NS.Layouts and NS.Layouts.SizeExtras then NS.Layouts.SizeExtras(NS.SpecKey()) end
     Redraw()
     return true
 end

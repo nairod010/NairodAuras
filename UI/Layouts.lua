@@ -19,6 +19,12 @@
 --                                "above" | "below" | "free" | nil, castOn, gcdAuto, gcdOwn }
 --   NS.Layouts.SetCast(tag, place, gcdOn) / UndoCast(rec)  the cast bar's place and
 --                                the GCD bar above it (see "The cast bar's place")
+--   NS.Layouts.SetResources(tag, picks, opts) / UndoResources(rec)  the extra resource
+--                                bars (stacks, time) between the points and the cast bar
+--                                (see "Extra resources"); SizeExtras(tag) sizes their groups;
+--                                IsExtraGroup(gid | group): is it one of the two groups of
+--                                extra resources (never a style source, a group to join,
+--                                or an aura "already there")
 -- tag is the spec to build in. opts.look: see ApplyLook. opts.noFree: the
 -- caller frees the new groups itself (the welcome window, after its look).
 -- opts.castPlace ("above" | "below" | "free") and opts.castGcd (boolean): the cast
@@ -66,6 +72,124 @@ local function CdmGroup(key, tag)
 end
 L.CdmGroup = CdmGroup                            -- the guide asks the same question
 
+-- The two groups of extra resource bars (L.SetResources): "Resource stacks" (one
+-- bar for each stacking aura, display "resources") and "Resource timers" (one for
+-- each aura's time, display "bars"). They are marked by cdmList, so that they are
+-- found again and never taken for the player's own icon or bar groups: they are
+-- not in L.LISTS (no list of the Manager builds into them), CdmGroup(key) finds
+-- them only by their own key, and L.IsExtraGroup lets the other files tell them
+-- apart (a style source, a group to join, a group that counts as "already there").
+local EXTRA = {
+    resStacks = { name = "Resource stacks", display = "resources" },
+    resTime = { name = "Resource timers", display = "bars" },
+}
+local EXTRA_ORDER = { "resStacks", "resTime" }       -- bottom to top
+function L.IsExtraGroup(g)
+    if type(g) == "string" then g = NS.Group(g) end
+    return type(g) == "table" and EXTRA[g.cdmList] ~= nil
+end
+
+local Plain, IsLaid, IsPending                    -- defined with the cast bar's helpers below
+
+-- the left, right, bottom and top of a placed group or resource bar on screen
+-- (offsets from the centre), or nil when it can't be read now
+local function EdgesOf(id)
+    local U = NS.Unlock
+    if not (U and U.PlacedOffset and id) then return nil end
+    local ok, l, r, b, t = pcall(function()
+        local lx = U.PlacedOffset(id, "LEFT")
+        local rx = U.PlacedOffset(id, "RIGHT")
+        local _, by = U.PlacedOffset(id, "BOTTOM")
+        local _, ty = U.PlacedOffset(id, "TOP")
+        return lx, rx, by, ty
+    end)
+    if ok and Plain(l) and Plain(r) and Plain(b) and Plain(t) then return { l = l, r = r, b = b, t = t } end
+    return nil
+end
+
+-- A moved extra group (the player dragged or nudged it) is part of the stack while
+-- it still sits in the column of the resource bars, right above what is under it
+-- (at most COLUMN_UP above, at most COLUMN_DOWN into it); a group dragged away is
+-- not: the bars above go on hanging from the resource bars (or from the groups of
+-- the column), never from a group somewhere else on screen.
+local COLUMN_UP, COLUMN_DOWN = 30, 6
+
+-- The extra groups of the spec that are part of the stack, bottom to top (gids), and
+-- whether a moved group could not be measured now (the answer is not known: leave
+-- the stack as it is and ask again).
+local function ExtraChain(tag)
+    local out, unknown = {}, false
+    local topKey = NS.Resources and NS.Resources.Stack and NS.Resources.Stack()
+    local col = topKey and EdgesOf(topKey:match("^group:(.+)$"))
+    local prevTop = col and col.t
+    for _, key in ipairs(EXTRA_ORDER) do
+        local gid = CdmGroup(key, tag)
+        local g = gid and NS.Group(gid)
+        if g then
+            local e = EdgesOf(gid)
+            -- (one that was never made a plain place is new, not moved)
+            local moved = type(g.laid) == "table" and not (IsLaid(g) or IsPending(g))
+            local inCol = true
+            -- A group the player anchored by hand to anything but the screen, a resource
+            -- bar or another extra group of the stack (the cast bar, the GCD bar, the
+            -- buffs, the icons, a frame of their own) is left out, wherever it is on
+            -- screen: the bars above must never hang from what hangs from them.
+            if not IsLaid(g) and type(g.pos) == "table" then
+                local rel = g.pos.relTo
+                if rel ~= nil and rel ~= "UIParent" then
+                    local okRel = false
+                    if type(rel) == "string" then
+                        if rel:find("^group:res:") then
+                            okRel = rel == "group:res:power" or rel == "group:res:class"
+                                or rel == "group:res:mana" or rel == "group:res:stagger"
+                        else
+                            local rg = rel:match("^group:(.+)$")
+                            for _, c in ipairs(out) do if c == rg then okRel = true end end
+                        end
+                    end
+                    if not okRel then inCol = false end
+                end
+            end
+            if inCol and moved and topKey then
+                if not (e and col and prevTop) then
+                    unknown, inCol = true, false
+                else
+                    inCol = e.r > col.l and e.l < col.r and e.b >= prevTop - COLUMN_DOWN and e.b <= prevTop + COLUMN_UP
+                end
+            end
+            if inCol then
+                out[#out + 1] = gid
+                prevTop = e and e.t or nil
+            end
+        end
+    end
+    return out, unknown
+end
+
+-- what hangs right above the resource bars: the highest extra group in the stack
+-- that has a bar ("group:<gid>": the timers, else the stacks), else nil
+local function ExtraTop(tag)
+    local chain, unknown = ExtraChain(tag)
+    local gid = chain[#chain]
+    return gid and ("group:" .. gid) or nil, unknown
+end
+
+-- the top of everything under the cast bar: the extra resources, else the top
+-- resource bar (Resources.lua R.Stack), else nil
+local function ResTop(tag)
+    return ExtraTop(tag) or (NS.Resources.Stack())
+end
+
+-- is this reference one of the stack above the resources (the screen, a resource
+-- bar or the GCD / cast bar, an extra resource group)?
+local function InStackRef(ref)
+    if type(ref) ~= "string" then return false end
+    if ref == "UIParent" or ref:find("^group:res:") then return true end
+    local gid = ref:match("^group:(.+)$")
+    -- (a group that is gone: an extra group whose last bar was unticked)
+    return gid ~= nil and (NS.Group(gid) == nil or L.IsExtraGroup(gid))
+end
+
 -- The default layout: the icon groups centred under your resource bars
 -- (Essential, then Utility, then Buffs, each under the one before), and the
 -- Tracked Bars group growing up from the top right of the resources.
@@ -85,7 +209,23 @@ local function PosFor(gid, key, tag, opts)
     -- what sits right above the resources: the GCD bar (on, automatic, above the
     -- cast bar), else the cast bar when it is on and above the resources, else
     -- the top resource bar (a cast bar placed below or free is not in the stack)
-    local overRes = StackTop(opts)
+    local overRes = StackTop(opts, tag)
+    if EXTRA[key] then
+        -- extra resources: the stacks right above the resource bars, the timers above
+        -- the stacks (else above the resource bars); a group grows up from its bottom
+        local rel = top
+        if key == "resTime" then
+            local stacks = CdmGroup("resStacks", tag)
+            if stacks and stacks ~= gid then
+                -- (only while the stacks are in the stack: one dragged away is not a base)
+                for _, c in ipairs((ExtraChain(tag))) do
+                    if c == stacks then rel = "group:" .. stacks end
+                end
+            end
+        end
+        return rel and { point = "BOTTOM", relTo = rel, relPoint = "TOP", x = 0, y = px, box = true }
+            or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
+    end
     if key == "bars" then
         local buffs = CdmGroup("buffs", tag)
         if buffs and buffs ~= gid then
@@ -159,7 +299,8 @@ local function MakeRaw(key, name, chosen, tag, opts)
     local last
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local d = NS.StyleOf(gid).display
-        if ((d == "icons" or d == "resources") and d or "bars") == display then last = gid end
+        -- (the extra resource groups are nobody's model)
+        if not L.IsExtraGroup(gid) and ((d == "icons" or d == "resources") and d or "bars") == display then last = gid end
     end
     local added = 0
     local id = NS.AddGroup(name, last, tag)
@@ -257,10 +398,10 @@ end
 -- resource bar, the cast bar switched on or off) it is left where it is. A group
 -- or cast bar the player moved or anchored is never touched.
 
-local function Plain(v) return type(v) == "number" and not (issecretvalue and issecretvalue(v)) end
+Plain = function(v) return type(v) == "number" and not (issecretvalue and issecretvalue(v)) end
 
 -- a group, or the cast bar's settings, still at the place the setup gave it
-local function IsLaid(t)
+IsLaid = function(t)
     local l, p = t.laid, t.pos
     if type(l) ~= "table" or type(p) ~= "table" or not (Plain(l.x) and Plain(l.y)) then return false end
     if p.relTo ~= "UIParent" or p.relPoint ~= "CENTER" or p.point ~= l.point then return false end
@@ -269,7 +410,7 @@ end
 
 -- a group laid out by a setup or a look that L.Free has not made a plain place
 -- yet: its place is still the one toFree holds (the test Scan uses)
-local function IsPending(g)
+IsPending = function(g)
     local m, p = g.toFree, g.pos
     return type(m) == "table" and type(p) == "table" and p.point == m.point and p.relTo == m.relTo
         and p.relPoint == m.relPoint and p.x == m.x and p.y == m.y
@@ -300,6 +441,12 @@ local function IsHang(cast)
     local m, p = cast.toFree, cast.pos
     return type(m) == "table" and type(p) == "table" and p.point == m.point and p.relTo == m.relTo
         and p.relPoint == m.relPoint and p.x == m.x and p.y == m.y
+end
+
+-- which way a hanging cast bar goes to be freed: "hang" (under the icons, laid
+-- as TOP) or "up" (above the bars, from the extra resources, laid as BOTTOM)
+local function HangMode(cast)
+    return cast.pos.point == "TOP" and "hang" or "up"
 end
 
 -- the GCD bar that sits above the cast bar by itself (pos = { auto = true })
@@ -337,7 +484,8 @@ function L.CastState()
         elseif IsLaid(cast) then
             s.place = cast.laid.point == "TOP" and "below" or "above"
         elseif IsHang(cast) then
-            s.place = "below"
+            -- hanging from the extra resources (BOTTOM) is "above", under the icons (TOP) "below"
+            s.place = cast.pos.point == "TOP" and "below" or "above"
         elseif IsFreeSpot(cast.pos) then
             s.place = "free"
         end
@@ -354,8 +502,9 @@ end
 -- which only looks at the GCD and cast bars, is not the answer for it). A cast
 -- bar with a place of the player's own counts as it did before: they hang from it.
 -- opts.castPlace / opts.castGcd: the place a build is about to give it.
-StackTop = function(opts)
-    local top = NS.Resources.Stack()
+StackTop = function(opts, tag)
+    -- (the extra resources of the spec are part of the resources: everything above them)
+    local top = ResTop(tag or NS.SpecKey())
     local place, gcdOn
     if opts and opts.castPlace then
         place, gcdOn = opts.castPlace, opts.castGcd == true
@@ -395,6 +544,20 @@ local function BelowPos(tag)
         pos = { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230 }
     end
     return pos
+end
+
+-- Where the cast bar goes when it is placed "above": its automatic place (one
+-- pixel above the top resource bar) while the spec has no extra resources; with
+-- them, one pixel above the highest of their groups (the automatic place only
+-- knows the resource bars). Returns the position (a new table) and whether it is
+-- a hanging place that is to be made a plain one (castbars.cast.toFree).
+local function AboveCastPos(tag)
+    local x = ExtraTop(tag)
+    if not x then return { auto = true }, false end
+    local pos = { point = "BOTTOM", relTo = x, relPoint = "TOP", x = 0, y = NS.PixelSize(UIParent), box = true }
+    local U = NS.Unlock
+    if U and U.WouldLoop and U.WouldLoop("res:cast", pos.relTo) then return { auto = true }, false end
+    return pos, true
 end
 
 local function PosSig(p)
@@ -442,6 +605,13 @@ ResSig = function(key, depth)
         end
         if IsLaid(c) then return "laid" end
         return ChainSig(c.pos, depth)
+    end
+    if name == "mana" or name == "stagger" then
+        -- the extra mana / Stagger bar has no place of its own (Resources.lua R.AutoPos): it
+        -- sits a pixel above the bar under it, so its signature is that bar's (the class resource's)
+        local t = NS.db.resources and NS.db.resources[name]
+        if t and type(t.pos) == "table" and not t.pos.auto then return ChainSig(t.pos, depth) end
+        return "auto|" .. name .. "|" .. tostring(ResSig("group:res:class", depth + 1))
     end
     if name == "gcd" then
         -- the GCD bar that follows the cast bar has no place of its own: it
@@ -503,6 +673,40 @@ end
 
 local pend, pendCast, pendTries, timerOn, waits = {}, nil, 0, false, 0
 local RunFree
+local StaleCheck                                      -- defined with Scan below
+
+-- Asks StaleCheck once more soon (one timer at a time): after a build or a layout
+-- has been made plain places, and when the cast bar is laid out or switched on
+-- (Castbars.lua Layout, which the options also call). It stops by itself: a check
+-- that finds nothing to lay out again asks for nothing more, and a run of checks that
+-- each had something to do is cut after RESTALE_MAX: it then stays stopped
+-- (restaleHalt) until something new happens: an event (Scan), a build (L.Free), an
+-- options change (the Layout hook) or L.Restale. Whatever disagreement is left, it
+-- can not keep timers running.
+local RESTALE_MAX = 6
+local restaleOn, restaleRuns, restaleHalt = false, 0, false
+local function Restale(delay)
+    if restaleOn or restaleHalt then return end
+    restaleOn = true
+    C_Timer.After(delay or 0.6, function()
+        restaleOn = false
+        local ok, again = pcall(StaleCheck)
+        if not ok then
+            NS.Error("layouts", again)
+        elseif again then
+            restaleRuns = restaleRuns + 1
+            if restaleRuns < RESTALE_MAX then Restale(0.6) else restaleRuns, restaleHalt = 0, true end
+        else
+            restaleRuns = 0
+        end
+    end)
+end
+-- something new happened: look again (and allow the timers again)
+local function RestaleNew(delay)
+    restaleHalt, restaleRuns = false, 0
+    Restale(delay)
+end
+function L.Restale() RestaleNew(0.4) end
 
 local function Kick(delay)
     if timerOn then return end
@@ -562,10 +766,11 @@ RunFree = function()
         local c = pendCast
         local cast = NS.db and NS.db.castbars and NS.db.castbars.cast
         -- mode "auto": the automatic place above the resources (laid as BOTTOM);
-        -- mode "hang": under the icons (laid as TOP, so a later look tells the two apart)
+        -- mode "hang": under the icons (laid as TOP, so a later look tells the two apart);
+        -- mode "up": hanging from the extra resources above the bars (laid as BOTTOM)
         local still = false
         if cast and cast == c.t then
-            if c.mode == "hang" then still = IsHang(cast) else still = CastAuto(cast) end
+            if c.mode == "auto" then still = CastAuto(cast) else still = IsHang(cast) end
         end
         if cast ~= c.t or cast.pos ~= c.pos or not cast.enabled or not still then
             pendCast = nil
@@ -596,6 +801,9 @@ RunFree = function()
     if wrote then
         NS.Display.ApplyPositions()                      -- (also the resource and cast bars)
         if U.active then U.Refresh() end
+        -- a build for another spec, or a cast bar that was laid out for it, may have
+        -- left something that hangs from what is not there now: look again
+        Restale(0.6)
     end
     if unknown then
         pendTries = pendTries + 1
@@ -614,38 +822,97 @@ end
 -- a login or reload, a spec change, or a build made for a spec that was not being
 -- played (the groups have no frames until it is). A mark whose place is not the
 -- one built any more was changed by the player: it is dropped, not used.
-local function Scan()
-    if not (NS.db and NS.SpecReady() and NS.Display and NS.Display.built) then return end
-    -- The cast bar and the GCD bar are shared by all specs: another spec may have
-    -- changed what is above the resources since this spec's Buffs and Tracked bars
-    -- were laid. A group still exactly where the setup put it (laid, or waiting to
-    -- be) and hanging from the stack gets the place the stack has now.
+--
+-- StaleCheck: The cast bar and the GCD bar are shared by all specs: another spec may
+-- have changed what is above the resources since this spec's Buffs and Tracked bars
+-- were laid, and the extra resources of a spec are not the other spec's. A group
+-- still exactly where the setup put it (laid, or waiting to be) and hanging from the
+-- stack gets the place the stack has now; so does a cast bar still exactly where a
+-- setup put it (laid, above or below). One the player moved is never touched. A cast
+-- bar at its automatic place (switched on later, or reset) in a spec with extra
+-- resources would sit on them: it hangs from their top. Returns true when it laid
+-- something out again or could not tell yet (the caller asks again).
+local castFixing = false
+local staleFree = false                               -- L.Free called by StaleCheck itself: nothing new
+StaleCheck = function()
+    if not (NS.db and NS.SpecReady() and NS.Display and NS.Display.built) then return false end
+    if InCombatLockdown() or castFixing then return false end
     local tag = NS.SpecKey()
+    local chainTop, unknownChain = ExtraTop(tag)
+    -- a moved extra group that can't be measured yet: the answer is not known
+    if unknownChain then return true end
     local stale = false
-    -- (not while the cast bar has a place of the player's own: the groups then hang
-    -- from the resources as the setup left them, never onto a bar that was moved)
+    -- (a cast bar of the player's own is not in the stack: the groups hang from the
+    -- top of the extra resources, or stay as they are, never onto a bar that was moved)
     local cs = L.CastState()
     local ownCast = cs.castOn and cs.place == nil
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local g = NS.Group(gid)
-        if not ownCast and g and (g.cdmList == "buffs" or g.cdmList == "bars") then
+        local key = g and g.cdmList
+        if g and (EXTRA[key] or key == "buffs" or key == "bars") then
             local ref = IsLaid(g) and g.laid.ref or (IsPending(g) and g.pos.relTo) or nil
-            if type(ref) == "string" and (ref == "UIParent" or ref:find("^group:res:")) then
-                local new = PosFor(gid, g.cdmList, tag).relTo
-                if new ~= ref and (new == "UIParent" or new:find("^group:res:")) then stale = true end
+            if InStackRef(ref) then
+                local new
+                if EXTRA[key] or not ownCast then
+                    new = PosFor(gid, key, tag).relTo
+                elseif type(ref) == "string" and ref:find("^group:") and not ref:find("^group:res:") then
+                    -- (hung from an extra group that is gone or out of the stack)
+                    new = PosFor(gid, key, tag, { castPlace = "free" }).relTo
+                end
+                if new and new ~= ref and InStackRef(new) then stale = true end
             end
         end
     end
-    if stale and not InCombatLockdown() then
+    local cast0 = NS.db.castbars and NS.db.castbars.cast
+    if cs.castOn and cast0 and IsLaid(cast0) and type(cast0.laid.ref) == "string" then
+        local want
+        if cast0.laid.point == "TOP" then
+            want = BelowPos(tag).relTo
+        else
+            -- what AboveCastPos really gives: the extras' top, or the automatic place
+            -- (the top resource bar, else the screen)
+            local apos, ahang = AboveCastPos(tag)
+            want = ahang and apos.relTo or (NS.Resources.Stack() or "UIParent")
+        end
+        if want ~= cast0.laid.ref then stale = true end
+    end
+    local did = false
+    if stale then
         local ok, rec = pcall(L.Relay, tag, { stack = true })
         if ok and rec then
+            did = true
+            staleFree = true
             L.Free(rec.gids, { cast = rec.cast ~= nil })
-            if NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
-            if NS.Castbars and NS.Castbars.Layout then pcall(NS.Castbars.Layout) end
+            staleFree = false
         elseif not ok then
             NS.Error("layouts", rec)
         end
     end
+    -- the cast bar at its automatic place, with extra resources under it
+    if cs.castOn and cast0 and chainTop and CastAuto(cast0) and not cast0.toFree then
+        local pos, hang = AboveCastPos(tag)
+        if hang then
+            cast0.pos, cast0.toFree = pos, NS.CopyTable(pos)
+            staleFree = true
+            L.Free(nil, { cast = true })
+            staleFree = false
+            did = true
+        end
+    end
+    if did then
+        castFixing = true
+        if NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
+        if NS.Castbars and NS.Castbars.Layout then pcall(NS.Castbars.Layout) end
+        castFixing = false
+    end
+    return did
+end
+
+local function Scan()
+    if not (NS.db and NS.SpecReady() and NS.Display and NS.Display.built) then return end
+    restaleHalt, restaleRuns = false, 0                  -- (an event: something new)
+    local ok, again = pcall(StaleCheck)
+    if not ok then NS.Error("layouts", again) elseif again then Restale(0.8) end
     for _, gid in ipairs(NS.GroupIDs()) do
         local g = NS.Group(gid)
         local m, p = g and g.toFree, g and g.pos
@@ -663,7 +930,7 @@ local function Scan()
         -- toFree = true: the automatic place above the resources; a table: the
         -- place under the icons it was given (still there, or the mark is dropped)
         if IsHang(cast) then
-            if cast.enabled then pendCast = { t = cast, pos = cast.pos, mode = "hang" } end
+            if cast.enabled then pendCast = { t = cast, pos = cast.pos, mode = HangMode(cast) } end
         elseif not CastAuto(cast) then
             cast.toFree = nil
         elseif cast.enabled then
@@ -676,6 +943,16 @@ local function Scan()
     end
 end
 
+-- The options switch the cast bar on, or put it back to its automatic place, and ask the
+-- cast bars to lay out: a cast bar there with extra resources under it is looked at
+-- again soon (a hook, so Castbars.lua and Options.lua stay as they are)
+if NS.Castbars and type(NS.Castbars.Layout) == "function" then
+    -- (not for the layout StaleCheck makes itself)
+    hooksecurefunc(NS.Castbars, "Layout", function()
+        if not castFixing then RestaleNew(0.6) end
+    end)
+end
+
 local freeEv = CreateFrame("Frame")
 freeEv:RegisterEvent("PLAYER_REGEN_ENABLED")
 freeEv:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -683,6 +960,11 @@ freeEv:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
 freeEv:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_ENABLED" then
         if next(pend) ~= nil or pendCast then Kick(0.3) end
+        -- a spec change in the fight left the stack as the other spec had it
+        C_Timer.After(1, function()
+            local ok, err = pcall(Scan)
+            if not ok then NS.Error("layouts", err) end
+        end)
     else
         -- once the bars are built (Core rebuilds on these events)
         C_Timer.After(2, function()
@@ -697,6 +979,8 @@ end)
 -- bar too, if its place is still the automatic one. A group whose place is
 -- changed by anybody before that is left alone.
 function L.Free(gids, opts)
+    -- a build or a setup (not the stale check itself) is something new: the checks may run again
+    if not staleFree then restaleHalt, restaleRuns = false, 0 end
     for _, gid in ipairs(gids or {}) do
         local g = NS.Group(gid)
         if g and type(g.pos) == "table" then
@@ -714,7 +998,7 @@ function L.Free(gids, opts)
     if opts and opts.cast then
         local cast = NS.db and NS.db.castbars and NS.db.castbars.cast
         if cast and cast.enabled and IsHang(cast) then
-            pendCast = { t = cast, pos = cast.pos, mode = "hang" }
+            pendCast = { t = cast, pos = cast.pos, mode = HangMode(cast) }
         elseif cast and cast.enabled and CastAuto(cast) then
             cast.toFree = true
             pendCast = { t = cast, pos = cast.pos, mode = "auto" }
@@ -745,16 +1029,47 @@ function L.Relay(tag, opts)
     -- LISTS order, so what a group hangs from (Essential, Buffs) is decided
     -- before it (Utility, Tracked bars).
     local okGroups = {}
-    local function InStack(ref)
-        return type(ref) == "string" and (ref == "UIParent" or ref:find("^group:res:") ~= nil)
+    -- opts.stack: the stack above the resources is worked out again. A cast bar that
+    -- has a place of the player's own is not part of it (the groups never hang from
+    -- a bar that was moved), but the extra resources are: what hung from the cast bar
+    -- hangs from their top then. An extra group the player moved is part of the stack
+    -- while it is still in the column of the bars (ExtraChain), else it is left out;
+    -- when it can't be measured now nothing is changed (the caller asks again).
+    local cs = L.CastState()
+    local ownCast = cs.castOn and cs.place == nil
+    local chainTop, unknownChain = ExtraTop(tag)
+    local extrasOK = opts ~= nil and opts.stack == true and not unknownChain
+    local lenient = extrasOK and not ownCast
+    local function InStack(ref) return InStackRef(ref) end
+    -- Buffs and Tracked bars with a cast bar of the player's own (never the moved bar):
+    -- one that hung from an extra resource group (or from one that is gone or no longer
+    -- in the stack) hangs from the top of the extras now, else from the top resource
+    -- bar; when the extras were just changed by L.SetResources (opts.resources), one that
+    -- hung from the stack (the cast bar as it was, the resource bars) goes on the extras'
+    -- top too. With no extras, and nothing hung from an extra group, they stay as they are.
+    local function OwnStack(key, ref)
+        if not (extrasOK and ownCast and (key == "buffs" or key == "bars") and type(ref) == "string") then
+            return false
+        end
+        if ref:find("^group:") and not ref:find("^group:res:") then return InStack(ref) end
+        return chainTop ~= nil and opts.resources == true and InStack(ref)
     end
-    for _, d in ipairs(L.LISTS) do
+    local function WantPos(gid, key, ref)
+        if OwnStack(key, ref) then return PosFor(gid, key, tag, { castPlace = "free" }) end
+        return PosFor(gid, key, tag)
+    end
+    -- (the extra resources first: what the others hang from)
+    local RELAY = { { key = "resStacks" }, { key = "resTime" } }
+    for _, d in ipairs(L.LISTS) do RELAY[#RELAY + 1] = d end
+    for _, d in ipairs(RELAY) do
+        local stackable = d.key == "buffs" or d.key == "bars" or EXTRA[d.key] ~= nil
         for _, gid in ipairs(NS.GroupIDs(tag)) do
             local g = NS.Group(gid)
             if g and g.cdmList == d.key and IsLaid(g) then
-                local new = PosFor(gid, d.key, tag)
+                local own = OwnStack(d.key, g.laid.ref)
+                local new = WantPos(gid, d.key, g.laid.ref)
                 if RefOK(g.laid, new.relTo, okGroups)
-                    or (opts and opts.stack and (d.key == "buffs" or d.key == "bars")
+                    or ((EXTRA[d.key] and extrasOK or lenient or own) and stackable
                         and InStack(g.laid.ref) and InStack(new.relTo)) then
                     okGroups[gid] = true
                     -- (the old tables themselves, not copies: the Undo of a look that laid
@@ -763,13 +1078,14 @@ function L.Relay(tag, opts)
                         toFree = g.toFree, new = new }
                     rec.gids[#rec.gids + 1] = gid
                 end
-            elseif g and g.cdmList == d.key and opts and opts.stack and IsPending(g) then
+            elseif g and g.cdmList == d.key and (EXTRA[d.key] and extrasOK or lenient or OwnStack(d.key, g.pos.relTo))
+                and IsPending(g) then
                 -- a group that a setup or a look has just laid out and L.Free has not made a
                 -- plain place yet (it still hangs from what it was given): the stack
                 -- changed under it, so it gets the new place too
-                local new = PosFor(gid, d.key, tag)
+                local new = WantPos(gid, d.key, g.pos.relTo)
                 local rel = g.pos.relTo
-                if ((d.key == "buffs" or d.key == "bars") and InStack(rel) and InStack(new.relTo))
+                if (stackable and InStack(rel) and InStack(new.relTo))
                     or (rel == new.relTo and type(rel) == "string"
                         and okGroups[rel:match("^group:(.+)$") or ""] == true) then
                     okGroups[gid] = true
@@ -790,25 +1106,31 @@ function L.Relay(tag, opts)
             -- laid under the icons ("below"): under the last row again, from what
             -- it hung from then (a group laid out again, or the lowest resource bar)
             local new = BelowPos(tag)
-            if RefOK(cast.laid, new.relTo, okGroups) then
+            -- (what it hangs from has nothing to do with the extra resources: whatever
+            -- state they are in, a stack change relays it)
+            if RefOK(cast.laid, new.relTo, okGroups) or (opts ~= nil and opts.stack == true) then
                 castNew = new
                 rec.cast = { t = cast, pos = NS.CopyTable(cast.pos), laid = NS.CopyTable(cast.laid), new = castNew,
                     mode = "hang" }
             end
         else
-            local top = NS.Resources.Stack() or "UIParent"
-            if RefOK(cast.laid, top, okGroups) then
-                castNew = { auto = true }
+            -- above the bars: its automatic place, or (the spec has extra resources)
+            -- hanging from the highest of them
+            local top = ResTop(tag) or "UIParent"
+            if RefOK(cast.laid, top, okGroups) or lenient then
+                local hang
+                castNew, hang = AboveCastPos(tag)
                 rec.cast = { t = cast, pos = NS.CopyTable(cast.pos), laid = NS.CopyTable(cast.laid), new = castNew,
-                    mode = "auto" }
+                    mode = hang and "up" or "auto" }
             end
         end
     end
     for _, e in ipairs(rec.groups) do e.g.pos = e.new end
     if castNew then
         cast.pos = castNew
-        -- (under the icons it is still to be made a plain place: Free reads this)
-        if rec.cast.mode == "hang" then cast.toFree = NS.CopyTable(castNew) end
+        -- (under the icons, or above the extra resources, it is still to be made a
+        -- plain place: Free reads this)
+        if rec.cast.mode ~= "auto" then cast.toFree = NS.CopyTable(castNew) end
     end
     if #rec.groups == 0 and not rec.cast then return nil end
     return rec
@@ -902,7 +1224,10 @@ function L.SetCast(tag, place, gcdOn)
         cast.enabled = true
         cast.laid, cast.toFree = nil, nil
         if place == "above" then
-            cast.pos = { auto = true }
+            -- the automatic place, or (extra resources) hanging from them
+            local pos, hang = AboveCastPos(tag)
+            cast.pos = pos
+            if hang then cast.toFree = NS.CopyTable(pos) end
         elseif place == "below" then
             cast.pos = BelowPos(tag)
             cast.toFree = NS.CopyTable(cast.pos)
@@ -955,7 +1280,7 @@ function L.UndoCast(rec)
     if rec.place == "free" then
         mine = IsFreeSpot(cast.pos)
     elseif rec.place == "above" then
-        mine = CastAuto(cast) or IsLaid(cast)
+        mine = CastAuto(cast) or IsLaid(cast) or (IsHang(cast) and cast.pos.point == "BOTTOM")
     elseif rec.place == "below" then
         mine = IsHang(cast) or IsLaid(cast)
     end
@@ -964,6 +1289,248 @@ function L.UndoCast(rec)
     if GCDAuto(cb.gcd) then RestoreKeys(cb.gcd, GCD_KEYS, rec.gcd) end
     if pendCast and pendCast.t == cast then pendCast = nil end
     local function Try(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
+    if NS.Resources then Try(NS.Resources.Layout) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
+end
+
+----------------------------------------------------------------------------
+-- Extra resources: stacks and time bars between the points and the cast bar
+----------------------------------------------------------------------------
+-- Top to bottom: buffs, GCD bar, cast bar, EXTRA RESOURCES (time bars, stack bars,
+-- then Stagger / extra mana: those two are resource bars already), points, power,
+-- main icons, Utility. The extra resources are two groups of the spec, marked by
+-- cdmList (L.IsExtraGroup): "Resource stacks" (resStacks: one segment bar for each
+-- stacking aura, as high as the class resource) and "Resource timers" (resTime:
+-- one duration bar for each timed aura, as high as the power bar), both as wide as
+-- the resource bars. Each hangs one pixel above what is under it (the stacks above
+-- the top resource bar, the timers above the stacks) and is made a plain place by
+-- L.Free like any group of a setup. What is above them (the cast bar "above", the
+-- GCD bar, the Buffs and Tracked bars) hangs from the highest of them (ResTop,
+-- StackTop); a cast bar "above" is then not the automatic place (that only knows
+-- the resource bars) but hangs from them until it is freed (AboveCastPos).
+-- A timer bar that is not running keeps its room: a group's box follows the bars it
+-- has loaded, not the auras that are up, and a timer bar is made with
+-- cfg.showMissing so that it is drawn (greyed) while the aura is missing.
+
+-- the group of that kind in a spec, with or without bars
+local function ExtraGroupOf(key, tag)
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = NS.Group(gid)
+        if g and g.cdmList == key then return gid end
+    end
+end
+
+-- Height and width of the extra groups from the resource bars (the look has set
+-- those): stacks the class resource's height, timers the power bar's, both its
+-- width, one pixel between the bars of a group. Styles only.
+function L.SizeExtras(tag)
+    local res = NS.db and NS.db.resources
+    if type(res) ~= "table" or type(res.power) ~= "table" or type(res.class) ~= "table" then return end
+    if not (Plain(res.power.width) and Plain(res.power.height) and Plain(res.class.height)) then return end
+    for _, key in ipairs(EXTRA_ORDER) do
+        for _, gid in ipairs(NS.GroupIDs(tag)) do
+            local g = NS.Group(gid)
+            if g and g.cdmList == key and type(g.style) == "table" then
+                local s = g.style
+                s.width = res.power.width
+                s.height = key == "resStacks" and res.class.height or res.power.height
+                s.spacing = 1
+            end
+        end
+    end
+end
+
+-- the style keys of the resource bars that a group made without a look copies
+local RES_STYLE_KEYS = { "texture", "bgTexture", "bgColor", "border", "borderSize", "borderColor", "font", "outline" }
+
+local function MakeExtraGroup(key, tag, opts)
+    local info = EXTRA[key]
+    local id = NS.AddGroup(info.name, nil, tag)
+    local g, style = NS.Group(id), NS.StyleOf(id)
+    NS.Looks.ScaleStyle(style)
+    style.display = info.display
+    style.grow = "UP"
+    g.cdmList = key
+    if opts and opts.look then
+        ApplyLook(style, key, id, opts)
+    else
+        -- the look of the resource bars themselves
+        local res = NS.db.resources
+        for _, k in ipairs(RES_STYLE_KEYS) do
+            if res[k] ~= nil and style[k] ~= nil then
+                style[k] = type(res[k]) == "table" and NS.CopyTable(res[k]) or res[k]
+            end
+        end
+    end
+    return id
+end
+
+local function CopyList(t)
+    local out = {}
+    for i, v in ipairs(t) do out[i] = v end
+    return out
+end
+
+local function SameList(a, b)
+    if #a ~= #b then return false end
+    for i = 1, #a do if a[i] ~= b[i] then return false end end
+    return true
+end
+
+-- Sets the extra resources of the spec being played (out of combat). picks: a list of
+-- { choice = an entry of Resources.Choices(), on = true | false }, only the rows the
+-- player clicked (or a new player's defaults). A bar or points entry (kind "bar" /
+-- "points") is switched on or off by Resources.SetBarOn; a stacks entry is one bar in
+-- the spec's "Resource stacks" group, a time entry one in "Resource timers": a
+-- group is made when its first bar comes and goes with its last one (only these two
+-- groups ever go). Unticking removes the bar from these groups only: the same aura
+-- as an icon in Buffs stays. opts.look: as for Build (a look's function or values).
+-- Everything above the extra resources is laid out again for the new top (the cast
+-- bar "above" included), once the layout has settled each is a plain place.
+-- Returns a record for L.UndoResources, or nil (in combat, or not the spec being
+-- played). Nothing in the profile changes until it is called.
+function L.SetResources(tag, picks, opts)
+    local R = NS.Resources
+    if not (NS.db and R and R.SetBarOn and R.AddChoice and R.RemoveChoice and R.ChoiceIn) then return nil end
+    if InCombatLockdown() or type(picks) ~= "table" then return nil end
+    if tostring(tag) ~= tostring(NS.SpecKey()) then return nil end
+    local spec = NS.SpecData(tag)
+    local cb = NS.db.castbars
+    local rec = { db = NS.db, tag = tag, bars = {}, made = {}, gone = {}, barList = CopyList(spec.bars),
+        order = CopyList(spec.groupOrder), cast = cb and SaveKeys(cb.cast, CAST_KEYS) or nil }
+    for _, key in ipairs(EXTRA_ORDER) do
+        local gid = ExtraGroupOf(key, tag)
+        if gid then rec.gone[gid] = NS.Group(gid) end   -- (kept for the Undo if the group goes)
+    end
+    local madeIds = {}
+    NS.holdRebuild = true
+    local ok, err = pcall(function()
+        for _, p in ipairs(picks) do
+            local c = p.choice
+            if type(c) == "table" then
+                if c.kind == "bar" or c.kind == "points" then
+                    local r = R.SetBarOn(c.id, p.on == true, tag)
+                    if r then rec.bars[#rec.bars + 1] = r end
+                elseif c.kind == "stacks" or c.kind == "time" then
+                    local key = c.kind == "stacks" and "resStacks" or "resTime"
+                    local gid = ExtraGroupOf(key, tag)
+                    if p.on == true then
+                        if not gid then
+                            gid = MakeExtraGroup(key, tag, opts)
+                            madeIds[#madeIds + 1] = gid
+                            rec.made[gid] = true
+                        end
+                        if not R.ChoiceIn(c, gid, tag) then
+                            local cfg = R.AddChoice(c, gid, tag)
+                            -- drawn (greyed) while the aura is missing
+                            if type(cfg) == "table" and c.kind == "time" and cfg.showMissing == nil then
+                                cfg.showMissing = true
+                            end
+                        end
+                    elseif gid and R.ChoiceIn(c, gid, tag) then
+                        R.RemoveChoice(c, gid, tag)
+                    end
+                end
+            end
+        end
+        -- a group of these two with no bar left goes (never any other group)
+        for _, key in ipairs(EXTRA_ORDER) do
+            local gid = ExtraGroupOf(key, tag)
+            if gid and not GroupHasAuras(gid, tag) then
+                NS.RemoveGroup(gid, tag)
+                rec.made[gid] = nil
+            end
+        end
+    end)
+    NS.holdRebuild = nil
+    if not ok then
+        geterrorhandler()(err)
+        rec.barsAfter, rec.orderAfter = CopyList(spec.bars), CopyList(spec.groupOrder)
+        L.UndoResources(rec)
+        return nil
+    end
+    rec.barsAfter, rec.orderAfter = CopyList(spec.bars), CopyList(spec.groupOrder)
+    -- the new groups: their sizes, then their places (bottom to top: the timers hang
+    -- from the stacks), and marked to be made plain places like any group of a setup
+    local newGids = {}
+    for _, key in ipairs(EXTRA_ORDER) do
+        local gid = ExtraGroupOf(key, tag)
+        if gid and rec.made[gid] then
+            L.SizeExtras(tag)
+            NS.Group(gid).pos = PosFor(gid, key, tag, opts)
+            newGids[#newGids + 1] = gid
+        end
+    end
+    if #newGids > 0 then L.Free(newGids) end
+    -- the cast bar "above" that is not a plain place yet (the automatic one, or one
+    -- hanging from the extras of before) is pointed at the new top; a laid one is
+    -- laid out again by Relay
+    local castTouched = false
+    local st = L.CastState()
+    local cast = cb and cb.cast
+    if cast and st.castOn and st.place == "above" and not IsLaid(cast) then
+        local pos, hang = AboveCastPos(tag)
+        if CastAuto(cast) and hang then
+            cast.pos, cast.toFree, castTouched = pos, NS.CopyTable(pos), true
+        elseif IsHang(cast) and cast.pos.point == "BOTTOM" then
+            cast.pos, cast.toFree, castTouched = pos, hang and NS.CopyTable(pos) or true, true
+        end
+    end
+    rec.relay = L.Relay(tag, { stack = true, resources = true })
+    local gids = {}
+    for _, gid in ipairs(newGids) do gids[#gids + 1] = gid end
+    if rec.relay then for _, gid in ipairs(rec.relay.gids) do gids[#gids + 1] = gid end end
+    rec.castTouched = castTouched or (rec.relay ~= nil and rec.relay.cast ~= nil)
+    if #gids > 0 or rec.castTouched then
+        L.Free(gids, { cast = rec.castTouched })
+    end
+    -- draw it all
+    local function Try(fn) if fn then local okT, errT = pcall(fn) if not okT then NS.Error("layouts", errT) end end end
+    Rebuild()
+    if NS.Resources then Try(NS.Resources.Layout) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
+    return rec
+end
+
+-- puts back what L.SetResources did, except for a place the player has set since: the
+-- groups laid out again (UndoRelay), the cast bar while it is still where the setup
+-- put it, the resource bars switched on or off, and the bars and groups themselves
+-- while nobody has added or removed one since
+function L.UndoResources(rec)
+    if not rec or rec.db ~= NS.db then return end
+    local spec = NS.SpecData(rec.tag)
+    L.UndoRelay(rec.relay)
+    local cb = NS.db.castbars
+    local cast = cb and cb.cast
+    if cast and rec.castTouched and rec.cast then
+        local mine = CastAuto(cast) or IsLaid(cast) or IsHang(cast)
+        if mine then RestoreKeys(cast, CAST_KEYS, rec.cast) end
+        if pendCast and pendCast.t == cast then pendCast = nil end
+    end
+    for i = #rec.bars, 1, -1 do
+        if NS.Resources and NS.Resources.UndoBarOn then NS.Resources.UndoBarOn(rec.bars[i]) end
+    end
+    if rec.barsAfter and SameList(spec.bars, rec.barsAfter) and SameList(spec.groupOrder, rec.orderAfter) then
+        NS.holdRebuild = true
+        local list = spec.bars
+        for i = #list, 1, -1 do list[i] = nil end
+        for i, b in ipairs(rec.barList) do list[i] = b end
+        local order = spec.groupOrder
+        -- the groups this call made go; the ones it removed come back
+        for gid in pairs(rec.made) do
+            if NS.Group(gid) then NS.db.groups[gid] = nil end
+        end
+        for gid, g in pairs(rec.gone) do
+            if not NS.Group(gid) then NS.db.groups[gid] = g end
+        end
+        for i = #order, 1, -1 do order[i] = nil end
+        for i, gid in ipairs(rec.order) do order[i] = gid end
+        NS.holdRebuild = nil
+    end
+    local function Try(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
+    Rebuild()
     if NS.Resources then Try(NS.Resources.Layout) end
     if NS.Castbars then Try(NS.Castbars.Layout) end
     if NS.Unlock then Try(NS.Unlock.QueueSync) end
@@ -1168,6 +1735,22 @@ function L.Fit(tag, first, copied)
                     t.width = want
                 end
             end
+            -- the extra resource groups are as wide as the bars (the same rule: only a
+            -- width that is the default or the one the setup gave)
+            local defW = NS.DEFAULTS.resources.power.width
+            local wantW = W or NS.Looks.Scaled(defW, k, "width")
+            for _, key in ipairs(EXTRA_ORDER) do
+                for _, gid in ipairs(NS.GroupIDs(tag)) do
+                    local g = NS.Group(gid)
+                    local t = g and g.cdmList == key and g.style or nil
+                    if type(t) == "table" and t.width ~= wantW
+                        and (t.width == defW or (not byDefault and fit and fit.w and t.width == fit.w)) then
+                        rec.widths[#rec.widths + 1] = { t = t, old = t.width, new = wantW }
+                        t.width = wantW
+                        rec.extras = true
+                    end
+                end
+            end
         end
     end
     local same = fit and fit.w == newW and fit.spec == newSpec and fit.k == newK and fit.def == newDef
@@ -1180,7 +1763,7 @@ function L.Fit(tag, first, copied)
     -- guide does not): the groups' sizes, then the bars, which the free places
     -- are measured from
     local function Try(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
-    if rec.icons and NS.Display and NS.Display.built then Try(NS.Display.StyleAll) end
+    if (rec.icons or rec.extras) and NS.Display and NS.Display.built then Try(NS.Display.StyleAll) end
     if NS.Resources then Try(NS.Resources.Layout) end
     if NS.Castbars then Try(NS.Castbars.Layout) end
     if NS.Unlock then Try(NS.Unlock.QueueSync) end
