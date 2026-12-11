@@ -592,7 +592,8 @@ end
 --                                   kind "time" | "stacks" | "bar" with id "stagger" /
 --                                   "mana" / "doomwinds" (sample of both game versions:
 --                                   e.mode "since" | "deck", else NS.DoomWinds.Get().mode),
---                                   name, max, color), each one row between
+--                                   name, max, color; "dominion" of kind "points": five segments),
+--                                   each one row between
 --                                   the cast bar and the class resource, top to bottom:
 --                                   time bars (a running bar, name left, time right),
 --                                   stacks (segments, entry.max, half lit), Stagger,
@@ -810,9 +811,11 @@ local function Plan(o, S, f)
     -- then the stacks (one bar of segments each), Stagger, extra mana; one row each
     P.xrows = {}
     do
-        local xt, xs, xstag, xmana, xdoom = {}, {}, nil, nil, nil
+        local xt, xs, xstag, xmana, xdoom, xdom = {}, {}, nil, nil, nil, nil
         for _, e in ipairs(type(o.extras) == "table" and o.extras or {}) do
-            if e.kind == "time" and #xt < LAY.extraMax then xt[#xt + 1] = e
+            -- (Dominion of Argus: kind "points" but not the class resource: an extra bar by its id)
+            if e.kind == "points" and e.id == "dominion" then xdom = e
+            elseif e.kind == "time" and #xt < LAY.extraMax then xt[#xt + 1] = e
             elseif e.kind == "stacks" and #xs < LAY.extraMax then xs[#xs + 1] = e
             elseif e.kind == "bar" and e.id == "doomwinds" then xdoom = e
             elseif e.kind == "bar" and e.id == "stagger" then xstag = e
@@ -830,6 +833,15 @@ local function Plan(o, S, f)
             local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, Dim(res, "class.height", "class", "height", 10),
                 n, gap, bp)
             XRow("stacks", e, H, { n = n, H = H, segs = segs, segH = segH, top = top, shared = shared })
+        end
+        -- (Dominion of Argus above Doom Winds, which sits above Stagger and the extra mana:
+        -- Resources.lua's order; five segments, one row like a points row)
+        if xdom then
+            local gap = Dim(res, "dominion.gap", "dominion", "gap", 3)
+            local bp = res.border and res.borderSize or 0
+            local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, Dim(res, "dominion.height", "dominion", "height", 12),
+                5, gap, bp)
+            XRow("stacks", xdom, H, { n = 5, H = H, segs = segs, segH = segH, top = top, shared = shared })
         end
         -- (Doom Winds sits above Stagger and the extra mana: Resources.lua's order)
         if xdoom then XRow("bar", xdoom, Height(res, Dim(res, "doomwinds.height", "doomwinds", "height", 12), 12)) end
@@ -978,6 +990,53 @@ local function BarText(fs, name, size, outline, side, px, width)
     fs:SetPoint(side, fs:GetParent(), side, side == "LEFT" and 4 * px or -4 * px, 0)
     fs:SetWordWrap(false)
     if width then fs:SetWidth(width) end
+end
+
+-- The Dominion of Argus sample: five segments (the same NS.SegmentRow as the points row): the
+-- first at 35 %, the second at 80 %, the third half filled in a dim colour (one more Hand of
+-- Gul'dan brings a demon), the fourth and fifth empty; a thin line along the bottom at 60 %
+-- (the portal time) and "2" on the right.
+local DOM_FILL, DOM_PORTAL, DOM_COUNT = { 0.35, 0.8, 0.5 }, 0.6, "2"
+local DOM_COLOR, DOM_PORTAL_COLOR = { 0.6, 0.35, 1, 1 }, { 1, 0.7, 0.2, 1 }
+
+local function HideDominion(sf)
+    if sf.dl then sf.dl:Hide() end
+    if sf.dnum then sf.dnum:Hide() end
+end
+
+local function DominionDraw(sf, geo, e, barW, res, px)
+    local col = e.color or DOM_COLOR
+    geo.color = col
+    StyleSegs(sf, geo, barW, res, px, 0)                 -- (no segment lit: filled by hand below)
+    local bp = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
+    local b = geo.shared and 0 or bp
+    for i, frac in ipairs(DOM_FILL) do
+        local sg, seg = sf.s[i], geo.segs[i]
+        if sg and seg then
+            local fw = math.max(px, math.floor(math.max(px, seg.w - 2 * b) * frac / px + 0.5) * px)
+            sg.fill:ClearAllPoints()
+            sg.fill:SetPoint("TOPLEFT", sg.edge, "TOPLEFT", b, -b)
+            sg.fill:SetPoint("BOTTOMRIGHT", sg.edge, "BOTTOMLEFT", b + fw, b)
+            sg.fill:SetVertexColor(col[1], col[2], col[3], i == 3 and 0.45 or 1)
+            sg.fill:Show()
+        end
+    end
+    local pc = e.colorPortal or (res.dominion and res.dominion.colorPortal) or DOM_PORTAL_COLOR
+    if not sf.dl then sf.dl = sf:CreateTexture(nil, "OVERLAY") end
+    sf.dl:SetColorTexture(pc[1], pc[2], pc[3], pc[4] or 1)
+    sf.dl:SetSize(math.max(px, math.floor(barW * DOM_PORTAL / px) * px), 2 * px)
+    sf.dl:ClearAllPoints()
+    sf.dl:SetPoint("BOTTOMLEFT", sf, "BOTTOMLEFT", 0, 0)
+    sf.dl:Show()
+    if not sf.dnum then
+        sf.dnum = Text(sf)
+        sf.dnum:SetTextColor(1, 1, 1, 1)
+    end
+    SetFont(sf.dnum, res.font, res.fontSize or 12, res.outline)
+    sf.dnum:ClearAllPoints()
+    sf.dnum:SetPoint("RIGHT", sf, "RIGHT", -4 * px, 0)
+    sf.dnum:SetText(DOM_COUNT)
+    sf.dnum:Show()
 end
 
 -- The Doom Winds sample. "since" (12.2): 34 of 100 stacks since the last proc, marks at 20 and
@@ -1226,10 +1285,14 @@ function Lay:Set(o)
             sf:SetPoint("TOPLEFT", c, "TOPLEFT", x0, -y0)
             local geo = r.geo
             geo.color = PlayerClassColor()
-            if e.charges then
+            if e.id == "dominion" then
+                DominionDraw(sf, geo, e, P.barW, res, px)
+            elseif e.charges then
+                HideDominion(sf)
                 -- charges: all but the last one full, the last one recharging (drawn by Tick)
                 StyleSegs(sf, geo, P.barW, res, px, math.max(0, geo.n - 1), true)
             else
+                HideDominion(sf)
                 -- partly filled: about half of the segments
                 StyleSegs(sf, geo, P.barW, res, px, math.max(1, math.ceil(geo.n / 2)))
             end

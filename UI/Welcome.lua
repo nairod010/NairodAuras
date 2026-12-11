@@ -1433,6 +1433,19 @@ local function DoomWindsTip()
     return what .. " Needs the talents Ascendance and Feral Spirit or Rolling Thunder."
 end
 
+-- the words under the mouse for the rows that need some, by entry id (a function when the
+-- text depends on the game version)
+local RES_TIPS = {
+    doomwinds = DoomWindsTip,
+    dominion = "Shows the demons that come through the Dominion of Argus portal, one segment each, with the time they have left. "
+        .. "A half filled segment means one more Hand of Gul'dan brings a demon.",
+}
+local function ResTip(id)
+    local t = RES_TIPS[id]
+    if type(t) == "function" then return t() end
+    return t
+end
+
 -- one row: tick, icon (a colour square when there is none), name, chip; a click
 -- anywhere on it toggles it
 local function NewResRow(parent)
@@ -1472,13 +1485,13 @@ local function NewResRow(parent)
     b.chip:SetPoint("RIGHT", -8, 0)
     b:EnableMouseWheel(true)
     b:SetScript("OnMouseWheel", function(_, delta) ScrollRes(delta) end)
-    -- a few words under the mouse for the Doom Winds row only (the other rows say it all)
+    -- a few words under the mouse for the rows in RES_TIPS (the other rows say it all)
     b:SetScript("OnEnter", function()
         local r = b.row
-        local tip = r and r.e.id == "doomwinds" and DoomWindsTip() or nil
+        local tip = r and ResTip(r.e.id) or nil
         if tip and GameTooltip then
             GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
-            GameTooltip:SetText(r.e.name or "Doom Winds", 1, 1, 1)
+            GameTooltip:SetText(r.e.name or "", 1, 1, 1)
             GameTooltip:AddLine(tip, 0.8, 0.8, 0.8, true)
             GameTooltip:Show()
         end

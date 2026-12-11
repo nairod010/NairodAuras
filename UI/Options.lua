@@ -2325,42 +2325,70 @@ local function BuildPowerPage()
     -- block at the very end of the page, so showing or hiding it moves nothing above it. It
     -- is a form of its own in a holder; the page grows by its height while the spec has the bar.
     f:NewLine()
-    local holder = CreateFrame("Frame", nil, content)
-    holder:SetPoint("TOPLEFT", content, "TOPLEFT", 0, f.y)
-    holder:SetSize(FORM_W, 10)
     local baseH = -f.y + 12
-    local dwH = 0
-    local function HasDW()
-        local R_ = NS.Resources
-        return R_ ~= nil and R_.HasDoomWinds ~= nil and R_.HasDoomWinds() == true
-    end
+    local blocks = {}
     UI.refreshers[#UI.refreshers + 1] = function()
         if not p:IsVisible() then return end
-        local has = HasDW()
-        holder:SetShown(has)
-        content:SetHeight(baseH + (has and dwH or 0))
+        local extra = 0
+        for _, b in ipairs(blocks) do
+            local has = b.has()
+            b.holder:SetShown(has)
+            if has then extra = math.max(extra, b.h) end
+        end
+        content:SetHeight(baseH + extra)
     end
-    local g = UI.Form(holder, FORM_W, "power", nil, f.scroll)
-    g.offset = -f.y                  -- the holder's distance from the top (UI.Reveal adds it to cell.y)
-    g.available = HasDW              -- the search skips these rows while the spec has no bar
-    local function DW() return R().doomwinds end
-    local function DWGet(k) return function() local t = DW(); return t and t[k] end end
-    local function DWSet(k) return function(v) local t = DW(); if t then t[k] = v; Re() end end end
-    local function DWOn() local t = DW(); return t ~= nil and t.enabled == true and NS.Resources.SpecOn("doomwinds") end
-    g:Section("Doom Winds")
-    g:Row("Show the Doom Winds bar", Toggle(DWOn, function(v)
-        if NS.Resources.SetBarOn then NS.Resources.SetBarOn("doomwinds", v == true, NS.SpecKey()); Re() end
-    end))
-    g:Row("Width", Slider(40, 800, 1, DWGet("width"), DWSet("width")), DWOn)
-    g:Row("Height", Slider(2, 60, 1, DWGet("height"), DWSet("height")), DWOn)
-    g:Row("Color", Swatch(DWGet("color"), DWSet("color"), true), DWOn)
-    g:Row("Color when due", Swatch(DWGet("colorDue"), DWSet("colorDue"), true), DWOn)
-    g:Note(function()
-        return "On 12.2 the percentage is an estimate from a measured sample (Blizzard hasn't published the rule). A \"?\" means the count isn't certain yet."
-    end, 30)
-    g:Finish()
-    dwH = holder:GetHeight()
-    holder:SetShown(false)
+    -- A block of its own at the end of the page for a bar only some specs have: key = the
+    -- resources table, title = the section, has() = does this spec have the bar, fill(g, Get,
+    -- Set, On) = the rows after "Show the ... bar". The holders sit at the same place (a spec
+    -- has one of the bars at most); the page grows by the shown one's height. The form has the
+    -- page's scroll, the holder's distance from the top (UI.Reveal adds it to cell.y) and has()
+    -- as `available`, so the search skips its rows while the spec has no bar.
+    local function ExtraBlock(key, title, has, fill)
+        local holder = CreateFrame("Frame", nil, content)
+        holder:SetPoint("TOPLEFT", content, "TOPLEFT", 0, f.y)
+        holder:SetSize(FORM_W, 10)
+        local g = UI.Form(holder, FORM_W, "power", nil, f.scroll)
+        g.offset = -f.y
+        g.available = has
+        local function T() return R()[key] end
+        local function Get(k) return function() local t = T(); return t and t[k] end end
+        local function Set(k) return function(v) local t = T(); if t then t[k] = v; Re() end end end
+        local function On() local t = T(); return t ~= nil and t.enabled == true and NS.Resources.SpecOn(key) end
+        g:Section(title)
+        g:Row("Show the " .. title .. " bar", Toggle(On, function(v)
+            if NS.Resources.SetBarOn then NS.Resources.SetBarOn(key, v == true, NS.SpecKey()); Re() end
+        end))
+        fill(g, Get, Set, On)
+        g:Finish()
+        blocks[#blocks + 1] = { holder = holder, has = has, h = holder:GetHeight() }
+        holder:SetShown(false)
+    end
+    ExtraBlock("doomwinds", "Doom Winds", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasDoomWinds ~= nil and R_.HasDoomWinds() == true
+    end, function(g, Get, Set, On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Color when due", Swatch(Get("colorDue"), Set("colorDue"), true), On)
+        g:Note(function()
+            return "On 12.2 the percentage is an estimate from a measured sample (Blizzard hasn't published the rule). A \"?\" means the count isn't certain yet."
+        end, 30)
+    end)
+    -- Dominion of Argus (Demonology warlock with the talent): five segments, one per demon
+    ExtraBlock("dominion", "Dominion of Argus", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasDominion ~= nil and R_.HasDominion() == true
+    end, function(g, Get, Set, On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
+        g:Row("Gap between segments", Slider(0, 12, 1, Get("gap"), Set("gap")), On)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Portal color", Swatch(Get("colorPortal"), Set("colorPortal"), true), On)
+        g:Note(function()
+            return "The number is counted from your own casts. A \"?\" means the count isn't certain, for example after a /reload while the portal is open."
+        end, 30)
+    end)
     f:Finish()
 end
 

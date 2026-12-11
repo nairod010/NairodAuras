@@ -256,6 +256,7 @@ function U.Reanchor(gid, relTo, point, relPoint)
         if relTo == "MyAuraBars_ExtraManaBar" then relTo = "group:res:mana" end
         if relTo == "MyAuraBars_StaggerBar" then relTo = "group:res:stagger" end
         if relTo == "MyAuraBars_DoomWindsBar" then relTo = "group:res:doomwinds" end
+        if relTo == "MyAuraBars_DominionBar" then relTo = "group:res:dominion" end
     end
     if relTo == "group:" .. gid then
         NS.Print("that would anchor the group to itself")
