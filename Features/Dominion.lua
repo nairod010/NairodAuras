@@ -135,7 +135,7 @@ local function Save()
     if type(all) ~= "table" then all = {}; acct.dominion = all end
     local t = all[key]
     if type(t) ~= "table" then t = {}; all[key] = t end
-    -- (a record may hold only the check log, see Forget)
+    -- (a record left from the check build may hold only a log: no lists yet)
     if type(t.ds) ~= "table" then t.ds = {} end
     if type(t.dl) ~= "table" then t.dl = {} end
     t.at = GetTime()
@@ -144,14 +144,9 @@ local function Save()
     for i = 1, nd do t.ds[i], t.dl[i] = pool[i].start, pool[i].len end
 end
 
--- T-133 check: remove before the release -- Forget keeps the last check log
 local function Forget()
     local all = NS.acct and NS.acct.dominion
-    if type(all) == "table" and NS.charKey then
-        local old = all[NS.charKey]
-        local log = type(old) == "table" and old.log or nil
-        all[NS.charKey] = log and { log = log } or nil
-    end
+    if type(all) == "table" and NS.charKey then all[NS.charKey] = nil end
 end
 
 local function Num(v, lo, hi)
@@ -418,16 +413,7 @@ end
 -- The one event always watched: how the world was entered (a login or a /reload).
 local world_ev = CreateFrame("Frame")
 world_ev:RegisterEvent("PLAYER_ENTERING_WORLD")
-world_ev:RegisterEvent("PLAYER_LOGOUT")           -- T-133 check: remove before the release
-world_ev:SetScript("OnEvent", function(_, event, isInitialLogin, isReloadingUi)
-    if event == "PLAYER_LOGOUT" then
-        -- T-133 check: remove before the release. The /mab debug list as plain
-        -- strings in MyAuraBarsDB.dominion[key].log (at most 60, replacing the last
-        -- one); an empty list never overwrites it, it must survive a login
-        local ok, err = pcall(D.SaveCheckLog)
-        if not ok and NS.Error then NS.Error("Dominion log", err) end
-        return
-    end
+world_ev:SetScript("OnEvent", function(_, _, isInitialLogin, isReloadingUi)
     world.login, world.reload, world.t = isInitialLogin == true, isReloadingUi == true, GetTime()
     if not active then return end
     local ok, err = pcall(function()
@@ -495,22 +481,4 @@ function D.DebugLines(P)
         elseif r.a then what = what .. " " .. tostring(r.a) end
         P(("  %s s after the Tyrant: %s"):format(r.since and ("%.1f"):format(r.since) or "-", what))
     end
-end
-
--- T-133 check: remove before the release. Called on PLAYER_LOGOUT (also a /reload).
-function D.SaveCheckLog()
-    -- no Tyrant seen in this session: the list is only talent changes, deaths...
-    -- and must not replace the log of a real test
-    if not active or ringN == 0 or lastTyrant == nil then return end
-    local acct, key = NS.acct, NS.charKey
-    if not (acct and key) then return end
-    local lines = {}
-    D.DebugLines(function(s) lines[#lines + 1] = tostring(s) end)
-    -- at most 60: the header, then the newest events
-    while #lines > 60 do table.remove(lines, 2) end
-    local all = acct.dominion
-    if type(all) ~= "table" then all = {}; acct.dominion = all end
-    local t = all[key]
-    if type(t) ~= "table" then t = {}; all[key] = t end
-    t.log = lines
 end
