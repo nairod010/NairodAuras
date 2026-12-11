@@ -329,6 +329,13 @@ function NS.Debug()
         local ok, err = pcall(DW.DebugLines, NS.Print)
         if not ok then NS.Error("Doom Winds debug", err) end
     end
+    -- the Soul Fragments line while its bar is on: both counters (plain or secret,
+    -- value), both maxima, whether the Void Metamorphosis aura was plain, which is shown
+    local RS = NS.Resources
+    if RS and RS.SoulsDebug then
+        local ok, err = pcall(RS.SoulsDebug, NS.Print)
+        if not ok then NS.Error("Soul Fragments debug", err) end
+    end
     -- the Dominion of Argus block while its bar is on: talent ranks, lengths used,
     -- the last events with the time since the Tyrant (replaces the in-game check)
     local DM = NS.Dominion

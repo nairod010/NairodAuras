@@ -124,6 +124,16 @@ NS.DEFAULTS = {
             colorByType = true, color = { 0.30, 0.65, 1.00, 1 }, pos = { point = "CENTER", x = 0, y = -210 } },
         class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER",
             colorByType = true, color = { 1.00, 0.82, 0.20, 1 }, pos = { point = "CENTER", x = 0, y = -192 } },
+        -- the Soul Fragments bar (Devourer Demon Hunter, Resources.lua): the stacks
+        -- towards Void Metamorphosis, or towards Collapsing Star while in it. The
+        -- spec's class resource, so ON by default (a saved profile whose power bar is
+        -- off gets it off: Prepare). No pos: the automatic place above the Fury bar.
+        -- text: "full" ("32 / 50"), "value" ("32") or "none"; colorReady at the maximum
+        -- (Void Metamorphosis can be used / Collapsing Star can be cast), colorStar
+        -- while in Void Metamorphosis
+        souls = { enabled = true, width = 240, height = 12, text = "full", textPos = "CENTER",
+            color = { 0.45, 0.35, 0.95, 1 }, colorReady = { 0.80, 0.60, 1.00, 1 },
+            colorStar = { 0.30, 0.70, 1.00, 1 } },
         -- extra bars, off for everyone (Resources.lua). No default pos: nil = the
         -- automatic place, 1 pixel above the bar under it (a default table would
         -- merge into a plain place saved later)
@@ -253,6 +263,15 @@ end
 
 -- defaults and migrations for one profile
 local function Prepare(p)
+    -- T-148: a profile saved before the Soul Fragments bar whose power bar is off
+    -- (that player wants none of our resource bars) gets the new bar off too; any
+    -- other profile gets it on by the defaults. Before the defaults are merged:
+    -- afterwards "no souls table yet" can't be told any more.
+    local res = p.resources
+    if type(res) == "table" and type(res.souls) ~= "table"
+        and type(res.power) == "table" and res.power.enabled == false then
+        res.souls = { enabled = false }
+    end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
     -- 1.5: the pandemic look was per group: keep the first group's

@@ -29,8 +29,10 @@
 -- _scratch/T-111-resources.md, section 4b); Ebon Might's is also in Blizzard's
 -- EvokerEbonMightBar.lua. Nothing in this table is a guess.
 --
--- Left out on purpose: Soul Fragments of the Devourer (1225789 / 1227702) and
--- Arcane Salvo (1242974): they need one smooth stack bar, and segments stop at 20.
+-- Not in the aura rows: Soul Fragments of the Devourer (1225789 / 1227702) is the bar
+-- of its own, id "souls" (Resources.lua R.UpdateSouls: one smooth bar, segments stop
+-- at 20), ticked by default for DEMONHUNTER:3; Arcane Salvo (1242974) is left out
+-- (it needs one smooth stack bar too, and has none yet).
 -- Maximum: only C_Spell.GetSpellMaxCumulativeAuraApplications (through
 -- NS.MaxStacks), never GetSpellMaxApplications (it ignores talents).
 local ADDON, NS = ...
@@ -44,13 +46,14 @@ local issecret = issecretvalue or function() return false end
 
 -- Powers of the spec: main = the main power (a druid's by spec), points = the
 -- class resource drawn as segments (runes, combo points ...), core = what is
--- ticked by default. extraMana / stagger / doomwinds / dominion come from Resources.lua's
--- rules (doomwinds and dominion are never ticked by default: SHAMAN:2 has no core and
+-- ticked by default. extraMana / stagger / souls / doomwinds / dominion come from Resources.lua's
+-- rules (souls is the Devourer's own: DEMONHUNTER:3 "main souls"; doomwinds and dominion
+-- are never ticked by default: SHAMAN:2 has no core and
 -- WARLOCK:2's "points" is the class resource, soul shards, not the Dominion bar).
 -- keys are "CLASS:specIndex"
 local CORE = {
     ["DEATHKNIGHT:1"] = "main points", ["DEATHKNIGHT:2"] = "main points", ["DEATHKNIGHT:3"] = "main points",
-    ["DEMONHUNTER:1"] = "main", ["DEMONHUNTER:2"] = "main", ["DEMONHUNTER:3"] = "main",
+    ["DEMONHUNTER:1"] = "main", ["DEMONHUNTER:2"] = "main", ["DEMONHUNTER:3"] = "main souls",
     ["DRUID:1"] = "main", ["DRUID:2"] = "main points", ["DRUID:3"] = "main", ["DRUID:4"] = "main",
     ["EVOKER:1"] = "points", ["EVOKER:2"] = "main points", ["EVOKER:3"] = "points",
     ["HUNTER:1"] = "main", ["HUNTER:2"] = "main", ["HUNTER:3"] = "main",
@@ -296,7 +299,7 @@ end
 -- The list for the spec played now, in the order to show (every core entry,
 -- then the rest), or nil + why when it can't be worked out (in combat, spec
 -- unknown). Entry:
---   id       "power" | "class" | "mana" | "stagger" | "doomwinds" | "dominion" | "aura:<key>"
+--   id       "power" | "class" | "mana" | "stagger" | "souls" | "doomwinds" | "dominion" | "aura:<key>"
 --   kind     "bar" (a power, Stagger or Doom Winds) | "points" (a class resource, or the
 --            Dominion of Argus bar, id "dominion", in
 --            segments) | "stacks" (a stacking aura: segments) | "time" (an aura: duration bar)
@@ -360,6 +363,21 @@ function R.Choices()
         list[#list + 1] = { id = "stagger", kind = "bar", name = rawget(_G, "STAGGER") or "Stagger", icon = nil,
             color = { s.stagger.color[1], s.stagger.color[2], s.stagger.color[3] }, core = IsCore("stagger"),
             max = nil, on = s.stagger.enabled == true and R.SpecOn("stagger") }
+    end
+    -- Soul Fragments (Devourer): one smooth bar of its own; name of spell 203981, icon
+    -- of Dark Heart 1225789, the maximum when the game answers it plainly (else 50)
+    if R.HasSouls(spec) then
+        local name, icon, mx
+        local ok1, info = pcall(C_Spell.GetSpellInfo, 203981)
+        if ok1 and type(info) == "table" and not issecret(info) and not issecret(info.name) then name = info.name end
+        local ok2, info2 = pcall(C_Spell.GetSpellInfo, 1225789)
+        if ok2 and type(info2) == "table" and not issecret(info2) and not issecret(info2.iconID) then icon = info2.iconID end
+        local ok3, m = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, 1225789)
+        if ok3 and Plain(m) and type(m) == "number" and m > 0 then mx = m end
+        local c = s.souls.color
+        list[#list + 1] = { id = "souls", kind = "bar", name = name or "Soul Fragments", icon = icon,
+            color = { c[1], c[2], c[3] }, core = IsCore("souls"),
+            max = mx or 50, on = s.souls.enabled == true and R.SpecOn("souls") }
     end
     -- Doom Winds: a bar of its own (cards / stacks to the next proc, DoomWinds.lua);
     -- listed when the spec has the talents for it, never ticked by default
@@ -496,7 +514,7 @@ function R.RemoveChoice(choice, gid, tag)
     return true
 end
 
-local BAR_KEYS = { power = true, class = true, mana = true, stagger = true, doomwinds = true, dominion = true }
+local BAR_KEYS = { power = true, class = true, mana = true, stagger = true, souls = true, doomwinds = true, dominion = true }
 
 -- the spec tags of EVERY class (class ID * 10 + spec index, as strings): a profile
 -- is shared by all the player's characters
@@ -513,7 +531,7 @@ local function AllSpecTags()
     return out
 end
 
--- Switches a resource bar ("power", "class", "mana", "stagger", "doomwinds", "dominion") on or off for ONE
+-- Switches a resource bar ("power", "class", "mana", "stagger", "souls", "doomwinds", "dominion") on or off for ONE
 -- spec (default: the one played) through the per-spec switch (specOff). Ticking a
 -- bar that is off for the whole profile (resources[id].enabled false) switches it
 -- on and keeps it off for every other spec of every class (a profile is shared by

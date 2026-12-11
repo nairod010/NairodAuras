@@ -82,6 +82,13 @@ function R.HasStagger(forSpec)
     return class == "MONK" and (forSpec or SpecIndex()) == 1
 end
 
+-- Devourer Demon Hunter (spec 3): the Soul Fragments bar (stacks towards Void
+-- Metamorphosis; no talent needed). forSpec as for HasStagger.
+function R.HasSouls(forSpec)
+    local _, class = UnitClass("player")
+    return class == "DEMONHUNTER" and (forSpec or SpecIndex()) == 3
+end
+
 -- Enhancement shaman with Ascendance and a talent that gives the proc signal
 -- (DoomWinds.lua): the Doom Winds bar. forSpec: a spec index of this class; the
 -- talents can only be read for the spec played, so another spec counts by its index.
@@ -262,10 +269,11 @@ local FRAME_NAMES = {
     power = "MyAuraBars_PowerBar", class = "MyAuraBars_ClassResource",
     mana = "MyAuraBars_ExtraManaBar", stagger = "MyAuraBars_StaggerBar",
     doomwinds = "MyAuraBars_DoomWindsBar", dominion = "MyAuraBars_DominionBar",
+    souls = "MyAuraBars_SoulsBar",
 }
 
 -- the resources with an automatic place and nothing built while off
-local AUTO = { mana = true, stagger = true, doomwinds = true, dominion = true }
+local AUTO = { mana = true, stagger = true, doomwinds = true, dominion = true, souls = true }
 
 local function Anchor(key)
     local F = R.frames[key]
@@ -676,6 +684,235 @@ local function LayoutDoom(E, c, W, H, b, px)
     end
 end
 
+----------------------------------------------------------------------------
+-- The Soul Fragments bar (Devourer Demon Hunter), as Blizzard's own
+-- DemonHunterSoulFragmentsBar.lua / DemonHunterAlternatePower.lua do it:
+--   outside Void Metamorphosis (1217607): the stacks of Dark Heart (1225789)
+--     over C_Spell.GetSpellMaxCumulativeAuraApplications(1225789) (50, 35 with
+--     Soul Glutton); full = Void Metamorphosis can be used
+--   in it: the stacks of Silence the Whispers (1227702) over GetCollapsingStarCost()
+--     (30); full = Collapsing Star can be cast
+-- The IDs come from Constants.UnitPowerSpellIDs when the game has them (the
+-- numbers here are the fallback: the addon also runs on 12.1.x).
+-- Nothing secret is ever compared or shown: every aura answer and number is asked
+-- issecretvalue first. A counter that is secret or can't be read leaves the last
+-- known value on the bar, in grey with "?", and says so in /mab debug.
+----------------------------------------------------------------------------
+local UPS = Constants and Constants.UnitPowerSpellIDs or {}
+local SOUL_META = UPS.VOID_METAMORPHOSIS_SPELL_ID or 1217607
+local SOUL_DARK = UPS.DARK_HEART_SPELL_ID or 1225789
+local SOUL_WHISP = UPS.SILENCE_THE_WHISPERS_SPELL_ID or 1227702
+local SOUL_MAX, STAR_MAX = 50, 30      -- the last resort when the game doesn't answer
+
+-- text for the bar and the preview. Pure. cfg.text: "full" ("32 / 50"), "value"
+-- ("32"), "none" (""); anything else is "full". value, max: plain numbers (max may
+-- be nil: then the value alone). sure false: "?" at the end ("32 / 50?").
+function R.SoulsText(cfg, value, max, sure)
+    local t = cfg and cfg.text
+    if t ~= "value" and t ~= "none" then t = "full" end
+    if t == "none" then return "" end
+    value = value or 0
+    local s
+    if t == "value" or type(max) ~= "number" or max <= 0 then
+        s = tostring(value)
+    else
+        s = value .. " / " .. max
+    end
+    return sure and s or (s .. "?")
+end
+
+-- what was read last (one table, reused) and what /mab debug shows
+local soulsState = {
+    meta = false, sure = true,
+    value = { [false] = 0, [true] = 0 },   -- the last known value, by "in Void Metamorphosis"
+    max = { [false] = SOUL_MAX, [true] = STAR_MAX },
+    ids = {},                              -- the aura instance IDs of the three auras now
+}
+local soulsDbg = { metaState = "?", darkState = "?", darkN = nil, whispState = "?", whispN = nil,
+    maxDark = nil, maxStar = nil, metaPlain = false, shown = "?", sure = true }
+local soulsDirty = false
+local soulsEv, soulsOn
+
+-- One aura of the player: "none" (not there), "present" (+ its applications as a
+-- plain number, or nil when that is secret), "hidden" (the game hides this aura
+-- now: the lookup gave nil, which says nothing) or "unknown" (the call failed or
+-- its answer is secret). The aura's instance ID goes to ids when plain.
+local function SoulsAura(id, ids)
+    local C = C_UnitAuras
+    local f = C and C.GetPlayerAuraBySpellID
+    ids[id] = nil
+    if not f then ids.unclear = true; return "unknown" end
+    local ok, a = pcall(f, id)
+    if not ok or issecret(a) or (a ~= nil and type(a) ~= "table") then ids.unclear = true; return "unknown" end
+    if a == nil then
+        -- 12.2 answers the lookup of an aura the game hides with a plain nil (no
+        -- error, no secret): "not there" only when the game does not hide it now
+        local A = NS.Auras
+        if A and A.SpellSecret and A.SpellSecret(id) then ids.unclear = true; return "hidden" end
+        return "none"
+    end
+    local iid = a.auraInstanceID
+    if not issecret(iid) and type(iid) == "number" then ids[id] = iid else ids.unclear = true end
+    local n = a.applications
+    if issecret(n) or type(n) ~= "number" then return "present", nil end
+    return "present", n
+end
+
+local function PlainNumber(v) return not issecret(v) and type(v) == "number" and v > 0 end
+
+local function SoulsRead()
+    local S, D = soulsState, soulsDbg
+    local ids = S.ids
+    ids.unclear = nil
+    local mState = SoulsAura(SOUL_META, ids)
+    local dState, dN = SoulsAura(SOUL_DARK, ids)
+    local wState, wN = SoulsAura(SOUL_WHISP, ids)
+    D.metaState, D.darkState, D.darkN, D.whispState, D.whispN = mState, dState, dN, wState, wN
+    -- which of the two: the Void Metamorphosis aura when it can be read plainly,
+    -- else the counter that is up (the Whispers first), else the one used last
+    local meta = S.meta
+    D.metaPlain = mState == "present" or mState == "none"
+    if mState == "present" then
+        meta = true
+    elseif mState == "none" then
+        meta = false
+    elseif wState == "present" then
+        meta = true
+    elseif dState == "present" then
+        meta = false
+    end
+    S.meta = meta
+    -- the maxima: plain answers are kept, a secret or missing one leaves the last
+    local okM, mx = pcall(C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications or error, SOUL_DARK)
+    D.maxDark = okM and PlainNumber(mx) and mx or nil
+    if D.maxDark then S.max[false] = D.maxDark end
+    local okS, sx = pcall(GetCollapsingStarCost or error)
+    D.maxStar = okS and PlainNumber(sx) and sx or nil
+    if D.maxStar then S.max[true] = D.maxStar end
+    -- the value of the counter in use
+    local state, n = dState, dN
+    if meta then state, n = wState, wN end
+    local sure = true
+    if state == "none" then
+        S.value[meta] = 0
+    elseif state == "present" and n then
+        S.value[meta] = n
+    else
+        sure = false          -- secret or unreadable: the last known value stays
+    end
+    S.sure = sure
+    D.sure, D.shown = sure, meta and "Silence the Whispers" or "Dark Heart"
+    return S
+end
+
+-- Is this UNIT_AURA worth a redraw? Anything unclear says yes; only a plain
+-- update that names other auras only is skipped.
+local function SoulsConcerns(info)
+    if info == nil or issecret(info) or type(info) ~= "table" then return true end
+    local full = info.isFullUpdate
+    if issecret(full) or full == true then return true end
+    local ids = soulsState.ids
+    if ids.unclear then return true end
+    local added = info.addedAuras
+    if added ~= nil then
+        if issecret(added) then return true end
+        for i = 1, #added do
+            local a = added[i]
+            if issecret(a) or type(a) ~= "table" then return true end
+            local sid = a.spellId
+            if issecret(sid) or sid == SOUL_META or sid == SOUL_DARK or sid == SOUL_WHISP then return true end
+        end
+    end
+    for _, list in ipairs({ info.updatedAuraInstanceIDs or false, info.removedAuraInstanceIDs or false }) do
+        if list then
+            if issecret(list) then return true end
+            for i = 1, #list do
+                local iid = list[i]
+                if issecret(iid) then return true end
+                if iid == ids[SOUL_META] or iid == ids[SOUL_DARK] or iid == ids[SOUL_WHISP] then return true end
+            end
+        end
+    end
+    return false
+end
+
+function R.UpdateSouls()
+    local F = R.frames.souls
+    if not (F and F.bar and F.anchor:IsShown()) then return end
+    local cfg = DB().souls
+    local S = SoulsRead()
+    local meta = S.meta
+    local val, mx = S.value[meta], S.max[meta]
+    local sb = F.bar.sb
+    sb:SetMinMaxValues(0, mx)
+    if DB().smooth and SMOOTH then sb:SetValue(val, SMOOTH) else sb:SetValue(val) end
+    local c
+    if not S.sure then
+        c = GREY
+    elseif val >= mx then
+        c = cfg.colorReady
+    elseif meta then
+        c = cfg.colorStar
+    else
+        c = cfg.color
+    end
+    sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+    F.text:SetText(R.SoulsText(cfg, val, mx, S.sure))
+end
+
+-- UNIT_AURA of the player, only while the bar is on
+function R.SoulsActive(on)
+    if on then
+        if not soulsEv then
+            soulsEv = CreateFrame("Frame")
+            soulsEv:SetScript("OnEvent", function(_, _, _, info)
+                local ok, yes = pcall(SoulsConcerns, info)
+                if not ok then
+                    if NS.Error then NS.Error("Soul Fragments aura", yes) end
+                    yes = true
+                end
+                if yes then soulsDirty = true end
+            end)
+        end
+        if not soulsOn then
+            soulsOn = true
+            soulsEv:RegisterUnitEvent("UNIT_AURA", "player")
+        end
+    elseif soulsEv and soulsOn then
+        soulsOn = nil
+        soulsEv:UnregisterEvent("UNIT_AURA")
+        soulsDirty = false
+    end
+end
+
+-- /mab debug (Probe.lua), only while the bar is on
+function R.SoulsDebug(P)
+    if not soulsOn then return end
+    local D, S = soulsDbg, soulsState
+    local function Counter(state, n)
+        if state == "none" then return "not up" end
+        if state == "present" then return n and ("plain, " .. n) or "SECRET" end
+        if state == "hidden" then return "hidden" end
+        return "unreadable"
+    end
+    -- C_Secrets.GetSpellAuraSecrecy: 0 never secret, 1 always, 2 only sometimes
+    local function Secrecy(id)
+        local f = C_Secrets and C_Secrets.GetSpellAuraSecrecy
+        if not f then return "?" end
+        local ok, v = pcall(f, id)
+        if not ok or issecret(v) or v == nil then return "?" end
+        return tostring(v)
+    end
+    P(("Soul Fragments: auras hidden by the game? (secrecy, 0 never / 2 sometimes) Void Metamorphosis %s, Dark Heart %s, Silence the Whispers %s"):format(
+        Secrecy(SOUL_META), Secrecy(SOUL_DARK), Secrecy(SOUL_WHISP)))
+    P(("Soul Fragments: Dark Heart %s, Silence the Whispers %s; maximum %s / %s (cost); Void Metamorphosis aura %s; showing %s, %s %d / %d"):format(
+        Counter(D.darkState, D.darkN), Counter(D.whispState, D.whispN),
+        D.maxDark and tostring(D.maxDark) or "not plain (last " .. S.max[false] .. ")",
+        D.maxStar and tostring(D.maxStar) or "not plain (last " .. S.max[true] .. ")",
+        D.metaPlain and (D.metaState == "present" and "up" or "not up") or (D.metaState == "hidden" and "hidden" or "not plain"),
+        D.shown, D.sure and "sure" or "not sure (last value)", S.value[S.meta], S.max[S.meta]))
+end
+
 -- The Dominion of Argus bar (the numbers come from Dominion.lua, all plain; it
 -- calls this once for each change, nothing runs per frame). Each demon's segment
 -- drains by itself: a duration object made from our own plain start time and
@@ -904,8 +1141,9 @@ local function Wanted()
     return true
 end
 
--- bottom to top: power, class points, extra mana, Stagger, Doom Winds, Dominion of Argus
-local ORDER = { "power", "class", "mana", "stagger", "doomwinds", "dominion" }
+-- bottom to top: power, class points, Soul Fragments, extra mana, Stagger, Doom Winds,
+-- Dominion of Argus
+local ORDER = { "power", "class", "souls", "mana", "stagger", "doomwinds", "dominion" }
 
 -- is this bar on (switched on, on for this spec, and the spec has it)?
 -- The rules of the moment (combat, vehicle) are not part of it.
@@ -913,6 +1151,7 @@ local function IsOn(key)
     local s = DB()
     if not (s[key] and s[key].enabled and R.SpecOn(key)) then return false end
     if key == "class" then return R.ClassPower() ~= nil end
+    if key == "souls" then return R.HasSouls() end
     if key == "mana" then return R.WantsExtraMana() end
     if key == "stagger" then return R.HasStagger() end
     if key == "doomwinds" then return R.HasDoomWinds() end
@@ -936,6 +1175,7 @@ function R.AutoPos(key)
     -- shared profile) can't be drawn into a circle through it
     if key == "mana" and not R.HasExtraMana() then return spot end
     if key == "stagger" and not R.HasStagger() then return spot end
+    if key == "souls" and not R.HasSouls() then return spot end
     if key == "doomwinds" and not R.HasDoomWinds() then return spot end
     if key == "dominion" and not R.HasDominion() then return spot end
     if not under then return spot end
@@ -1125,8 +1365,8 @@ function R.Layout()
     F.text:SetShown(s.class.showText == true)
     F.anchor:SetShown(cOn)
 
-    -- extra mana, Stagger and Doom Winds: nothing is built while a bar is off
-    for _, key in ipairs({ "mana", "stagger", "doomwinds" }) do
+    -- Soul Fragments, extra mana, Stagger and Doom Winds: nothing is built while a bar is off
+    for _, key in ipairs({ "souls", "mana", "stagger", "doomwinds" }) do
         local c = s[key]
         local E = R.frames[key]
         if IsOn(key) then
@@ -1146,6 +1386,8 @@ function R.Layout()
             E.anchor:Hide()
         end
     end
+    -- UNIT_AURA is watched only while the Soul Fragments bar is on
+    R.SoulsActive(IsOn("souls"))
     -- the Doom Winds counting runs only while its bar is on (a talent change that
     -- makes the bar appear or go comes here through the layout)
     if NS.DoomWinds then NS.DoomWinds.SetActive(IsOn("doomwinds")) end
@@ -1157,6 +1399,7 @@ function R.Layout()
     R.UpdateClass()
     R.UpdateMana()
     R.UpdateStagger()
+    R.UpdateSouls()
     R.UpdateDoomWinds()
     R.UpdateDominion()
     if NS.Unlock.active then NS.Unlock.Refresh() end
@@ -1226,6 +1469,11 @@ poll:SetScript("OnUpdate", function()
     if M and M.anchor and M.anchor:IsShown() then R.UpdateMana() end
     -- Stagger moves with each tick of the damage, not with an event of its own
     if S and S.anchor and S.anchor:IsShown() then R.UpdateStagger() end
+    -- Soul Fragments: one redraw at most per frame, after the auras changed
+    if soulsDirty then
+        soulsDirty = false
+        R.UpdateSouls()
+    end
     if P and P.anchor and P.anchor:IsShown() then R.UpdatePower() end
     if F and F.anchor and F.anchor:IsShown() and F.pt and F.pt ~= PT.Runes then R.UpdateClass() end
 end)
@@ -1256,7 +1504,7 @@ function R.Init()
     pcall(ev.RegisterUnitEvent, ev, "UNIT_ENTERED_VEHICLE", "player")
     pcall(ev.RegisterUnitEvent, ev, "UNIT_EXITED_VEHICLE", "player")
     local LABELS = { power = "Power bar", class = "Class resource", mana = "Extra mana bar", stagger = "Stagger bar",
-        doomwinds = "Doom Winds bar", dominion = "Dominion of Argus bar" }
+        souls = "Soul Fragments bar", doomwinds = "Doom Winds bar", dominion = "Dominion of Argus bar" }
     for _, key in ipairs(ORDER) do
         local auto = AUTO[key] == true
         NS.Unlock.Register("res:" .. key, {
