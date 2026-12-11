@@ -122,6 +122,72 @@ function UI.Button(parent, text, w, h, onClick, style)
     return b
 end
 
+-- One of a set of choices (the looks, Icons | Bars): a plain button that
+-- shows whether it is the picked one. b:SetSelected(bool); the caller keeps
+-- the state and calls it for each button of the set.
+function UI.Choice(parent, text, w, h, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(w or 110, h or 28)
+    b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.05 })
+    b.bg:SetAllPoints()
+    b.outline = UI.Outline(b, C.edge)
+    b.label = UI.Text(b, text, 12, { 1, 1, 1, 0.78 }, "CENTER")
+    b.label:SetPoint("LEFT", 6, 0)
+    b.label:SetPoint("RIGHT", -6, 0)
+    local selected, over = false, false
+    local function Paint()
+        if selected then
+            b.bg:SetVertexColor(unpack(over and { 0.31, 0.76, 0.97, 0.28 } or C.accentSoft))
+            b.outline(C.accentMid)
+            b.label:SetTextColor(unpack(C.accent))
+        else
+            b.bg:SetVertexColor(unpack(over and { 1, 1, 1, 0.10 } or { 1, 1, 1, 0.05 }))
+            b.outline(over and C.accent or C.edge)
+            b.label:SetTextColor(unpack(over and { 1, 1, 1, 1 } or { 1, 1, 1, 0.78 }))
+        end
+    end
+    b:SetScript("OnEnter", function() over = true; Paint() end)
+    b:SetScript("OnLeave", function() over = false; Paint() end)
+    local enabled = true
+    b:SetScript("OnClick", function() if enabled and onClick then onClick(b) end end)
+    function b:Enable(on)
+        enabled = on ~= false
+        b:SetAlpha(enabled and 1 or 0.4)
+    end
+    function b:SetSelected(on) selected = on == true; Paint() end
+    function b:SetLabel(t) b.label:SetText(t) end
+    Paint()
+    return b
+end
+
+-- A small status label ("7 TO ADD", "ADDED"): a tinted box with capitals.
+-- chip:Set(text, tone) with tone "accent", "ok", "danger" or "dim"; chip.width
+-- is the width it needs (set the frame's width from it).
+local CHIP_TONES = {
+    accent = { { 0.31, 0.76, 0.97, 0.15 }, { 0.31, 0.76, 0.97, 0.55 }, { 0.31, 0.76, 0.97, 1 } },
+    ok = { { 0.35, 0.80, 0.45, 0.14 }, { 0.35, 0.80, 0.45, 0.55 }, { 0.45, 0.88, 0.55, 1 } },
+    danger = { { 0.94, 0.38, 0.38, 0.12 }, { 0.94, 0.38, 0.38, 0.55 }, { 0.94, 0.38, 0.38, 1 } },
+    dim = { { 1, 1, 1, 0.04 }, { 1, 1, 1, 0.13 }, { 1, 1, 1, 0.50 } },
+}
+function UI.Chip(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f.bg = UI.Tex(f, "BACKGROUND", C.field)
+    f.bg:SetAllPoints()
+    f.outline = UI.Outline(f, C.edge)
+    f.label = UI.Text(f, "", 10, C.dim, "CENTER")
+    f.label:SetPoint("CENTER", 0, 0)
+    function f:Set(text, tone)
+        local t = CHIP_TONES[tone] or CHIP_TONES.dim
+        f.bg:SetVertexColor(unpack(t[1]))
+        f.outline(t[2])
+        f.label:SetTextColor(unpack(t[3]))
+        f.label:SetText(text)
+        f.width = math.ceil(f.label:GetStringWidth()) + 16
+        f:SetSize(f.width, 20)
+    end
+    return f
+end
+
 -- a pill switch; its knob slides
 function UI.Toggle(parent, get, set)
     local t = CreateFrame("Button", nil, parent)

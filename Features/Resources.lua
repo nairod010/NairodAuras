@@ -137,6 +137,29 @@ local function ClassColor(pt)
     return 1, 0.82, 0.2
 end
 
+-- What the class bar of the spec played draws, for a preview that has no real
+-- bar to look at: the number of segments and their colour {r, g, b}; nil when
+-- the spec has no class resource drawn as segments (no change to the real bars).
+-- The count is the real bar's (Segments: a secret maximum is never used, the
+-- last plain one or the usual count is), the colour the real bar's too: the
+-- class colour (a rune's follows the spec), or the player's own when "colour by
+-- type" is off. Nothing here reads a value that can be secret.
+function R.ClassSample()
+    local _, class = UnitClass("player")
+    local pt = R.ClassPower()
+    -- a feral druid's combo points show in cat form, and ClassPower asks the form
+    if not pt and class == "DRUID" and SpecIndex() == 2 then pt = PT.ComboPoints end
+    if not pt then return nil end
+    local n = Segments(pt)
+    local r, g, b = ClassColor(pt)
+    local s = DB()
+    local c = s and s.class
+    if c and not c.colorByType and type(c.color) == "table" and type(c.color[1]) == "number" then
+        r, g, b = c.color[1], c.color[2], c.color[3]
+    end
+    return n, { r, g, b }
+end
+
 ----------------------------------------------------------------------------
 -- Frames
 ----------------------------------------------------------------------------
