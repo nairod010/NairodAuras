@@ -523,8 +523,11 @@ function Bar:StyleIcon(s)
         self.time:SetJustifyH("RIGHT")
         self.stk:Show()
     else
-        SetFont(self.time, fsz, s)
-        SetFont(self.stk, ssz, s)
+        -- (T-155: the drawn sizes follow where the count stands: a smaller time beside the
+        -- count on an aura icon's border, a count that stays clear of the time inside the others)
+        local tsz, ssz2 = NS.IconTextSizes(s, self.gid, ih)
+        SetFont(self.time, tsz, s)
+        SetFont(self.stk, ssz2, s)
         D.PlaceText(self.time, self.icon, TL.time)
         -- above the icon (aura groups only: T-154, the others get the same corner inside the
         -- icon): on the outer frame, so the count's right edge is the border's
