@@ -134,6 +134,11 @@ NS.DEFAULTS = {
             -- colorMid from 30%, colorHigh from 60% (Blizzard's limits)
             color = { 0.52, 1.00, 0.52, 1 }, colorMid = { 1.00, 0.84, 0.25, 1 },
             colorHigh = { 1.00, 0.32, 0.28, 1 } },
+        -- the Doom Winds bar (Enhancement, DoomWinds.lua): the cards or stacks left to
+        -- the next proc; color normally, colorDue when a proc is due. No pos: it takes
+        -- the automatic place above the bar under it, like the extra mana / Stagger bar
+        doomwinds = { enabled = false, width = 240, height = 12,
+            color = { 0.30, 0.65, 1.00, 1 }, colorDue = { 1.00, 0.82, 0.20, 1 } },
     },
     -- the player cast bar and the GCD bar (Castbars.lua)
     castbars = {

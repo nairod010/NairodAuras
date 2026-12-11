@@ -82,6 +82,19 @@ function R.HasStagger(forSpec)
     return class == "MONK" and (forSpec or SpecIndex()) == 1
 end
 
+-- Enhancement shaman with Ascendance and a talent that gives the proc signal
+-- (DoomWinds.lua): the Doom Winds bar. forSpec: a spec index of this class; the
+-- talents can only be read for the spec played, so another spec counts by its index.
+function R.HasDoomWinds(forSpec)
+    local _, class = UnitClass("player")
+    if class ~= "SHAMAN" then return false end
+    local cur = SpecIndex()
+    if (forSpec or cur) ~= 2 then return false end
+    if forSpec and forSpec ~= cur then return true end
+    local DW = NS.DoomWinds
+    return DW ~= nil and DW.Available() == true
+end
+
 -- Per spec on / off: specOff[tag] = { power = true, class = true } turns a
 -- bar off for that spec (nothing stored: on). tag: NS.SpecKey(), default the spec played.
 function R.SpecOn(key, tag)
@@ -236,7 +249,11 @@ end
 local FRAME_NAMES = {
     power = "MyAuraBars_PowerBar", class = "MyAuraBars_ClassResource",
     mana = "MyAuraBars_ExtraManaBar", stagger = "MyAuraBars_StaggerBar",
+    doomwinds = "MyAuraBars_DoomWindsBar",
 }
+
+-- the one-bar resources with an automatic place and nothing built while off
+local AUTO = { mana = true, stagger = true, doomwinds = true }
 
 local function Anchor(key)
     local F = R.frames[key]
@@ -250,7 +267,34 @@ local function Anchor(key)
     return F
 end
 
--- a one-bar resource: the power bar, the extra mana bar, the Stagger bar
+-- The Doom Winds bar's own parts: a count on the left, the chance on the right,
+-- the proc marks (deck rule: one small square per proc) and the two lines
+-- (since rule). Fonts are set before any text. Laid out in R.Layout only.
+local function BuildDoom(F)
+    if F.left then return end
+    local sb = F.bar.sb
+    local function Text()
+        local fs = sb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        SetFont(fs, DB(), DB().fontSize)
+        return fs
+    end
+    F.left, F.right = Text(), Text()
+    local C = NS.DoomWinds.CFG
+    F.marks, F.lines = {}, {}
+    for i = 1, C.deck.procs do
+        local t = sb:CreateTexture(nil, "OVERLAY")
+        t:SetTexture(WHITE)
+        F.marks[i] = t
+    end
+    for i = 1, #C.since.marks do
+        local t = sb:CreateTexture(nil, "OVERLAY")
+        t:SetTexture(WHITE)
+        t:SetVertexColor(1, 1, 1, 0.6)
+        F.lines[i] = t
+    end
+end
+
+-- a one-bar resource: the power bar, the extra mana bar, the Stagger bar, the Doom Winds bar
 local function BuildBar(key)
     local F = Anchor(key)
     if F.bar then return F end
@@ -258,9 +302,10 @@ local function BuildBar(key)
     F.bar:SetAllPoints()
     F.text = F.bar.sb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     F.text:SetPoint("CENTER")
+    if key == "doomwinds" then BuildDoom(F) end
     -- the extra bars are shown by R.Layout only when on: a frame built because a
     -- group is anchored to it (unlock Resolve) must stay hidden
-    if key == "mana" or key == "stagger" then F.anchor:Hide() end
+    if AUTO[key] then F.anchor:Hide() end
     return F
 end
 local function BuildPower() return BuildBar("power") end
@@ -452,6 +497,83 @@ function R.UpdateStagger()
     if cfg.text == "none" then F.text:SetText("") else F.text:SetText(AbbreviateNumbers(st)) end
 end
 
+-- The Doom Winds bar (the numbers come from DoomWinds.lua, all plain values; it
+-- calls this once for each change, nothing runs per frame).
+--   deck : the bar empties from the whole deck to 0, cards left on the left, one
+--          mark per proc still in the deck in the middle, the chance on the right
+--   since: the bar fills from 0 to 100, stacks since the last proc on the left,
+--          the estimate ("~36%") on the right, two thin lines at the marks
+-- A proc due: colorDue. Not sure: a grey bar, "?" after the number, no chance.
+local GREY = { 0.55, 0.55, 0.55, 1 }
+
+local function DoomChance(v)
+    if not v.sure then return "" end
+    local p = v.chance * 100
+    if v.mode == "deck" then
+        if p >= 99.95 then return "100%" end
+        return ("%.1f%%"):format(p)
+    end
+    return ("~%d%%"):format(math.floor(p + 0.5))
+end
+
+function R.UpdateDoomWinds()
+    local F = R.frames.doomwinds
+    if not (F and F.bar and F.left and F.anchor:IsShown()) then return end
+    local v = NS.DoomWinds.Get()
+    local cfg = DB().doomwinds
+    local sb = F.bar.sb
+    local deck = v.mode == "deck"
+    sb:SetMinMaxValues(0, v.size)
+    local val = math.max(0, math.min(v.size, v.count))
+    if DB().smooth and SMOOTH then sb:SetValue(val, SMOOTH) else sb:SetValue(val) end
+    local c = cfg.color
+    if not v.sure then c = GREY elseif v.due then c = cfg.colorDue end
+    sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+    F.text:SetText("")
+    F.left:SetText(v.sure and tostring(v.count) or (tostring(v.count) .. "?"))
+    F.right:SetText(DoomChance(v))
+    for i, t in ipairs(F.marks) do
+        t:SetShown(deck)
+        -- fixed colours that show on the fill and on the background (as the options
+        -- preview draws them): lit = a proc still in the deck, gone = dark
+        if i <= v.procsLeft then t:SetVertexColor(1, 1, 1, 0.95) else t:SetVertexColor(0, 0, 0, 0.55) end
+    end
+    for _, t in ipairs(F.lines) do t:SetShown(not deck) end
+end
+
+-- the marks and lines of the Doom Winds bar, on whole pixels: W, H the bar's size,
+-- b the border, px one screen pixel
+local function LayoutDoom(E, c, W, H, b, px)
+    local C = NS.DoomWinds.CFG
+    local sb = E.bar.sb
+    local innerW, innerH = math.max(px, W - 2 * b), math.max(px, H - 2 * b)
+    SetFont(E.left, DB(), DB().fontSize)
+    SetFont(E.right, DB(), DB().fontSize)
+    E.left:ClearAllPoints()
+    E.left:SetPoint("LEFT", sb, "LEFT", 4, 0)
+    E.right:ClearAllPoints()
+    E.right:SetPoint("RIGHT", sb, "RIGHT", -4, 0)
+    -- the marks: small squares in the middle
+    local side = px * math.max(2, math.floor(innerH / px * 0.4 + 0.5))
+    local gap = px * math.max(1, math.floor(side / px / 2))
+    local n = #E.marks
+    local total = n * side + (n - 1) * gap
+    local x0 = math.floor((innerW - total) / 2 / px) * px
+    local y0 = math.floor((innerH - side) / 2 / px) * px
+    for i, t in ipairs(E.marks) do
+        t:ClearAllPoints()
+        t:SetSize(side, side)
+        t:SetPoint("TOPLEFT", sb, "TOPLEFT", x0 + (i - 1) * (side + gap), -y0)
+    end
+    -- the lines at the marks of the "since" rule: one pixel wide, the bar's height
+    for i, t in ipairs(E.lines) do
+        local x = math.floor(innerW * C.since.marks[i] / C.since.full / px) * px
+        t:ClearAllPoints()
+        t:SetSize(px, innerH)
+        t:SetPoint("TOPLEFT", sb, "TOPLEFT", x, 0)
+    end
+end
+
 local runeTicker
 local function UpdateRunes(F)
     local s, now = DB(), GetTime()
@@ -542,8 +664,8 @@ local function Wanted()
     return true
 end
 
--- bottom to top: power, class points, extra mana, Stagger
-local ORDER = { "power", "class", "mana", "stagger" }
+-- bottom to top: power, class points, extra mana, Stagger, Doom Winds
+local ORDER = { "power", "class", "mana", "stagger", "doomwinds" }
 
 -- is this bar on (switched on, on for this spec, and the spec has it)?
 -- The rules of the moment (combat, vehicle) are not part of it.
@@ -553,6 +675,7 @@ local function IsOn(key)
     if key == "class" then return R.ClassPower() ~= nil end
     if key == "mana" then return R.WantsExtraMana() end
     if key == "stagger" then return R.HasStagger() end
+    if key == "doomwinds" then return R.HasDoomWinds() end
     return true
 end
 
@@ -572,6 +695,7 @@ function R.AutoPos(key)
     -- shared profile) can't be drawn into a circle through it
     if key == "mana" and not R.HasExtraMana() then return spot end
     if key == "stagger" and not R.HasStagger() then return spot end
+    if key == "doomwinds" and not R.HasDoomWinds() then return spot end
     if not under then return spot end
     local pos = { point = "BOTTOM", relTo = "group:res:" .. under, relPoint = "TOP", x = 0, y = NS.PixelSize(UIParent) }
     local U = NS.Unlock
@@ -583,7 +707,7 @@ end
 local function PosOf(key)
     local p = DB()[key] and DB()[key].pos
     if p and not p.auto then return p end
-    if key == "mana" or key == "stagger" then return R.AutoPos(key) end
+    if AUTO[key] then return R.AutoPos(key) end
     return p
 end
 
@@ -682,8 +806,8 @@ function R.Layout()
     F.text:SetShown(s.class.showText == true)
     F.anchor:SetShown(cOn)
 
-    -- extra mana and Stagger: nothing is built while a bar is off
-    for _, key in ipairs({ "mana", "stagger" }) do
+    -- extra mana, Stagger and Doom Winds: nothing is built while a bar is off
+    for _, key in ipairs({ "mana", "stagger", "doomwinds" }) do
         local c = s[key]
         local E = R.frames[key]
         if IsOn(key) then
@@ -691,22 +815,28 @@ function R.Layout()
             E = BuildBar(key)
             local px, W, H = NS.SegmentRow(E.anchor, c.width, c.height, 1, 1, s.border and s.borderSize or 0)
             E.anchor:SetSize(W, H)
-            StyleBordered(E.bar, s, W, H, s.border and math.floor(s.borderSize + 0.5) * px or 0)
+            local b = s.border and math.floor(s.borderSize + 0.5) * px or 0
+            StyleBordered(E.bar, s, W, H, b)
             SetFont(E.text, s, s.fontSize)
             E.text:ClearAllPoints()
             local ep = c.textPos or "CENTER"
             E.text:SetPoint(ep, E.bar.sb, ep, ep == "LEFT" and 4 or (ep == "RIGHT" and -4 or 0), 0)
+            if key == "doomwinds" then LayoutDoom(E, c, W, H, b, px) end
             E.anchor:SetShown(show)
         elseif E then
             E.anchor:Hide()
         end
     end
+    -- the Doom Winds counting runs only while its bar is on (a talent change that
+    -- makes the bar appear or go comes here through the layout)
+    if NS.DoomWinds then NS.DoomWinds.SetActive(IsOn("doomwinds")) end
 
     R.ApplyPositions()
     R.UpdatePower()
     R.UpdateClass()
     R.UpdateMana()
     R.UpdateStagger()
+    R.UpdateDoomWinds()
     if NS.Unlock.active then NS.Unlock.Refresh() end
 end
 
@@ -784,14 +914,21 @@ function R.Init()
         ev:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
     end
     ev:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+    -- a talent change can make the Doom Winds bar appear or go (the layout is redone)
+    for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "PLAYER_TALENT_UPDATE" }) do
+        if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
+            pcall(ev.RegisterEvent, ev, e)
+        end
+    end
     ev:RegisterEvent("PLAYER_ENTERING_WORLD")
     ev:RegisterEvent("UI_SCALE_CHANGED")
     ev:RegisterEvent("DISPLAY_SIZE_CHANGED")
     pcall(ev.RegisterUnitEvent, ev, "UNIT_ENTERED_VEHICLE", "player")
     pcall(ev.RegisterUnitEvent, ev, "UNIT_EXITED_VEHICLE", "player")
-    local LABELS = { power = "Power bar", class = "Class resource", mana = "Extra mana bar", stagger = "Stagger bar" }
+    local LABELS = { power = "Power bar", class = "Class resource", mana = "Extra mana bar", stagger = "Stagger bar",
+        doomwinds = "Doom Winds bar" }
     for _, key in ipairs(ORDER) do
-        local auto = key == "mana" or key == "stagger"
+        local auto = AUTO[key] == true
         NS.Unlock.Register("res:" .. key, {
             name = LABELS[key],
             anchor = function()

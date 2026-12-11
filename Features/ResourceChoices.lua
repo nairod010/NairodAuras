@@ -44,7 +44,8 @@ local issecret = issecretvalue or function() return false end
 
 -- Powers of the spec: main = the main power (a druid's by spec), points = the
 -- class resource drawn as segments (runes, combo points ...), core = what is
--- ticked by default. extraMana / stagger come from Resources.lua's rules.
+-- ticked by default. extraMana / stagger / doomwinds come from Resources.lua's rules
+-- (doomwinds is never ticked by default: SHAMAN:2 has no core).
 -- keys are "CLASS:specIndex"
 local CORE = {
     ["DEATHKNIGHT:1"] = "main points", ["DEATHKNIGHT:2"] = "main points", ["DEATHKNIGHT:3"] = "main points",
@@ -294,8 +295,8 @@ end
 -- The list for the spec played now, in the order to show (every core entry,
 -- then the rest), or nil + why when it can't be worked out (in combat, spec
 -- unknown). Entry:
---   id       "power" | "class" | "mana" | "stagger" | "aura:<key>"
---   kind     "bar" (a power or Stagger) | "points" (a class resource in
+--   id       "power" | "class" | "mana" | "stagger" | "doomwinds" | "aura:<key>"
+--   kind     "bar" (a power, Stagger or Doom Winds) | "points" (a class resource in
 --            segments) | "stacks" (a stacking aura: segments) | "time" (an aura: duration bar)
 --   name, icon (nil for a power), color { r, g, b } (powers; nil for an aura)
 --   core     ticked by default
@@ -357,6 +358,20 @@ function R.Choices()
         list[#list + 1] = { id = "stagger", kind = "bar", name = rawget(_G, "STAGGER") or "Stagger", icon = nil,
             color = { s.stagger.color[1], s.stagger.color[2], s.stagger.color[3] }, core = IsCore("stagger"),
             max = nil, on = s.stagger.enabled == true and R.SpecOn("stagger") }
+    end
+    -- Doom Winds: a bar of its own (cards / stacks to the next proc, DoomWinds.lua);
+    -- listed when the spec has the talents for it, never ticked by default
+    if R.HasDoomWinds(spec) then
+        local name, icon
+        local info = C_Spell and C_Spell.GetSpellInfo and select(2, pcall(C_Spell.GetSpellInfo, 466772))
+        if type(info) == "table" and not issecret(info) then
+            if not issecret(info.name) then name = info.name end
+            if not issecret(info.iconID) then icon = info.iconID end
+        end
+        local c = s.doomwinds.color
+        list[#list + 1] = { id = "doomwinds", kind = "bar", name = name or "Doom Winds", icon = icon,
+            color = { c[1], c[2], c[3] }, core = IsCore("doomwinds"),
+            max = nil, on = s.doomwinds.enabled == true and R.SpecOn("doomwinds") }
     end
     -- auras: an error here costs the auras, not the powers, and shows in /mab debug
     local ok, err = pcall(AuraEntries, AURAS[key], list)
@@ -465,7 +480,7 @@ function R.RemoveChoice(choice, gid, tag)
     return true
 end
 
-local BAR_KEYS = { power = true, class = true, mana = true, stagger = true }
+local BAR_KEYS = { power = true, class = true, mana = true, stagger = true, doomwinds = true }
 
 -- the spec tags of EVERY class (class ID * 10 + spec index, as strings): a profile
 -- is shared by all the player's characters
@@ -482,7 +497,7 @@ local function AllSpecTags()
     return out
 end
 
--- Switches a resource bar ("power", "class", "mana", "stagger") on or off for ONE
+-- Switches a resource bar ("power", "class", "mana", "stagger", "doomwinds") on or off for ONE
 -- spec (default: the one played) through the per-spec switch (specOff). Ticking a
 -- bar that is off for the whole profile (resources[id].enabled false) switches it
 -- on and keeps it off for every other spec of every class (a profile is shared by
