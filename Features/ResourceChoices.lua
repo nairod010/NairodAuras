@@ -70,12 +70,15 @@ local DRUID_MAIN = { PT.LunarPower, PT.Energy, PT.Rage, PT.Mana }
 --           game only answers the maximum, so the table says which it is
 --   opts    core: ticked by default; source: "target" for a debuff on the target;
 --           hand: a maximum for the bar that the game does not give right (the
---           built bar gets it as its maxStacks); handIf: a spell ID that must be
---           known for `hand` to apply; always: the spec always has the buff
+--           built bar gets cfg.maxRule and NS.MaxStacks asks R.HandMax; it is
+--           never saved as maxStacks); handIf: a spell ID that must be taken for
+--           `hand` to apply; always: the spec always has the buff; only: all the
+--           row's IDs find the Manager entry, but the bar counts the first one
+--           alone (the other IDs are other auras, whose stacks would be counted too)
 local function A(key, ids, kind, o)
     o = o or {}
     return { key = key, ids = ids, kind = kind, core = o.core == true, source = o.source, hand = o.hand,
-        handIf = o.handIf, always = o.always == true }
+        handIf = o.handIf, always = o.always == true, only = o.only == true }
 end
 local AURAS = {
     ["DEATHKNIGHT:1"] = { A("boneShield", { 195181 }, "stacks", { core = true }), A("bloodPlague", { 55078 }, "time", { source = "target" }) },
@@ -98,7 +101,7 @@ local AURAS = {
     ["MONK:2"] = { A("teachings", { 202090 }, "stacks") },
     ["MONK:3"] = { A("teachings", { 202090 }, "stacks") },
     ["PALADIN:1"] = { A("infusionOfLight", { 54149 }, "stacks", { hand = 2, handIf = 392907 }) },
-    ["PALADIN:2"] = { A("shiningLight", { 327510, 182104 }, "stacks"), A("sotr", { 132403 }, "time") },
+    ["PALADIN:2"] = { A("shiningLight", { 327510, 182104 }, "stacks", { only = true }), A("sotr", { 132403 }, "time") },
     ["PALADIN:3"] = { A("empyreanPower", { 326733 }, "time"), A("artOfWar", { 406086 }, "time") },
     ["PRIEST:3"] = { A("voidform", { 194249 }, "time") },
     ["ROGUE:2"] = { A("rollTheBones", { 1214909 }, "time"), A("opportunity", { 195627 }, "stacks") },
@@ -203,7 +206,10 @@ local function AuraEntries(rows, out)
             ids = {}
             local seen = {}
             for _, id in ipairs(row.ids) do ids[#ids + 1] = id seen[id] = true end
-            if e then
+            if row.only then
+                -- the first ID alone: the other IDs found the entry but are other auras
+                ids = { row.ids[1] }
+            elseif e then
                 for _, id in ipairs(e.spellIDs or {}) do
                     if not seen[id] then ids[#ids + 1] = id seen[id] = true end
                 end
@@ -216,12 +222,12 @@ local function AuraEntries(rows, out)
             local source = row.source or (harmful and "target" or "player")
             -- a maximum set by hand where the game answers wrong; only when its
             -- talent condition (if any) is met
-            local hand = row.hand
-            if hand and row.handIf and not Known(row.handIf) then hand = nil end
+            local hand = row.hand and R.HandMax(row.ids[1]) or nil
             local max
             if row.kind == "stacks" then
-                -- the game gives the maximum; an answer it doesn't give (1) is a single segment
-                max = NS.MaxStacks and NS.MaxStacks({ spellIDs = ids, maxStacks = hand }) or hand or 1
+                -- the game gives the maximum (or the rule above); an answer it doesn't
+                -- give (1) is a single segment
+                max = NS.MaxStacks and NS.MaxStacks({ spellIDs = ids, maxRule = row.hand ~= nil }) or hand or 1
             end
             out[#out + 1] = {
                 id = "aura:" .. row.key,
@@ -233,6 +239,7 @@ local function AuraEntries(rows, out)
                 max = max,
                 maxStacks = max,
                 handMax = hand,
+                maxRule = row.hand ~= nil or nil,
                 on = false,
                 source = source,
                 unit = source == "target" and "target" or "player",
@@ -256,8 +263,10 @@ end
 --   on       the bar of a power entry is shown now (switched on, and on for
 --            this spec); false for an aura
 --   auras:   source "player" | "target", unit "player" | "target", spellIDs (the
---            aura's own ID first), maxStacks (= max), handMax (a number to give
---            the built bar as cfg.maxStacks, nil = let the game answer)
+--            aura's own ID first), maxStacks (= max), handMax (the rule's number
+--            now, nil = the game answers), maxRule (true when the aura has a rule:
+--            R.AddChoice then marks the bar so NS.MaxStacks follows it; never save
+--            handMax as cfg.maxStacks)
 function R.Choices()
     if not NS.db or InCombatLockdown() then return nil, "in combat" end
     local class, spec, key = SpecInfo()
@@ -316,4 +325,164 @@ function R.Choices()
     for _, e in ipairs(list) do if e.core then ordered[#ordered + 1] = e end end
     for _, e in ipairs(list) do if not e.core then ordered[#ordered + 1] = e end end
     return ordered
+end
+
+----------------------------------------------------------------------------
+-- Turning a choice into a bar (all out of combat only: nil + "in combat")
+----------------------------------------------------------------------------
+
+-- The hand-set maximum rules, by the aura's own (first) ID.
+local HAND = {}
+for _, rows in pairs(AURAS) do
+    for _, row in ipairs(rows) do
+        if row.hand then HAND[row.ids[1]] = row end
+    end
+end
+local handLast = {}   -- aura ID -> the last answer given out of combat (false = none)
+
+-- The maximum the list sets for an aura where the game's answer is wrong
+-- (Soul Fragments 6, Ironfur 8, Infusion of Light 2 with its talent 392907), or
+-- nil: no rule, or the rule's talent is not taken now (then the game's answer
+-- counts). Asked by NS.MaxStacks for a bar with cfg.maxRule. Out of combat it is
+-- worked out each time (so a talent change is followed); in combat the last
+-- answer given out of combat is returned and nothing is read.
+function R.HandMax(auraID)
+    local row = auraID and HAND[auraID]
+    if not row then return nil end
+    if InCombatLockdown() then return handLast[auraID] or nil end
+    local n = row.hand
+    if row.handIf and not Known(row.handIf) then n = nil end
+    handLast[auraID] = n or false
+    return n
+end
+
+-- the bar of this aura in the group, or nil: no Manager id, no item or slot,
+-- the same own aura ID first and the same source (a bare-spell bar of the same
+-- aura in that group counts, too)
+function R.ChoiceIn(choice, gid, tag)
+    local id = type(choice) == "table" and type(choice.spellIDs) == "table" and choice.spellIDs[1]
+    if not id then return nil end
+    gid = gid or NS.FirstGroup(tag)
+    for _, b in ipairs(NS.BarList(tag)) do
+        local first = b.spellIDs and b.spellIDs[1] or b.spellID
+        if first == id and b.id == nil and not b.slot and not b.itemID and b.source == choice.source
+            and NS.GroupOf(b, tag) == gid then
+            return b
+        end
+    end
+    return nil
+end
+
+-- Adds the aura of a "stacks" / "time" choice as a bar of the group (default: the
+-- first) of the spec (default: the one played). The same choice twice in a group is
+-- one bar (the first is returned). The bar has no Manager id, so the Manager's
+-- catalog still offers the aura as an icon, and the other way round (NS.AddBar with
+-- opts.again). A choice with a hand rule gets cfg.maxRule (NS.MaxStacks).
+-- Returns the cfg, or nil + why.
+function R.AddChoice(choice, gid, tag)
+    if InCombatLockdown() then return nil, "in combat" end
+    if type(choice) ~= "table" or (choice.kind ~= "stacks" and choice.kind ~= "time") then return nil, "not an aura" end
+    local ids = choice.spellIDs
+    if type(ids) ~= "table" or type(ids[1]) ~= "number" then return nil, "no spell" end
+    if choice.source ~= "player" and choice.source ~= "target" then return nil, "source not supported" end
+    if gid and not NS.HasGroup(gid, tag) then return nil, "no such group" end
+    local have = R.ChoiceIn(choice, gid, tag)
+    if have then return have end
+    local copy = {}
+    for i, v in ipairs(ids) do copy[i] = v end
+    local entry = { spellID = ids[1], castID = ids[1], spellIDs = copy, name = choice.name, icon = choice.icon,
+        harmful = choice.source == "target" }
+    local cfg = NS.AddBar(entry, nil, gid, tag, { again = true, source = choice.source, maxRule = choice.maxRule == true or nil })
+    if not cfg then return nil, "could not add" end
+    return cfg
+end
+
+-- Removes that aura's bar from that group only (a bar shared by the class is only
+-- unlinked from this spec). Returns true, or nil + why.
+function R.RemoveChoice(choice, gid, tag)
+    if InCombatLockdown() then return nil, "in combat" end
+    local b = R.ChoiceIn(choice, gid, tag)
+    if not b then return nil, "not there" end
+    local list = NS.BarList(tag)
+    for i, x in ipairs(list) do
+        if x == b then
+            table.remove(list, i)
+            break
+        end
+    end
+    if NS.IsCurrentSpec(tag) and NS.Display and NS.Display.Rebuild then NS.Display.Rebuild() end
+    return true
+end
+
+local BAR_KEYS = { power = true, class = true, mana = true, stagger = true }
+
+-- the spec tags of EVERY class (class ID * 10 + spec index, as strings): a profile
+-- is shared by all the player's characters
+local function AllSpecTags()
+    local SI = C_SpecializationInfo
+    local out = {}
+    local classes = (GetNumClasses and GetNumClasses()) or 13
+    for classID = 1, classes do
+        local n = (SI and SI.GetNumSpecializationsForClassID and SI.GetNumSpecializationsForClassID(classID))
+            or (GetNumSpecializationsForClassID and GetNumSpecializationsForClassID(classID)) or 4
+        if type(n) ~= "number" or n < 1 then n = 4 end
+        for i = 1, n do out[#out + 1] = tostring(classID * 10 + i) end
+    end
+    return out
+end
+
+-- Switches a resource bar ("power", "class", "mana", "stagger") on or off for ONE
+-- spec (default: the one played) through the per-spec switch (specOff). Ticking a
+-- bar that is off for the whole profile (resources[id].enabled false) switches it
+-- on and keeps it off for every other spec of every class (a profile is shared by
+-- all characters), so nothing appears there. Turning
+-- it off changes only this spec's switch (a bar that is off everywhere stays so).
+-- Returns a record for R.UndoBarOn, or nil + why.
+function R.SetBarOn(id, on, tag)
+    if InCombatLockdown() then return nil, "in combat" end
+    local s = NS.db and NS.db.resources
+    local cfg = s and BAR_KEYS[id] and s[id]
+    if not cfg then return nil, "unknown bar" end
+    tag = NS.SpecKey(tag)
+    local rec = { db = NS.db, id = id, tag = tag, enabled = cfg.enabled, specOff = s.specOff and NS.CopyTable(s.specOff) or nil }
+    local off = s.specOff or {}
+    if on then
+        if cfg.enabled ~= true then
+            cfg.enabled = true
+            -- every other spec of every class keeps it off (the profile is shared
+            -- by the player's other characters)
+            for _, other in ipairs(AllSpecTags()) do
+                if other ~= tag then
+                    local t = off[other] or {}
+                    t[id] = true
+                    off[other] = t
+                end
+            end
+        end
+        local t = off[tag]
+        if t then
+            t[id] = nil
+            if not next(t) then off[tag] = nil end
+        end
+    elseif cfg.enabled == true then
+        local t = off[tag] or {}
+        t[id] = true
+        off[tag] = t
+    end
+    s.specOff = next(off) and off or nil
+    R.Layout()
+    return rec
+end
+
+-- puts back exactly what SetBarOn found (the bar's switch and the per-spec switches)
+function R.UndoBarOn(rec)
+    if InCombatLockdown() then return nil, "in combat" end
+    local s = NS.db and NS.db.resources
+    if type(rec) ~= "table" or not (s and BAR_KEYS[rec.id] and s[rec.id]) then return nil, "no record" end
+    -- the record belongs to the profile it was taken in
+    if rec.db ~= NS.db then return nil, "the profile changed" end
+    s[rec.id].enabled = rec.enabled
+    s.specOff = rec.specOff and NS.CopyTable(rec.specOff) or nil
+    R.Layout()
+    return true
 end
