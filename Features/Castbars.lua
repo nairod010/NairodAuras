@@ -870,9 +870,7 @@ end
 -- top resource bar shown (class resource, else power bar), else under the
 -- screen centre; worked out each time, so it follows the resource bars.
 -- Moving it by hand saves a plain position instead.
-function CB.CastPos()
-    local p = DB().cast.pos
-    if p and not p.auto then return p end
+local function DefaultSpot()
     local top = NS.Resources.Stack()
     if top then
         return { point = "BOTTOM", relTo = top, relPoint = "TOP", x = 0, y = NS.PixelSize(UIParent) }
@@ -880,9 +878,55 @@ function CB.CastPos()
     return { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -250 }
 end
 
+function CB.CastPos()
+    local p = DB().cast.pos
+    if p and not p.auto then return p end
+    return DefaultSpot()
+end
+
+-- The GCD bar's place. castbars.gcd.pos is a plain place (the default, or one
+-- saved by a drag or "anchor to") or { auto = true } (the one new saved value,
+-- set by the welcome setup only; nothing else writes it, and "Reset position"
+-- still puts back the plain default place): then the bar sits 1 screen pixel
+-- above the cast bar, centred on it, worked out each time like CastPos, so it
+-- follows the cast bar when that is moved, resized, laid out again or in its
+-- own automatic place (the cast bar's anchor frame keeps its place and size
+-- while hidden). With the cast bar switched off it takes the place the cast
+-- bar would have (above the top resource bar, else under the screen centre).
+-- A place that would hang the bar from itself (the cast bar, or a resource bar,
+-- anchored to the GCD bar) is never used: the screen-centre fallback instead.
+-- The bar is placed by its real size, so a vertical GCD bar works too.
+function CB.GCDPos()
+    local p = DB().gcd.pos
+    if p and not p.auto then return p end
+    if p == nil then return NS.CopyTable(NS.DEFAULTS.castbars.gcd.pos) end
+    local U = NS.Unlock
+    local function Loops(pos) return pos.relTo ~= "UIParent" and U and U.WouldLoop and U.WouldLoop("res:gcd", pos.relTo) end
+    local pos
+    if DB().cast.enabled == true then
+        pos = { point = "BOTTOM", relTo = "group:res:cast", relPoint = "TOP", x = 0, y = NS.PixelSize(UIParent) }
+        if not Loops(pos) then return pos end
+    end
+    pos = DefaultSpot()
+    if Loops(pos) then pos = { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -250 } end
+    return pos
+end
+
+-- The unlock key of the highest of the cast bar and the GCD bar that is on and
+-- stacked above the resources: the GCD bar when it is on and automatic (it sits
+-- above the cast bar, or in its place), else the cast bar when it is on, else nil.
+function CB.Top()
+    if not NS.db then return nil end
+    local g = DB().gcd
+    if g.enabled == true and type(g.pos) == "table" and g.pos.auto then return "group:res:gcd" end
+    if DB().cast.enabled == true then return "group:res:cast" end
+    return nil
+end
+
 function CB.ApplyPositions()
+    -- (the cast bar first: the GCD bar hangs from it, and groups are measured last)
     if C.anchor then NS.Unlock.ApplyPos(C.anchor, CB.CastPos()) end
-    if G.anchor then NS.Unlock.ApplyPos(G.anchor, DB().gcd.pos) end
+    if G.anchor then NS.Unlock.ApplyPos(G.anchor, CB.GCDPos()) end
     -- groups may hang from these bars, so their pixel alignment is measured
     -- again once the bars are final
     if NS.Display and NS.Display.built then NS.Display.PlaceGroups() end
@@ -946,7 +990,9 @@ ev:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     elseif e == "PLAYER_REGEN_ENABLED" then
         if blizzPending then CB.ApplyHideBlizzard() end
     elseif e == "UI_SCALE_CHANGED" or e == "DISPLAY_SIZE_CHANGED" then
-        C_Timer.After(0, CB.Layout)
+        -- a Lua function, not CB.Layout itself: another file hooks CB.Layout (hooksecurefunc
+        -- makes it a C function, which C_Timer.After refuses)
+        C_Timer.After(0, function() CB.Layout() end)
     end
 end)
 
@@ -973,17 +1019,18 @@ function CB.Init()
             name = label,
             anchor = anchorOf,
             pos = function()
-                if key ~= "cast" then return DB()[key].pos end
-                local p = DB().cast.pos
+                local p = DB()[key].pos
+                if key ~= "cast" and key ~= "gcd" then return p end
                 if p and not p.auto then return p end
-                -- the default place, worked out: unlock mode reads it, and its
-                -- first change (a drag, a nudge) saves it as a place of your own
-                local r = CB.CastPos()
+                -- the automatic place, worked out: unlock mode reads it (and the loop
+                -- check follows it), and its first change (a drag, a nudge) saves it
+                -- as a place of your own
+                local r = key == "gcd" and CB.GCDPos() or CB.CastPos()
                 local view = {}
                 setmetatable(view, { __index = r, __newindex = function(t, k, v)
                     local fixed = NS.CopyTable(r)
                     fixed[k] = v
-                    DB().cast.pos = fixed
+                    DB()[key].pos = fixed
                     setmetatable(t, { __index = fixed, __newindex = fixed })
                 end })
                 return view
@@ -1012,5 +1059,5 @@ function CB.Init()
     end
     Register("res:cast", "cast", "Cast bar", function() BuildCast(); return C.anchor end)
     Register("res:gcd", "gcd", "GCD bar", function() BuildGCD(); return G.anchor end)
-    C_Timer.After(0, CB.Layout)
+    C_Timer.After(0, function() CB.Layout() end)
 end

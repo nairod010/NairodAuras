@@ -397,14 +397,77 @@ end
 -- setting (cfg.maxStacks), else the game's stack maximum for the spell
 -- (learned when it's readable, and kept), else 1: a single segment, full
 -- while the aura is up.
+--
+-- The learned maximum (cfg.autoMax) is kept: an unreadable or missing answer
+-- never loses it. A talent or spec change can move the maximum (a talent that
+-- adds a stack), so after one the game is asked again, once per aura, the next
+-- time it is needed out of combat, and a new plain answer above 1 replaces the
+-- old one. A maximum set by hand (cfg.maxStacks) is never touched or asked for.
+local maxEpoch, maxSeen = 1, setmetatable({}, { __mode = "k" })
+do
+    local f = CreateFrame("Frame")
+    for _, e in ipairs({ "PLAYER_TALENT_UPDATE", "ACTIVE_PLAYER_SPECIALIZATION_CHANGED", "TRAIT_CONFIG_UPDATED" }) do
+        pcall(f.RegisterEvent, f, e)
+    end
+    f:SetScript("OnEvent", function() maxEpoch = maxEpoch + 1 end)
+end
+
+-- cfg.maxRule (nil by default; set by Resources.AddChoice on a bar built from the
+-- resource list): the game's answer is wrong for this aura, so a rule of the
+-- resource list may give the number (NS.Resources.HandMax: Soul Fragments 6,
+-- Ironfur 8, Infusion of Light 2 with its talent). It is asked each time, so it
+-- follows a talent change, and it comes after a number the player set by hand
+-- (cfg.maxStacks) and before the game's answer. No rule answer = the game's answer.
+--
+-- cfg.charges (nil by default; set by Resources.AddChoice for a charge spell's resource
+-- bar, source "cooldown"): the number of segments is the spell's maxCharges
+-- (C_Spell.GetSpellCharges, never secret), always: a number set by hand is ignored,
+-- the game's number is right. The last plain answer is kept (cfg.autoMax) for a moment
+-- the game doesn't answer.
 function NS.MaxStacks(cfg)
+    if cfg.charges then
+        local id = cfg.castID or cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
+        local ids = NS.Cooldowns and NS.Cooldowns.Candidates and NS.Cooldowns.Candidates(cfg) or { id }
+        for _, sid in ipairs(ids) do
+            local ok, ch = pcall(C_Spell.GetSpellCharges, sid)
+            local m = ok and type(ch) == "table" and not (issecretvalue and issecretvalue(ch)) and ch.maxCharges
+            if type(m) == "number" and not (issecretvalue and issecretvalue(m)) and m >= 1 then
+                cfg.autoMax = m > 1 and m or nil
+                return math.max(1, math.min(20, math.floor(m)))
+            end
+        end
+        -- no charges answered: when the cooldown does answer out of combat, the spell
+        -- has one use (the extra charge's talent is gone); keep autoMax only when the
+        -- game doesn't answer at all (login, combat)
+        if not InCombatLockdown() then
+            for _, sid in ipairs(ids) do
+                local ok, info = pcall(C_Spell.GetSpellCooldown, sid)
+                if ok and type(info) == "table" and not (issecretvalue and issecretvalue(info))
+                    and type(info.isActive) == "boolean" then
+                    cfg.autoMax = nil
+                    return 1
+                end
+            end
+        end
+        return math.max(1, math.min(20, math.floor(cfg.autoMax or 2)))
+    end
     local n = tonumber(cfg.maxStacks)
+    if not (n and n > 0) and cfg.maxRule then
+        local R = NS.Resources
+        local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
+        local ok, h = pcall(function() return R and R.HandMax and R.HandMax(id) end)
+        if ok and type(h) == "number" and h > 0 then return math.max(1, math.min(20, math.floor(h))) end
+    end
     if not (n and n > 0) then
-        if not cfg.autoMax and C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
+        local fresh = maxSeen[cfg] == maxEpoch
+        if (not cfg.autoMax or (not fresh and not InCombatLockdown())) and C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
             local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
             if id then
                 local ok, m = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, id)
-                if ok and m ~= nil and not (issecretvalue and issecretvalue(m)) and m > 1 then cfg.autoMax = m end
+                if ok and m ~= nil and not (issecretvalue and issecretvalue(m)) then
+                    maxSeen[cfg] = maxEpoch
+                    if m > 1 then cfg.autoMax = m end
+                end
             end
         end
         n = cfg.autoMax or 1
@@ -631,6 +694,8 @@ end
 
 -- The same Cooldown Manager entry, or the same lone spell, is added once.
 local function SameBar(b, entry)
+    -- a charge spell's resource bar is another bar than the spell's icon
+    if (b.charges == true) ~= (entry.charges == true) then return false end
     if entry.slot then return b.slot == entry.slot end
     if entry.itemID then return b.itemID == entry.itemID end
     if b.slot or b.itemID then return false end
@@ -638,9 +703,10 @@ local function SameBar(b, entry)
     return b.id == nil and b.spellID == entry.spellID
 end
 
-function NS.HasBar(entry, tag)
+-- group (optional): only a bar in that group counts
+function NS.HasBar(entry, tag, group)
     for _, b in ipairs(NS.BarList(tag)) do
-        if SameBar(b, entry) then return true end
+        if SameBar(b, entry) and (group == nil or NS.GroupOf(b, tag) == group) then return true end
     end
     return false
 end
@@ -648,10 +714,26 @@ end
 -- entry: a NS.Catalog entry. kind: the Catalog list it came from ("bars"
 -- can copy the Cooldown Manager's own bar; Essential / Utility make cooldown
 -- bars), or nil for a bare spell ID. group: where it goes (default: first).
-function NS.AddBar(entry, kind, group, tag)
-    if not entry or NS.HasBar(entry, tag) then return end
+-- opts (optional, nothing changes without it):
+--   again  true: refuse only when the SAME group already has the aura (not the
+--          spec), so one aura can be an icon in one group and a resource bar in
+--          another. A copy that would be a second Cooldown Manager mirror of the
+--          same entry becomes a "player" bar (Mirror.Want keeps one bar per entry).
+--   source "player" | "target": the source the bar gets, instead of the one worked out
+--   maxRule true: the bar gets cfg.maxRule (nil by default; see NS.MaxStacks)
+function NS.AddBar(entry, kind, group, tag, opts)
+    if not entry then return end
+    opts = type(opts) == "table" and opts or nil
+    local gid = (group and NS.HasGroup(group, tag)) and group or NS.FirstGroup(tag)
+    if opts and opts.again then
+        if gid and NS.HasBar(entry, tag, gid) then return end
+    elseif NS.HasBar(entry, tag) then
+        return
+    end
     local source
-    if kind == "item" or entry.itemID or entry.slot then
+    if opts and (opts.source == "player" or opts.source == "target" or (opts.source == "cooldown" and opts.charges)) then
+        source = opts.source
+    elseif kind == "item" or entry.itemID or entry.slot then
         source = "item"
     elseif kind == "essential" or kind == "utility" or entry.cooldownLike then
         source = "cooldown"
@@ -678,12 +760,18 @@ function NS.AddBar(entry, kind, group, tag)
     else
         source = "player"
     end
+    -- a second copy of a mirrored entry (Mirror.Want keeps one bar per entry)
+    if opts and opts.again and source == "cdm" and entry.id and NS.HasBar(entry, tag) then source = "player" end
     local ids = {}
     for i, v in ipairs(entry.spellIDs or { entry.spellID }) do ids[i] = v end
     local list = NS.BarList(tag)
     list[#list + 1] = {
         id = entry.id, name = entry.name, spellID = entry.spellID, castID = entry.castID, spellIDs = ids, icon = entry.icon,
         itemID = entry.itemID, slot = entry.slot,
+        -- opts.maxRule: see NS.MaxStacks
+        maxRule = opts and opts.maxRule or nil,
+        -- opts.charges: a charge spell's resource bar (nil by default; see NS.MaxStacks)
+        charges = opts and opts.charges or nil,
         catID = entry.catID, equipSlot = entry.equipSlot, groupBuff = entry.groupBuff,
         -- a group buff is cast by anyone in the group: no "mine only" filter
         source = source, mineOnly = not entry.groupBuff,

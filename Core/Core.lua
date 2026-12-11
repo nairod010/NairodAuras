@@ -124,6 +124,16 @@ NS.DEFAULTS = {
             colorByType = true, color = { 0.30, 0.65, 1.00, 1 }, pos = { point = "CENTER", x = 0, y = -210 } },
         class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER",
             colorByType = true, color = { 1.00, 0.82, 0.20, 1 }, pos = { point = "CENTER", x = 0, y = -192 } },
+        -- extra bars, off for everyone (Resources.lua). No default pos: nil = the
+        -- automatic place, 1 pixel above the bar under it (a default table would
+        -- merge into a plain place saved later)
+        mana = { enabled = false, width = 240, height = 10, text = "auto", textPos = "CENTER",
+            colorByType = true, color = { 0.18, 0.47, 1.00, 1 } },
+        stagger = { enabled = false, width = 240, height = 10, text = "value", textPos = "CENTER",
+            -- the colour of the stagger level: color below 30% of the player's health,
+            -- colorMid from 30%, colorHigh from 60% (Blizzard's limits)
+            color = { 0.52, 1.00, 0.52, 1 }, colorMid = { 1.00, 0.84, 0.25, 1 },
+            colorHigh = { 1.00, 0.32, 0.28, 1 } },
     },
     -- the player cast bar and the GCD bar (Castbars.lua)
     castbars = {

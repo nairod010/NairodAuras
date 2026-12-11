@@ -223,6 +223,24 @@ local function Loops(gid, relTo)
     return false
 end
 
+-- for the cast / GCD bars' automatic places (Castbars.lua CB.GCDPos): would
+-- hanging gid from relTo lead back to gid? Follows the same saved anchors, with
+-- the same substitution, as the check when a group is anchored by hand.
+--
+-- One check at a time: walking the saved anchors reads the other bars' places,
+-- and an automatic bar works its place out by asking WouldLoop itself. That
+-- inner question answers "no loop" at once (the place is then returned
+-- unchecked), so the outer walk, which has its own `seen`, is the one that finds
+-- a circle through several automatic bars. The flag is cleared after an error too.
+local checking = false
+function U.WouldLoop(gid, relTo)
+    if checking then return false end
+    checking = true
+    local ok, loops = pcall(Loops, gid, relTo)
+    checking = false
+    return ok and loops or false
+end
+
 -- Hang a group from a new frame / points, keeping it where it is on screen.
 function U.Reanchor(gid, relTo, point, relPoint)
     local g, G = Grp(gid), Frames(gid)
@@ -235,6 +253,8 @@ function U.Reanchor(gid, relTo, point, relPoint)
         if relTo == "MyAuraBars_ClassResource" then relTo = "group:res:class" end
         if relTo == "MyAuraBars_CastBar" then relTo = "group:res:cast" end
         if relTo == "MyAuraBars_GCDBar" then relTo = "group:res:gcd" end
+        if relTo == "MyAuraBars_ExtraManaBar" then relTo = "group:res:mana" end
+        if relTo == "MyAuraBars_StaggerBar" then relTo = "group:res:stagger" end
     end
     if relTo == "group:" .. gid then
         NS.Print("that would anchor the group to itself")

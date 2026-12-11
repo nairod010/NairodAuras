@@ -14,6 +14,28 @@
 --   Blizzard's Advanced Cooldown Settings: the guide hides and comes back on
 --   this screen, the lists read again. Building never needs it. The Cooldown
 --   Manager is never turned off without its click.
+--   Screen 1 has two parts, two tabs on the right (the left side stays): "1 Icons
+--   and auras" (everything above) and "2 Resources and cast bar": the cast bar's
+--   place, one of three ("Above resources", "Below utility", "Centre, free";
+--   choosing one also switches the cast bar on) and, with "Above resources", a
+--   tick for the GCD bar above it (Layouts.lua SetCast). A new player starts with
+--   "Above resources" and the tick off; a profile that has auras shows what is
+--   saved (a cast bar with a place of its own: no choice selected) and changes
+--   NOTHING until a choice or the tick is clicked and a build is made ("Build
+--   now" in part 1, "Build everything" in part 2: both build the ticks of both
+--   parts). Above the cast bar part 2 has the list "RESOURCES AS BARS": one row for
+--   each entry of NS.Resources.Choices() (tick, icon or colour square, name, chip BAR /
+--   POINTS / STACKS / TIME), about six visible, the wheel scrolls the rest. A new
+--   player sees the core entries ticked; a profile with auras sees what is really
+--   there (bar / points: entry.on; stacks / time: the aura is a bar of the spec's
+--   marked extra group). NOTHING changes until a row is clicked and a build is made,
+--   the same model as the cast bar (state.res holds only what was clicked). A build
+--   passes the clicked rows to Layouts.SetResources (a new player's build every row),
+--   after the look and the widths and before the cast bar's place; the look's Undo
+--   takes them back too. A spec that is new in a profile that already has auras is
+--   not "fresh" (part 1's rule): it shows what is saved for it, and changes only what
+--   is clicked. Choices() that can't be read (combat, spec not known) gives one line
+--   and is read again by itself, and after a spec or talent change.
 --   Screen 2, "What next?": the result in the same preview, what was added, and
 --   three ways on: Move my bars (unlock mode, it comes back here), Change the
 --   setup (screen 1) and Open the options. Finish closes it. The bars show
@@ -73,10 +95,18 @@ local CARDS = {
     { key = "bars", prev = "tracked", title = "Tracked auras", line = "Debuffs and long effects" },
 }
 local MAX_ENTRIES = 16
+local CDM_BTN_W = 124                              -- the two buttons of the Cooldown Manager box
 
 local F                                          -- the window, built on first use
 local state = {
     step = 1,                                    -- the screen: 1 Setup, 2 What next?
+    part = 1,                                    -- of screen 1: 1 Icons and auras, 2 Resources and cast bar
+    cast = {},                                   -- what was clicked in part 2: { place = "above" | "below" | "free", gcd = bool }; nil = not clicked
+    res = {},                                    -- the resource rows clicked in part 2: choice id -> true / false; nothing else
+    resList = nil,                               -- the spec's resources as last read (Resources.Choices), nil when it can't be read
+    resTag = nil,                                -- the spec that list is for
+    resApplied = false,                          -- the clicked rows were built (a second try of the same build skips them)
+    resScroll = 0,                               -- how far the list is scrolled (pixels)
     ticks = {},                                  -- key -> true / false
     lists = {},                                  -- key -> { total, fresh, all, have, icon, chip... }
     msg = nil,                                   -- what the last build or click said (one fixed place)
@@ -278,9 +308,112 @@ end
 -- The lists to build
 ----------------------------------------------------------------------------
 
+----------------------------------------------------------------------------
+-- The resources list (part 2)
+----------------------------------------------------------------------------
+
+-- Resources.Choices() for the spec played, read again whenever the lists are (the
+-- window shows, a spec or talent change, a build). nil when it can't be read (in
+-- combat, the spec not known yet): the list then says so and asks again by itself.
+-- What was clicked belongs to one spec: another spec starts with nothing clicked.
+local function ReadResources()
+    local tag = NS.SpecKey()
+    if state.resTag ~= nil and state.resTag ~= tag then state.res, state.resScroll = {}, 0 end
+    state.resTag = tag
+    local ok, list = pcall(NS.Resources.Choices)
+    if ok and not NS.SpecReady() then list = nil end   -- (the spec is not known yet: not a list for "spec 0")
+    if ok and type(list) == "table" then
+        state.resList = list
+    else
+        if not ok then NS.Error("welcome", list) end
+        state.resList = nil
+    end
+end
+
+-- the group of one of the two marked extra groups of the spec ("resStacks" for stacks
+-- entries, "resTime" for time entries), or nil
+local function ExtraGid(key, tag)
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = NS.Group(gid)
+        if g and g.cdmList == key then return gid end
+    end
+    return nil
+end
+
+-- is this entry on in the saved data? bar / points: the entry's own `on`; stacks /
+-- time: the aura is a bar of the spec's marked extra group
+local function SavedOn(e, tag)
+    if e.kind == "stacks" or e.kind == "time" then
+        local gid = ExtraGid(e.kind == "stacks" and "resStacks" or "resTime", tag)
+        return gid ~= nil and NS.Resources.ChoiceIn(e, gid, tag) ~= nil
+    end
+    return e.on == true
+end
+
+-- What the list shows and a build would do. One row for each entry of Choices(), in
+-- its order: saved (what the profile has now), on (what is ticked: what was clicked,
+-- else for a new player the entries with core = true, else what is saved) and clicked.
+-- Nothing is applied until a click and a build. nil rows when it can't be read.
+-- Is the list a new player's (the entries with core = true ticked, every row sent)?
+-- Only until the resources were built once: a new player who built only these has
+-- no aura yet (still "fresh" for the look and the first build), but the list now
+-- shows what is saved, like a profile's. "Once" is a saved mark per spec
+-- (resources.guideSet[tag], written when the build succeeded, no default needed), so it
+-- holds after the guide is closed and opened again, and after a /reload.
+local function ResSet(tag)
+    local s = NS.db and NS.db.resources
+    return type(s) == "table" and type(s.guideSet) == "table" and s.guideSet[tag] == true
+end
+
+local function ResFresh()
+    return state.fresh and not ResSet(NS.SpecKey())
+end
+
+local function ResView()
+    local list = state.resList
+    if not list then return { rows = nil, dirty = next(state.res) ~= nil } end
+    local tag = NS.SpecKey()
+    local rows = {}
+    for _, e in ipairs(list) do
+        local saved = SavedOn(e, tag)
+        local c = state.res[e.id]
+        local on = c
+        if on == nil then
+            if ResFresh() then on = e.core == true else on = saved end
+        end
+        rows[#rows + 1] = { e = e, saved = saved, on = on == true, clicked = c ~= nil }
+    end
+    return { rows = rows, dirty = next(state.res) ~= nil }
+end
+
+-- would a build change the resources? A click does; for a new player so do the ticks
+-- of the list (what a new player's build sets) when they differ from what is saved.
+-- The build buttons also work when only this was changed.
+local function ResDirty()
+    if next(state.res) ~= nil then return true end
+    if ResFresh() then
+        for _, r in ipairs(ResView().rows or {}) do
+            if r.on ~= r.saved then return true end
+        end
+    end
+    return false
+end
+
+-- the picks for Layouts.SetResources: only the rows that were clicked; for a new player
+-- every row, so that a main power that is not ticked is really off for this spec
+local function ResPicks()
+    local v = ResView()
+    local picks = {}
+    for _, r in ipairs(v.rows or {}) do
+        if ResFresh() or r.clicked then picks[#picks + 1] = { choice = r.e, on = r.on, saved = r.saved } end
+    end
+    return picks
+end
+
 -- read the four lists again (the spec, the talents or the Manager's data changed)
 local function ReadLists()
     NS.Catalog.Dirty()
+    ReadResources()
     local tag = NS.SpecKey()
     for _, card in ipairs(CARDS) do
         local info = { fresh = 0, total = 0, all = {}, have = {} }
@@ -328,8 +461,27 @@ end
 -- does the profile have an aura anywhere (any spec, any class)? The same rule
 -- as the one that makes the guide due (NS.ProfileIsEmpty): groups do not count,
 -- so a profile with only empty groups is a new player's too.
+-- The bars the resource list put in the marked extra groups (Backdraft, Stagger
+-- timers...) do not count: a profile with only those is still a new player's, for the
+-- look and for the first build (Core's ProfileIsEmpty counts them; it decides only when
+-- the guide appears by itself, and a profile with just those has used part 2 only).
 local function HasAuras()
-    return not NS.ProfileIsEmpty(NS.db)
+    local db = NS.db
+    if NS.ProfileIsEmpty(db) then return false end
+    for _, key in ipairs({ "specs", "classes" }) do
+        local t = type(db) == "table" and db[key]
+        if type(t) == "table" then
+            for _, entry in pairs(t) do
+                if type(entry) == "table" and type(entry.bars) == "table" then
+                    for _, b in ipairs(entry.bars) do
+                        local gid = type(b) == "table" and rawget(b, "group")
+                        if not (gid and NS.Layouts.IsExtraGroup(gid)) then return true end
+                    end
+                end
+            end
+        end
+    end
+    return false
 end
 
 local function AnyTicked()
@@ -364,6 +516,135 @@ local function Addable()
 end
 
 ----------------------------------------------------------------------------
+-- The cast bar section (part 2)
+----------------------------------------------------------------------------
+
+-- What part 2 shows now, and what a build would do with it.
+--   What is SAVED (Layouts.CastState), for a profile with auras and for a new one
+--   alike (a new player's saved cast bar already reads "Above resources" with the
+--   GCD tick off; a cast bar that is off or has a place of its own shows no
+--   choice), changed only by a click. Nothing is applied until the player clicks.
+--   place / gcd: what is shown; dirty: would a build change the cast bar or the GCD
+--   bar; gcdOwn: the player has a GCD bar of their own (its tick is greyed and a
+--   build never touches it); saved: Layouts.CastState.
+local function CastView()
+    local saved = NS.Layouts.CastState()
+    local c = state.cast
+    local v = { saved = saved, gcdOwn = saved.gcdOwn }
+    v.place = c.place or saved.place
+    v.gcd = saved.gcdAuto
+    if c.gcd ~= nil then v.gcd = c.gcd end
+    v.dirty = c.place ~= nil or (c.gcd ~= nil and not saved.gcdOwn)
+    v.gcdShown = v.place == "above"
+    return v
+end
+
+-- would a build change the cast bar or the GCD bar? (the build buttons also work
+-- when only this part was changed)
+local function CastDirty()
+    return CastView().dirty
+end
+
+-- the cast bar's place and the GCD tick as a build will leave them, for the
+-- layout of the groups (buffs hang from what is above the resources): place is
+-- nil for a cast bar that stays as it is
+local function CastForBuild()
+    local v = CastView()
+    if not v.dirty then return nil, nil end
+    local place = state.cast.place
+    if place == nil then place = v.saved.place end
+    local gcd = v.gcd
+    if v.gcdOwn then gcd = false end
+    return place, gcd
+end
+
+-- Layouts.SetCast with what was clicked (once the look is on). Returns true, or
+-- false after telling the player (state.msg).
+-- afterLook: Looks.Apply has just run for this build, so its Undo (Options > Looks)
+-- takes the cast bar's place and the GCD bar back first, then the look.
+local function ApplyCast(afterLook)
+    local v = CastView()
+    if not v.dirty then return true end
+    local c = state.cast
+    local ok, rec = pcall(NS.Layouts.SetCast, NS.SpecKey(), c.place, c.gcd)
+    if not ok then
+        NS.Error("welcome", rec)
+        state.msg = Red("Something went wrong placing the cast bar.")
+        return false
+    end
+    if rec and afterLook then
+        NS.Looks.AttachUndo(function() NS.Layouts.UndoCast(rec) end)
+    end
+    state.cast = {}                              -- done: the window shows what is saved now
+    return true
+end
+
+-- Layouts.SetResources with the picks (once the look is on and the bars are as wide
+-- as they will be; before the cast bar, which then goes above the extra bars).
+-- look: the look the groups of this build got (a look id), or nil (the resource
+-- bars' own look is copied). afterLook: Looks.Apply has just run, so its Undo takes the
+-- resources back too, after the cast bar's place and before the look.
+-- Returns true, or false after telling the player (state.msg). What the "What next?"
+-- screen claims is counted from the saved data afterwards, never from the picks.
+local function ApplyResources(afterLook, look)
+    if state.resApplied then return true end     -- a second try of the same build: already done
+    local fresh = ResFresh()                     -- (read before the picks are built: it changes with them)
+    local picks = ResPicks()
+    if #picks == 0 then return true end
+    local opts = look and look ~= "own" and { look = NS.Looks.ForBuild(look) } or nil
+    local sent = {}
+    for i, p in ipairs(picks) do sent[i] = { choice = p.choice, on = p.on } end
+    local ok, rec = pcall(NS.Layouts.SetResources, NS.SpecKey(), sent, opts)
+    if not ok then
+        NS.Error("welcome", rec)
+        state.msg = Red("Something went wrong with the resource bars.")
+        return false
+    end
+    if not rec then
+        state.msg = Red("The resource bars couldn't be changed now. Try again.")
+        return false
+    end
+    if afterLook then
+        NS.Looks.AttachUndo(function() NS.Layouts.UndoResources(rec) end)
+    end
+    -- the groups this build made were hung from the bars as they were before the picks
+    -- (a bar switched off is no place to hang from): lay them out again for the bars as
+    -- they are now, before the cast bar (and later FreeBuilt) takes their place
+    -- (also the groups a look has just laid out and not yet freed: they hung from the bars
+    -- as they were)
+    do
+        local place, gcd = CastForBuild()
+        local okR, errR = pcall(NS.Layouts.Replace, state.toFree, NS.SpecKey(),
+            place and { castPlace = place, castGcd = gcd } or nil)
+        if not okR then NS.Error("welcome", errR) end
+    end
+    -- what really is there now (the list is read again)
+    ReadResources()
+    local tag, wrong = NS.SpecKey(), 0
+    local now = {}
+    for _, e in ipairs(state.resList or {}) do now[e.id] = e end
+    for _, p in ipairs(picks) do
+        local e = now[p.choice.id]
+        local has = e ~= nil and SavedOn(e, tag) or false
+        if has == p.on then
+            if p.on and (fresh or not p.saved) then state.added.res = (state.added.res or 0) + 1 end
+            if not p.on and p.saved then state.added.resOff = (state.added.resOff or 0) + 1 end
+        else
+            wrong = wrong + 1
+        end
+    end
+    -- (shown on the last screen: W.Go keeps it)
+    if wrong > 0 then state.keepMsg = Red("Not every resource bar could be set. You can use the options for the rest.") end
+    do
+        local s = NS.db.resources
+        s.guideSet = type(s.guideSet) == "table" and s.guideSet or {}
+        s.guideSet[NS.SpecKey()] = true
+    end
+    state.res, state.resApplied, state.stale = {}, true, true
+    return true
+end
+
+----------------------------------------------------------------------------
 -- Building (what the big button does)
 ----------------------------------------------------------------------------
 
@@ -387,6 +668,9 @@ local function RunBuild(look)
     -- joinExisting: what the spec already has gets the new auras (no second
     -- group on top of it); a group is made only where there is none
     local opts = { noFree = true, barsAs = state.barsAs, joinExisting = true }
+    -- where the cast bar will be, so the buffs hang from what is above the resources
+    local castPlace, castGcd = CastForBuild()
+    if castPlace then opts.castPlace, opts.castGcd = castPlace, castGcd end
     if type(look) == "function" then opts.look = look
     elseif look then opts.look = NS.Looks.ForBuild(look) end
     local ok, res = pcall(NS.Layouts.Build, keys, NS.SpecKey(), opts)
@@ -451,7 +735,9 @@ local function BuildNew()
     local again = state.partial
     local r = RunBuild(state.look)
     if r == "failed" then W.Update() return end
-    if r == "nothing" and not state.partial then
+    -- (nothing ticked in part 1, but part 2 was changed: the look chosen still goes on the
+    -- resource, cast and GCD bars, as for any new player's build)
+    if r == "nothing" and not state.partial and not (CastDirty() or ResDirty()) then
         state.msg = Red("Nothing new to add.")
         W.Update()
         return
@@ -467,7 +753,12 @@ local function BuildNew()
     -- power bar (what the look has not already done); then everything is freed
     local okF, errF = pcall(NS.Layouts.Fit, NS.SpecKey(), true)
     if not okF then NS.Error("welcome", errF) end
-    FreeBuilt(true)                              -- the look is on: now they can be plain places
+    -- the extra resource bars (between the points and the cast bar), then the cast bar's
+    -- place and the GCD bar (the bars are as wide as they will be now): the buffs and
+    -- the cast bar end up above the extras in one go
+    if not ApplyResources(again, state.look) then W.Update() return end
+    if not ApplyCast(again) then W.Update() return end
+    FreeBuilt(true)                             -- the look is on: now they can be plain places
     W.Go(2)
 end
 
@@ -486,7 +777,8 @@ local function OtherSpecStyle(key)
     local here = NS.SpecKey()
     for _, gid in ipairs(NS.GroupIDs(here)) do
         local g = NS.Group(gid)
-        if g and DisplayOf(g.style) == display then return nil end    -- Layouts copies from it
+        -- (the groups of the resource bars are not the player's own bars or icons)
+        if g and not NS.Layouts.IsExtraGroup(g) and DisplayOf(g.style) == display then return nil end    -- Layouts copies from it
     end
     local specs = NS.db and NS.db.specs
     if type(specs) ~= "table" then return nil end
@@ -498,7 +790,7 @@ local function OtherSpecStyle(key)
         local spec = specs[name] or specs[tonumber(name)]
         for _, gid in ipairs(type(spec) == "table" and spec.groupOrder or {}) do
             local g = NS.Group(gid)
-            if g and type(g.style) == "table" and DisplayOf(g.style) == display then
+            if g and not NS.Layouts.IsExtraGroup(g) and type(g.style) == "table" and DisplayOf(g.style) == display then
                 if g.cdmList == key then return g.style, g.cdmList == "utility", g.cdmList end
                 if not any then any = g end
                 -- Utility icons are a step smaller and Buffs icons smaller still: neither is
@@ -618,7 +910,19 @@ local function KeepLook()
         local okF, errF = pcall(NS.Layouts.Refit, NS.SpecKey(), true)
         if not okF then NS.Error("welcome", errF) end
     end
+    if not ApplyResources(false, nil) then FreeBuilt(false) W.Update() return end
+    if not ApplyCast() then FreeBuilt(false) W.Update() return end
     FreeBuilt(false)
+    W.Go(2)
+end
+
+-- only part 2 changed (nothing ticked to add, and "Keep my own look"): the resource
+-- bars that were clicked, the cast bar's place or the GCD tick; the same as a build
+-- without lists. Nothing of the groups or the look is touched.
+local function CastOnly()
+    if not CanBuild() then return end
+    if not ApplyResources(false, nil) then W.Update() return end
+    if not ApplyCast() then W.Update() return end
     W.Go(2)
 end
 
@@ -649,6 +953,8 @@ local function UseLook()
                 W.Update()
                 return
             end
+            if not ApplyResources(true, id) then FreeBuilt(false) W.Update() return end
+            if not ApplyCast(true) then FreeBuilt(false) W.Update() return end
             FreeBuilt(false)                     -- (groups made before were freed again by Looks.Apply)
             W.Go(2)
         end,
@@ -685,13 +991,20 @@ local function BuildButton()
     end
     if AllUnreadable() then return "Build everything", nil, false end
     if state.fresh then
+        -- nothing to add, or nothing ticked: only the cast bar's place / the GCD tick
+        -- clicked in part 2 can still be applied
+        if (Addable() == 0 or not AnyTicked()) and (CastDirty() or ResDirty()) then return "Apply", BuildNew, not building end
         if Addable() == 0 then return "Continue", function() W.Go(2) end, true end
         return AllTicked() and "Build everything" or "Build selected", BuildNew,
             AnyTicked() and not building
     end
     if not AnyTicked() then
-        -- nothing to add (or nothing ticked): the look alone, or on
-        if state.look == "own" then return "Continue", function() W.Go(2) end, true end
+        -- nothing to add (or nothing ticked): the look alone, or on; or only the
+        -- cast bar's place / the GCD tick that was clicked in part 2
+        if state.look == "own" then
+            if CastDirty() or ResDirty() then return "Apply", CastOnly, not building end
+            return "Continue", function() W.Go(2) end, true
+        end
         return "Use this look", UseLook, not building
     end
     return AllTicked() and "Build everything" or "Build selected",
@@ -724,6 +1037,12 @@ local function AnyVisibleGroup()
         end
     end
     return false
+end
+
+-- something to show on the last screen: a group of the spec, or resource bars this
+-- guide built (a spec can have only those)
+local function SomethingOnScreen()
+    return AnyVisibleGroup() or (state.added.res or 0) > 0
 end
 
 -- Hide the guide ourselves (not finished, the same screen afterwards) and open
@@ -765,7 +1084,9 @@ local function OwnStyle()
     if g then icons, iconsKind = NS.StyleOf(g), "essential" end
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local st = NS.StyleOf(gid)
-        if st.display == "icons" then
+        if NS.Layouts.IsExtraGroup(gid) then
+            -- (the groups of the resource bars are not the player's own bars or icons)
+        elseif st.display == "icons" then
             if not icons then icons, iconsKind = st, NS.Group(gid).cdmList end
         elseif st.display ~= "resources" then
             bars = bars or st
@@ -831,6 +1152,7 @@ local function OwnStyle()
         icons = icons or NS.Looks.StyleFor(look, "icons"),
         bars = bars or NS.Looks.StyleFor(look, "bars"),
         res = NS.db.resources, cast = NS.db.castbars and NS.db.castbars.cast,
+        gcd = NS.db.castbars and NS.db.castbars.gcd,
     }
 end
 
@@ -856,6 +1178,36 @@ local function PreviewArgs()
         o.k = NS.Looks.ScreenFactor()            -- the bars' width limits follow it (as Fit)
     else
         o.look = state.look
+    end
+    -- the cast bar where it is (or will be) and the GCD bar above it; a place that
+    -- was clicked, or a new player's, also means "cast bar on"
+    local v = CastView()
+    o.castPlace = v.place
+    o.gcd = v.place == "above" and v.gcd == true
+    if state.cast.place ~= nil then o.bars = { cast = true } end
+    -- the resources as they are ticked (saved data until something is clicked): the main
+    -- power and the points follow their ticks, the extra bars (stacks, time bars,
+    -- Stagger, extra mana) are rows between the points and the cast bar. A list that
+    -- can't be read leaves the preview as it was.
+    local rv = ResView()
+    if rv.rows then
+        o.bars = o.bars or {}
+        o.bars.power, o.bars.class = false, false
+        o.class = false
+        local extras = {}
+        for _, r in ipairs(rv.rows) do
+            local e = r.e
+            if e.id == "power" then
+                o.bars.power = r.on
+                if e.color then o.powerColor = e.color end
+            elseif e.id == "class" then
+                o.bars.class = r.on
+                if r.on then o.class = { n = e.max, color = e.color } end
+            elseif r.on then
+                extras[#extras + 1] = e
+            end
+        end
+        o.extras = extras
     end
     return o
 end
@@ -979,48 +1331,270 @@ local function NewBigRow(S, title, line, onClick)
     return b
 end
 
+-- a ticked row for part 2 (the GCD bar): a click anywhere on it ticks it
+local function NewTickRow(parent, title, line, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(RP_W, 46)
+    b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.04 })
+    b.bg:SetAllPoints()
+    b.outline = UI.Outline(b, C.edge)
+    UI.Tex(b, "HIGHLIGHT", { 1, 1, 1, 0.05 }):SetAllPoints()
+    b.mark = UI.Tex(b, "ARTWORK", C.accent)
+    b.mark:SetPoint("TOPLEFT", 0, 0)
+    b.mark:SetPoint("BOTTOMLEFT", 0, 0)
+    b.mark:SetWidth(3)
+    b.box = CreateFrame("Frame", nil, b)
+    b.box:SetSize(20, 20)
+    b.box:SetPoint("LEFT", 14, 0)
+    UI.Tex(b.box, "BACKGROUND", C.field):SetAllPoints()
+    b.boxLine = UI.Outline(b.box, C.edge)
+    b.tick = {}
+    for i, spec in ipairs({ { 7, -45, -3, -2 }, { 13, 55, 3, 0.5 } }) do
+        local t = UI.Tex(b.box, "OVERLAY", C.accent)
+        t:SetSize(spec[1], 2)
+        t:SetRotation(math.rad(spec[2]))
+        t:SetPoint("CENTER", b.box, "CENTER", spec[3], spec[4])
+        b.tick[i] = t
+    end
+    b.name = UI.Text(b, title, 13, C.text)
+    b.name:SetPoint("TOPLEFT", 46, -8)
+    b.name:SetWidth(RP_W - 60)
+    b.line = UI.Text(b, line, 11, C.dim)
+    b.line:SetPoint("TOPLEFT", 46, -26)
+    b.line:SetWidth(RP_W - 60)
+    b:SetScript("OnClick", function() if b.usable then onClick() end end)
+    -- on: ticked; usable: can be clicked (greyed when not)
+    function b:Set(on, usable, text)
+        b.usable = usable
+        b:SetAlpha(usable and 1 or 0.5)
+        b.mark:SetShown(on)
+        for _, t in ipairs(b.tick) do t:SetShown(on) end
+        b.boxLine(on and C.accent or C.edge)
+        b.bg:SetVertexColor(1, 1, 1, on and 0.07 or 0.04)
+        if text then b.line:SetText(text) end
+    end
+    return b
+end
+
+-- Where part 2's cast bar section starts: below the list of resources. S.resSlot is the
+-- frame of that list at the top of part 2 (width RP_W): UpdateResources sets its
+-- height (the label, about six rows, a gap), and the cast bar section moves down by
+-- that much. The section, the message and the buttons below stay in the window with
+-- any number of rows: the list never grows past its six rows, it scrolls.
+local PART2_Y = 130
+local function PartTwoTop()
+    local S = F and F.s1
+    local h = S and S.resSlot and S.resSlot.height or 0
+    return PART2_Y + h
+end
+
+local RES_ROW_H, RES_STEP, RES_VIEW_ROWS = 28, 30, 6
+local RES_CHIP = { bar = "BAR", points = "POINTS", stacks = "STACKS", time = "TIME" }
+
+-- the part of the list that shows: moved by the wheel
+local function PlaceResRows(S)
+    local n = S.resCount or 0
+    local total = n * RES_STEP - (RES_STEP - RES_ROW_H)
+    local viewH = S.resViewH or 0
+    local maxScroll = math.max(0, total - viewH)
+    state.resScroll = math.max(0, math.min(maxScroll, state.resScroll))
+    S.resRows:ClearAllPoints()
+    S.resRows:SetPoint("TOPLEFT", S.resView, "TOPLEFT", 0, state.resScroll)
+    local more = maxScroll > 0
+    S.resTrack:SetShown(more)
+    S.resThumb:SetShown(more)
+    if more then
+        local th = math.max(18, math.floor(viewH * viewH / total))
+        S.resThumb:SetHeight(th)
+        S.resThumb:ClearAllPoints()
+        S.resThumb:SetPoint("TOPRIGHT", S.resView, "TOPRIGHT", 0, -math.floor((viewH - th) * state.resScroll / maxScroll))
+    end
+end
+
+local function ScrollRes(delta)
+    local S = F and F.s1
+    if not S then return end
+    state.resScroll = state.resScroll - delta * RES_STEP
+    PlaceResRows(S)
+end
+
+-- one row: tick, icon (a colour square when there is none), name, chip; a click
+-- anywhere on it toggles it
+local function NewResRow(parent)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(RP_W, RES_ROW_H)
+    b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.04 })
+    b.bg:SetAllPoints()
+    b.outline = UI.Outline(b, C.edge)
+    UI.Tex(b, "HIGHLIGHT", { 1, 1, 1, 0.05 }):SetAllPoints()
+    b.mark = UI.Tex(b, "ARTWORK", C.accent)
+    b.mark:SetPoint("TOPLEFT", 0, 0)
+    b.mark:SetPoint("BOTTOMLEFT", 0, 0)
+    b.mark:SetWidth(3)
+    b.box = CreateFrame("Frame", nil, b)
+    b.box:SetSize(16, 16)
+    b.box:SetPoint("LEFT", 12, 0)
+    UI.Tex(b.box, "BACKGROUND", C.field):SetAllPoints()
+    b.boxLine = UI.Outline(b.box, C.edge)
+    b.tick = {}
+    for i, spec in ipairs({ { 5, -45, -2, -1.5 }, { 10, 55, 2, 0.5 } }) do
+        local t = UI.Tex(b.box, "OVERLAY", C.accent)
+        t:SetSize(spec[1], 2)
+        t:SetRotation(math.rad(spec[2]))
+        t:SetPoint("CENTER", b.box, "CENTER", spec[3], spec[4])
+        b.tick[i] = t
+    end
+    b.swatch = UI.Tex(b, "ARTWORK", { 0, 0, 0, 0.6 })
+    b.swatch:SetSize(20, 20)
+    b.swatch:SetPoint("LEFT", 38, 0)
+    b.icon = b:CreateTexture(nil, "OVERLAY")
+    b.icon:SetPoint("TOPLEFT", b.swatch, "TOPLEFT", 1, -1)
+    b.icon:SetPoint("BOTTOMRIGHT", b.swatch, "BOTTOMRIGHT", -1, 1)
+    b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    b.name = UI.Text(b, "", 13, C.text)
+    b.name:SetPoint("LEFT", 68, 0)
+    b.chip = UI.Chip(b)
+    b.chip:SetPoint("RIGHT", -8, 0)
+    b:EnableMouseWheel(true)
+    b:SetScript("OnMouseWheel", function(_, delta) ScrollRes(delta) end)
+    b:SetScript("OnClick", function()
+        local r = b.row
+        if not r or building then return end
+        local want = not r.on
+        -- clicking back to what is saved is no change (a new player's build sets every row anyway)
+        if not ResFresh() and want == r.saved then state.res[r.e.id] = nil else state.res[r.e.id] = want end
+        state.resApplied = false
+        W.Update()
+    end)
+    return b
+end
+
+-- the list's frames, at the top of part 2 (R2)
+local function BuildResources(S, R2)
+    local slot = S.resSlot
+    S.resLabel = SectionLabel(slot, "RESOURCES AS BARS", 0, 0)
+    S.resLabel:ClearAllPoints()
+    S.resLabel:SetPoint("TOPLEFT", slot, "TOPLEFT", 0, 0)
+    S.resNote = UI.Text(slot, "only what your spec has", 10, C.dim, "RIGHT")
+    S.resNote:SetPoint("TOPRIGHT", slot, "TOPRIGHT", 0, 0)
+    S.resView = CreateFrame("Frame", nil, slot)
+    S.resView:SetClipsChildren(true)
+    S.resView:EnableMouseWheel(true)
+    S.resView:SetScript("OnMouseWheel", function(_, delta) ScrollRes(delta) end)
+    S.resRows = CreateFrame("Frame", nil, S.resView)
+    S.resRows:SetSize(RP_W, 1)
+    S.resRowList = {}
+    S.resTrack = UI.Tex(S.resView, "OVERLAY", { 1, 1, 1, 0.08 })
+    S.resTrack:SetPoint("TOPRIGHT", S.resView, "TOPRIGHT", 0, 0)
+    S.resTrack:SetPoint("BOTTOMRIGHT", S.resView, "BOTTOMRIGHT", 0, 0)
+    S.resTrack:SetWidth(4)
+    S.resThumb = UI.Tex(S.resView, "OVERLAY", C.accent)
+    S.resThumb:SetWidth(4)
+    S.resMsg = Para(slot, 11, C.dim, RP_W, 2)
+    S.resMsg:SetPoint("TOPLEFT", slot, "TOPLEFT", 0, -20)
+    S.resCount, S.resViewH = 0, 0
+end
+
+local CAST_CHOICES = {
+    { id = "above", label = "Above resources", line = "Right above your resource bars." },
+    { id = "below", label = "Below utility", line = "Under your last row of icons." },
+    { id = "free", label = "Centre, free", line = "In the middle of the screen. Move it whenever you want." },
+}
+
 local function BuildScreen1()
     local S = CreateFrame("Frame", nil, F)
     S:SetAllPoints()
-    -- right: what to show
+    -- right: two tabs, then part 1 (R1) or part 2 (R2)
     SectionLabel(S, "YOUR SETUP", RP_X, 68):SetTextColor(unpack(C.accent))
-    S.title = UI.Text(S, "Pick what to show", 20, C.text)
-    At(S.title, S, RP_X, 86)
-    S.segs = Segments(S, RP_X, 120, RP_W)
-    S.asLabel = UI.Text(S, "Tracked auras as", 12, C.dim)
-    At(S.asLabel, S, RP_X, 142)
-    S.asIcons = UI.Choice(S, "Icons", 112, 28, function() state.barsAs = "icons"; W.Update() end)
-    S.asBars = UI.Choice(S, "Bars", 112, 28, function() state.barsAs = "bars"; W.Update() end)
-    At(S.asIcons, S, RP_X + RP_W - 228, 136)
-    At(S.asBars, S, RP_X + RP_W - 112, 136)
-    SectionLabel(S, "COOLDOWNS", RP_X, 178)
-    SectionLabel(S, "BUFFS AND DEBUFFS", RP_X, 298)
+    local tw = math.floor((RP_W - 6) / 2)
+    S.tab1 = UI.Choice(S, "1  Icons and auras", tw, 32, function()
+        if building then return end
+        state.part = 1
+        W.Update()
+    end)
+    S.tab2 = UI.Choice(S, "2  Resources and cast bar", tw, 32, function()
+        if building then return end
+        state.part = 2
+        W.Update()
+    end)
+    At(S.tab1, S, RP_X, 86)
+    At(S.tab2, S, RP_X + tw + 6, 86)
+    local R1 = CreateFrame("Frame", nil, S)
+    R1:SetAllPoints(S)
+    S.R1 = R1
+    S.asLabel = UI.Text(R1, "Tracked auras as", 12, C.dim)
+    At(S.asLabel, R1, RP_X, 142)
+    S.asIcons = UI.Choice(R1, "Icons", 112, 28, function() state.barsAs = "icons"; W.Update() end)
+    S.asBars = UI.Choice(R1, "Bars", 112, 28, function() state.barsAs = "bars"; W.Update() end)
+    At(S.asIcons, R1, RP_X + RP_W - 228, 136)
+    At(S.asBars, R1, RP_X + RP_W - 112, 136)
+    SectionLabel(R1, "COOLDOWNS", RP_X, 178)
+    SectionLabel(R1, "BUFFS AND DEBUFFS", RP_X, 298)
     S.rows = {}
     local ys = { 194, 242, 314, 362 }
     for i, card in ipairs(CARDS) do
-        S.rows[i] = NewRow(S, card)
-        At(S.rows[i], S, RP_X, ys[i])
+        S.rows[i] = NewRow(R1, card)
+        At(S.rows[i], R1, RP_X, ys[i])
     end
-    SectionLabel(S, "BLIZZARD'S COOLDOWN MANAGER", RP_X, 416)
-    S.cdm = CreateFrame("Frame", nil, S)
-    S.cdm:SetSize(RP_W, 72)
-    At(S.cdm, S, RP_X, 430)
+    SectionLabel(R1, "BLIZZARD'S COOLDOWN MANAGER", RP_X, 412)
+    S.cdm = CreateFrame("Frame", nil, R1)
+    S.cdm:SetSize(RP_W, 84)
+    At(S.cdm, R1, RP_X, 426)
     S.cdmBg = UI.Tex(S.cdm, "BACKGROUND", { 1, 1, 1, 0.04 })
     S.cdmBg:SetAllPoints()
     S.cdmLine = UI.Outline(S.cdm, C.edge)
     S.cdmTitle = UI.Text(S.cdm, "", 13, C.text)
     S.cdmTitle:SetPoint("TOPLEFT", 12, -9)
-    S.cdmSub = Para(S.cdm, 11, C.dim, RP_W - 24, 3)
+    S.cdmSub = Para(S.cdm, 11, C.dim, RP_W - 24 - CDM_BTN_W - 8, 4)
     S.cdmSub:SetPoint("TOPLEFT", 12, -28)
-    S.off = UI.Button(S.cdm, "Turn it off", 100, 24, TurnOff, "accent")
-    S.off:SetPoint("TOPRIGHT", -12, -6)
+    -- the two buttons share the right column: "Turn it off" on top (when it
+    -- shows), "Cooldown settings" under it
+    S.off = UI.Button(S.cdm, "Turn it off", CDM_BTN_W, 24, TurnOff, "accent")
+    S.settings = UI.Button(S.cdm, "Cooldown settings", CDM_BTN_W, 24, OpenAdvanced)
+
+    -- part 2: the list of resources (S.resSlot), then the cast bar
+    local R2 = CreateFrame("Frame", nil, S)
+    R2:SetAllPoints(S)
+    S.R2 = R2
+    S.resSlot = CreateFrame("Frame", nil, R2)
+    S.resSlot:SetSize(RP_W, 1)
+    S.resSlot.height = 0
+    At(S.resSlot, R2, RP_X, PART2_Y)
+    BuildResources(S, R2)
+    S.castLabel = SectionLabel(R2, "CAST BAR", RP_X, PART2_Y)
+    S.castChoices = {}
+    local cw3 = math.floor((RP_W - 12) / 3)
+    for i, ch in ipairs(CAST_CHOICES) do
+        local b = UI.Choice(R2, ch.label, cw3, 30, function()
+            if building then return end
+            state.cast.place = ch.id
+            W.Update()
+        end)
+        b.id = ch.id
+        S.castChoices[i] = b
+    end
+    S.gcdRow = NewTickRow(R2, "GCD bar above the cast bar", "10 high, grows with your UI scale", function()
+        if building then return end
+        local v = CastView()
+        state.cast.gcd = not v.gcd
+        W.Update()
+    end)
+    S.castNote = Para(R2, 11, C.dim, RP_W, 3)
+
+    -- the bottom of the right pane: the message, the two buttons, the note
     S.msg = Para(S, 11, C.text, RP_W, 2)
-    At(S.msg, S, RP_X, 508)
-    S.build = UI.Button(S, "Build everything", 190, 42, function() if S.build.onClick then S.build.onClick() end end, "accent")
-    At(S.build, S, RP_X, 540)
-    S.settings = UI.Button(S, "Cooldown settings", RP_W - 198, 42, OpenAdvanced)
-    At(S.settings, S, RP_X + 198, 540)
-    S.note = UI.Text(S, "No reload needed. You can change all of this later.", 11, C.dim, "RIGHT")
+    At(S.msg, S, RP_X, 514)
+    S.build = UI.Button(S, "Next: resources", 222, 42, function() if S.build.onClick then S.build.onClick() end end, "accent")
+    At(S.build, S, RP_X, 548)
+    S.now = UI.Button(S, "Build now", RP_W - 230, 42, function() if S.now.onClick then S.now.onClick() end end)
+    At(S.now, S, RP_X + 230, 548)
+    S.back = UI.Button(S, "Back to part 1", RP_W - 230, 42, function()
+        if building then return end
+        state.part = 1
+        W.Update()
+    end)
+    At(S.back, S, RP_X + 230, 548)
+    S.note = UI.Text(S, "", 11, C.dim, "RIGHT")
     S.note:SetPoint("TOPRIGHT", S, "TOPLEFT", WIN_W - 24, -FOOT_Y)
     S.note:SetWidth(RP_W)
 
@@ -1068,12 +1642,12 @@ local function BuildScreen2()
     At(S.options, S, RP_X, 286)
     SectionLabel(S, "ADDED", RP_X, 372)
     S.added = {}
-    for i = 1, 4 do
+    for i = 1, 6 do
         local name = UI.Text(S, "", 13, C.text)
-        At(name, S, RP_X, 392 + (i - 1) * 22)
+        At(name, S, RP_X, 390 + (i - 1) * 20)
         name:SetWidth(RP_W - 50)
         local num = UI.Text(S, "", 13, C.accent, "RIGHT")
-        num:SetPoint("TOPRIGHT", S, "TOPLEFT", RP_X + RP_W, -(392 + (i - 1) * 22))
+        num:SetPoint("TOPRIGHT", S, "TOPLEFT", RP_X + RP_W, -(390 + (i - 1) * 20))
         num:SetWidth(44)
         S.added[i] = { name = name, num = num }
     end
@@ -1113,6 +1687,125 @@ local function ShowMsg(S)
     end
 end
 
+-- part 2's list of resources from ResView: one row each (the ticks are what was clicked,
+-- else a new player's core entries, else what is saved), about six visible, the wheel
+-- scrolls. Sets the height of S.resSlot, which the cast bar section follows.
+local function UpdateResources(S)
+    local v = ResView()
+    local slot = S.resSlot
+    local R = v.rows
+    if not R or #R == 0 then
+        S.resView:Hide()
+        S.resTrack:Hide()
+        S.resThumb:Hide()
+        S.resCount, S.resViewH = 0, 0
+        if not R then
+            S.resMsg:SetText("Your resources can't be read right now. This list updates by itself when they can.")
+            -- read again by itself, like the lists of part 1 (the game's own events do too)
+            if not W.resRetry then
+                W.resRetry = true
+                C_Timer.After(2, function()
+                    W.resRetry = false
+                    if F and F:IsShown() and state.step == 1 and state.part == 2 and not building then
+                        state.stale = true
+                        W.Update()
+                    end
+                end)
+            end
+        else
+            S.resMsg:SetText("Your spec has no resources to show here.")
+        end
+        S.resMsg:Show()
+        slot.height = 16 + 34 + 10
+        slot:SetSize(RP_W, slot.height)
+        return
+    end
+    S.resMsg:Hide()
+    local n = #R
+    local visible = math.min(n, RES_VIEW_ROWS)
+    local viewH = visible * RES_STEP - (RES_STEP - RES_ROW_H)
+    local more = n > RES_VIEW_ROWS
+    local rowW = RP_W - (more and 8 or 0)
+    S.resCount, S.resViewH = n, viewH
+    S.resView:SetSize(RP_W, viewH)
+    S.resView:ClearAllPoints()
+    S.resView:SetPoint("TOPLEFT", slot, "TOPLEFT", 0, -16)
+    S.resView:Show()
+    S.resRows:SetSize(RP_W, n * RES_STEP)
+    for i, r in ipairs(R) do
+        local b = S.resRowList[i]
+        if not b then
+            b = NewResRow(S.resRows)
+            S.resRowList[i] = b
+        end
+        b.row = r
+        b:Show()
+        b:SetSize(rowW, RES_ROW_H)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", S.resRows, "TOPLEFT", 0, -(i - 1) * RES_STEP)
+        local on = r.on
+        b.mark:SetShown(on)
+        for _, t in ipairs(b.tick) do t:SetShown(on) end
+        b.boxLine(on and C.accent or C.edge)
+        b.bg:SetVertexColor(1, 1, 1, on and 0.07 or 0.04)
+        b.name:SetText(r.e.name or "")
+        if r.e.icon then
+            b.swatch:SetVertexColor(0, 0, 0, 0.6)
+            b.icon:SetTexture(r.e.icon)
+            b.icon:Show()
+        else
+            -- no icon (a power): a square in its colour
+            local col = r.e.color or { 0.5, 0.5, 0.5 }
+            b.swatch:SetVertexColor(col[1], col[2], col[3], 1)
+            b.icon:Hide()
+        end
+        b.chip:Set(r.e.charges and "CHARGES" or RES_CHIP[r.e.kind] or "", on and "accent" or "dim")
+        b.chip:ClearAllPoints()
+        b.chip:SetPoint("RIGHT", -8, 0)
+        b.name:SetWidth(math.max(40, rowW - 68 - b.chip.width - 16))
+    end
+    for i = n + 1, #S.resRowList do
+        S.resRowList[i].row = nil
+        S.resRowList[i]:Hide()
+    end
+    PlaceResRows(S)
+    slot.height = 16 + viewH + 14
+    slot:SetSize(RP_W, slot.height)
+end
+
+-- part 2: the list of resources, the cast bar's three places and the GCD tick, from
+-- CastView (saved data for a profile that has auras, until something is clicked)
+local function UpdatePart2(S)
+    UpdateResources(S)
+    local v = CastView()
+    local R2 = S.R2
+    local y0 = PartTwoTop()
+    At(S.castLabel, R2, RP_X, y0)
+    local cw3 = math.floor((RP_W - 12) / 3)
+    for i, b in ipairs(S.castChoices) do
+        At(b, R2, RP_X + (i - 1) * (cw3 + 6), y0 + 16)
+        b:SetSelected(v.place == b.id)
+    end
+    local y = y0 + 56
+    S.gcdRow:SetShown(v.gcdShown)
+    if v.gcdShown then
+        At(S.gcdRow, R2, RP_X, y)
+        if v.gcdOwn then
+            S.gcdRow:Set(false, false, "Your GCD bar has a place of its own. It stays as it is.")
+        else
+            S.gcdRow:Set(v.gcd == true, not building, "10 high, grows with your UI scale")
+        end
+        y = y + 54
+    end
+    local line
+    for _, ch in ipairs(CAST_CHOICES) do if ch.id == v.place then line = ch.line end end
+    if not line then
+        line = "Your cast bar is off or has a place of its own. Nothing changes unless you pick one of these."
+    end
+    S.castNote:SetText(line)
+    At(S.castNote, R2, RP_X, y)
+end
+
 local function UpdateScreen1()
     local S = F.s1
     -- the lists: the row, and the segment that is lit when it is ticked
@@ -1139,7 +1832,6 @@ local function UpdateScreen1()
         b.icon:SetShown(info.icon ~= nil)
         b.iconBg:SetShown(info.icon ~= nil)
         if info.icon then b.icon:SetTexture(info.icon) end
-        S.segs[i]:SetVertexColor(unpack(on and C.accent or C.off))
     end
     local as, canChoose = TrackedAs()
     S.asIcons:SetSelected(as ~= "bars")
@@ -1152,16 +1844,21 @@ local function UpdateScreen1()
     S.cdmBg:SetVertexColor(unpack(cdm.bad and { 0.94, 0.38, 0.38, 0.10 } or { 1, 1, 1, 0.04 }))
     S.cdmLine(cdm.bad and { 0.94, 0.38, 0.38, 0.55 } or C.edge)
     S.cdmTitle:SetText(cdm.title)
-    -- the button sits on the title row; the text below has the full width. When
-    -- turning it off failed, the button goes and the hint may take 3 lines.
+    -- the buttons share the right column ("Turn it off" on top while it shows,
+    -- "Cooldown settings" under it, or on top without it); the texts take the rest
     local showOff = cdm.off == true and not state.offFailed
-    S.cdmTitle:SetWidth(RP_W - 24 - (showOff and 112 or 0))
-    S.cdmSub:SetWidth(RP_W - 24)
-    S.cdmSub:SetMaxLines(state.offFailed and 3 or 2)
+    local textW = RP_W - 24 - CDM_BTN_W - 8
+    S.cdmTitle:SetWidth(textW)
+    S.cdmSub:SetWidth(textW)
+    S.cdmSub:SetMaxLines(4)
     S.cdmSub:ClearAllPoints()
-    S.cdmSub:SetPoint("TOPLEFT", 12, showOff and -38 or -28)
+    S.cdmSub:SetPoint("TOPLEFT", 12, -28)
     S.cdmSub:SetText(cdm.sub)
+    S.off:ClearAllPoints()
+    S.off:SetPoint("TOPRIGHT", -12, -8)
     S.off:SetShown(showOff)
+    S.settings:ClearAllPoints()
+    S.settings:SetPoint("TOPRIGHT", -12, showOff and -40 or -8)
 
     -- the look: the six, and "Keep my own look" for a profile that has auras
     if state.fresh and state.look == "own" then state.look = NS.Looks.DEFAULT end
@@ -1189,11 +1886,33 @@ local function UpdateScreen1()
         b:SetSelected(not own and b.id == state.look)
     end
 
-    -- the big button
+    -- the two parts: tabs, and the buttons of the bottom (part 1: "Next: resources"
+    -- and the build; part 2: the build and "Back to part 1")
+    local part = state.part == 2 and 2 or 1
+    S.R1:SetShown(part == 1)
+    S.R2:SetShown(part == 2)
+    S.tab1:SetSelected(part == 1)
+    S.tab2:SetSelected(part == 2)
     local label, action, enabled = BuildButton()
-    S.build:SetLabel(label)
-    S.build.onClick = action
-    S.build:Enable(enabled == true)
+    if part == 1 then
+        S.build:SetLabel("Next: resources")
+        S.build.onClick = function() state.part = 2; W.Update() end
+        S.build:Enable(not building)
+        S.now:SetLabel((label == "Build everything" or label == "Build selected") and "Build now" or label)
+        S.now.onClick = action
+        S.now:Enable(enabled == true)
+        S.now:Show()
+        S.back:Hide()
+        S.note:SetText("\"Build now\" uses the ticks of both parts.")
+    else
+        S.build:SetLabel(label)
+        S.build.onClick = action
+        S.build:Enable(enabled == true)
+        S.now:Hide()
+        S.back:Show()
+        S.note:SetText("No reload needed. You can change all of this later.")
+        UpdatePart2(S)
+    end
     if AllUnreadable() and not state.msg then
         S.msg:SetText("Your spells can't be read right now. This screen updates by itself when they can.")
         S.msg:Show()
@@ -1216,7 +1935,9 @@ end
 
 local function UpdateScreen2()
     local S = F.s2
-    local shown = AnyVisibleGroup()
+    local groups = AnyVisibleGroup()
+    -- resource bars this guide just built count too (a spec can have only those)
+    local shown = SomethingOnScreen()
     S.move:Enable(shown and not building)
     -- the words and colours are set for both cases every time: going back to
     -- screen 1 and building again always shows the right ones
@@ -1225,7 +1946,7 @@ local function UpdateScreen2()
         S.eyebrow:SetText("YOU'RE ALL SET")
         S.eyebrow:SetTextColor(0.45, 0.88, 0.55, 1)
         S.caption:SetText("DONE")
-        S.head:SetText("Your icons are on the screen.")
+        S.head:SetText(groups and "Your icons are on the screen." or "Your resource bars are on the screen.")
         lines = {
             "|cff4fc3f7/mab|r opens the options.",
             "Click an aura in the list to change it.",
@@ -1260,6 +1981,8 @@ local function UpdateScreen2()
     else
         Add("Buffs and tracked auras", (a.buffs or 0) + (a.bars or 0))
     end
+    Add("Resource bars", a.res)
+    Add("Resource bars switched off", a.resOff)
     for i, r in ipairs(S.added) do
         local row = rows[i]
         r.name:SetShown(row ~= nil)
@@ -1282,7 +2005,7 @@ end
 -- the live preview (or the picture of the last screen, when one is set)
 local function UpdatePreview()
     -- nothing built and nothing on screen: no sample icons that look like a result
-    local empty = state.step == 2 and not AnyVisibleGroup()
+    local empty = state.step == 2 and not SomethingOnScreen()
     F.previewLabel:SetShown(not empty)
     if empty then
         F.lay.frame:Hide()
@@ -1349,7 +2072,9 @@ end
 function W.Go(i)
     if i < 1 or i > 2 then return end
     state.step = i
-    state.msg, state.stale, state.partial = nil, true, false
+    if i == 1 then state.part = 1 end
+    state.msg, state.stale, state.partial = i == 2 and state.keepMsg or nil, true, false
+    state.keepMsg, state.resApplied = nil, false
     W.Update()
     NS.Display.UpdatePreview()
 end
@@ -1591,6 +2316,9 @@ function W.Open(which)
     if type(which) == "number" then i = which
     elseif which == "place" or which == "done" then i = 2 end
     state.step = math.max(1, math.min(2, i))
+    state.part = (which == "resources" or which == "cast") and 2 or 1
+    state.cast = {}                              -- nothing clicked yet: a profile's cast bar shows as saved
+    state.res, state.resApplied, state.resScroll, state.keepMsg = {}, false, 0, nil   -- (and its resources)
     state.msg, state.offFailed, state.cdmFailed, state.stale, state.partial = nil, false, false, true, false
     state.added = {}
     -- a profile that has auras starts on "Keep my own look"; a new one on the default look

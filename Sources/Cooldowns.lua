@@ -132,9 +132,77 @@ local function Swapped(bar, base, o)
     return true
 end
 
+-- A charge spell's segments (a resource bar with cfg.charges, drawn by Bar:FeedCharges).
+-- How many are full, from what the game says:
+--   currentCharges plain (out of combat)      : that number
+--   charges.isActive false                    : all full
+--   cooldown active and not on the GCD        : none
+--   cooldown not active, or only the GCD      : with 2 charges exactly 1
+--   3 or more charges between 1 and max - 1   : unknown (nil): the bar draws it
+--                                               as unknown, never as a certain count
+-- (the user's measurement, spell 17962: currentCharges secret in combat; maxCharges,
+-- charges.isActive, cooldown.isActive and isOnGCD plain.) The count itself (secret)
+-- only goes to the text. The edge: at 0 charges with the recharge nearly done and a GCD
+-- running, isOnGCD can say true a moment early (it would read as 1); a bar that was at 0
+-- stays at 0 on such a reading unless the game says SPELL_UPDATE_CHARGES, so the segment
+-- does not flash full for the length of the GCD at most. Nothing secret is compared.
+-- Returns "cooldown" | "ready" | nil (not a charge spell / unanswered).
+local function FeedChargeBar(bar, id)
+    local S = C_Spell
+    local charges = Call(S.GetSpellCharges, id)
+    local maxC = Flag(charges, "maxCharges")
+    if type(maxC) ~= "number" or maxC < 2 then
+        -- no charges (the talent that gave the extra one is gone, or the game says
+        -- nothing of charges): a spell with one use, from the cooldown's plain flags.
+        -- Ready or only the GCD: full; on cooldown: empty and the segment recharges
+        -- through the cooldown's duration object (never read). The number follows.
+        local info = Call(S.GetSpellCooldown, id)
+        local cdOn, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
+        if cdOn == nil then return nil end
+        local one, dur = 1, nil
+        if cdOn == true and onGCD ~= true then
+            one = 0
+            dur = Call(S.GetSpellCooldownDuration, id, true)
+        end
+        bar.chargeFull = one
+        bar:FeedCharges(1, one, dur, one)
+        return one == 1 and "ready" or "cooldown"
+    end
+    local cur = charges.currentCharges
+    local active = Flag(charges, "isActive")
+    local full
+    if not issecret(cur) and type(cur) == "number" then
+        full = math.max(0, math.min(maxC, cur))
+    elseif active == false then
+        full = maxC
+    elseif active == true then
+        local info = Call(S.GetSpellCooldown, id)
+        local cdOn, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
+        if cdOn == true and onGCD ~= true then
+            full = 0
+        elseif maxC == 2 then
+            full = 1
+            if cdOn == true and bar.chargeFull == 0 and C.event ~= "SPELL_UPDATE_CHARGES" then full = 0 end
+            if cdOn == nil then full = bar.chargeFull or 1 end
+        end
+    end
+    bar.chargeFull = full
+    local dur
+    if full == nil or full < maxC then dur = Call(S.GetSpellChargeDuration, id) end
+    bar:FeedCharges(maxC, full, dur, cur)
+    return (full ~= nil and full >= maxC) and "ready" or "cooldown"
+end
+
 -- Returns "cooldown" | "ready" | nil (the game won't say: keep the state).
 -- On cooldown when any candidate spell is; ready when one answered and none is.
 function C.UpdateBar(bar)
+    if bar.cfg and bar.cfg.charges and bar.charges then
+        for _, id in ipairs(C.Candidates(bar.cfg)) do
+            local res = FeedChargeBar(bar, id)
+            if res then return res end
+        end
+        return nil
+    end
     -- before anything is fed: Bar:ApplyGrey reads it there
     local base, o = Replacement(bar)
     -- replaced: the game shows a replacement, whatever its cooldown (the glow
@@ -241,7 +309,9 @@ ev:SetScript("OnEvent", function(_, event)
     if event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" or event == "SPELL_UPDATE_ICON" then
         dirty = true
     elseif #C.bars > 0 then
+        C.event = event
         C.UpdateAll()
+        C.event = nil
     end
 end)
 

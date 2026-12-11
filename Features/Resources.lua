@@ -54,6 +54,34 @@ function R.ClassPower(forSpec)
     return nil
 end
 
+-- Specs whose main power is not mana but that still have a mana pool, as
+-- Blizzard's AlternatePowerBar.lua lists them: Balance druid (spec 1), Shadow
+-- priest (3), Elemental shaman (1). A spec is a fixed list, never a form.
+local MANA_SPECS = { DRUID = 1, PRIEST = 3, SHAMAN = 1 }
+
+-- Does the player's spec have the extra mana bar at all (the spec played, or
+-- forSpec: a spec index of this class)?
+function R.HasExtraMana(forSpec)
+    local _, class = UnitClass("player")
+    local want = MANA_SPECS[class]
+    return want ~= nil and (forSpec or SpecIndex()) == want
+end
+
+-- Shown now: the extra mana bar is for specs whose main power is not mana, and
+-- never a second mana bar when the power bar already shows mana (a druid out
+-- of form, a priest or shaman whose main power is mana for a moment).
+-- UnitPowerType returns plain numbers.
+function R.WantsExtraMana()
+    if not R.HasExtraMana() then return false end
+    return UnitPowerType("player") ~= PT.Mana
+end
+
+-- Brewmaster monk (spec 1): the Stagger bar
+function R.HasStagger(forSpec)
+    local _, class = UnitClass("player")
+    return class == "MONK" and (forSpec or SpecIndex()) == 1
+end
+
 -- Per spec on / off: specOff[tag] = { power = true, class = true } turns a
 -- bar off for that spec (nothing stored: on). tag: NS.SpecKey(), default the spec played.
 function R.SpecOn(key, tag)
@@ -84,7 +112,7 @@ if PT.ComboPoints then
 end
 local lastMax = {}
 
-local function Plain(v) return v ~= nil and not issecret(v) end
+local function Plain(v) return not issecret(v) and v ~= nil end
 
 -- segment count and the raw units per segment (soul shards: 10 per shard)
 local function Segments(pt)
@@ -136,6 +164,12 @@ local function ClassColor(pt)
     if c then return c[1], c[2], c[3] end
     return 1, 0.82, 0.2
 end
+
+-- for the list of what a spec can show (ResourceChoices.lua): the colours and the
+-- segment count the real bars use
+R.PowerRGB = PowerColor
+R.ClassRGB = ClassColor
+R.Segments = Segments
 
 -- What the class bar of the spec played draws, for a preview that has no real
 -- bar to look at: the number of segments and their colour {r, g, b}; nil when
@@ -199,10 +233,15 @@ local function SetFont(fs, s, size)
     if not fs:SetFont(path, size, outline) then fs:SetFont(STANDARD_TEXT_FONT, size, outline) end
 end
 
+local FRAME_NAMES = {
+    power = "MyAuraBars_PowerBar", class = "MyAuraBars_ClassResource",
+    mana = "MyAuraBars_ExtraManaBar", stagger = "MyAuraBars_StaggerBar",
+}
+
 local function Anchor(key)
     local F = R.frames[key]
     if F then return F end
-    local a = CreateFrame("Frame", key == "power" and "MyAuraBars_PowerBar" or "MyAuraBars_ClassResource", UIParent)
+    local a = CreateFrame("Frame", FRAME_NAMES[key] or "MyAuraBars_ClassResource", UIParent)
     a:SetFrameStrata("MEDIUM")
     a:SetClampedToScreen(true)
     a:SetSize(200, 12)
@@ -211,16 +250,20 @@ local function Anchor(key)
     return F
 end
 
--- the power bar
-local function BuildPower()
-    local F = Anchor("power")
+-- a one-bar resource: the power bar, the extra mana bar, the Stagger bar
+local function BuildBar(key)
+    local F = Anchor(key)
     if F.bar then return F end
     F.bar = Bordered(F.anchor)
     F.bar:SetAllPoints()
     F.text = F.bar.sb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     F.text:SetPoint("CENTER")
+    -- the extra bars are shown by R.Layout only when on: a frame built because a
+    -- group is anchored to it (unlock Resolve) must stay hidden
+    if key == "mana" or key == "stagger" then F.anchor:Hide() end
     return F
 end
+local function BuildPower() return BuildBar("power") end
 
 -- the class resource: one bordered segment per point
 local function BuildClass()
@@ -254,21 +297,21 @@ local function TextOf(pt, token, mode)
     return mode
 end
 
-function R.UpdatePower()
-    local F = R.frames.power
-    if not (F and F.bar and F.anchor:IsShown()) then return end
+-- A power fills a bar and its text: the power bar (the power the player has
+-- now) and the extra mana bar share this, so they look and smooth alike.
+-- cur / mx stay opaque: they only reach the bar and the text.
+local function FillPower(F, cfg, pt, token)
     local s = DB()
-    local pt, token = UnitPowerType("player")
     local cur, mx = UnitPower("player", pt), UnitPowerMax("player", pt)
     local sb = F.bar.sb
     sb:SetMinMaxValues(0, mx)
     if s.smooth and SMOOTH then sb:SetValue(cur, SMOOTH) else sb:SetValue(cur) end
-    if s.power.colorByType then
+    if cfg.colorByType then
         sb:SetStatusBarColor(PowerColor(token, pt))
     else
-        sb:SetStatusBarColor(unpack(s.power.color))
+        sb:SetStatusBarColor(unpack(cfg.color))
     end
-    local mode = TextOf(pt, token, s.power.text)
+    local mode = TextOf(pt, token, cfg.text)
     if mode == "none" then
         F.text:SetText("")
         return
@@ -277,13 +320,136 @@ function R.UpdatePower()
     if mode ~= "value" and UnitPowerPercent and CurveConstants and CurveConstants.ScaleTo100 then
         pct = UnitPowerPercent("player", pt, false, CurveConstants.ScaleTo100)
     end
-    if mode == "percent" and pct ~= nil then
+    -- pct can be secret: ask issecret before the nil test
+    local havePct = issecret(pct) or pct ~= nil
+    if mode == "percent" and havePct then
         F.text:SetFormattedText("%.0f%%", pct)
-    elseif mode == "both" and pct ~= nil then
+    elseif mode == "both" and havePct then
         F.text:SetFormattedText("%s  |cffb0b4bc%.0f%%|r", AbbreviateNumbers(cur), pct)
     else
         F.text:SetText(AbbreviateNumbers(cur))
     end
+end
+
+function R.UpdatePower()
+    local F = R.frames.power
+    if not (F and F.bar and F.anchor:IsShown()) then return end
+    local pt, token = UnitPowerType("player")
+    FillPower(F, DB().power, pt, token)
+end
+
+-- the extra mana bar: always mana, whatever the power bar shows
+function R.UpdateMana()
+    local F = R.frames.mana
+    if not (F and F.bar and F.anchor:IsShown()) then return end
+    FillPower(F, DB().mana, PT.Mana, "MANA")
+end
+
+-- The Stagger colour: Blizzard's rule (MonkStaggerBar.lua) is stagger / maximum
+-- health >= 0.60 red, >= 0.30 yellow, else green. The stagger can be secret, so
+-- it is never compared or divided here: a colour curve whose x is the stagger
+-- amount itself does it (C_CurveUtil.CreateColorCurve; EvaluateUnpacked takes
+-- the secret amount and SetStatusBarColor takes the secret colour back). The
+-- limits are 0.30 and 0.60 of the plain maximum health; Linear with a pair of
+-- points at each limit (just under: the old colour, at the limit: the new one)
+-- makes the steps sharp without relying on how a Step curve rounds. The curve is
+-- built again only when the maximum health or a colour changed (the update runs
+-- every frame), reusing the one curve and the one signature table.
+local STAG_LOW, STAG_MID, STAG_HIGH = { 0.52, 1.00, 0.52, 1 }, { 1.00, 0.84, 0.25, 1 }, { 1.00, 0.32, 0.28, 1 }
+local stagCurve, stagMax, stagBroken
+local stagSig = {}
+local stagNew = {}
+
+local function StagColor(c, i, d) return (c and c[i]) or d[i] end
+
+-- Is the curve still the one for this maximum health and these colours? Fills
+-- stagNew (reused) with the signature on the way.
+local function StagSame(mx, cfg)
+    local low, mid, high = cfg.color, cfg.colorMid, cfg.colorHigh
+    stagNew[1] = mx
+    for i = 1, 4 do
+        stagNew[1 + i] = StagColor(low, i, STAG_LOW)
+        stagNew[5 + i] = StagColor(mid, i, STAG_MID)
+        stagNew[9 + i] = StagColor(high, i, STAG_HIGH)
+    end
+    for i = 1, 13 do
+        if stagSig[i] ~= stagNew[i] then return false end
+    end
+    return stagCurve ~= nil
+end
+
+local function StagBuild(mx)
+    local CU = C_CurveUtil
+    if not (CU and CU.CreateColorCurve and CreateColor) then return end
+    local n = stagNew
+    local function Col(o) return CreateColor(n[o], n[o + 1], n[o + 2], n[o + 3]) end
+    local green, yellow, red = Col(2), Col(6), Col(10)
+    local c = stagCurve or CU.CreateColorCurve()
+    c:ClearPoints()
+    -- the gap of each pair grows with the health (a curve may keep x as a 32-bit
+    -- float: two points must stay apart); 0.01% of it can't be seen on screen
+    local e, y, r = mx * 0.0001, 0.30 * mx, 0.60 * mx
+    c:AddPoint(0, green)
+    c:AddPoint(y - e, green)
+    c:AddPoint(y, yellow)
+    c:AddPoint(r - e, yellow)
+    c:AddPoint(r, red)
+    c:AddPoint(mx * 100, red)   -- the stagger can pass the whole of the health
+    stagCurve = c
+    for i = 1, 13 do stagSig[i] = n[i] end
+end
+
+-- The colour for this stagger amount: true, r, g, b, a (the colour may be
+-- secret: only the plain true/false says whether there is one, the colour is
+-- never tested), or false when there is no usable curve (the caller keeps the
+-- plain colour). Any failure is reported once through NS.Error and not tried
+-- again until the maximum health changes.
+local function StaggerColor(cfg, st, mx)
+    if stagBroken then
+        -- a new (plain) maximum health gives it another try
+        if not (Plain(mx) and type(mx) == "number" and mx > 0 and stagMax ~= mx) then return false end
+        stagBroken = nil
+    end
+    if Plain(mx) and type(mx) == "number" and mx > 0 then
+        stagMax = mx
+        if not StagSame(mx, cfg) then
+            local ok, err = pcall(StagBuild, mx)
+            if not ok then
+                stagBroken = true
+                if NS.Error then NS.Error("stagger colour", err) end
+                return false
+            end
+        end
+    end
+    -- a secret / zero / missing maximum health: the last good curve stays
+    if not stagCurve then return false end
+    local ok, r, g, b, a = pcall(stagCurve.EvaluateUnpacked, stagCurve, st)
+    if not ok then
+        stagBroken = true
+        if NS.Error then NS.Error("stagger colour", r) end
+        return false
+    end
+    return true, r, g, b, a
+end
+
+-- The Stagger bar: UnitStagger over the player's maximum health, in the colour
+-- of the stagger level (above). Both values can be secret: they go to the bar,
+-- the curve and the text as they are, nothing is compared, divided or turned
+-- into a percentage. A missing value leaves the bar as it was.
+function R.UpdateStagger()
+    local F = R.frames.stagger
+    if not (F and F.bar and F.anchor:IsShown()) then return end
+    local cfg = DB().stagger
+    local st = UnitStagger and UnitStagger("player")
+    local mx = UnitHealthMax("player")
+    if not (issecret(st) or st ~= nil) or not (issecret(mx) or mx ~= nil) then return end
+    local sb = F.bar.sb
+    sb:SetMinMaxValues(0, mx)
+    if DB().smooth and SMOOTH then sb:SetValue(st, SMOOTH) else sb:SetValue(st) end
+    -- the colour may be secret: only the plain flag is tested, never the colour
+    local have, r, g, b, a = StaggerColor(cfg, st, mx)
+    if have then sb:SetStatusBarColor(r, g, b, a) else sb:SetStatusBarColor(unpack(cfg.color)) end
+    if cfg.text == "none" then F.text:SetText("") else F.text:SetText(AbbreviateNumbers(st)) end
 end
 
 local runeTicker
@@ -376,10 +542,54 @@ local function Wanted()
     return true
 end
 
-function R.ApplyPositions()
+-- bottom to top: power, class points, extra mana, Stagger
+local ORDER = { "power", "class", "mana", "stagger" }
+
+-- is this bar on (switched on, on for this spec, and the spec has it)?
+-- The rules of the moment (combat, vehicle) are not part of it.
+local function IsOn(key)
     local s = DB()
+    if not (s[key] and s[key].enabled and R.SpecOn(key)) then return false end
+    if key == "class" then return R.ClassPower() ~= nil end
+    if key == "mana" then return R.WantsExtraMana() end
+    if key == "stagger" then return R.HasStagger() end
+    return true
+end
+
+-- The automatic place of the extra mana / Stagger bar: 1 screen pixel above the
+-- bar under it (the nearest lower one that is on), else where the power bar
+-- sits by default. Worked out each time, so it follows what is shown. A place
+-- that would hang the bar from itself (a bar under it anchored to it by hand)
+-- is never used: the default place of the power bar instead.
+function R.AutoPos(key)
+    local under
+    for _, k in ipairs(ORDER) do
+        if k == key then break end
+        if IsOn(k) then under = k end
+    end
+    local spot = { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -210 }
+    -- a bar this spec doesn't have hangs from nothing: a bar anchored to it (a
+    -- shared profile) can't be drawn into a circle through it
+    if key == "mana" and not R.HasExtraMana() then return spot end
+    if key == "stagger" and not R.HasStagger() then return spot end
+    if not under then return spot end
+    local pos = { point = "BOTTOM", relTo = "group:res:" .. under, relPoint = "TOP", x = 0, y = NS.PixelSize(UIParent) }
+    local U = NS.Unlock
+    if U and U.WouldLoop and U.WouldLoop("res:" .. key, pos.relTo) then return spot end
+    return pos
+end
+
+-- the place in use: a plain saved one, else (nil or { auto = true }) the automatic one
+local function PosOf(key)
+    local p = DB()[key] and DB()[key].pos
+    if p and not p.auto then return p end
+    if key == "mana" or key == "stagger" then return R.AutoPos(key) end
+    return p
+end
+
+function R.ApplyPositions()
     for key, F in pairs(R.frames) do
-        local pos = s[key] and s[key].pos
+        local pos = PosOf(key)
         if pos then NS.Unlock.ApplyPos(F.anchor, pos) end
     end
     -- the cast bar's default place follows these (Castbars.lua)
@@ -389,11 +599,13 @@ end
 -- The resource bars shown now, as unlock keys: the top one and the bottom
 -- one (the class resource sits above the power bar), nil when not shown.
 function R.Stack()
-    local s = DB()
-    local class = s.class.enabled and R.ClassPower() ~= nil and R.SpecOn("class")
-    local power = s.power.enabled and R.SpecOn("power")
-    local top = (class and "group:res:class") or (power and "group:res:power") or nil
-    local bottom = (power and "group:res:power") or (class and "group:res:class") or nil
+    local top, bottom
+    for _, key in ipairs(ORDER) do
+        if IsOn(key) then
+            top = "group:res:" .. key
+            bottom = bottom or top
+        end
+    end
     return top, bottom
 end
 
@@ -470,9 +682,31 @@ function R.Layout()
     F.text:SetShown(s.class.showText == true)
     F.anchor:SetShown(cOn)
 
+    -- extra mana and Stagger: nothing is built while a bar is off
+    for _, key in ipairs({ "mana", "stagger" }) do
+        local c = s[key]
+        local E = R.frames[key]
+        if IsOn(key) then
+            -- sized and styled while hidden too: bars hang from it (as the power bar's)
+            E = BuildBar(key)
+            local px, W, H = NS.SegmentRow(E.anchor, c.width, c.height, 1, 1, s.border and s.borderSize or 0)
+            E.anchor:SetSize(W, H)
+            StyleBordered(E.bar, s, W, H, s.border and math.floor(s.borderSize + 0.5) * px or 0)
+            SetFont(E.text, s, s.fontSize)
+            E.text:ClearAllPoints()
+            local ep = c.textPos or "CENTER"
+            E.text:SetPoint(ep, E.bar.sb, ep, ep == "LEFT" and 4 or (ep == "RIGHT" and -4 or 0), 0)
+            E.anchor:SetShown(show)
+        elseif E then
+            E.anchor:Hide()
+        end
+    end
+
     R.ApplyPositions()
     R.UpdatePower()
     R.UpdateClass()
+    R.UpdateMana()
+    R.UpdateStagger()
     if NS.Unlock.active then NS.Unlock.Refresh() end
 end
 
@@ -502,6 +736,9 @@ ev:SetScript("OnEvent", function(_, event, unit, powerToken)
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
         R.UpdatePower()
         R.UpdateClass()
+        R.UpdateMana()
+    elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
+        R.UpdateStagger()
     elseif event == "UNIT_MAXPOWER" then
         -- a new maximum may change the segment count
         QueueLayout()
@@ -525,6 +762,10 @@ local poll = CreateFrame("Frame")
 poll:SetScript("OnUpdate", function()
     if not NS.db then return end
     local P, F = R.frames.power, R.frames.class
+    local M, S = R.frames.mana, R.frames.stagger
+    if M and M.anchor and M.anchor:IsShown() then R.UpdateMana() end
+    -- Stagger moves with each tick of the damage, not with an event of its own
+    if S and S.anchor and S.anchor:IsShown() then R.UpdateStagger() end
     if P and P.anchor and P.anchor:IsShown() then R.UpdatePower() end
     if F and F.anchor and F.anchor:IsShown() and F.pt and F.pt ~= PT.Runes then R.UpdateClass() end
 end)
@@ -534,6 +775,7 @@ function R.Init()
     ev:RegisterUnitEvent("UNIT_MAXPOWER", "player")
     ev:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
     ev:RegisterEvent("RUNE_POWER_UPDATE")
+    ev:RegisterUnitEvent("UNIT_MAXHEALTH", "player")
     ev:RegisterEvent("PLAYER_REGEN_DISABLED")
     ev:RegisterEvent("PLAYER_REGEN_ENABLED")
     ev:RegisterEvent("PLAYER_TARGET_CHANGED")
@@ -547,17 +789,38 @@ function R.Init()
     ev:RegisterEvent("DISPLAY_SIZE_CHANGED")
     pcall(ev.RegisterUnitEvent, ev, "UNIT_ENTERED_VEHICLE", "player")
     pcall(ev.RegisterUnitEvent, ev, "UNIT_EXITED_VEHICLE", "player")
-    for _, key in ipairs({ "power", "class" }) do
+    local LABELS = { power = "Power bar", class = "Class resource", mana = "Extra mana bar", stagger = "Stagger bar" }
+    for _, key in ipairs(ORDER) do
+        local auto = key == "mana" or key == "stagger"
         NS.Unlock.Register("res:" .. key, {
-            name = key == "power" and "Power bar" or "Class resource",
-            anchor = function() return Anchor(key).anchor end,
-            pos = function() return DB()[key].pos end,
-            setPos = function(p) DB()[key].pos = p end,
-            defaultPos = function() return NS.CopyTable(NS.DEFAULTS.resources[key].pos) end,
-            extent = function() return R.Extent(key) end,
-            shown = function()
-                return DB()[key].enabled and R.SpecOn(key) and (key == "power" or R.ClassPower() ~= nil)
+            name = LABELS[key],
+            anchor = function()
+                if auto then return BuildBar(key).anchor end
+                return Anchor(key).anchor
             end,
+            pos = function()
+                local p = DB()[key].pos
+                if not auto or (p and not p.auto) then return p end
+                -- the automatic place, worked out: unlock mode reads it (and the loop
+                -- check follows it), and its first change (a drag, a nudge) saves it
+                -- as a place of your own
+                local r = R.AutoPos(key)
+                local view = {}
+                setmetatable(view, { __index = r, __newindex = function(t, k, v)
+                    local fixed = NS.CopyTable(r)
+                    fixed[k] = v
+                    DB()[key].pos = fixed
+                    setmetatable(t, { __index = fixed, __newindex = fixed })
+                end })
+                return view
+            end,
+            setPos = function(p) DB()[key].pos = p end,
+            defaultPos = function()
+                if auto then return { auto = true } end
+                return NS.CopyTable(NS.DEFAULTS.resources[key].pos)
+            end,
+            extent = function() return R.Extent(key) end,
+            shown = function() return IsOn(key) end,
             apply = R.ApplyPositions,
             -- width matching (Unlock.lua): { width = bool, adjust = px }
             match = function() return DB()[key].match end,
