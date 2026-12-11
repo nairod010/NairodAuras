@@ -574,13 +574,7 @@ local function KeepLook()
                     local h = es.iconHeight or es.iconSize or 36
                     NS.Looks.SetIconSize(style, NS.Looks.BuffSize(math.max(w, h)))
                 else
-                    local step = NS.Looks.UtilityStep()
-                    if style.iconWidth == nil and style.iconHeight == nil then
-                        style.iconSize = (style.iconSize or 36) + step
-                    else
-                        local w, h = style.iconWidth or style.iconSize or 36, style.iconHeight or style.iconSize or 36
-                        style.iconWidth, style.iconHeight = w + step, h + step
-                    end
+                    NS.Looks.FromUtility(style)
                     NS.Looks.ToBuffs(style)
                 end
             elseif kinds[key] ~= "buffs" then
@@ -588,21 +582,19 @@ local function KeepLook()
             end
         elseif key ~= "bars" and kinds[key] == "buffs" then
             NS.Looks.FromBuffs(style)
+        elseif key == "essential" and kinds[key] == "utility" then
+            -- a main group copied from a Utility group (the other spec has
+            -- only that): the step back, so it is a main size
+            NS.Looks.FromUtility(style)
         end
         -- A Utility group copied from another spec's Utility group is already a
         -- step smaller than that spec's Essential. Layouts takes the step off once
         -- more when this spec has no Essential group to size it from (its own size
-        -- is the reference then): add the same step back (NS.Looks.UtilityStep,
-        -- the one Layouts uses: 5 px, or round(5 * k) on a big screen) so the
-        -- icons end up the same.
+        -- is the reference then): add the same step back (NS.Looks.FromUtility,
+        -- the step Layouts uses: 5 px, or round(5 * k) on a big screen, or the
+        -- held one) so the icons end up the same.
         if key == "utility" and small[key] and not HasEssential() then
-            local step = NS.Looks.UtilityStep()
-            if style.iconWidth == nil and style.iconHeight == nil then
-                style.iconSize = (style.iconSize or 36) + step
-            else
-                local w, h = style.iconWidth or style.iconSize or 36, style.iconHeight or style.iconSize or 36
-                style.iconWidth, style.iconHeight = w + step, h + step
-            end
+            NS.Looks.FromUtility(style)
         end
     end
     -- the copied sizes keep the step they have between Essential and Utility
@@ -779,9 +771,11 @@ local function OwnStyle()
             bars = bars or st
         end
     end
+    local fromOther = false
     if not icons then
         local other, _, kind = OtherSpecStyle("essential")
         icons, iconsKind = other, kind
+        fromOther = icons ~= nil
     end
     bars = bars or OtherSpecStyle("bars")
     local look = NS.Looks.DEFAULT
@@ -796,8 +790,20 @@ local function OwnStyle()
         for key, v in pairs(icons) do own[key] = v end
         -- the model of the main row is a Buffs group (no Essential group): the
         -- build makes main icons at the main size, so the preview draws that
-        if iconsKind == "buffs" then NS.Looks.FromBuffs(own) end
-        local step = NS.Looks.UtilityStep()
+        local utilStep
+        if iconsKind == "buffs" then
+            NS.Looks.FromBuffs(own)
+        elseif iconsKind == "utility" then
+            -- the model is a Utility group (this spec has no Essential): the
+            -- build makes a main group a step bigger (Looks.FromUtility; another
+            -- spec's sizes with the step they have: KeepLook holds it too), so
+            -- the preview draws that, and Utility the same step below it
+            if fromOther then NS.Looks.UseStep(SourceStep()) end
+            utilStep = NS.Looks.UtilityStep()
+            NS.Looks.FromUtility(own)
+            if fromOther then NS.Looks.UseStep(nil) end
+        end
+        local step = utilStep or NS.Looks.UtilityStep()
         local ug = NS.Layouts.CdmGroup("utility", tag)
         if g and ug then
             local es, us = NS.StyleOf(g), NS.StyleOf(ug)
@@ -813,27 +819,7 @@ local function OwnStyle()
         local bst = bg and NS.StyleOf(bg)
         if not bst then
             local other, _, kind = OtherSpecStyle("buffs")
-            if other and kind == "buffs" then
-                bst = other
-            elseif other and kind == "utility" and not g then
-                -- the build copies another spec's Utility group (a step too
-                -- small) when nothing makes a main group first: the step back,
-                -- then the Buffs size (KeepLook Copy does the same)
-                local info = state.lists.essential
-                if not (info and info.enabled and state.ticks.essential) then
-                    local sz = {}
-                    for k2, v in pairs(other) do sz[k2] = v end
-                    local st = SourceStep() or NS.Looks.UtilityStep()
-                    if sz.iconWidth == nil and sz.iconHeight == nil then
-                        sz.iconSize = (sz.iconSize or 36) + st
-                    else
-                        sz.iconWidth = (sz.iconWidth or sz.iconSize or 36) + st
-                        sz.iconHeight = (sz.iconHeight or sz.iconSize or 36) + st
-                    end
-                    NS.Looks.ToBuffs(sz)
-                    bst = sz
-                end
-            end
+            if other and kind == "buffs" then bst = other end
         end
         if bst and DisplayOf(bst) == "icons" then
             own.buffW = bst.iconWidth or bst.iconSize

@@ -164,9 +164,9 @@ local function MakeRaw(key, name, chosen, tag, opts)
     -- Utility group is a step too small: the Buffs size comes from the spec's
     -- Essential group, or (none) from the Utility size plus that step. A look
     -- applied below overwrites this with its own Buffs size.
+    local from = last and NS.Group(last)
+    local kind = from and from.cdmList
     if key == "buffs" then
-        local from = last and NS.Group(last)
-        local kind = from and from.cdmList
         if kind == "utility" then
             local ess = CdmGroup("essential", tag)
             local es = ess and NS.StyleOf(ess)
@@ -175,13 +175,7 @@ local function MakeRaw(key, name, chosen, tag, opts)
                 local h = es.iconHeight or es.iconSize or 36
                 NS.Looks.SetIconSize(style, NS.Looks.BuffSize(math.max(w, h)))
             else
-                local step = NS.Looks.UtilityStep()
-                if style.iconWidth == nil and style.iconHeight == nil then
-                    style.iconSize = (style.iconSize or 36) + step
-                else
-                    local w, h = style.iconWidth or style.iconSize or 36, style.iconHeight or style.iconSize or 36
-                    style.iconWidth, style.iconHeight = w + step, h + step
-                end
+                NS.Looks.FromUtility(style)
                 NS.Looks.ToBuffs(style)
             end
         elseif last == nil or kind ~= "buffs" then
@@ -190,9 +184,15 @@ local function MakeRaw(key, name, chosen, tag, opts)
     elseif key == "essential" or key == "utility" then
         -- and the other way: a main or Utility group that copies the Buffs group
         -- (the spec has only that one) takes the main size back, not the
-        -- Buffs one (Utility then gets its own step from Place)
-        local from = last and NS.Group(last)
-        if from and from.cdmList == "buffs" then NS.Looks.FromBuffs(style) end
+        -- Buffs one (Utility then gets its own step from Place). A main group
+        -- that copies a Utility group gets the step back (Utility copied is a
+        -- step too small); so does a Utility group with no Essential to be
+        -- sized from (Place takes the step off its own size)
+        if kind == "buffs" then
+            NS.Looks.FromBuffs(style)
+        elseif kind == "utility" and (key == "essential" or not CdmGroup("essential", tag)) then
+            NS.Looks.FromUtility(style)
+        end
     end
     style.display = display
     -- icons count the way the game's own do (whole seconds, then 1:24) unless
@@ -614,7 +614,7 @@ end
 -- about 510 and is fitted at k = 1.34, as its 382 are at k = 1.
 --
 -- Saved field (nil by default, so no migration; written only here):
---   NS.db.barFit = { w, spec, cls = { point, x, y }, k }  per profile: w the width
+--   NS.db.barFit = { w, spec, cls = { point, x, y }, k, def }  per profile: w the width
 --     the setup gave the bars, spec the spec (tostring of its key) it was worked
 --     out for, cls the place it gave the class resource, k the screen factor the
 --     sizes were made with (nil: 1). A look picked later fits again only when
@@ -622,7 +622,10 @@ end
 --     another k than the screen has now is outdated: the sizes just picked win,
 --     so the bars' width is worked out from this spec's main row again (only
 --     bars still at the default or at w), and the icons are not pulled back to
---     the old width.
+--     the old width. def: true when w is only the default width times k (a first
+--     build with no usable main row): the bars still at it are ours, but it is
+--     no model for another spec's icons (no fit to it), and a spec with a real
+--     main row takes the record over (def is nil again). nil otherwise.
 
 local FIT_MIN, FIT_MAX, FIT_CHANGE = 150, 420, 0.20
 local BAR_KEYS = { { "resources", "power" }, { "resources", "class" }, { "castbars", "cast" }, { "castbars", "gcd" } }
@@ -741,8 +744,9 @@ function L.Fit(tag, first, copied)
     local newK = k ~= 1 and k or nil
     local sameK = fit == nil or (fit.k or 1) == k
     -- newW / newSpec: the width the bars have after this and the spec it came from
-    local newW, newSpec
-    if fit and sameK and not first and fit.spec ~= nil and fit.spec ~= spec and Plain(fit.w) then
+    -- newDef: the width is only the default times k (no main row gave it)
+    local newW, newSpec, newDef
+    if fit and sameK and not first and not fit.def and fit.spec ~= nil and fit.spec ~= spec and Plain(fit.w) then
         -- (copied sizes keep the Utility step of the record's own factor)
         if copied then NS.Looks.UseStep(NS.Looks.UtilityStep(k)) end
         local okI, fitted = pcall(FitIcons, tag, fit)
@@ -756,12 +760,12 @@ function L.Fit(tag, first, copied)
         if W then
             newW, newSpec = W, spec
         elseif fit and sameK and Plain(fit.w) then
-            newW, newSpec = fit.w, fit.spec         -- no usable row here: the old width stays, from its own spec
+            newW, newSpec, newDef = fit.w, fit.spec, fit.def   -- no usable row here: the old width stays, from its own spec
         elseif fit and not sameK and not first then
             -- an outdated record and no usable row here: the record stays as it
             -- is (width, spec AND factor), so it still knows its bars, and the
             -- next spec with a row fits them
-            newW, newSpec, newK = fit.w, fit.spec, fit.k
+            newW, newSpec, newK, newDef = fit.w, fit.spec, fit.k, fit.def
         else
             newSpec = (fit and fit.spec) or spec
             if first and k ~= 1 then
@@ -770,11 +774,12 @@ function L.Fit(tag, first, copied)
                 -- next to the scaled texts)
                 byDefault = true
                 newW, newSpec = NS.Looks.Scaled(NS.DEFAULTS.resources.power.width, k, "width"), spec
+                newDef = true       -- a width from the default: never a model for icons (barFit.def)
             elseif fit and Plain(fit.w) then
                 -- an older record (another factor), no usable row, factor 1 now:
                 -- its width stays usable, with its own spec and factor, so the
                 -- bars still at that width are still known
-                newW, newSpec, newK = fit.w, fit.spec, fit.k
+                newW, newSpec, newK, newDef = fit.w, fit.spec, fit.k, fit.def
             end
         end
         if W or byDefault then
@@ -790,11 +795,11 @@ function L.Fit(tag, first, copied)
             end
         end
     end
-    local same = fit and fit.w == newW and fit.spec == newSpec and fit.k == newK
+    local same = fit and fit.w == newW and fit.spec == newSpec and fit.k == newK and fit.def == newDef
     if not (rec.cls or rec.icons or #rec.widths > 0) and (same or (not fit and newW == nil)) then return nil end
     rec.oldFit = fit
     local cls = rec.cls and { point = rec.cls.new.point, x = rec.cls.new.x, y = rec.cls.new.y } or (fit and fit.cls)
-    rec.newFit = { w = newW, spec = newSpec, cls = cls, k = newK }
+    rec.newFit = { w = newW, spec = newSpec, cls = cls, k = newK, def = newDef }
     NS.db.barFit = rec.newFit
     -- draw it now (a look's Apply draws again after this, which does no harm; the
     -- guide does not): the groups' sizes, then the bars, which the free places

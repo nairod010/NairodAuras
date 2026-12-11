@@ -413,6 +413,21 @@ function L.FromBuffs(style)
     local h = style.iconHeight or style.iconSize or 36
     SetIconSize(style, L.UnbuffSize(math.max(w, h)))
 end
+-- A style copied from a Utility group is a step (L.UtilityStep, a held step
+-- included) smaller than the main icons it was made from: this puts the step
+-- back, the way Layouts Place takes it off (both sides for a group with its own
+-- width and height). The one place that does it: a main group, a Buffs group or
+-- a Utility group that has no Essential to be sized from copy a Utility group.
+function L.FromUtility(style)
+    local step = L.UtilityStep()
+    if style.iconWidth == nil and style.iconHeight == nil then
+        style.iconSize = (style.iconSize or 36) + step
+    else
+        local w = style.iconWidth or style.iconSize or 36
+        local h = style.iconHeight or style.iconSize or 36
+        style.iconWidth, style.iconHeight = w + step, h + step
+    end
+end
 
 ----------------------------------------------------------------------------
 -- For the welcome window
