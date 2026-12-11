@@ -752,6 +752,13 @@ local function BuildAuraPage()
         local c = Sel()
         return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "resources"
     end
+    -- a spell's charges as segments (cfg.charges, made by the welcome window): the game's
+    -- own charge number always counts, and what the bar tracks is fixed
+    local function Charges()
+        local c = Sel()
+        return c ~= nil and c.charges == true
+    end
+    local function SegmentsOK() return InResources() and not Charges() end
     f:Section("Resource bar")
     f:Row("Segments (max stacks)", function(cell)
         return UI.Slider(cell, 1, 20, 1, function() local c = Sel(); return c and NS.MaxStacks(c) or 1 end, function(v)
@@ -762,16 +769,17 @@ local function BuildAuraPage()
                 if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
             end
         end, 130)
-    end, InResources)
+    end, SegmentsOK)
     f:Row("Use the game's maximum", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function()
             local c = Sel()
             if c then c.maxStacks, c.autoMax = nil, nil; NS.Display.Rebuild() end
         end)
-    end, InResources)
+    end, SegmentsOK)
     f:Note(function()
         if not InResources() then return "" end
         local c = Sel()
+        if c and c.charges then return "One segment per charge. The number comes from the game." end
         if c and c.maxStacks then return "Set by hand. Each segment fills at one more stack." end
         if c and c.maxRule then
             return "The addon sets this number, because the game's own is too high or too low. The slider changes it."
@@ -791,7 +799,7 @@ local function BuildAuraPage()
             return out
         end, function() local c = Sel(); return c and c.source end,
             function(v) local c = Sel(); if c then c.source = v; NS.Display.Rebuild() end end)
-    end, HasSel, true)
+    end, function() return HasSel() and not Charges() end, true)
     f:Row("Spell IDs to look for", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
@@ -827,7 +835,7 @@ local function BuildAuraPage()
             c.cdIDs = #extra > 0 and extra or nil
             if before ~= tostring(ids[1]) .. "|" .. table.concat(extra, ",") then NS.Display.Rebuild() end
         end)
-    end, function() local c = Sel(); return c ~= nil and (c.source == "cooldown" or c.source == "totem") end)
+    end, function() local c = Sel(); return c ~= nil and not c.charges and (c.source == "cooldown" or c.source == "totem") end)
     f:Row("Item ID", function(cell)
         return UI.Edit(cell, 120, function()
             local c = Sel()
@@ -948,10 +956,11 @@ local function BuildAuraPage()
 
     -- greyed out while a condition isn't met (Bars.lua D.GREY_IF)
     f:Section("Grey out the icon when")
-    local function Greyable() local c = Sel(); return c ~= nil and NS.Display.CanGrey(c) end
+    local function Greyable() local c = Sel(); return c ~= nil and not c.charges and NS.Display.CanGrey(c) end
     f:Note(function()
         local c = Sel()
         if not c then return "" end
+        if c.charges then return "A charges bar is segments, not an icon: nothing to grey out." end
         if not NS.Display.CanGrey(c) then
             return "Only for cooldowns, items, summons and Cooldown Manager copies: the game draws buff and debuff icons itself, and addon code can't change them in combat."
         end

@@ -1759,7 +1759,7 @@ local function UpdateResources(S)
             b.swatch:SetVertexColor(col[1], col[2], col[3], 1)
             b.icon:Hide()
         end
-        b.chip:Set(RES_CHIP[r.e.kind] or "", on and "accent" or "dim")
+        b.chip:Set(r.e.charges and "CHARGES" or RES_CHIP[r.e.kind] or "", on and "accent" or "dim")
         b.chip:ClearAllPoints()
         b.chip:SetPoint("RIGHT", -8, 0)
         b.name:SetWidth(math.max(40, rowW - 68 - b.chip.width - 16))

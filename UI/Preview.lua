@@ -914,8 +914,11 @@ end
 -- n segments in the row's own pixels (as Resources.lua draws): the class resource, or
 -- a stacks bar of the extra resources (c: the row's geometry from NS.SegmentRow,
 -- k: how many are lit, default 60 %)
-local function StyleSegs(segs, c, barW, res, px, k)
+-- charge: the spell's charges: k are full and the next one fills up (recharging); Lay:Tick
+-- moves it (segs.charge)
+local function StyleSegs(segs, c, barW, res, px, k, charge)
     local bp = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
+    segs.charge = nil
     local b = c.shared and 0 or bp
     k = k or math.max(1, math.ceil(c.n * 0.6))
     local tex, bgTex = NS.Media.Fetch("statusbar", res.texture), NS.Media.Fetch("statusbar", res.bgTexture)
@@ -943,6 +946,10 @@ local function StyleSegs(segs, c, barW, res, px, k)
         sg.fill:SetTexture(tex)
         sg.fill:SetVertexColor(c.color[1], c.color[2], c.color[3], 1)
         sg.fill:SetShown(i <= k)
+        if charge and i == k + 1 then
+            sg.fill:Show()
+            segs.charge = { sg = sg, edge = sg.edge, w = math.max(px, w - 2 * b), b = b, px = px }
+        end
     end
     for i = c.n + 1, #segs.s do
         local sg = segs.s[i]
@@ -1148,8 +1155,13 @@ function Lay:Set(o)
             sf:SetPoint("TOPLEFT", c, "TOPLEFT", x0, -y0)
             local geo = r.geo
             geo.color = PlayerClassColor()
-            -- partly filled: about half of the segments
-            StyleSegs(sf, geo, P.barW, res, px, math.max(1, math.ceil(geo.n / 2)))
+            if e.charges then
+                -- charges: all but the last one full, the last one recharging (drawn by Tick)
+                StyleSegs(sf, geo, P.barW, res, px, math.max(0, geo.n - 1), true)
+            else
+                -- partly filled: about half of the segments
+                StyleSegs(sf, geo, P.barW, res, px, math.max(1, math.ceil(geo.n / 2)))
+            end
         else
             nb = nb + 1
             local bf = self.xbars[nb]
@@ -1245,6 +1257,22 @@ function Lay:Tick(dt)
     local now = GetTime()
     for _, f in ipairs(self.act) do
         if f.innerW then TickBar(f, f.slot, now) else TickIcon(f, f.slot, now, self.desat) end
+    end
+    -- a spell's charges: the next segment fills up in 5 s, then starts again (whole pixels)
+    for _, sf in ipairs(self.xsegs) do
+        local ch = sf.charge
+        if ch and sf:IsShown() then
+            local frac = (now % 5) / 5
+            local steps = math.max(1, math.floor(ch.w * frac / ch.px + 0.5))
+            if ch.steps ~= steps then
+                ch.steps = steps
+                local fill, b = ch.sg.fill, ch.b
+                fill:ClearAllPoints()
+                fill:SetPoint("TOPLEFT", ch.edge, "TOPLEFT", b, -b)
+                fill:SetPoint("BOTTOMLEFT", ch.edge, "BOTTOMLEFT", b, b)
+                fill:SetWidth(steps * ch.px)
+            end
+        end
     end
     if self.castOn then TickBar(self.cast, self.cast.slot, now) end
     if self.gcdOn then TickBar(self.gcd, self.gcd.slot, now) end
