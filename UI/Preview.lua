@@ -839,9 +839,18 @@ local function Plan(o, S, f)
         if xdom then
             local gap = Dim(res, "dominion.gap", "dominion", "gap", 3)
             local bp = res.border and res.borderSize or 0
-            local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, Dim(res, "dominion.height", "dominion", "height", 12),
-                5, gap, bp)
-            XRow("stacks", xdom, H, { n = 5, H = H, segs = segs, segH = segH, top = top, shared = shared })
+            local segsH = Dim(res, "dominion.height", "dominion", "height", 12)
+            local timerH = Dim(res, "dominion.timerHeight", "dominion", "timerHeight", 4)
+            local R_ = NS.Resources
+            if R_ and R_.DominionRow then
+                -- the row's TOTAL height (segments + the timer strip under them) is what the stack takes
+                local d = R_.DominionRow(f, P.barW, segsH, gap, timerH, bp)
+                XRow("stacks", xdom, d.H, { n = 5, H = d.H, segs = d.segs, segH = d.segH, top = d.top, shared = d.shared,
+                    rowH = d.rowH, timerY = d.timerY, timerH = d.timerH })
+            else
+                local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, segsH, 5, gap, bp)
+                XRow("stacks", xdom, H, { n = 5, H = H, segs = segs, segH = segH, top = top, shared = shared })
+            end
         end
         -- (Doom Winds sits above Stagger and the extra mana: Resources.lua's order)
         if xdoom then XRow("bar", xdoom, Height(res, Dim(res, "doomwinds.height", "doomwinds", "height", 12), 12)) end
@@ -973,10 +982,16 @@ local function StyleSegs(segs, c, barW, res, px, k, charge)
         sg.edge:Hide(); sg.bg:Hide(); sg.fill:Hide()
     end
     if c.shared and bp > 0 then
-        -- gap 0: one border round the whole row
+        -- gap 0: one border round the whole row (the segments only, not the timer strip under them)
         segs.outer = segs.outer or segs:CreateTexture(nil, "BACKGROUND", nil, -1)
         segs.outer:SetColorTexture(unpack(res.borderColor or { 0, 0, 0, 1 }))
-        segs.outer:SetAllPoints(segs)
+        segs.outer:ClearAllPoints()
+        if c.rowH then
+            segs.outer:SetPoint("TOPLEFT", segs, "TOPLEFT", 0, 0)
+            segs.outer:SetSize(barW, c.rowH)
+        else
+            segs.outer:SetAllPoints(segs)
+        end
         segs.outer:Show()
     elseif segs.outer then
         segs.outer:Hide()
@@ -994,13 +1009,17 @@ end
 
 -- The Dominion of Argus sample: five segments (the same NS.SegmentRow as the points row): the
 -- first at 35 %, the second at 80 %, the third half filled in a dim colour (one more Hand of
--- Gul'dan brings a demon), the fourth and fifth empty; a thin line along the bottom at 60 %
--- (the portal time) and "2" on the right.
+-- Gul'dan brings a demon), the fourth and fifth empty; under them a strip of its own (the same
+-- background and border as a segment, the bar's texture, in gold) filled to 60 % (the portal
+-- time), and "2" on the right, centred on the segments. The colours are the defaults of Core.lua.
 local DOM_FILL, DOM_PORTAL, DOM_COUNT = { 0.35, 0.8, 0.5 }, 0.6, "2"
-local DOM_COLOR, DOM_PORTAL_COLOR = { 0.6, 0.35, 1, 1 }, { 1, 0.7, 0.2, 1 }
+local DOM_COLOR, DOM_TIMER_COLOR = { 0.58, 0.85, 0.25, 1 }, { 1.00, 0.70, 0.20, 1 }
 
+-- the pooled row goes to another resource: its strip and number are hidden
 local function HideDominion(sf)
-    if sf.dl then sf.dl:Hide() end
+    for _, t in ipairs({ "tedge", "tbg", "tfill" }) do
+        if sf[t] then sf[t]:Hide() end
+    end
     if sf.dnum then sf.dnum:Hide() end
 end
 
@@ -1021,20 +1040,48 @@ local function DominionDraw(sf, geo, e, barW, res, px)
             sg.fill:Show()
         end
     end
-    local pc = e.colorPortal or (res.dominion and res.dominion.colorPortal) or DOM_PORTAL_COLOR
-    if not sf.dl then sf.dl = sf:CreateTexture(nil, "OVERLAY") end
-    sf.dl:SetColorTexture(pc[1], pc[2], pc[3], pc[4] or 1)
-    sf.dl:SetSize(math.max(px, math.floor(barW * DOM_PORTAL / px) * px), 2 * px)
-    sf.dl:ClearAllPoints()
-    sf.dl:SetPoint("BOTTOMLEFT", sf, "BOTTOMLEFT", 0, 0)
-    sf.dl:Show()
+    -- the timer strip under the segments: its own border and background like a segment's
+    local pc = e.colorTimer or (res.dominion and res.dominion.colorTimer) or DOM_TIMER_COLOR
+    local tY, tH = geo.timerY, geo.timerH
+    if tY and tH and tH > 0 then
+        if not sf.tedge then
+            sf.tedge = sf:CreateTexture(nil, "BACKGROUND")
+            sf.tbg = sf:CreateTexture(nil, "BORDER")
+            sf.tfill = sf:CreateTexture(nil, "ARTWORK")
+        end
+        sf.tedge:ClearAllPoints()
+        sf.tedge:SetPoint("TOPLEFT", sf, "TOPLEFT", 0, -tY)
+        sf.tedge:SetSize(barW, tH)
+        if bp > 0 then
+            sf.tedge:SetColorTexture(unpack(res.borderColor or { 0, 0, 0, 1 }))
+            sf.tedge:Show()
+        else
+            sf.tedge:Hide()
+        end
+        for _, t in ipairs({ sf.tbg, sf.tfill }) do
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", sf.tedge, "TOPLEFT", bp, -bp)
+        end
+        local innerW, innerH = math.max(px, barW - 2 * bp), math.max(px, tH - 2 * bp)
+        sf.tbg:SetSize(innerW, innerH)
+        sf.tbg:SetTexture(NS.Media.Fetch("statusbar", res.bgTexture))
+        sf.tbg:SetVertexColor(unpack(res.bgColor or { 0, 0, 0, 0.6 }))
+        sf.tbg:Show()
+        sf.tfill:SetSize(math.max(px, math.floor(innerW * DOM_PORTAL / px + 0.5) * px), innerH)
+        sf.tfill:SetTexture(NS.Media.Fetch("statusbar", res.texture))
+        sf.tfill:SetVertexColor(pc[1], pc[2], pc[3], pc[4] or 1)
+        sf.tfill:Show()
+    else
+        HideDominion(sf)
+    end
     if not sf.dnum then
         sf.dnum = Text(sf)
         sf.dnum:SetTextColor(1, 1, 1, 1)
     end
     SetFont(sf.dnum, res.font, res.fontSize or 12, res.outline)
     sf.dnum:ClearAllPoints()
-    sf.dnum:SetPoint("RIGHT", sf, "RIGHT", -4 * px, 0)
+    -- (centred on the segments, not on the whole row with the strip)
+    sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px, -((geo.rowH or geo.H) / 2))
     sf.dnum:SetText(DOM_COUNT)
     sf.dnum:Show()
 end

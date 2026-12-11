@@ -981,8 +981,47 @@ StaleCheck = function()
     return did
 end
 
+-- A profile set up before the extra bars (mana, Stagger, Doom Winds, Dominion) were part of
+-- the setup's width fit has bars of the fit's width and these at the default. Once per
+-- profile (barFit.extras marks it done): an extra bar still at the default width gets the
+-- fit's width, off or on. Every record L.Fit makes carries the mark, so a width the
+-- player sets to the default afterwards is never changed. A profile with no fit, or no
+-- plain width in it, is left as it is. Out of combat only (Scan runs again after it).
+local EXTRA_BARS = { "mana", "stagger", "doomwinds", "dominion" }
+local function CatchUpExtras()
+    local fit = NS.db and NS.db.barFit
+    if type(fit) ~= "table" or fit.extras == true or not Plain(fit.w) or InCombatLockdown() then return end
+    local res = NS.db.resources
+    local defs = NS.DEFAULTS and NS.DEFAULTS.resources
+    if type(res) ~= "table" or type(defs) ~= "table" then return end
+    local changed = false
+    for _, key in ipairs(EXTRA_BARS) do
+        local t, d = res[key], defs[key]
+        if type(t) == "table" and type(d) == "table" and Plain(t.width) and Plain(d.width)
+            and t.width == d.width and t.width ~= fit.w then
+            t.width = fit.w
+            changed = true
+        end
+    end
+    fit.extras = true
+    if changed then
+        if NS.Resources and NS.Resources.Layout then
+            local ok, err = pcall(NS.Resources.Layout)
+            if not ok then NS.Error("layouts", err) end
+        end
+        if NS.Unlock and NS.Unlock.QueueSync then
+            local ok, err = pcall(NS.Unlock.QueueSync)
+            if not ok then NS.Error("layouts", err) end
+        end
+    end
+end
+
 local function Scan()
     if not (NS.db and NS.SpecReady() and NS.Display and NS.Display.built) then return end
+    do
+        local okC, errC = pcall(CatchUpExtras)
+        if not okC then NS.Error("layouts", errC) end
+    end
     restaleHalt, restaleRuns = false, 0                  -- (an event: something new)
     local ok, again = pcall(StaleCheck)
     if not ok then NS.Error("layouts", again) elseif again then Restale(0.8) end
@@ -1703,7 +1742,9 @@ end
 --     main row takes the record over (def is nil again). nil otherwise.
 
 local FIT_MIN, FIT_MAX, FIT_CHANGE = 150, 420, 0.20
-local BAR_KEYS = { { "resources", "power" }, { "resources", "class" }, { "castbars", "cast" }, { "castbars", "gcd" } }
+-- (the extra bars too, off or on: a bar that is off gets the stored width for the day it is switched on)
+local BAR_KEYS = { { "resources", "power" }, { "resources", "class" }, { "castbars", "cast" }, { "castbars", "gcd" },
+    { "resources", "mana" }, { "resources", "stagger" }, { "resources", "doomwinds" }, { "resources", "dominion" } }
 
 -- the icons the game shows in a group (Render/Bars.lua: the aura is switched on
 -- and its talent condition is met); the spec being played only: the talents of
@@ -1821,6 +1862,8 @@ function L.Fit(tag, first, copied)
     -- newW / newSpec: the width the bars have after this and the spec it came from
     -- newDef: the width is only the default times k (no main row gave it)
     local newW, newSpec, newDef
+    -- the record covers the extra bars once a fit has looked at them (see CatchUpExtras)
+    local covered = fit ~= nil and fit.extras == true
     if fit and sameK and not first and not fit.def and fit.spec ~= nil and fit.spec ~= spec and Plain(fit.w) then
         -- (copied sizes keep the Utility step of the record's own factor)
         if copied then NS.Looks.UseStep(NS.Looks.UtilityStep(k)) end
@@ -1858,11 +1901,14 @@ function L.Fit(tag, first, copied)
             end
         end
         if W or byDefault then
+            covered = true
             for _, bk in ipairs(BAR_KEYS) do
-                local t = NS.db[bk[1]][bk[2]]
-                local def = NS.DEFAULTS[bk[1]][bk[2]].width
-                local want = W or NS.Looks.Scaled(def, k, "width")
-                if type(t) == "table" and t.width ~= want
+                -- (a section or a bar this version or profile doesn't have is skipped)
+                local sect, dsect = NS.db[bk[1]], NS.DEFAULTS[bk[1]]
+                local t = type(sect) == "table" and sect[bk[2]] or nil
+                local def = type(dsect) == "table" and type(dsect[bk[2]]) == "table" and dsect[bk[2]].width or nil
+                local want = def and (W or NS.Looks.Scaled(def, k, "width")) or nil
+                if def and type(t) == "table" and Plain(t.width) and t.width ~= want
                     and (t.width == def or (not byDefault and fit and fit.w and t.width == fit.w)) then
                     rec.widths[#rec.widths + 1] = { t = t, old = t.width, new = want }
                     t.width = want
@@ -1890,7 +1936,7 @@ function L.Fit(tag, first, copied)
     if not (rec.cls or rec.icons or #rec.widths > 0) and (same or (not fit and newW == nil)) then return nil end
     rec.oldFit = fit
     local cls = rec.cls and { point = rec.cls.new.point, x = rec.cls.new.x, y = rec.cls.new.y } or (fit and fit.cls)
-    rec.newFit = { w = newW, spec = newSpec, cls = cls, k = newK, def = newDef }
+    rec.newFit = { w = newW, spec = newSpec, cls = cls, k = newK, def = newDef, extras = covered or nil }
     NS.db.barFit = rec.newFit
     -- draw it now (a look's Apply draws again after this, which does no harm; the
     -- guide does not): the groups' sizes, then the bars, which the free places
@@ -1937,6 +1983,8 @@ function L.UndoFit(rec)
     end
     local c = rec.cls
     if c and AtPlace(c.t.pos, c.new.point, c.new.x, c.new.y) then c.t.pos = c.old end
+    -- (the old record comes back with its own mark: a marked one stays marked, an unmarked
+    -- one is caught up by the next scan, as if this setup had not been made)
     if NS.db.barFit == rec.newFit then NS.db.barFit = rec.oldFit end
 end
 
