@@ -1078,7 +1078,8 @@ end
 -- released. T-155 (3): the count went onto the border (ABOVERIGHT -2, -5), so the room above the
 -- buffs is smaller than the one laid out before. T-156 (4): -2, -2, the room grows by 3 units.
 -- T-157 (5): -4, -7, the room shrinks by 5 units against that.
-local STACK_ROOM_MARK = 5
+-- T-158 (6): -5, -8, one unit less again.
+local STACK_ROOM_MARK = 6
 local function CatchUpStackRoom()
     local marks = NS.db and NS.db.roomSpecs
     if type(marks) ~= "table" or InCombatLockdown() then return end

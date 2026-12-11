@@ -26,7 +26,7 @@ end
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 7,
+    version = 8,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
@@ -105,7 +105,7 @@ NS.DEFAULTS = {
             name = { pos = "BELOW", x = 0, y = -2, show = false },
             time = { pos = "CENTER", x = 0, y = 0 },
             -- T-153: above the icon, top right (the count sat over the time)
-            stacks = { pos = "ABOVERIGHT", x = -4, y = -7 },
+            stacks = { pos = "ABOVERIGHT", x = -5, y = -8 },
         },
     },
     -- the glow and pandemic looks, global (the defaults; groups and auras may have their own)
@@ -276,20 +276,21 @@ local function Prepare(p)
         and type(res.power) == "table" and res.power.enabled == false then
         res.souls = { enabled = false }
     end
-    -- T-153 / T-155 / T-156 / T-157 (versions 4 to 7): the icon stack count moves above the
-    -- icon, onto its top border (ABOVERIGHT, -2, -5), and settles at -4, -7. Only a profile
-    -- whose count is still exactly a former default (bottom right -1, 2 before T-153; above
-    -- the icon 0, 0 in T-153; -2, -5 in T-155; -2, -2 in T-156) follows, in one step whatever
-    -- version it comes from; one the player placed is left alone. Before the defaults are merged.
-    if (p.version or 0) < 7 then
+    -- T-153 / T-155 / T-156 / T-157 / T-158 (versions 4 to 8): the icon stack count moves above the
+    -- icon, onto its top border (ABOVERIGHT, -2, -5), and settles at -5, -8 (T-158). Only a
+    -- profile whose count is still exactly a former default (bottom right -1, 2 before T-153;
+    -- above the icon 0, 0 in T-153; -2, -5 in T-155; -2, -2 in T-156; -4, -7 in T-157) follows,
+    -- in one step whatever version it comes from; one the player placed is left alone.
+    -- Before the defaults are merged.
+    if (p.version or 0) < 8 then
         local tl = type(p.textLayout) == "table" and p.textLayout.icons
         local st = type(tl) == "table" and tl.stacks
         if type(st) == "table" and ((st.pos == "BOTTOMRIGHT" and st.x == -1 and st.y == 2)
             or (st.pos == "ABOVERIGHT" and ((st.x == 0 and st.y == 0) or (st.x == -2 and st.y == -5)
-                or (st.x == -2 and st.y == -2)))) then
+                or (st.x == -2 and st.y == -2) or (st.x == -4 and st.y == -7)))) then
             tl.stacks = NS.CopyTable(NS.DEFAULTS.textLayout.icons.stacks)
         end
-        p.version = 7
+        p.version = 8
     end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)

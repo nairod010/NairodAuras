@@ -421,18 +421,26 @@ function NS.StackEntry(gid)
     if NS.IsAuraGroup(gid) then return e, true end
     -- (T-155: inside the icon at the top corner, X nudge only: the Y nudge of the default,
     -- -5, lowers the count onto the border of an aura icon and would push this one into the time)
-    -- T-157: X is the nudge past the border's default (-4 on the right: 2 beyond the icon's
-    -- own 2 inset), so inside it is that nudge + 2 towards the icon: the default sits at -2 as
-    -- before, a hand-set one keeps its distance from the default; never out of the icon.
+    -- T-157 / T-158: the inside X is relative to the default: the default sits 2 in from the
+    -- corner (the place the main and Utility counts have always had), and a hand-set X moves it
+    -- by the distance it is from the default (mirrored on the left side, where the default
+    -- would be -D.x); never out of the icon. Nothing to change when the default moves.
+    local D = NS.DEFAULTS.textLayout.icons.stacks
     local x = e.x or 0
-    if pos == "ABOVERIGHT" then x = math.min(0, x + 2) elseif pos == "ABOVELEFT" then x = math.max(0, x - 2) end
+    if pos == "ABOVERIGHT" then
+        x = math.min(0, -2 + (x - D.x))
+    elseif pos == "ABOVELEFT" then
+        x = math.max(0, 2 + (x + D.x))
+    end
     return { pos = INSIDE[pos] or "TOPRIGHT", x = x, y = math.max(0, e.y or 0) }, false
 end
 
 -- T-155: the sizes an icon group's time and stack count are DRAWN at (settings stay as they
 -- are), for an icon of height ih (UI units; default the style's own):
 --   an aura group whose count is ABOVE*: the count reaches down into the icon (onto its top
---     border), so the time is drawn at 85 % of its size (at least 8);
+--     border), so the time is drawn at 85 % of its size, and no larger than keeps one unit
+--     between the count's box (as far below the icon's top edge as the Y nudge puts it) and
+--     the centred time box (T-158), at least 8;
 --   any other icon group with an ABOVE* count (now inside the top corner): the count is
 --     capped so that its box (its size tall from the icon's top edge) ends one unit above
 --     the time box (centred, the time's size tall), at least 8;
@@ -445,8 +453,14 @@ function NS.IconTextSizes(s, gid, ih)
     if type(e) ~= "table" or type(e.pos) ~= "string" or e.pos:sub(1, 5) ~= "ABOVE" or s.showStacks == false then
         return fsz, ssz
     end
-    if NS.IsAuraGroup(gid) then return math.max(8, math.floor(fsz * 0.85)), ssz end
     ih = ih or select(2, NS.IconDims(s))
+    if NS.IsAuraGroup(gid) then
+        local ts = math.floor(fsz * 0.85)
+        -- (PlaceText lifts the count 2: its box ends -(y + 2) below the icon's top edge)
+        local inside = -((e.y or 0) + 2)
+        if inside > 0 then ts = math.min(ts, math.floor(ih - 2 * inside - 2)) end
+        return math.max(8, ts), ssz
+    end
     return fsz, math.min(ssz, math.max(8, math.floor(ih / 2 - fsz / 2 - 1)))
 end
 
