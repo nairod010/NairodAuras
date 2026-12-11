@@ -2,8 +2,9 @@
 -- colour: surfaces, lines and text are white at some alpha, so they sit on
 -- any shade of the background. The widgets the pages are built from:
 -- buttons, animated pill toggles, thin sliders with a value box, flat
--- dropdowns (Blizzard's menu system), colour swatches, edit boxes, and a
--- two-column form builder whose settings can be found with the search box.
+-- dropdowns and menus (our own, UI.Menu), a dialog (UI.Dialog), colour
+-- swatches, edit boxes, and a two-column form builder whose settings can be
+-- found with the search box.
 -- The font is the one picked for the options window (NS.Media.UIFont).
 -- Only Blizzard's plain white texture and a circle mask are used.
 local ADDON, NS = ...
@@ -87,14 +88,20 @@ end
 -- Widgets
 ----------------------------------------------------------------------------
 
--- style: "accent" (the accent colour, for the main action) or nil (plain)
+-- style: "accent" (the accent colour, for the main action), "danger" (the
+-- same in red, for an action that deletes or replaces something) or nil (plain)
 function UI.Button(parent, text, w, h, onClick, style)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(w or 110, h or 24)
-    local accent = style == "accent"
-    local bg, bgHi = accent and C.accentSoft or { 1, 1, 1, 0.05 }, accent and { 0.31, 0.76, 0.97, 0.28 } or { 1, 1, 1, 0.10 }
-    local edge, edgeHi = accent and C.accentMid or C.edge, C.accent
-    local txt, txtHi = accent and C.accent or { 1, 1, 1, 0.78 }, { 1, 1, 1, 1 }
+    local accent, danger = style == "accent", style == "danger"
+    local bg, bgHi = { 1, 1, 1, 0.05 }, { 1, 1, 1, 0.10 }
+    local edge, edgeHi = C.edge, C.accent
+    local txt, txtHi = { 1, 1, 1, 0.78 }, { 1, 1, 1, 1 }
+    if accent then
+        bg, bgHi, edge, txt = C.accentSoft, { 0.31, 0.76, 0.97, 0.28 }, C.accentMid, C.accent
+    elseif danger then
+        bg, bgHi, edge, edgeHi, txt = { 0.94, 0.38, 0.38, 0.15 }, { 0.94, 0.38, 0.38, 0.28 }, { 0.94, 0.38, 0.38, 0.55 }, C.danger, C.danger
+    end
     b.bg = UI.Tex(b, "BACKGROUND", bg)
     b.bg:SetAllPoints()
     b.outline = UI.Outline(b, edge)
@@ -291,9 +298,8 @@ local function Chevron(parent, anchor, x)
     return function(c) for _, l in ipairs(lines) do l:SetVertexColor(unpack(c)) end end
 end
 
--- A flat dropdown: items() -> { { text, value }, ... }. Opens Blizzard's menu.
--- decorate(button, value): optional, styles a menu line (a font preview, say)
-function UI.Dropdown(parent, width, items, get, set, decorate)
+-- A flat dropdown: items() -> { { text, value }, ... }. Opens UI.Menu.
+function UI.Dropdown(parent, width, items, get, set)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(width or 170, 22)
     b.bg = UI.Tex(b, "BACKGROUND", C.field)
@@ -306,16 +312,13 @@ function UI.Dropdown(parent, width, items, get, set, decorate)
     b:SetScript("OnEnter", function() b.outline(C.accent); b.arrow(C.accent) end)
     b:SetScript("OnLeave", function() b.outline(C.edge); b.arrow(C.dim) end)
     b:SetScript("OnClick", function()
-        MenuUtil.CreateContextMenu(b, function(_, root)
+        UI.Menu(b, function(root)
             root:SetScrollMode(320)
             for _, it in ipairs(items()) do
-                local d = root:CreateRadio(it[1], function() return get() == it[2] end, function()
+                root:CreateRadio(it[1], function() return get() == it[2] end, function()
                     set(it[2])
                     UI.RefreshAll()
-                end, it[2])
-                if decorate and d and d.AddInitializer then
-                    d:AddInitializer(function(button) pcall(decorate, button, it[2]) end)
-                end
+                end)
             end
         end)
     end)
@@ -557,11 +560,11 @@ function UI.MediaPicker(parent, width, kind, get, set, tint)
     return b
 end
 
--- a dropdown that runs actions: build(root) fills Blizzard's menu
+-- a dropdown that runs actions: build(root) fills the UI.Menu
 function UI.MenuButton(parent, width, text, build)
-    local b = UI.Dropdown(parent, width, function() return {} end, function() end, function() end)
+    local b = UI.Dropdown(parent, width, function() return {} end, function() end)
     b:SetScript("OnClick", function()
-        MenuUtil.CreateContextMenu(b, function(_, root)
+        UI.Menu(b, function(root)
             root:SetScrollMode(360)
             build(root)
         end)
@@ -834,4 +837,611 @@ function UI.ScrollBody(parent, width)
     content:SetSize(width, 1)
     sf:SetScrollChild(content)
     return sf, content
+end
+
+----------------------------------------------------------------------------
+-- A small modal dialog in the options look (instead of Blizzard's popups):
+-- a title, a wrapped text, an optional edit box, and a main and a cancel
+-- button. One frame, built on first use and reused.
+--   UI.Dialog{ title, text, edit = "initial text" (nil: no edit box),
+--              accept = "OK", cancel = "Cancel", danger = true (a red main button),
+--              onAccept = function(text) ... end, owner = frame, onCancel = fn }
+-- onAccept may return false and a reason: the dialog stays open and shows it.
+-- Keys go through a focused edit box (the visible one, or a hidden one when
+-- there is none): Enter accepts and Escape cancels, so only the dialog
+-- closes, and no SetPropagateKeyboardInput (restricted in combat) is needed.
+-- Nothing here is protected, so a dialog can be used with the mouse in combat.
+-- But it holds the keyboard and the clicks on the world, so one that is open
+-- when combat starts is cancelled (the player must keep moving and casting);
+-- one the player opens during combat stays.
+----------------------------------------------------------------------------
+
+local dialog                                    -- the one dialog frame
+local dialogOwners = setmetatable({}, { __mode = "k" })
+local DLG_W, DLG_PAD = 380, 18
+
+local function BuildDialog()
+    -- blocks and dims what is behind; a click on it accepts nothing
+    local catcher = CreateFrame("Button", nil, UIParent)
+    catcher:SetAllPoints(UIParent)
+    catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+    catcher:SetFrameLevel(100)
+    catcher:EnableMouse(true)
+    catcher:EnableMouseWheel(true)
+    catcher:SetScript("OnMouseWheel", function() end)
+    catcher:Hide()
+    UI.Tex(catcher, "BACKGROUND", { 0, 0, 0, 0.55 }):SetAllPoints()
+
+    local D = CreateFrame("Frame", nil, UIParent)
+    D:SetFrameStrata("FULLSCREEN_DIALOG")
+    D:SetFrameLevel(110)
+    D:SetClampedToScreen(true)
+    D:EnableMouse(true)
+    D:SetWidth(DLG_W)
+    D:Hide()
+    D.catcher = catcher
+    UI.Tex(D, "BACKGROUND", C.raised):SetAllPoints()
+    D.outline = UI.Outline(D, C.accent)
+
+    D.bar = UI.Tex(D, "ARTWORK", C.accent)
+    D.bar:SetSize(3, 16)
+    D.bar:SetPoint("TOPLEFT", DLG_PAD, -DLG_PAD)
+    D.title = UI.Text(D, "", 15, C.text)
+    D.title:SetPoint("LEFT", D.bar, "RIGHT", 8, 0)
+    D.title:SetPoint("RIGHT", D, "RIGHT", -DLG_PAD, 0)
+    local rule = UI.Tex(D, "ARTWORK", C.line)
+    rule:SetPoint("TOPLEFT", DLG_PAD, -(DLG_PAD + 24))
+    rule:SetPoint("TOPRIGHT", -DLG_PAD, -(DLG_PAD + 24))
+    rule:SetHeight(1)
+
+    D.body = UI.Text(D, "", 12, C.text)
+    D.body:SetWordWrap(true)
+    D.body:SetJustifyV("TOP")
+    D.body:SetWidth(DLG_W - 2 * DLG_PAD)
+
+    D.field = UI.Field(D, DLG_W - 2 * DLG_PAD, 26)
+    -- the hidden edit box that takes the keys when there is no visible one
+    D.hidden = CreateFrame("EditBox", nil, D)
+    D.hidden:SetSize(1, 1)
+    D.hidden:SetPoint("TOPLEFT", D, "TOPLEFT", 0, 0)
+    D.hidden:SetAlpha(0)
+    D.hidden:SetAutoFocus(false)
+    UI.SetFont(D.hidden, 12)
+
+    D.err = UI.Text(D, "", 11, C.danger)
+    D.err:SetWordWrap(true)
+    D.err:SetJustifyV("MIDDLE")
+
+    D.ok = UI.Button(D, "OK", 100, 26, function() D:Accept() end, "accent")
+    D.okDanger = UI.Button(D, "OK", 100, 26, function() D:Accept() end, "danger")
+    D.no = UI.Button(D, "Cancel", 90, 26, function() D:Cancel() end)
+
+    -- a click on the dialog itself gives the keys back to its edit box
+    D:SetScript("OnMouseDown", function() if D.eb then D.eb:SetFocus() end end)
+    catcher:SetScript("OnClick", function() if D.eb then D.eb:SetFocus() end end)
+
+    for _, eb in ipairs({ D.field.eb, D.hidden }) do
+        eb:SetScript("OnEnterPressed", function() D:Accept() end)
+        eb:SetScript("OnEscapePressed", function() D:Cancel() end)
+        eb:SetScript("OnTextChanged", function(_, user) if user then D.err:SetText("") end end)
+        -- the keys stay with the dialog while it is open
+        eb:SetScript("OnEditFocusLost", function(self)
+            if D:IsShown() and D.eb == self then
+                C_Timer.After(0, function()
+                    if D:IsShown() and D.eb == self and not self:HasFocus() then self:SetFocus() end
+                end)
+            end
+        end)
+    end
+
+    D:RegisterEvent("PLAYER_REGEN_DISABLED")
+    D:SetScript("OnEvent", function(self) if self:IsShown() then self:Cancel() end end)
+
+    function D:Close()
+        self.opts, self.owner = nil, nil
+        self.eb = nil
+        catcher:Hide()
+        self:Hide()
+    end
+
+    function D:Cancel()
+        local o = self.opts
+        self:Close()
+        if o and o.onCancel then xpcall(o.onCancel, geterrorhandler()) end
+    end
+
+    function D:Accept()
+        local o = self.opts
+        if not o then return end
+        local text = self.hasEdit and self.eb:GetText() or nil
+        local ok, accepted, why = xpcall(o.onAccept or function() end, geterrorhandler(), text)
+        if self.opts ~= o then return end           -- onAccept opened another dialog
+        if ok and accepted == false then
+            self.err:SetText(type(why) == "string" and why or "")
+            self.eb:SetFocus()
+            return
+        end
+        self:Close()
+    end
+
+    return D
+end
+
+function UI.Dialog(opts)
+    dialog = dialog or BuildDialog()
+    local D = dialog
+    -- a second dialog replaces the first one; its onAccept doesn't run
+    D.opts, D.owner = opts, opts.owner
+    D.hasEdit = opts.edit ~= nil
+
+    local scale = opts.owner and opts.owner.GetEffectiveScale
+        and opts.owner:GetEffectiveScale() / UIParent:GetEffectiveScale() or 1
+    D:SetScale(scale > 0 and scale or 1)
+
+    D.outline(opts.danger and C.danger or C.accent)
+    D.bar:SetVertexColor(unpack(opts.danger and C.danger or C.accent))
+    D.title:SetText(opts.title or "")
+    D.err:SetText("")
+
+    -- the height follows the wrapped text
+    D.body:ClearAllPoints()
+    D.body:SetPoint("TOPLEFT", D, "TOPLEFT", DLG_PAD, -(DLG_PAD + 36))
+    D.body:SetText(opts.text or "")
+    local y = DLG_PAD + 36 + math.ceil(D.body:GetStringHeight()) + 12
+    D.field:ClearAllPoints()
+    if D.hasEdit then
+        D.field:SetPoint("TOPLEFT", D, "TOPLEFT", DLG_PAD, -y)
+        D.field:Show()
+        y = y + 26 + 12
+        D.eb = D.field.eb
+        D.eb:SetText(opts.edit)
+        D.hidden:Hide()
+    else
+        D.field:Hide()
+        D.eb = D.hidden
+        D.hidden:Show()
+        D.hidden:SetText("")
+    end
+    D:SetHeight(y + 26 + DLG_PAD)
+
+    local main = opts.danger and D.okDanger or D.ok
+    D.ok:SetShown(not opts.danger)
+    D.okDanger:SetShown(opts.danger == true)
+    main:SetLabel(opts.accept or "OK")
+    D.no:SetLabel(opts.cancel or "Cancel")
+    main:ClearAllPoints()
+    main:SetPoint("BOTTOMRIGHT", D, "BOTTOMRIGHT", -DLG_PAD, DLG_PAD)
+    D.no:ClearAllPoints()
+    D.no:SetPoint("RIGHT", main, "LEFT", -8, 0)
+    -- a reason sits left of the buttons
+    D.err:ClearAllPoints()
+    D.err:SetPoint("BOTTOMLEFT", D, "BOTTOMLEFT", DLG_PAD, DLG_PAD)
+    D.err:SetPoint("TOPRIGHT", D.no, "TOPLEFT", -10, 0)
+    D.err:SetMaxLines(2)
+
+    D:ClearAllPoints()
+    D:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+
+    -- it goes away with the window it opened from
+    local owner = opts.owner
+    if owner and owner.HookScript and not dialogOwners[owner] then
+        dialogOwners[owner] = true
+        owner:HookScript("OnHide", function()
+            if dialog and dialog:IsShown() and dialog.owner == owner then dialog:Close() end
+        end)
+    end
+
+    D.catcher:Show()
+    D:Show()
+    D.eb:SetFocus()
+    if D.hasEdit then D.eb:HighlightText() end
+    -- the key focus may not hold on the frame it was asked in: ask again next frame
+    C_Timer.After(0, function()
+        if D:IsShown() and D.opts == opts and not D.eb:HasFocus() then
+            D.eb:SetFocus()
+            if D.hasEdit then D.eb:HighlightText() end
+        end
+    end)
+end
+
+----------------------------------------------------------------------------
+-- Menus in the options look (instead of Blizzard's menu system)
+--   UI.Menu(owner, build, opts)
+-- build(root) fills the menu with the calls the pages already use:
+--   root:CreateTitle(text)                       a dim, non-clickable line
+--   root:CreateButton(text, fn)                  runs fn and closes; with no fn
+--                                                and children it is a submenu
+--   root:CreateRadio(text, isSelected, onPick)   a choice (the chosen one is marked)
+--   root:CreateCheckbox(text, isSelected, onToggle)  ticks; the menu stays open
+--   root:CreateDivider()
+--   root:SetScrollMode(height)                   at most this tall, then scrolls
+-- Every Create... returns its entry, which takes the same calls (children make
+-- a submenu). What a click does, as in Blizzard's menus: a checkbox refreshes
+-- and stays open, everything else closes; fn may return UI.MenuAnswer.Open
+-- (stay, unchanged), .Refresh (stay, marks re-read) or .Close.
+-- opts.cursor: open at the mouse (default: under the owner, as wide as it).
+-- One menu at a time. It closes on a click outside, Escape (only the menu),
+-- when the owner hides, and when combat starts. Nothing runs while closed.
+----------------------------------------------------------------------------
+
+UI.MenuAnswer = { Open = 1, Refresh = 2, Close = 3 }
+local MR = UI.MenuAnswer
+
+local MENU_ROW, MENU_DIV, MENU_PAD = 22, 7, 4
+local MENU_MIN_W, MENU_MAX_W = 150, 420
+local menu                                       -- the one manager, built on first use
+
+local Node = {}
+Node.__index = Node
+local function NewNode(kind, text, fn, isSel)
+    return setmetatable({ kind = kind, text = text, fn = fn, isSel = isSel }, Node)
+end
+local function AddNode(self, n)
+    self.items = self.items or {}
+    self.items[#self.items + 1] = n
+    return n
+end
+function Node:CreateTitle(text) return AddNode(self, NewNode("title", text)) end
+function Node:CreateButton(text, fn) return AddNode(self, NewNode("button", text, fn)) end
+function Node:CreateRadio(text, isSelected, onPick) return AddNode(self, NewNode("radio", text, onPick, isSelected)) end
+function Node:CreateCheckbox(text, isSelected, onToggle) return AddNode(self, NewNode("check", text, onToggle, isSelected)) end
+function Node:CreateDivider() return AddNode(self, NewNode("divider")) end
+function Node:SetScrollMode(height) self.maxHeight = height end
+
+-- an error in isSelected is reported like the others, and the entry shows unmarked
+local function Eval(fn)
+    local ok, v = xpcall(fn, geterrorhandler())
+    return ok and v and true or false
+end
+
+-- a frame's rectangle in UIParent's units
+local function Rect(f)
+    local l, b, w, h = f:GetRect()
+    if not l then return end
+    local k = f:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    return l * k, b * k, (l + w) * k, (b + h) * k
+end
+
+-- two thin rotated strokes: a chevron (">") and a tick
+local function Stroke(parent, color, len)
+    local t = UI.Tex(parent, "OVERLAY", color)
+    t:SetSize(len, 1.5)
+    return t
+end
+
+local function BuildLine(M, P)
+    local L = CreateFrame("Button", nil, P.clip)
+    L.panel = P
+    L.sel = UI.Tex(L, "BACKGROUND", C.accentSoft)
+    L.sel:SetAllPoints()
+    L.cur = UI.Tex(L, "OVERLAY", C.accent)
+    L.cur:SetPoint("TOPLEFT")
+    L.cur:SetPoint("BOTTOMLEFT")
+    L.cur:SetWidth(3)
+    UI.Tex(L, "HIGHLIGHT", { 1, 1, 1, 0.06 }):SetAllPoints()
+    L.rule = UI.Tex(L, "ARTWORK", C.line)
+    L.rule:SetPoint("LEFT", 6, 0)
+    L.rule:SetPoint("RIGHT", -6, 0)
+    L.rule:SetHeight(1)
+    L.text = UI.Text(L, "", 12, C.text)
+    -- the check box and its tick
+    L.box = CreateFrame("Frame", nil, L)
+    L.box:SetSize(12, 12)
+    L.box:SetPoint("LEFT", 8, 0)
+    UI.Tex(L.box, "BACKGROUND", C.field):SetAllPoints()
+    UI.Outline(L.box, C.edge)
+    L.tick = {}
+    for i, spec in ipairs({ { 4, -45, -2, -1 }, { 8, 55, 1.5, 0.5 } }) do
+        local s = Stroke(L.box, C.accent, spec[1])
+        s:SetRotation(math.rad(spec[2]))
+        s:SetPoint("CENTER", L.box, "CENTER", spec[3], spec[4])
+        L.tick[i] = s
+    end
+    -- the submenu chevron
+    L.chev = {}
+    for i, spec in ipairs({ { -45, 2 }, { 45, -2 } }) do
+        local s = Stroke(L, C.dim, 5)
+        s:SetRotation(math.rad(spec[1]))
+        s:SetPoint("CENTER", L, "RIGHT", -11, spec[2])
+        L.chev[i] = s
+    end
+    L:SetScript("OnClick", function(self) M:Click(self) end)
+    L:SetScript("OnEnter", function(self) M:Hover(self) end)
+    return L
+end
+
+local function BuildPanel(M, depth)
+    local P = CreateFrame("Frame", nil, M)
+    P.depth = depth
+    P:SetFrameStrata("FULLSCREEN_DIALOG")
+    P:SetFrameLevel(30 + depth * 10)
+    P:SetClampedToScreen(true)
+    P:EnableMouse(true)
+    P:EnableMouseWheel(true)
+    P:Hide()
+    UI.Tex(P, "BACKGROUND", C.side):SetAllPoints()
+    UI.Outline(P, C.accent)
+    P.clip = CreateFrame("Frame", nil, P)
+    P.clip:SetPoint("TOPLEFT", 1, -MENU_PAD)
+    P.clip:SetPoint("BOTTOMRIGHT", -1, MENU_PAD)
+    P.clip:SetClipsChildren(true)
+    P.thumb = UI.Tex(P, "OVERLAY", C.faint)
+    P.thumb:SetWidth(2)
+    P.thumb:Hide()
+    P.lines = {}
+    -- a hidden string for measuring text at this panel's scale
+    P.measure = P:CreateFontString(nil, "OVERLAY")
+    UI.SetFont(P.measure, 12)
+    P.measure:SetWordWrap(false)
+    P.measure:SetAlpha(0)
+    P:SetScript("OnMouseWheel", function(self, d)
+        -- a submenu hangs from a pooled line: scrolling would leave it behind
+        M:CloseFrom(self.depth + 1)
+        self.scroll = self.scroll - d * MENU_ROW * 2
+        M:Render(self)
+    end)
+    return P
+end
+
+local function BuildMenu()
+    local M = CreateFrame("Frame", nil, UIParent)
+    M:SetAllPoints(UIParent)
+    M:SetFrameStrata("FULLSCREEN_DIALOG")
+    M:SetFrameLevel(20)
+    M:Hide()
+    M.panels = {}
+    M.scale = 1
+    UI.menuFrame = M                              -- so the frame picker can skip it
+
+    -- a click anywhere else closes the menu and nothing else
+    local catcher = CreateFrame("Button", nil, M)
+    catcher:SetAllPoints(M)
+    catcher:RegisterForClicks("AnyDown")
+    catcher:EnableMouseWheel(true)
+    catcher:SetScript("OnMouseWheel", function() end)
+    catcher:SetScript("OnClick", function() M:Close() end)
+    -- Escape closes only the menu; every other key goes on. Keyboard capture
+    -- is only used out of combat (the propagate call is restricted in it).
+    catcher:SetScript("OnKeyDown", function(self, key)
+        if InCombatLockdown() then return end
+        if key == "ESCAPE" then
+            self:SetPropagateKeyboardInput(false)
+            M:Close()
+        else
+            self:SetPropagateKeyboardInput(true)
+        end
+    end)
+    M.catcher = catcher
+
+    M:SetScript("OnEvent", function(self) self:Close() end)
+    M:SetScript("OnUpdate", function(self)
+        if not (self.owner and self.owner:IsVisible()) then self:Close() return end
+        local p = self.pending
+        if p and GetTime() >= p.at then
+            self.pending = nil
+            local child = self.panels[p.depth + 1]
+            -- the mouse made it to the submenu: leave it open
+            if not (child and child:IsMouseOver()) then
+                self:CloseFrom(p.depth + 1)
+                if p.node.items and p.line.node == p.node then self:OpenSub(p.line) end
+                self:Render(self.panels[p.depth])
+            end
+        end
+    end)
+
+    function M:Panel(depth)
+        local P = self.panels[depth]
+        if not P then
+            P = BuildPanel(self, depth)
+            self.panels[depth] = P
+        end
+        P:SetScale(self.scale)
+        return P
+    end
+
+    function M:CloseFrom(depth)
+        self.pending = nil
+        for i = depth, #self.panels do self.panels[i]:Hide() end
+    end
+
+    function M:Close()
+        self.pending, self.root, self.owner = nil, nil, nil
+        self:UnregisterEvent("PLAYER_REGEN_DISABLED")
+        self.catcher:EnableKeyboard(false)
+        for _, P in ipairs(self.panels) do P:Hide() end
+        self:Hide()
+    end
+
+    -- size a panel for the entries of `node`
+    function M:Layout(P, node, minW)
+        local rows, y = {}, 0
+        for _, n in ipairs(node.items) do
+            local row = { node = n, y = y, h = n.kind == "divider" and MENU_DIV or MENU_ROW,
+                l = n.kind == "check" and 28 or 12, r = n.items and 24 or 12 }
+            rows[#rows + 1] = row
+            y = y + row.h
+        end
+        local cap = math.floor(UIParent:GetHeight() * 0.9 / self.scale)
+        if node.maxHeight then cap = math.min(cap, node.maxHeight) end
+        local h = math.min(y + 2 * MENU_PAD, cap)
+        -- a list that scrolls loses 4 px per line to its thumb. The text is
+        -- measured on a string of the panel itself (same scale, so the same
+        -- pixel rounding), with a little slack.
+        local room = (y > h - 2 * MENU_PAD and 4 or 0) + 2
+        local widest = 0
+        for _, row in ipairs(rows) do
+            if row.node.text then
+                P.measure:SetText(row.node.text)
+                widest = math.max(widest, math.ceil(P.measure:GetStringWidth()) + row.l + row.r + room)
+            end
+        end
+        local w = math.min(MENU_MAX_W, math.max(minW or 0, MENU_MIN_W, widest))
+        P.rows, P.total, P.view, P.scroll, P.node = rows, y, h - 2 * MENU_PAD, 0, node
+        P:SetSize(w + 2, h)
+        -- open at the chosen radio
+        for _, row in ipairs(rows) do
+            if row.node.kind == "radio" and row.node.isSel and Eval(row.node.isSel) then
+                P.scroll = row.y + row.h / 2 - P.view / 2
+                break
+            end
+        end
+    end
+
+    -- draw the visible entries into the pooled lines
+    function M:Render(P)
+        local maxScroll = math.max(0, P.total - P.view)
+        P.scroll = math.max(0, math.min(maxScroll, P.scroll))
+        local child = self.panels[P.depth + 1]
+        local openNode = child and child:IsShown() and child.node or nil
+        local used = 0
+        for _, row in ipairs(P.rows) do
+            local top = row.y - P.scroll
+            if top + row.h > 0 and top < P.view then
+                used = used + 1
+                local L = P.lines[used]
+                if not L then
+                    L = BuildLine(self, P)
+                    P.lines[used] = L
+                end
+                local n, kind = row.node, row.node.kind
+                L.node = n
+                L:ClearAllPoints()
+                L:SetPoint("TOPLEFT", P.clip, "TOPLEFT", 0, -top)
+                L:SetPoint("TOPRIGHT", P.clip, "TOPRIGHT", maxScroll > 0 and -4 or 0, -top)
+                L:SetHeight(row.h)
+                L:EnableMouse(kind ~= "title" and kind ~= "divider")
+                local selected = (kind == "radio" or kind == "check") and n.isSel and Eval(n.isSel)
+                L.sel:SetShown((kind == "radio" and selected) or (openNode == n))
+                L.cur:SetShown(kind == "radio" and selected == true)
+                L.box:SetShown(kind == "check")
+                for _, t in ipairs(L.tick) do t:SetShown(selected == true) end
+                for _, t in ipairs(L.chev) do t:SetShown(n.items ~= nil) end
+                L.rule:SetShown(kind == "divider")
+                L.text:SetShown(n.text ~= nil)
+                if n.text then
+                    L.text:SetText(n.text)
+                    L.text:SetTextColor(unpack(kind == "title" and C.dim or C.text))
+                    L.text:ClearAllPoints()
+                    L.text:SetPoint("LEFT", row.l, 0)
+                    L.text:SetPoint("RIGHT", -row.r, 0)
+                end
+                L:Show()
+            end
+        end
+        for i = used + 1, #P.lines do P.lines[i]:Hide() end
+        if maxScroll > 0 then
+            local th = math.max(12, P.view * P.view / P.total)
+            P.thumb:SetHeight(th)
+            P.thumb:ClearAllPoints()
+            P.thumb:SetPoint("TOPRIGHT", P, "TOPRIGHT", -2, -MENU_PAD - (P.view - th) * P.scroll / maxScroll)
+            P.thumb:Show()
+        else
+            P.thumb:Hide()
+        end
+    end
+
+    function M:RenderAll()
+        for _, P in ipairs(self.panels) do
+            if P:IsShown() then self:Render(P) end
+        end
+    end
+
+    -- the submenu of line L, beside it (on the other side when there is no room)
+    function M:OpenSub(L)
+        local P = L.panel
+        self:CloseFrom(P.depth + 1)
+        local Q = self:Panel(P.depth + 1)
+        self:Layout(Q, L.node, 0)
+        Q:ClearAllPoints()
+        local _, _, right = Rect(L)
+        if right and right + Q:GetWidth() * self.scale > UIParent:GetWidth() then
+            Q:SetPoint("TOPRIGHT", L, "TOPLEFT", 1, MENU_PAD)
+        else
+            Q:SetPoint("TOPLEFT", L, "TOPRIGHT", -1, MENU_PAD)
+        end
+        Q:Show()
+        self:Render(Q)
+        self:Render(P)
+    end
+
+    function M:Hover(L)
+        local P, node = L.panel, L.node
+        -- the mouse reached a deeper level: nothing is waiting for a shallower one
+        if self.pending and self.pending.depth < P.depth then self.pending = nil end
+        local child = self.panels[P.depth + 1]
+        local open = child and child:IsShown()
+        if open and child.node == node then self.pending = nil return end
+        if not open then
+            if node.items then self:OpenSub(L) end
+            return
+        end
+        -- another line while a submenu is open: wait a moment, so the mouse can
+        -- cross the lines below on its way to the submenu
+        self.pending = { depth = P.depth, node = node, line = L, at = GetTime() + 0.25 }
+    end
+
+    function M:Click(L)
+        local node = L.node
+        if node.items then self:OpenSub(L) return end
+        if not node.fn then
+            -- nothing to run (a plain entry): it just closes, as Blizzard's does
+            if node.kind ~= "title" then self:Close() end
+            return
+        end
+        local root = self.root
+        local ok, resp = xpcall(node.fn, geterrorhandler())
+        if self.root ~= root then return end         -- fn closed or replaced the menu
+        if not ok then resp = MR.Close end
+        resp = resp or (node.kind == "check" and MR.Refresh or MR.Close)
+        if resp == MR.Close then self:Close()
+        elseif resp == MR.Refresh then self:RenderAll() end
+    end
+
+    function M:Open(owner, build, opts)
+        self:Close()
+        local root = NewNode("root")
+        if not xpcall(build, geterrorhandler(), root) or not root.items then return end
+        opts = opts or {}
+        self.root, self.owner = root, owner
+        local k = owner:GetEffectiveScale() / UIParent:GetEffectiveScale()
+        self.scale = k > 0 and k or 1
+        self:Show()
+        self.catcher:Show()
+        self:RegisterEvent("PLAYER_REGEN_DISABLED")
+        if not InCombatLockdown() then
+            self.catcher:EnableKeyboard(true)
+            self.catcher:SetPropagateKeyboardInput(true)
+        end
+
+        local P = self:Panel(1)
+        self:Layout(P, root, not opts.cursor and owner:GetWidth() or 0)
+        P:ClearAllPoints()
+        local w, h = P:GetWidth() * self.scale, P:GetHeight() * self.scale
+        local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+        if opts.cursor then
+            local x, y = GetCursorPosition()
+            local ui = UIParent:GetEffectiveScale()
+            x, y = x / ui, y / ui
+            local px, py = x + w > sw and "RIGHT" or "LEFT", y - h < 0 and "BOTTOM" or "TOP"
+            P:SetPoint(py .. px, UIParent, "BOTTOMLEFT", x / self.scale, y / self.scale)
+        else
+            local l, b, r, t = Rect(owner)
+            if not l then P:SetPoint("CENTER", UIParent, "CENTER") else
+                local py = (b - h < 0 and t + h <= sh) and "BOTTOM" or "TOP"
+                local px = l + w > sw and "RIGHT" or "LEFT"
+                local x = (px == "LEFT" and l or r) / self.scale
+                local y = (py == "TOP" and b - 2 or t + 2) / self.scale
+                P:SetPoint(py .. px, UIParent, "BOTTOMLEFT", x, y)
+            end
+        end
+        P:Show()
+        self:Render(P)
+    end
+
+    return M
+end
+
+function UI.Menu(owner, build, opts)
+    menu = menu or BuildMenu()
+    menu:Open(owner, build, opts)
 end

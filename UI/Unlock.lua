@@ -643,32 +643,21 @@ local function PointMenu(root, title, current, onPick)
     end
 end
 
-StaticPopupDialogs["MYAURABARS_ANCHOR_NAME"] = {
-    text = "Anchor the group to the frame named:\n(/fstack shows frame names)",
-    button1 = OKAY,
-    button2 = CANCEL,
-    hasEditBox = true,
-    OnAccept = function(self, gid)
-        local eb = self.editBox or self.EditBox
-        local name = eb and eb:GetText() or ""
-        name = name:match("^%s*(.-)%s*$")
-        if name == "" then return end
-        if not _G[name] then
-            NS.Print("no frame named " .. name)
-            return
-        end
-        U.Reanchor(gid, name)
-    end,
-    EditBoxOnEnterPressed = function(self)
-        local parent = self:GetParent()
-        StaticPopupDialogs.MYAURABARS_ANCHOR_NAME.OnAccept(parent, parent.data)
-        parent:Hide()
-    end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
+-- ask for a frame's name; a missing or unknown name keeps the dialog open
+local function AskFrameName(gid)
+    UI.Dialog({
+        owner = overlay and overlay.top,
+        title = "Anchor to a frame",
+        text = "Anchor the group to the frame named:\n(/fstack shows frame names)",
+        edit = "",
+        onAccept = function(name)
+            name = (name or ""):match("^%s*(.-)%s*$")
+            if name == "" then return false, "Type a frame name." end
+            if not _G[name] then return false, "No frame has that name." end
+            U.Reanchor(gid, name)
+        end,
+    })
+end
 
 ----------------------------------------------------------------------------
 -- Picking a frame on screen: the frame under the cursor is outlined and
@@ -683,7 +672,7 @@ local picker
 local function IsOurs(f)
     local p = f
     while p do
-        if p == overlay or p == overlay.top or p == picker then return true end
+        if p == overlay or p == overlay.top or p == picker or p == UI.menuFrame then return true end
         p = p:GetParent()
     end
     return false
@@ -859,10 +848,10 @@ local function AttachOptions(root, gid)
 end
 
 AttachMenu = function(owner, gid)
-    MenuUtil.CreateContextMenu(owner, function(_, root)
+    UI.Menu(owner, function(root)
         root:CreateTitle("Anchored to " .. U.RelName(Grp(gid).pos.relTo))
         AttachOptions(root, gid)
-    end)
+    end, { cursor = true })
 end
 
 local function AnchorMenu(root, gid)
@@ -892,7 +881,7 @@ local function AnchorMenu(root, gid)
             to:CreateRadio(k[2], function() return cur() == k[1] end, function() U.Reanchor(gid, k[1]) end)
         end
     end
-    to:CreateButton("Type a frame name...", function() StaticPopup_Show("MYAURABARS_ANCHOR_NAME", nil, nil, gid) end)
+    to:CreateButton("Type a frame name...", function() AskFrameName(gid) end)
     PointMenu(root, "My point: " .. POINT_NAMES[g.pos.point or "CENTER"], function() return g.pos.point or "CENTER" end,
         function(p) U.Reanchor(gid, nil, p, nil) end)
     PointMenu(root, "Their point: " .. POINT_NAMES[g.pos.relPoint or g.pos.point or "CENTER"],
@@ -936,7 +925,7 @@ local function GrowMenu(root, gid)
 end
 
 local function CogMenu(owner, gid)
-    MenuUtil.CreateContextMenu(owner, function(_, root)
+    UI.Menu(owner, function(root)
         root:CreateTitle(Grp(gid).name)
         root:CreateTitle("|cff9a9ea8Arrow keys: 1 px (Shift: 10 px). Escape: leave.|r")
         root:CreateButton(U.extra[gid] and "Options" or "Group options", function()
@@ -953,7 +942,7 @@ local function CogMenu(owner, gid)
             ApplyAll()
             U.Refresh()
         end)
-    end)
+    end, { cursor = true })
 end
 
 local function MakeMover(gid)
@@ -974,7 +963,7 @@ local function MakeMover(gid)
     anchorLink.t = UI.Text(anchorLink, "Anchor", 10, C.accent, "RIGHT")
     anchorLink.t:SetAllPoints()
     anchorLink:SetScript("OnClick", function(self)
-        MenuUtil.CreateContextMenu(self, function(_, root) AnchorMenu(root, gid) end)
+        UI.Menu(self, function(root) AnchorMenu(root, gid) end, { cursor = true })
     end)
     local bar = UI.Text(m.links, "|", 10, C.dim, "CENTER")
     bar:SetPoint("CENTER")
@@ -984,7 +973,7 @@ local function MakeMover(gid)
     growLink.t = UI.Text(growLink, "Grow", 10, { 0.97, 0.75, 0.31, 1 }, "LEFT")
     growLink.t:SetAllPoints()
     growLink:SetScript("OnClick", function(self)
-        MenuUtil.CreateContextMenu(self, function(_, root) GrowMenu(root, gid) end)
+        UI.Menu(self, function(root) GrowMenu(root, gid) end, { cursor = true })
     end)
     m.coords = UI.Text(m, "", 10, C.text)
     m.coords:SetPoint("TOPLEFT", 4, -3)

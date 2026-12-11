@@ -177,76 +177,49 @@ local function AuraName(cfg)
     return (cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "?"
 end
 
-StaticPopupDialogs["MYAURABARS_DELETE_GROUP"] = {
-    text = "Delete the group \"%s\"? Its auras move to your first other group (with no other group, they're removed with it).",
-    button1 = YES,
-    button2 = NO,
-    OnAccept = function(_, gid)
-        if NS.RemoveGroup(gid, Spec()) then
-            O.group = NS.FirstGroup(Spec())
-            UI.RefreshAll()
-        end
-    end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
-
--- Profiles: a name prompt (new / copy / rename) and a yes / no confirm.
--- data = { mode = "new" | "copy" | "rename", from = name }
-StaticPopupDialogs["MYAURABARS_PROFILE_NAME"] = {
-    text = "%s",
-    button1 = OKAY,
-    button2 = CANCEL,
-    hasEditBox = true,
-    OnShow = function(self, data)
-        local eb = self.editBox or self.EditBox
-        if eb then eb:SetText(data and data.mode == "rename" and data.from or ""); eb:HighlightText() end
-    end,
-    OnAccept = function(self, data)
-        local eb = self.editBox or self.EditBox
-        local name = eb and eb:GetText() or ""
-        if data.mode == "rename" then
-            NS.RenameProfile(data.from, name)
-        else
-            NS.NewProfile(name, data.mode == "copy" and data.from or nil)
-        end
-        UI.RefreshAll()
-    end,
-    EditBoxOnEnterPressed = function(self)
-        local parent = self:GetParent()
-        StaticPopupDialogs.MYAURABARS_PROFILE_NAME.OnAccept(parent, parent.data)
-        parent:Hide()
-    end,
-    EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
-
--- data = { fn = function to run on Yes }
-StaticPopupDialogs["MYAURABARS_PROFILE_CONFIRM"] = {
-    text = "%s",
-    button1 = YES,
-    button2 = NO,
-    OnAccept = function(_, data)
-        data.fn()
-        UI.RefreshAll()
-    end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
+-- Profiles: a name prompt (new / copy / rename) and a confirm, both in the
+-- kit's own dialog. A name that is empty or taken keeps the dialog open with
+-- the reason.
+local NAME_TITLES = { new = "New profile", copy = "Copy as new", rename = "Rename profile" }
 
 local function AskName(mode, from, prompt)
-    StaticPopup_Show("MYAURABARS_PROFILE_NAME", prompt, nil, { mode = mode, from = from })
+    UI.Dialog({
+        owner = win,
+        title = NAME_TITLES[mode] or "Profile name",
+        text = prompt,
+        edit = mode == "rename" and from or "",
+        onAccept = function(name)
+            name = (name or ""):match("^%s*(.-)%s*$")
+            if name == "" then return false, "Type a name." end
+            if mode == "rename" and name == from then return false, "That is already its name." end
+            if NS.acct.profiles[name] then return false, "That name is already taken." end
+            local ok
+            if mode == "rename" then
+                ok = NS.RenameProfile(from, name)
+            else
+                ok = NS.NewProfile(name, mode == "copy" and from or nil)
+            end
+            -- refused for another reason (in combat): the game already said why
+            if not ok then return false, "Not possible right now." end
+            UI.RefreshAll()
+        end,
+    })
 end
 
-local function Confirm(text, fn)
-    StaticPopup_Show("MYAURABARS_PROFILE_CONFIRM", text, nil, { fn = fn })
+-- danger buttons: the label says what happens (Delete, Reset, Replace)
+local function Confirm(title, text, fn, label)
+    UI.Dialog({
+        owner = win,
+        title = title,
+        text = text,
+        accept = label or "Yes",
+        cancel = "Cancel",
+        danger = true,
+        onAccept = function()
+            fn()
+            UI.RefreshAll()
+        end,
+    })
 end
 
 -- the active profile changed or was replaced: forget what was selected
@@ -1471,21 +1444,21 @@ local function BuildAddPage()
         end
         local pick = {}
         for _, e in ipairs(list) do pick[e] = not NS.HasBar(e, Spec()) end
-        MenuUtil.CreateContextMenu(owner, function(_, root)
+        UI.Menu(owner, function(root)
             root:CreateTitle(name .. (from == "defaults" and "  (the game's defaults for this spec)" or ("  (layout: " .. from .. ")")))
             root:CreateButton("Tick all", function()
                 for _, e in ipairs(list) do if not NS.HasBar(e, Spec()) then pick[e] = true end end
-                return MenuResponse and MenuResponse.Refresh
+                return UI.MenuAnswer.Refresh
             end)
             root:CreateButton("Untick all", function()
                 for _, e in ipairs(list) do pick[e] = false end
-                return MenuResponse and MenuResponse.Refresh
+                return UI.MenuAnswer.Refresh
             end)
             root:CreateDivider()
             for _, e in ipairs(list) do
                 if NS.HasBar(e, Spec()) then
                     root:CreateButton(Icon(e.icon) .. " |cff808080" .. e.name .. "  (already tracked)|r", function()
-                        return MenuResponse and MenuResponse.Open
+                        return UI.MenuAnswer.Open
                     end)
                 else
                     root:CreateCheckbox(Icon(e.icon) .. " " .. e.name, function() return pick[e] == true end,
@@ -1828,7 +1801,19 @@ local function GroupRows(f, kind)
     f:Row("Delete this group", function(cell)
         return UI.Button(cell, "Delete", 90, 22, function()
             local gid = CurrentGroup()
-            StaticPopup_Show("MYAURABARS_DELETE_GROUP", GroupName(gid), nil, gid)
+            UI.Dialog({
+                owner = win,
+                title = "Delete group",
+                text = ("Delete the group \"%s\"? Its auras move to your first other group (with no other group, they're removed with it)."):format(GroupName(gid)),
+                accept = "Delete",
+                danger = true,
+                onAccept = function()
+                    if NS.RemoveGroup(gid, Spec()) then
+                        O.group = NS.FirstGroup(Spec())
+                        UI.RefreshAll()
+                    end
+                end,
+            })
         end)
     end, function() return OneGroup() and CurrentGroup() ~= nil end)
     f:Row("Load this group", Toggle(function() return NS.GroupEnabled(CurrentGroup()) end,
@@ -2605,7 +2590,8 @@ local function BuildProfilesPage()
         end, nil, 120 },
         { "Rename", function() AskName("rename", NS.ProfileName(), "New name for this profile:") end, nil, 90 },
         { "Reset", function()
-            Confirm(("Reset the profile \"%s\"? Its groups and auras are deleted."):format(NS.ProfileName()), NS.ResetProfile)
+            Confirm("Reset profile", ("Reset the profile \"%s\"? Its groups and auras are deleted."):format(NS.ProfileName()),
+                NS.ResetProfile, "Reset")
         end, nil, 80 },
     })
     f:Row("Copy everything from", function(cell)
@@ -2615,8 +2601,8 @@ local function BuildProfilesPage()
                 if name ~= NS.ProfileName() then
                     any = true
                     root:CreateButton(name, function()
-                        Confirm(("Replace everything in \"%s\" with a copy of \"%s\"?"):format(NS.ProfileName(), name),
-                            function() NS.CopyProfileFrom(name) end)
+                        Confirm("Copy from a profile", ("Replace everything in \"%s\" with a copy of \"%s\"?"):format(NS.ProfileName(), name),
+                            function() NS.CopyProfileFrom(name) end, "Replace")
                     end)
                 end
             end
@@ -2630,8 +2616,8 @@ local function BuildProfilesPage()
                 if name ~= NS.ProfileName() then
                     any = true
                     root:CreateButton(name, function()
-                        Confirm(("Delete the profile \"%s\"? Characters using it go back to Default."):format(name),
-                            function() NS.DeleteProfile(name) end)
+                        Confirm("Delete profile", ("Delete the profile \"%s\"? Characters using it go back to Default."):format(name),
+                            function() NS.DeleteProfile(name) end, "Delete")
                     end)
                 end
             end
@@ -2854,7 +2840,7 @@ local function BuildProfilesPage()
                 end
             end
             if imp.target == "replace" then
-                Confirm("Replace part of \"" .. NS.ProfileName() .. "\" with the import? This can't be undone.", Go)
+                Confirm("Replace", "Replace part of \"" .. NS.ProfileName() .. "\" with the import? This can't be undone.", Go, "Replace")
             else
                 Go()
             end
