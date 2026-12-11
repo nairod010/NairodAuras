@@ -102,18 +102,26 @@ local function Check(bar, id, test)
     return "ready"
 end
 
+-- What the game shows in place of the bar's spell right now: base, override
+-- (a plain number that differs from the base), or nil when there is none or
+-- the answer can't be read.
+local function Replacement(bar)
+    local base = C.SpellOf(bar.cfg)
+    if type(base) ~= "number" or not C_Spell.GetOverrideSpell then return base, nil end
+    local ok, o = pcall(C_Spell.GetOverrideSpell, base)
+    if not ok or issecret(o) or type(o) ~= "number" or o == base then return base, nil end
+    return base, o
+end
+
 -- Is the bar's spell swapped for another, ready one right now? Darkglare turns
 -- into its replacement for the length of a buff: the replacement may be used
 -- while the main spell still cools down, so the icon must not grey. True only
 -- when the game gives a readable override that differs from the spell, that
 -- override is ready, the main spell is the one cooling down, and no extra ID
 -- (a pet's own ability, say) is cooling down either. A read-only test.
-local function Swapped(bar)
+local function Swapped(bar, base, o)
     local cfg = bar.cfg
-    local base = C.SpellOf(cfg)
-    if type(base) ~= "number" or not C_Spell.GetOverrideSpell then return false end
-    local ok, o = pcall(C_Spell.GetOverrideSpell, base)
-    if not ok or issecret(o) or type(o) ~= "number" or o == base then return false end
+    if not o then return false end
     if Check(bar, o, true) ~= "ready" then return false end
     if Check(bar, base, true) ~= "cooldown" then return false end
     for _, id in ipairs(cfg.cdIDs or {}) do
@@ -128,9 +136,15 @@ end
 -- On cooldown when any candidate spell is; ready when one answered and none is.
 function C.UpdateBar(bar)
     -- before anything is fed: Bar:ApplyGrey reads it there
-    local okS, sw = pcall(Swapped, bar)
+    local base, o = Replacement(bar)
+    -- replaced: the game shows a replacement, whatever its cooldown (the glow
+    -- that waits for it); swapped: the replacement is ready as well
+    bar.replaced = o ~= nil
+    local okS, sw = pcall(Swapped, bar, base, o)
     bar.swapped = okS and sw == true
-    if not okS then NS.Error("cooldown swap " .. tostring(C.SpellOf(bar.cfg)), sw) end
+    if not okS then NS.Error("cooldown swap " .. tostring(base), sw) end
+    -- the gate of a swap-only glow (Container.lua) follows at once
+    if bar.swapGate and NS.Containers and NS.Containers.GateBar then NS.Containers.GateBar(bar) end
     local answered = false
     for _, id in ipairs(C.Candidates(bar.cfg)) do
         local res = Check(bar, id)
@@ -188,6 +202,8 @@ function C.DescribeSwap(bar)
             parts[#parts + 1] = "texture=err"
         end
         parts[#parts + 1] = "swapped=" .. Plain(bar.swapped)
+        parts[#parts + 1] = "replaced=" .. Plain(bar.replaced)
+        parts[#parts + 1] = "gate=" .. (NS.Containers and NS.Containers.DescribeGate and NS.Containers.DescribeGate(bar) or "none")
         return table.concat(parts, ", ")
     end)
     return ok and text or ("swap: error " .. tostring(text))
@@ -239,7 +255,9 @@ ev:SetScript("OnUpdate", function(_, dt)
     if elapsed < 0.5 then return end
     elapsed = 0
     for _, bar in ipairs(C.bars) do
-        if C.state[bar] == "cooldown" then
+        -- (a bar with a swap-only glow is looked at too: a replacement can come
+        -- and go while its spell is ready)
+        if C.state[bar] == "cooldown" or bar.swapGate then
             C.UpdateAll()
             return
         end

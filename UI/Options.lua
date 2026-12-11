@@ -1123,6 +1123,29 @@ local function BuildAuraPage()
             function() local g = Glow(); return g and g.unit or "player" end,
             function(v) SetGlow({ unit = v }); NS.Display.Rebuild() end)
     end, GlowOn)
+    -- glowAura.swapOnly: only while the game shows another spell in this one's place
+    -- (cooldown auras only). SetGlow merges fields, so a new trigger, other spell IDs
+    -- or "It is on" keep it; "None" / empty IDs drop the whole glowAura with it.
+    local function SwapGlowOn()
+        local c = Sel()
+        return GlowOn() and c ~= nil and c.source == "cooldown"
+    end
+    f:Row("Only while the spell is swapped", function(cell)
+        return UI.Toggle(cell, function() local g = Glow(); return g ~= nil and g.swapOnly == true end,
+            function(v)
+                local c = Sel()
+                if not (c and c.glowAura) then return end
+                c.glowAura.swapOnly = v and true or nil
+                NS.Display.Rebuild()
+            end)
+    end, SwapGlowOn)
+    f:Note(function()
+        local c = Sel()
+        if c and c.source ~= "cooldown" then
+            return "Only for cooldown auras: a buff or debuff has no swapped spell."
+        end
+        return "The glow shows only while a talent or buff has turned this spell into another one (Summon Darkglare into Malefic Grasp, for example). While the normal spell shows, the trigger does nothing."
+    end, 34)
     OwnLookRows(f, "glow", "Glow", GlowOn)
     f:Row("The group's glow look", function(cell)
         return UI.Button(cell, "Procs tab", 110, 22, function()
@@ -1929,7 +1952,7 @@ local function ProcsTab(f, kind)
             EachEditedAura(function(cfg, index)
                 any = true
                 local g = cfg.glowAura
-                local tag = (g and g.ids and #g.ids > 0) and "  |cff4fc3f7glows|r" or ""
+                local tag = (g and g.ids and #g.ids > 0) and (g.swapOnly == true and "  |cff4fc3f7glows when swapped|r" or "  |cff4fc3f7glows|r") or ""
                 root:CreateButton(Icon(cfg.icon) .. " " .. AuraName(cfg) .. tag, function()
                     O.auraTab = "stacks"
                     O.SelectAura(index)

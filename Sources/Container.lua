@@ -1633,63 +1633,195 @@ function STYLE.pip(button, p, e)
     end
 end
 
+-- One slot of a box: made the first time, filter and look set again after.
+local function ApplySlot(box, kind, i, e)
+    local f = box.frame
+    local key = OverlayKey(kind, box.unit, i)
+    local ok, err = pcall(function()
+        if i > box.made[kind] then
+            if kind == "full" then K.cfgOf[key] = e.cfg end
+            box.frames[kind][i] = f:AddAuraSlot(key, FilterString(e), {
+                candidateFilters = Filters(e),
+                initializeFrame = function(button) INIT[kind](button, box, key, e) end,
+            })
+            box.made[kind] = i
+        else
+            f:SetAuraSlotFilterString(key, FilterString(e))
+            f:SetAuraSlotCandidateFilters(key, Filters(e))
+            f:SetAuraSlotEnabled(key, true)
+        end
+        local button, p = box.frames[kind][i], box.parts[key]
+        if button and p then
+            if K.Locked() then K.ovlStyle = true else STYLE[kind](button, p, e) end
+        end
+    end)
+    if not ok then
+        if K.Refused(err) then K.ovlStyle = true else geterrorhandler()(err) end
+    end
+end
+
+-- Slots from `from` on are not used now (they can't be removed: disabled).
+local function DisableSlots(box, kind, from)
+    for i = from, box.made[kind] do
+        local key = OverlayKey(kind, box.unit, i)
+        if kind == "full" then K.cfgOf[key] = nil end
+        pcall(box.frame.SetAuraSlotEnabled, box.frame, key, false)
+    end
+end
+
+----------------------------------------------------------------------------
+-- Swap-only glows: a glow that shows while an aura is up AND the game shows a
+-- replacement for the bar's spell (bar.replaced, Cooldowns.lua). The game
+-- decides the aura half and addon code can't touch aura buttons in combat, so
+-- the glow's slot sits in an aura container of its own whose parent is a
+-- plain frame of ours, the gate: SetAlpha on that frame (never Show / Hide, a
+-- move or a reparent) is the only thing done in combat. A gate is made once
+-- and reused for whichever bar needs one (per unit: K.gates[unit][i]); spare
+-- ones keep alpha 0 and a disabled slot.
+----------------------------------------------------------------------------
+K.gates = { player = {}, target = {} }
+local gateFrames = {}          -- "unit#i" -> the plain frame (kept if its container failed)
+
+local function GateBox(unit, i)
+    local box = K.gates[unit][i]
+    if box then return box end
+    local name = unit .. "_" .. i
+    local g = gateFrames[name]
+    if not g then
+        local okG, frame = pcall(CreateFrame, "Frame", "MyAuraBars_SwapGate_" .. name, UIParent)
+        if not okG or not frame then return nil end
+        g = frame
+        g:SetSize(1, 1)
+        g:SetPoint("CENTER")
+        g:SetAlpha(0)
+        gateFrames[name] = g
+    end
+    local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_SwapGateBox_" .. name, g, "CustomAuraContainerTemplate")
+    if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
+    f:SetUnit(unit)
+    f:SetSize(1, 1)
+    f:SetPoint("CENTER")
+    box = { frame = f, gate = g, unit = unit, made = { glow = 0 }, frames = { glow = {} }, parts = {},
+        entries = { glow = {} }, alpha = 0 }
+    K.gates[unit][i] = box
+    return box
+end
+
+-- The gate follows the bar's replaced flag: SetAlpha only.
+function K.GateBar(bar)
+    local box = bar.swapGate
+    if not box then return end
+    local want = bar.replaced == true and 1 or 0
+    if box.alpha == want then return end
+    if pcall(box.gate.SetAlpha, box.gate, want) then box.alpha = want end
+end
+
+-- /mab debug: which gate a bar has and how open it is
+function K.DescribeGate(bar)
+    local box = bar.swapGate
+    if not box then return "none" end
+    local ok, a = pcall(box.gate.GetAlpha, box.gate)
+    return ("%s#%d alpha=%s"):format(box.unit, tostring(box.index or "?"), ok and tostring(a) or "?")
+end
+
+-- Every gate lets go of its bar and closes. Done first, before anything is
+-- handed out again: the bar objects change order at every rebuild, so a gate
+-- may only be cleared while no new assignment exists. SetAlpha and our own
+-- fields only, so it is also fine in combat.
+local function ReleaseGates()
+    for _, unit in ipairs({ "player", "target" }) do
+        for _, box in ipairs(K.gates[unit]) do
+            if box.bar then box.bar.swapGate = nil end
+            box.bar = nil
+            if pcall(box.gate.SetAlpha, box.gate, 0) then box.alpha = 0 else box.alpha = nil end
+        end
+    end
+end
+
+-- gated: unit -> the swap-only glow entries. Returns whether a bar got a gate.
+local function ApplyGates(gated)
+    ReleaseGates()
+    local assigned = false
+    for _, unit in ipairs({ "player", "target" }) do
+        local list = gated[unit] or {}
+        for i, e in ipairs(list) do
+            local box = GateBox(unit, i)
+            if box then
+                box.index = i
+                box.bar = e.bar
+                e.bar.swapGate = box
+                ApplySlot(box, "glow", 1, e)
+                box.entries.glow = { e }
+                assigned = true
+            end
+        end
+        -- the spare gates: slot off, nothing to style
+        for i = #list + 1, #K.gates[unit] do
+            local box = K.gates[unit][i]
+            box.entries.glow = {}
+            DisableSlots(box, "glow", 1)
+        end
+    end
+    return assigned
+end
+
 -- entries: { { kind, bar = our Bar, unit = "player"|"target", ids, mine, cfg }, ... }
 function K.ApplyOverlays(entries)
     if not K.Ready() then return end
     if InCombatLockdown() then
+        -- the rebuild already gave the bar objects to other auras: the gates
+        -- let go of theirs now and stay closed until the pass at combat end
+        ReleaseGates()
         K.ovlPending = entries
         return
     end
     K.ovlPending = false
     local lists = { player = {}, target = {} }
+    local gated = { player = {}, target = {} }
     for _, unit in pairs({ "player", "target" }) do
         for _, k in ipairs(K.KINDS) do lists[unit][k] = {} end
     end
     for _, e in ipairs(entries) do
         local l = lists[e.unit] and lists[e.unit][e.kind]
-        if l and #e.ids > 0 then l[#l + 1] = e end
+        if l and #e.ids > 0 then
+            -- swap-only: only on a cooldown bar; on any other source the flag is ignored
+            local g = e.kind == "glow" and e.cfg and e.cfg.glowAura
+            if g and g.swapOnly == true and e.cfg.source == "cooldown" then
+                local gl = gated[e.unit]
+                gl[#gl + 1] = e
+            else
+                l[#l + 1] = e
+            end
+        end
     end
     for unit, kinds in pairs(lists) do
         local any = false
         for _, l in pairs(kinds) do if #l > 0 then any = true end end
         local box = (any or K.ovl[unit]) and OverlayBox(unit)
         if box then
-            local f = box.frame
             for _, kind in ipairs(K.KINDS) do
                 local list = kinds[kind]
-                for i, e in ipairs(list) do
-                    local key = OverlayKey(kind, unit, i)
-                    local ok, err = pcall(function()
-                        if i > box.made[kind] then
-                            if kind == "full" then K.cfgOf[key] = e.cfg end
-                            box.frames[kind][i] = f:AddAuraSlot(key, FilterString(e), {
-                                candidateFilters = Filters(e),
-                                initializeFrame = function(button) INIT[kind](button, box, key, e) end,
-                            })
-                            box.made[kind] = i
-                        else
-                            f:SetAuraSlotFilterString(key, FilterString(e))
-                            f:SetAuraSlotCandidateFilters(key, Filters(e))
-                            f:SetAuraSlotEnabled(key, true)
-                        end
-                        local button, p = box.frames[kind][i], box.parts[key]
-                        if button and p then
-                            if K.Locked() then K.ovlStyle = true else STYLE[kind](button, p, e) end
-                        end
-                    end)
-                    if not ok then
-                        if K.Refused(err) then K.ovlStyle = true else geterrorhandler()(err) end
-                    end
-                end
-                for i = #list + 1, box.made[kind] do
-                    local key = OverlayKey(kind, unit, i)
-                    if kind == "full" then K.cfgOf[key] = nil end
-                    pcall(f.SetAuraSlotEnabled, f, key, false)
-                end
+                for i, e in ipairs(list) do ApplySlot(box, kind, i, e) end
+                DisableSlots(box, kind, #list + 1)
                 box.entries[kind] = list
             end
         end
     end
+    -- the gates last; the bars' own state is read again at once (a reused bar
+    -- object may still hold another spell's flag)
+    if ApplyGates(gated) and NS.Cooldowns and NS.Cooldowns.UpdateAll then
+        NS.Cooldowns.UpdateAll()
+    end
+end
+
+-- every overlay container: the unit ones and the gated glows' own
+local function EachOverlayBox()
+    local list = {}
+    for _, box in pairs(K.ovl) do list[#list + 1] = box end
+    for _, unit in ipairs({ "player", "target" }) do
+        for _, box in ipairs(K.gates[unit]) do list[#list + 1] = box end
+    end
+    return list
 end
 
 -- restyle (out of combat), e.g. after a style change
@@ -1699,10 +1831,10 @@ function K.StyleOverlays()
         return
     end
     K.ovlStyle = false
-    for unit, box in pairs(K.ovl) do
+    for _, box in ipairs(EachOverlayBox()) do
         for _, kind in ipairs(K.KINDS) do
             for i, e in ipairs(box.entries[kind] or {}) do
-                local key = OverlayKey(kind, unit, i)
+                local key = OverlayKey(kind, box.unit, i)
                 local button, p = box.frames[kind][i], box.parts[key]
                 if button and p and not pcall(STYLE[kind], button, p, e) then K.ovlStyle = true end
             end
@@ -1718,6 +1850,9 @@ ovlEvents:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_TARGET_CHANGED" then
         local box = K.ovl.target
         if box then pcall(box.frame.UpdateAllAuras, box.frame) end
+        for _, gbox in ipairs(K.gates.target) do
+            pcall(gbox.frame.UpdateAllAuras, gbox.frame)
+        end
     elseif K.ovlPending then
         K.ApplyOverlays(K.ovlPending)
     end
