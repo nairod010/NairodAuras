@@ -103,7 +103,10 @@ function Watcher:Push()
     local bar = self:Receiver()
     if not bar then return end
     pcall(function()
-        local shown = self.item:IsShown()
+        -- IsVisible: an item inside a hidden viewer (the Cooldown Manager is
+        -- off) still has its own shown flag set, but nothing updates it any more
+        -- (opacity 0 is still visible, so our hiding of Blizzard's bars is fine)
+        local shown = self.item:IsVisible()
         if not issecret(shown) and not shown then
             bar:FeedIdle()
             return
@@ -248,6 +251,82 @@ function Mx.CooldownManagerState()
     local ok, on = pcall(get, "cooldownViewerEnabled")
     if not ok or issecret(on) or on == nil then return "unknown", "CVar not readable" end
     return on and "on" or "off"
+end
+
+-- Sets the Cooldown Manager off (the CVar to "0"). Only from a click by the
+-- player, only out of combat; we never turn it on. true when the state reads
+-- "off" afterwards. The new value reaches Blizzard's code by the game's own
+-- CVAR_UPDATE (CvarUtil.lua:132-142, a secure handler that stores it), and
+-- CooldownViewer.lua:1735 / :1824 then updates the viewer, so a later switch
+-- back on through Blizzard's checkbox works the same way.
+function Mx.TurnOffCooldownManager()
+    if InCombatLockdown() then return false end
+    local set = (C_CVar and C_CVar.SetCVar) or SetCVar
+    if not set then return false end
+    pcall(set, "cooldownViewerEnabled", "0")
+    return Mx.CooldownManagerState() == "off"
+end
+
+-- Opens Blizzard's Advanced Cooldown Settings window (CooldownViewerSettings)
+-- out of combat. true only when it is really shown. onClosed (optional) is
+-- called once when that window closes. A hide is a close only when the frame is
+-- not shown any more: OnHide also runs when the whole interface is hidden.
+-- NOTE for callers: onClosed runs INSIDE Blizzard's OnHide, possibly during
+-- Escape (which closes special frames) or in combat. Wait a frame
+-- (C_Timer.After(0, ...)) before showing one of our windows, and check
+-- InCombatLockdown() first.
+local function SettingsClosed(frame)
+    if frame:IsShown() then return end
+    local cb = Mx.settingsOnClosed
+    Mx.settingsOnClosed = nil
+    if cb then
+        local ok, err = pcall(cb)
+        if not ok then NS.Error("cooldown settings closed", err) end
+    end
+end
+
+function Mx.OpenCooldownSettings(onClosed)
+    if InCombatLockdown() then return false end
+    local w = _G.CooldownViewerSettings
+    if not w and C_AddOns and C_AddOns.LoadAddOn then
+        pcall(C_AddOns.LoadAddOn, "Blizzard_CooldownViewer")
+        w = _G.CooldownViewerSettings
+    end
+    if not (w and w.IsShown and w.HookScript) then return false end
+    if not Mx.settingsHooked then
+        Mx.settingsHooked = true
+        w:HookScript("OnHide", SettingsClosed)
+    end
+    Mx.settingsOnClosed = onClosed
+    local ok = pcall(ShowUIPanel, w)
+    local shown = ok and w:IsShown() == true
+    if not shown then Mx.settingsOnClosed = nil end
+    return shown
+end
+
+-- How many enabled bars (all specs, shared class bars included) are copies of
+-- Blizzard's bars (source "cdm"). Read only: no spec or class entry is made.
+function Mx.CopiesInUse()
+    local n = 0
+    local function Count(list)
+        if type(list) ~= "table" then return end
+        for _, b in ipairs(list) do
+            -- a link to a shared bar is counted once, with the shared bars
+            if type(b) == "table" and not rawget(b, "ref") then
+                local src = rawget(b, "source")
+                if (src == nil or src == "cdm") and rawget(b, "enabled") ~= false then n = n + 1 end
+            end
+        end
+    end
+    local db = NS.db
+    if not db then return 0 end
+    if type(db.specs) == "table" then
+        for _, spec in pairs(db.specs) do Count(type(spec) == "table" and spec.bars) end
+    end
+    if type(db.classes) == "table" then
+        for _, cls in pairs(db.classes) do Count(type(cls) == "table" and cls.bars) end
+    end
+    return n
 end
 
 -- Opens the Advanced options at the Cooldown Manager's checkbox; the player

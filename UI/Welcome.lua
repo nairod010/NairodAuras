@@ -1,17 +1,21 @@
 -- Welcome: a short guide in the options window's look that builds a new
--- player's bars in four steps (welcome, choose what to show, pick a look,
--- done). Step 2 only chooses; step 3 builds what is ticked in the look picked
--- (a new player), or asks before it changes the look of groups you already
--- have ("Use this look" / "Keep my look"). It opens
--- by itself once on a new install (NS.MaybeOpenWelcome), from /mab welcome
--- and from the General page.
+-- player's bars in five steps (welcome, choose what to show, pick a look,
+-- put them where you want, done). Step 1 asks to turn Blizzard's Cooldown
+-- Manager OFF (our bars take its place; never turned off without the click)
+-- and its main button opens Blizzard's Advanced Cooldown Settings: the guide
+-- hides, and comes back on step 2 when that window closes. Step 2 only
+-- chooses; step 3 builds what is ticked in the look picked (a new player), or
+-- asks before it changes the look of groups you already have ("Use this
+-- look" / "Keep my look"). It opens by itself once on a new install
+-- (NS.MaybeOpenWelcome), from /mab welcome and from the General page.
 --
 -- How it closes, and what that does to the "finished" flag (NS.WelcomeDone):
 --   the X, Skip, Finish, Open options   finished: it doesn't come by itself again
 --   Esc, the game closing special frames, Blizzard's settings window opening,
 --   the options window opening           only hidden: not finished (a new
 --                                         player sees it again at the next login)
---   combat starting, or Blizzard's settings window being open
+--   combat starting, Blizzard's settings or Advanced Cooldown Settings window
+--   being open, unlock mode ("Move my bars")
 --                                         hidden for a while, back on the same
 --                                         step with the same ticks when it ends
 -- It takes no keyboard focus and has no full-screen catcher, so movement and
@@ -27,9 +31,20 @@ local WIN_W, PAD = 640, 24                        -- wide enough for three look 
 local CW = WIN_W - 2 * PAD                       -- content width
 local HEAD_H, FOOT_H = 78, 62
 
--- A before / after picture for the first step: put two texture paths here and
--- it is drawn (side by side, under the text). While they are nil nothing is.
-W.PICTURES = { before = nil, after = nil, height = 120 }
+-- The pictures of the guide (Media/Welcome/*.tga, cut from screenshots; each
+-- file is a power-of-two texture, w x h is the part of it that is drawn).
+-- A picture that is nil takes no room and draws nothing: set before / after
+-- to nil to leave out the pair, move or fight to leave out that one.
+--   before, after   step 1, side by side with their captions
+--   move            "Put them where you want": unlock mode
+--   fight           the last step: the bars in a fight
+local PIC_DIR = "Interface\\AddOns\\" .. ADDON .. "\\Media\\Welcome\\"
+W.PICTURES = {
+    before = { file = PIC_DIR .. "Before.tga", w = 368, h = 90, texW = 512, texH = 128 },
+    after = { file = PIC_DIR .. "After.tga", w = 368, h = 90, texW = 512, texH = 128 },
+    move = { file = PIC_DIR .. "Move.tga", w = 298, h = 194, texW = 512, texH = 256 },
+    fight = { file = PIC_DIR .. "Fight.tga", w = 298, h = 194, texW = 512, texH = 256 },
+}
 
 -- the lists of step 2, in build order, with the words the player sees
 local CARDS = {
@@ -47,7 +62,8 @@ local state = {
     ticks = {},                                  -- key -> true / false
     lists = {},                                  -- key -> { list, why, fresh, total, icons }
     msg = nil,                                   -- step 3: what the last build said
-    openFailed = false,                          -- step 1: the setting would not open
+    offFailed = false,                           -- step 1: turning the Manager off did not work
+    cdmFailed = false,                           -- step 1: Blizzard's window would not open
     firstGid = nil,                              -- the first group built here
     look = NS.Looks.DEFAULT,                     -- step 3: the look picked (kept going back)
     fresh = true,                                -- step 3: the profile has no groups yet
@@ -113,6 +129,44 @@ local function FitButton(b, text, minW)
     b:SetWidth(math.max(minW or 80, TextW(text, 12) + 28))
 end
 
+-- A picture with a thin border, and a caption above it when given. The
+-- texture is inset by the border's pixel so the border stays visible.
+local function NewPicture(parent, caption)
+    local f = CreateFrame("Frame", nil, parent)
+    f.box = CreateFrame("Frame", nil, f)
+    UI.Tex(f.box, "BACKGROUND", C.field):SetAllPoints()
+    UI.Outline(f.box, C.edge)
+    f.tex = f.box:CreateTexture(nil, "ARTWORK")
+    f.tex:SetPoint("TOPLEFT", 1, -1)
+    f.tex:SetPoint("BOTTOMRIGHT", -1, 1)
+    if caption then
+        f.cap = UI.Text(f, caption, 12, C.dim, "CENTER")
+        f.cap:SetPoint("TOPLEFT")
+        f.cap:SetPoint("TOPRIGHT")
+    end
+    f:Hide()
+    return f
+end
+
+-- Draw def (one of W.PICTURES) at this width, keeping its proportions.
+-- Returns the height it takes, 0 (and hidden, no room) when def is nil.
+local function SetPicture(f, def, width)
+    if type(def) ~= "table" or type(def.file) ~= "string" then
+        f:Hide()
+        return 0
+    end
+    local h = math.floor(def.h * (width - 2) / def.w + 0.5)
+    local cap = f.cap and 18 or 0
+    f.tex:SetTexture(def.file)
+    f.tex:SetTexCoord(0, def.w / def.texW, 0, def.h / def.texH)
+    f.box:ClearAllPoints()
+    f.box:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -cap)
+    f.box:SetSize(width, h + 2)
+    f:SetSize(width, cap + h + 2)
+    f:Show()
+    return cap + h + 2
+end
+
 ----------------------------------------------------------------------------
 -- Step 1: welcome, and is the Cooldown Manager on
 ----------------------------------------------------------------------------
@@ -122,11 +176,30 @@ local function Label(globalName, fallback)
     return type(v) == "string" and v or fallback
 end
 
+local function Red(text) return "|cffff8080" .. text .. "|r" end
+
 -- where to find the setting by hand (names from the game's own strings)
 local function FindHint()
-    return ("Open the game menu, then Options > %s > %s, and tick \"%s\"."):format(
+    return ("Open the game menu, then Options > %s > %s, and untick \"%s\"."):format(
         Label("SETTING_GROUP_GAMEPLAY", "Gameplay"), Label("ADVANCED_OPTIONS_LABEL", "Advanced Options"),
         Label("ENABLE_COOLDOWN_VIEWER", "Enable Cooldown Manager"))
+end
+
+-- how many of your bars copy Blizzard's own bars (they stop when it is off)
+local function CopiesInUse()
+    local M = NS.Mirror
+    if M and M.CopiesInUse then
+        local ok, n = pcall(M.CopiesInUse)
+        if ok and type(n) == "number" then return n end
+    end
+    return 0
+end
+
+-- the button's name: the game's own name for the window
+local function AdvancedLabel()
+    local s = _G.HUD_EDIT_MODE_COOLDOWN_VIEWER_SETTINGS
+    if type(s) == "string" and s ~= "" then return "Open " .. s end
+    return "Open Advanced Cooldown Settings"
 end
 
 local function CooldownManagerState()
@@ -138,93 +211,158 @@ local function CooldownManagerState()
     return "unknown", nil
 end
 
-local function OpenSetting()
-    local M = NS.Mirror
-    if not (M and M.OpenCooldownManagerSetting) or InCombatLockdown() then
-        state.openFailed = true
+-- "Turn it off": only on the click, never by itself, and not in combat
+local function TurnOff()
+    if InCombatLockdown() then
+        state.msg = Red("Not in combat. Try again when it ends.")
         W.Update()
         return
     end
-    -- Blizzard's settings window must not end up behind ours: hide ours, and
-    -- bring it back on this step when that window closes. Opening it may also
-    -- close special frames, so we say first that this hide is ours.
-    resume, hiding = "settings", true
-    local ok, opened = pcall(M.OpenCooldownManagerSetting)
-    if ok and opened and SettingsPanel and SettingsPanel:IsShown() then
-        if not W.settingsHooked then
-            W.settingsHooked = true
-            SettingsPanel:HookScript("OnHide", function() W.AfterSettings() end)
-        end
-        if F:IsShown() then F:Hide() end
-        hiding = false
-        NS.Display.UpdatePreview()
+    state.msg = nil
+    local M = NS.Mirror
+    if M and M.TurnOffCooldownManager then
+        local ok, off = pcall(M.TurnOffCooldownManager)
+        state.offFailed = not (ok and off == true)
     else
-        resume, hiding = nil, false
-        state.openFailed = true
-        if active and not F:IsShown() then F:Show() end
-        W.Update()
+        state.offFailed = true
     end
+    W.Update()
+end
+
+-- Is Blizzard's own Advanced Cooldown Settings window open?
+local function CooldownWindowShown()
+    local cv = _G.CooldownViewerSettings
+    return cv ~= nil and cv.IsShown ~= nil and cv:IsShown() == true
+end
+
+-- The primary button of step 1. The guide hides (our own hide, not
+-- finished: resume = "cdm", the same way as for "Move my bars") and comes back
+-- on step 2 when Blizzard's window closes (W.AfterCooldownSettings).
+local function OpenAdvanced()
+    if building then return end
+    local M = NS.Mirror
+    if InCombatLockdown() then
+        state.msg = Red("Not in combat. Try again when it ends.")
+        W.Update()
+        return
+    end
+    if not (M and M.OpenCooldownSettings) then
+        state.cdmFailed = true
+        W.Update()
+        return
+    end
+    state.msg = nil
+    local from = state.step
+    state.step, state.stale = 2, true            -- where it comes back to (also after combat)
+    resume, hiding = "cdm", true
+    F:Hide()
+    hiding = false
+    local ok, opened = pcall(M.OpenCooldownSettings, function() W.AfterCooldownSettings() end)
+    if not (ok and opened == true) then          -- it would not open: stay where we were
+        resume = nil
+        state.step, state.cdmFailed = from, true
+        if active and not F:IsShown() then F:Show() end
+        return
+    end
+    NS.Display.UpdatePreview()
+    W.WatchCooldownWindow()
 end
 
 local function BuildStep1(S)
     S.text = Para(S, 13)
     S.box = CreateFrame("Frame", nil, S)
     S.box:SetWidth(CW)
-    UI.Tex(S.box, "BACKGROUND", { 0.94, 0.38, 0.38, 0.10 }):SetAllPoints()
-    S.boxLine = UI.Outline(S.box, { 0.94, 0.38, 0.38, 0.55 })
+    S.boxBg = UI.Tex(S.box, "BACKGROUND", C.accentSoft)
+    S.boxBg:SetAllPoints()
+    S.boxLine = UI.Outline(S.box, C.accentMid)
     S.boxText = Para(S.box, 12)
     S.boxText:SetPoint("TOPLEFT", 12, -10)
-    S.open = UI.Button(S.box, "Open the setting", 140, 26, OpenSetting, "danger")
-    S.pic = CreateFrame("Frame", nil, S)
-    S.pic.before = S.pic:CreateTexture(nil, "ARTWORK")
-    S.pic.after = S.pic:CreateTexture(nil, "ARTWORK")
+    S.off = UI.Button(S.box, "Turn it off", 120, 26, TurnOff, "accent")
+    S.calm = Para(S, 12, C.dim)                  -- the Manager is off: one calm line
+    S.what = Para(S, 12, C.dim)                  -- what the main button is for
+    S.msgText = Para(S, 12)
+    S.picBefore = NewPicture(S, "Before")
+    S.picAfter = NewPicture(S, "After")
 end
 
 local function UpdateStep1(S)
     local y = 0
     y = y + SetPara(S.text, "NairodCDM takes the abilities and buffs in Blizzard's Cooldown Manager and shows them as your own bars and icons. A few quick steps set it up.") + 12
 
+    -- the Manager's state: on (turn it off), off (a calm line), not available
     local st, reason = CooldownManagerState()
-    local msg, canOpen
-    if st == "off" then
-        msg = "The Cooldown Manager is turned off. It has to be on for your bars to fill."
-        canOpen = true
+    local msg, canTurnOff, bad, calm
+    if st == "on" then
+        local n = CopiesInUse()
+        if n > 0 then
+            msg = ("Blizzard's Cooldown Manager is on. Turn it off, or you'll see its icons next to your own. %d of your bars copy Blizzard's own bars and stop filling when it is off."):format(n)
+        else
+            msg = "Blizzard's Cooldown Manager is on. Turn it off, or you'll see its icons next to your own. Your bars don't need it."
+        end
+        if state.offFailed then msg = msg .. " " .. FindHint() end
+        canTurnOff = true
+    elseif st == "off" then
+        calm = "Blizzard's Cooldown Manager is off. Your bars take its place."
     elseif st == "unknown" and type(reason) == "string" then
         local why = reason:match("^unavailable: (.+)$")
-        if why then msg = "The game says the Cooldown Manager isn't available: " .. why end
+        if why then
+            msg = "The game says the Cooldown Manager isn't available: " .. why
+            bad = true
+        end
     end
-    if msg and canOpen and state.openFailed then msg = msg .. " " .. FindHint() end
     S.box:SetShown(msg ~= nil)
+    S.off:SetShown(canTurnOff == true)
     if msg then
+        S.boxBg:SetVertexColor(unpack(bad and { 0.94, 0.38, 0.38, 0.10 } or C.accentSoft))
+        S.boxLine(bad and { 0.94, 0.38, 0.38, 0.55 } or C.accentMid)
         local th = SetPara(S.boxText, msg, CW - 24)
         local h = 10 + th + 10
-        S.open:SetShown(canOpen == true)
-        if canOpen then
-            FitButton(S.open, "Open the setting", 140)
-            S.open:ClearAllPoints()
-            S.open:SetPoint("TOPLEFT", S.box, "TOPLEFT", 12, -(10 + th + 8))
+        if canTurnOff then
+            FitButton(S.off, "Turn it off", 120)
+            S.off:ClearAllPoints()
+            S.off:SetPoint("TOPLEFT", S.box, "TOPLEFT", 12, -(10 + th + 8))
             h = h + 8 + 26
         end
         S.box:SetHeight(h)
         Place(S.box, S, 0, y)
         y = y + h + 12
     end
+    S.calm:SetShown(calm ~= nil)
+    if calm then
+        local h = SetPara(S.calm, calm)
+        Place(S.calm, S, 0, y)
+        y = y + h + 8
+    end
 
-    -- the before / after picture, only when there are files for it
+    -- what the main button is for (and, if it can't open, what to do instead)
+    local what = "Open the Advanced Cooldown Settings to pick which abilities and buffs are tracked. The guide goes on when you close that window."
+    if state.cdmFailed then
+        what = "Blizzard's window couldn't be opened here. Go on to the next step; you can open it later from the General page."
+    end
+    local wh = SetPara(S.what, what)
+    Place(S.what, S, 0, y)
+    y = y + wh + 8
+    if state.msg then
+        local h = SetPara(S.msgText, state.msg)
+        Place(S.msgText, S, 0, y)
+        S.msgText:Show()
+        y = y + h + 8
+    else
+        S.msgText:Hide()
+    end
+    y = y + 4
+
+    -- before and after side by side, the same size (only as a pair)
     local P = W.PICTURES
-    local show = P.before ~= nil and P.after ~= nil
-    S.pic:SetShown(show)
-    if show then
+    if type(P.before) == "table" and type(P.after) == "table" then
         local w = math.floor((CW - 12) / 2)
-        S.pic:SetSize(CW, P.height)
-        Place(S.pic, S, 0, y)
-        S.pic.before:SetTexture(P.before)
-        S.pic.before:SetSize(w, P.height)
-        S.pic.before:SetPoint("TOPLEFT")
-        S.pic.after:SetTexture(P.after)
-        S.pic.after:SetSize(w, P.height)
-        S.pic.after:SetPoint("TOPRIGHT")
-        y = y + P.height + 12
+        local h = math.max(SetPicture(S.picBefore, P.before, w), SetPicture(S.picAfter, P.after, w))
+        Place(S.picBefore, S, 0, y)
+        Place(S.picAfter, S, w + 12, y)
+        y = y + h + 12
+    else
+        SetPicture(S.picBefore, nil, 0)
+        SetPicture(S.picAfter, nil, 0)
     end
     Place(S.text, S, 0, 0)
     return y
@@ -411,8 +549,6 @@ end
 ----------------------------------------------------------------------------
 -- Step 3: pick a look, and build
 ----------------------------------------------------------------------------
-
-local function Red(text) return "|cffff8080" .. text .. "|r" end
 
 -- The ticked lists, built in the given look: a look id, a function(style, key)
 -- (as Layouts' opts.look takes) or nil (as Layouts makes them without one).
@@ -680,8 +816,47 @@ local function MoveBars()
     end
 end
 
+-- The last two steps show the bars with sample timers behind the guide, which
+-- sits near the top (70 below it, DIALOG strata, not see-through). A picture
+-- makes the window taller, and a tall window hides the player's own bars: in
+-- the default layout the buffs, cast bar and resources sit just under the
+-- screen's centre. So a picture is drawn only as large as lets the window end
+-- no lower than a little below the centre, and is left out (no room taken)
+-- when it would have to be smaller than MIN_PIC_W. The limit is fixed from
+-- that default layout; the real bars are not measured.
+local MIN_PIC_W, BELOW_CENTRE = 200, 60
+
+-- where the window's bottom lands below the top of the screen when its
+-- content is h high, with the scale FitScale would give it (the same maths)
+local function WindowBottom(h)
+    local H = HEAD_H + h + FOOT_H
+    local want = NS.acct and NS.acct.optScale or 1
+    local s = math.min(want, (UIParent:GetHeight() - 80) / math.max(1, H), (UIParent:GetWidth() - 40) / WIN_W)
+    return (70 + H) * math.max(0.5, s)
+end
+
+-- the height of a picture drawn at this width (SetPicture's own maths, no caption)
+local function PictureHeight(def, width)
+    return math.floor(def.h * (width - 2) / def.w + 0.5) + 2
+end
+
+-- The widest width up to the picture's own (plus its border) that keeps the
+-- window above the limit, and its height; nil when there is none of at least
+-- MIN_PIC_W (or no picture). total(ph) is the step's content height with a
+-- picture ph high.
+local function PictureFit(def, total)
+    if type(def) ~= "table" then return nil end
+    local limit = UIParent:GetHeight() / 2 + BELOW_CENTRE
+    for w = math.min(CW, def.w + 2), MIN_PIC_W, -10 do
+        local ph = PictureHeight(def, w)
+        if WindowBottom(total(ph)) <= limit then return w, ph end
+    end
+    return nil
+end
+
 local function BuildStepPlace(S)
     S.text = Para(S, 13)
+    S.pic = NewPicture(S)
     S.msgText = Para(S, 12)
 end
 
@@ -691,6 +866,16 @@ local function UpdateStepPlace(S)
         or "There are no groups in this spec to move yet. Go on to the next step."
     local y = SetPara(S.text, text) + 10
     Place(S.text, S, 0, 0)
+    -- unlock mode with its movers, centred, as large as the window may be
+    local def = W.PICTURES.move
+    local w, ph = PictureFit(def, function(h) return y + h + 10 end)
+    if w then
+        SetPicture(S.pic, def, w)
+        Place(S.pic, S, math.floor((CW - w) / 2), y)
+        y = y + ph + 10
+    else
+        SetPicture(S.pic, nil, 0)
+    end
     if state.msg then
         local h = SetPara(S.msgText, state.msg, CW)
         Place(S.msgText, S, 0, y)
@@ -715,6 +900,7 @@ local function BuildStep3(S)
         local fs = Para(S, 13)
         S.items[i] = { dot = dot, text = fs }
     end
+    S.pic = NewPicture(S)
 end
 
 local function UpdateStep3(S)
@@ -725,14 +911,33 @@ local function UpdateStep3(S)
         "Click an aura in the list to change it.",
         "Each spec has its own bars.",
     }
-    for i, it in ipairs(S.items) do
-        local h = SetPara(it.text, lines[i], CW - 18)
-        Place(it.text, S, 18, y)
-        it.dot:ClearAllPoints()
-        it.dot:SetPoint("TOPLEFT", S, "TOPLEFT", 4, -(y + 6))
-        y = y + h + 8
+    -- the three lines at this width from y; returns their height
+    local function Items(width)
+        local at = y
+        for i, it in ipairs(S.items) do
+            local h = SetPara(it.text, lines[i], width)
+            Place(it.text, S, 18, at)
+            it.dot:ClearAllPoints()
+            it.dot:SetPoint("TOPLEFT", S, "TOPLEFT", 4, -(at + 6))
+            at = at + h + 8
+        end
+        return at - y
     end
-    return y
+    -- The bars in a fight go to the right of the lines (they are short), as
+    -- large as the window may be; without room the lines take the full width
+    -- and there is no picture.
+    local def = W.PICTURES.fight
+    local gap = 16
+    local itemsH = Items(CW - 18 - (type(def) == "table" and (def.w + 2 + gap) or 0))
+    local w, ph = PictureFit(def, function(h) return y + math.max(itemsH, h) + 4 end)
+    if w then
+        itemsH = Items(CW - 18 - w - gap)
+        SetPicture(S.pic, def, w)
+        Place(S.pic, S, CW - w, y)
+        return y + math.max(itemsH, ph) + 4
+    end
+    SetPicture(S.pic, nil, 0)
+    return y + Items(CW - 18)
 end
 
 ----------------------------------------------------------------------------
@@ -742,7 +947,12 @@ end
 STEPS = {
     { id = "welcome", title = "Welcome to NairodCDM", build = BuildStep1, update = UpdateStep1,
       footer = function()
-        return { skip = true, primary = { "Next", function() W.Go(state.step + 1) end } }
+        -- the way on is Blizzard's Advanced Cooldown Settings, whether the Manager
+        -- is on or off; only if that window can't open, a plain "Next"
+        if state.cdmFailed then
+            return { skip = true, primary = { "Next", function() W.Go(state.step + 1) end } }
+        end
+        return { skip = true, primary = { AdvancedLabel(), OpenAdvanced } }
       end },
     { id = "choose", title = "Choose what to show", build = BuildStep2, update = UpdateStep2,
       footer = function()
@@ -998,7 +1208,7 @@ function W.Open(which)
         for n, s in ipairs(STEPS) do if s.id == which then i = n end end
     end
     state.step = math.max(1, math.min(#STEPS, i))
-    state.msg, state.openFailed, state.stale, state.partial = nil, false, true, false
+    state.msg, state.offFailed, state.cdmFailed, state.stale, state.partial = nil, false, false, true, false
     Place0()
     ClearHint()
     resume = nil
@@ -1063,6 +1273,65 @@ function W.AfterUnlock(wasActive)
 end
 if NS.Unlock and NS.Unlock.OnExit then NS.Unlock.OnExit(function(was) W.AfterUnlock(was) end) end
 
+-- Blizzard's Advanced Cooldown Settings window has closed (the callback we
+-- gave to Mirror.OpenCooldownSettings, or our own watcher below). Back on
+-- step 2 with the lists read again, one frame later as after Blizzard's
+-- settings (its close may also close special frames in the same call), unless
+-- we are in combat (it comes back with PLAYER_REGEN_ENABLED) or the options
+-- took over (they close the guide as not finished). Hiding the whole
+-- interface (Alt+Z) runs the window's OnHide too while it still counts as
+-- shown: that is not a close, the watcher waits for the real one.
+function W.AfterCooldownSettings()
+    if resume ~= "cdm" then return end
+    if CooldownWindowShown() then return end
+    resume = "cdmback"
+    C_Timer.After(0, function()
+        if resume ~= "cdmback" then return end
+        resume = nil
+        if not active then return end
+        if InCombatLockdown() then resume = "combat" return end
+        if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then
+            active = false
+            Listen(false)
+            return
+        end
+        if SettingsPanel and SettingsPanel:IsShown() then
+            resume = "settings"
+            if not W.settingsHooked then
+                W.settingsHooked = true
+                SettingsPanel:HookScript("OnHide", function() W.AfterSettings() end)
+            end
+            return
+        end
+        if CooldownWindowShown() then            -- opened again meanwhile
+            resume = "cdm"
+            W.WatchCooldownWindow()
+            return
+        end
+        state.step, state.stale = 2, true
+        if not F:IsShown() then F:Show() end
+    end)
+end
+
+-- While we wait for that window: look every half second whether it is gone, in
+-- case its close callback never comes. Stops by itself when we stop waiting.
+local watching = false
+function W.WatchCooldownWindow()
+    if watching then return end
+    watching = true
+    local function Tick()
+        if resume ~= "cdm" then watching = false return end
+        local cv = _G.CooldownViewerSettings
+        if cv and cv.IsShown and not cv:IsShown() then
+            watching = false
+            W.AfterCooldownSettings()
+            return
+        end
+        C_Timer.After(0.5, Tick)
+    end
+    C_Timer.After(0.5, Tick)
+end
+
 local reloadToken = 0
 local function QueueReload()
     reloadToken = reloadToken + 1
@@ -1081,7 +1350,7 @@ ev:SetScript("OnEvent", function(_, event, arg1)
             F:Hide()
             hiding = false
             NS.Display.UpdatePreview()
-        elseif resume == "settings" or resume == "unlocked" then
+        elseif resume == "settings" or resume == "unlocked" or resume == "cdm" or resume == "cdmback" then
             resume = "combat"
         end
         -- (resume == "unlock": unlock mode closes itself on this same event and
@@ -1099,6 +1368,9 @@ ev:SetScript("OnEvent", function(_, event, arg1)
                 Listen(false)
             elseif SettingsPanel and SettingsPanel:IsShown() then
                 resume = "settings"
+            elseif CooldownWindowShown() then
+                resume = "cdm"                   -- Blizzard's window is still open: wait for it
+                W.WatchCooldownWindow()
             else
                 F:Show()
             end
@@ -1141,6 +1413,7 @@ local function WindowInTheWay()
     if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return true end
     if NS.Unlock and NS.Unlock.active then return true end
     if SettingsPanel and SettingsPanel:IsShown() then return true end
+    if CooldownWindowShown() then return true end
     return false
 end
 

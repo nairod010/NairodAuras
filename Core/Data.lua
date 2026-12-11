@@ -643,7 +643,14 @@ function NS.AddBar(entry, kind, group, tag)
     elseif entry.harmful then
         source = "target"
     elseif kind == "bars" and entry.id then
-        source = "cdm"
+        -- a copy of Blizzard's bar only fills while the Cooldown Manager is on
+        -- (its viewer is hidden and stops updating otherwise): with it off the
+        -- aura container draws the bar instead. Mirror.lua loads after this file,
+        -- so it is looked up now, and "on" / "unknown" change nothing.
+        local M = NS.Mirror
+        local okS, state = false, nil
+        if M and M.CooldownManagerState then okS, state = pcall(M.CooldownManagerState) end
+        source = (okS and state == "off") and "player" or "cdm"
     else
         source = "player"
     end
