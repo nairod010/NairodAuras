@@ -590,7 +590,9 @@ end
 --                                   that is off is left out and the rows close up;
 --     extras = { entries },     the extra resources (entries of Resources.Choices():
 --                                   kind "time" | "stacks" | "bar" with id "stagger" /
---                                   "mana", name, max, color), each one row between
+--                                   "mana" / "doomwinds" (sample of both game versions:
+--                                   e.mode "since" | "deck", else NS.DoomWinds.Get().mode),
+--                                   name, max, color), each one row between
 --                                   the cast bar and the class resource, top to bottom:
 --                                   time bars (a running bar, name left, time right),
 --                                   stacks (segments, entry.max, half lit), Stagger,
@@ -808,10 +810,11 @@ local function Plan(o, S, f)
     -- then the stacks (one bar of segments each), Stagger, extra mana; one row each
     P.xrows = {}
     do
-        local xt, xs, xstag, xmana = {}, {}, nil, nil
+        local xt, xs, xstag, xmana, xdoom = {}, {}, nil, nil, nil
         for _, e in ipairs(type(o.extras) == "table" and o.extras or {}) do
             if e.kind == "time" and #xt < LAY.extraMax then xt[#xt + 1] = e
             elseif e.kind == "stacks" and #xs < LAY.extraMax then xs[#xs + 1] = e
+            elseif e.kind == "bar" and e.id == "doomwinds" then xdoom = e
             elseif e.kind == "bar" and e.id == "stagger" then xstag = e
             elseif e.kind == "bar" and e.id == "mana" then xmana = e end
         end
@@ -828,6 +831,8 @@ local function Plan(o, S, f)
                 n, gap, bp)
             XRow("stacks", e, H, { n = n, H = H, segs = segs, segH = segH, top = top, shared = shared })
         end
+        -- (Doom Winds sits above Stagger and the extra mana: Resources.lua's order)
+        if xdoom then XRow("bar", xdoom, Height(res, Dim(res, "doomwinds.height", "doomwinds", "height", 12), 12)) end
         if xstag then XRow("bar", xstag, Height(res, Dim(res, "stagger.height", "stagger", "height", 10), 10)) end
         if xmana then XRow("bar", xmana, Height(res, Dim(res, "mana.height", "mana", "height", 10), 10)) end
     end
@@ -973,6 +978,72 @@ local function BarText(fs, name, size, outline, side, px, width)
     fs:SetPoint(side, fs:GetParent(), side, side == "LEFT" and 4 * px or -4 * px, 0)
     fs:SetWordWrap(false)
     if width then fs:SetWidth(width) end
+end
+
+-- The Doom Winds sample. "since" (12.2): 34 of 100 stacks since the last proc, marks at 20 and
+-- 60, "~36%". "deck" (live): 412 of 600 cards left, 2 of 3 procs left lit in the middle, and
+-- the chance of a proc within the 10 stacks spent, as the real bar works it out (the exact draw
+-- without putting back): 1 - product of (N - K - i) / (N - i) over the stacks, N cards left, K procs
+-- left = 4.8% for 412 / 2 / 10.
+local DOOM_SINCE, DOOM_SINCE_PCT = 34, "~36%"
+local DOOM_DECK, DOOM_LEFT, DOOM_PROCS, DOOM_PROCS_ALL, DOOM_SPENT = 600, 412, 2, 3, 10
+local function DoomDeckChance(n, k, stacks)
+    local none = 1
+    for i = 0, stacks - 1 do none = none * math.max(0, n - k - i) / (n - i) end
+    return 1 - none
+end
+local DOOM_DECK_PCT = string.format("%.1f%%", 100 * DoomDeckChance(DOOM_LEFT, DOOM_PROCS, DOOM_SPENT))
+
+-- which sample: the entry's own mode (a caller may set it), else the game version's
+-- (NS.DoomWinds.Get().mode, may be missing), else the live deck
+local function DoomMode(e)
+    if e and (e.mode == "since" or e.mode == "deck") then return e.mode end
+    local D = NS.DoomWinds
+    local ok, g = pcall(function() return D and D.Get and D.Get() end)
+    if ok and type(g) == "table" and g.mode == "since" then return "since" end
+    return "deck"
+end
+
+local function HideDoom(bf)
+    for _, t in ipairs(bf.dwMarks or {}) do t:Hide() end
+    for _, t in ipairs(bf.dwSq or {}) do t:Hide() end
+end
+
+-- the marks / squares and the two texts of the sample bar bf (inner width `inner`, border rb)
+local function DoomDraw(bf, mode, rb, inner, h, px)
+    if not bf.dwMarks then
+        bf.dwMarks, bf.dwSq = {}, {}
+        for i = 1, 2 do bf.dwMarks[i] = bf:CreateTexture(nil, "OVERLAY") end
+        for i = 1, DOOM_PROCS_ALL do bf.dwSq[i] = bf:CreateTexture(nil, "OVERLAY") end
+    end
+    HideDoom(bf)
+    if mode == "since" then
+        bf.left:SetText(tostring(DOOM_SINCE))
+        bf.right:SetText(DOOM_SINCE_PCT)
+        for i, at in ipairs({ 20, 60 }) do
+            local t = bf.dwMarks[i]
+            t:SetColorTexture(1, 1, 1, 0.8)
+            t:SetSize(px, math.max(px, h - 2 * rb))
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", bf, "TOPLEFT", rb + math.floor(inner * at / 100 / px) * px, -rb)
+            t:Show()
+        end
+    else
+        bf.left:SetText(tostring(DOOM_LEFT))
+        bf.right:SetText(DOOM_DECK_PCT)
+        local sq = math.max(2 * px, math.floor(math.max(1, h - 2 * rb) * 0.5 / px) * px)
+        local gap = 2 * px
+        local total = DOOM_PROCS_ALL * sq + (DOOM_PROCS_ALL - 1) * gap
+        local x0 = rb + math.floor((inner - total) / (2 * px)) * px
+        for i = 1, DOOM_PROCS_ALL do
+            local t = bf.dwSq[i]
+            if i <= DOOM_PROCS then t:SetColorTexture(1, 1, 1, 0.95) else t:SetColorTexture(0, 0, 0, 0.55) end
+            t:SetSize(sq, sq)
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", bf, "TOPLEFT", x0 + (i - 1) * (sq + gap), -(math.floor((h - sq) / (2 * px)) * px))
+            t:Show()
+        end
+    end
 end
 
 -- the fill of a draining / filling sample bar and its time text, set only when
@@ -1176,6 +1247,7 @@ function Lay:Set(o)
             local style = { border = res.border, borderSize = res.borderSize, borderColor = res.borderColor,
                 bgTexture = res.bgTexture, bgColor = res.bgColor, texture = res.texture }
             if r.kind == "time" then
+                if bf.dwMarks then HideDoom(bf) end
                 style.color, style.fill = PlayerClassColor(), 0.6
                 local _, inner = StyleBar(bf, P.barW, r.h, px, style)
                 bf.innerW, bf.px = inner, px
@@ -1186,7 +1258,21 @@ function Lay:Set(o)
                 bf.sig = nil
                 bf.slot = { len = 10 + (nb * 5) % 9, off = nb * 2.9 }
                 self.act[#self.act + 1] = bf
+            elseif e.id == "doomwinds" then
+                -- Doom Winds: "since" (12.2) = stacks spent since the last proc, marks at 20
+                -- and 60, an estimated chance; "deck" (live) = cards left, procs lit, chance
+                local col = e.color or BAR_BLUE
+                local mode = DoomMode(e)
+                local fill = mode == "since" and DOOM_SINCE / 100 or DOOM_LEFT / DOOM_DECK
+                style.color, style.fill = { col[1], col[2], col[3], 1 }, fill
+                local rb, inner = StyleBar(bf, P.barW, r.h, px, style)
+                bf.innerW, bf.slot = nil, nil
+                bf.num:SetText("")
+                BarText(bf.left, res.font, res.fontSize or 12, res.outline, "LEFT", px, math.max(20, P.barW / 3))
+                BarText(bf.right, res.font, res.fontSize or 12, res.outline, "RIGHT", px, math.max(20, P.barW / 3))
+                DoomDraw(bf, mode, rb, inner, r.h, px)
             else
+                if bf.dwMarks then HideDoom(bf) end
                 -- Stagger / extra mana: a bar in its colour with a number in the middle
                 local col = e.color or BAR_BLUE
                 style.color, style.fill = { col[1], col[2], col[3], 1 }, e.id == "stagger" and 0.25 or BAR_FILL

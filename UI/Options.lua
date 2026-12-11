@@ -2217,7 +2217,7 @@ end
 -- the player's power bar and class resource (Resources.lua)
 local function BuildPowerPage()
     local p = NewPage("power", "Resources", "Your power bar and class resource (combo points, holy power, runes...).")
-    local f = FormIn(p, "power", nil, 10, 20, FORM_W)
+    local f, content = FormIn(p, "power", nil, 10, 20, FORM_W)
     local function R() return NS.db.resources end
     -- groups matching a resource bar's width follow it
     local function Re() NS.Resources.Layout(); NS.Unlock.QueueSync() end
@@ -2320,6 +2320,47 @@ local function BuildPowerPage()
             Re()
         end, nil, 140 },
     })
+
+    -- Doom Winds (Enhancement shaman with Ascendance and Feral Spirit or Rolling Thunder): a
+    -- block at the very end of the page, so showing or hiding it moves nothing above it. It
+    -- is a form of its own in a holder; the page grows by its height while the spec has the bar.
+    f:NewLine()
+    local holder = CreateFrame("Frame", nil, content)
+    holder:SetPoint("TOPLEFT", content, "TOPLEFT", 0, f.y)
+    holder:SetSize(FORM_W, 10)
+    local baseH = -f.y + 12
+    local dwH = 0
+    local function HasDW()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasDoomWinds ~= nil and R_.HasDoomWinds() == true
+    end
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not p:IsVisible() then return end
+        local has = HasDW()
+        holder:SetShown(has)
+        content:SetHeight(baseH + (has and dwH or 0))
+    end
+    local g = UI.Form(holder, FORM_W, "power", nil, f.scroll)
+    g.offset = -f.y                  -- the holder's distance from the top (UI.Reveal adds it to cell.y)
+    g.available = HasDW              -- the search skips these rows while the spec has no bar
+    local function DW() return R().doomwinds end
+    local function DWGet(k) return function() local t = DW(); return t and t[k] end end
+    local function DWSet(k) return function(v) local t = DW(); if t then t[k] = v; Re() end end end
+    local function DWOn() local t = DW(); return t ~= nil and t.enabled == true and NS.Resources.SpecOn("doomwinds") end
+    g:Section("Doom Winds")
+    g:Row("Show the Doom Winds bar", Toggle(DWOn, function(v)
+        if NS.Resources.SetBarOn then NS.Resources.SetBarOn("doomwinds", v == true, NS.SpecKey()); Re() end
+    end))
+    g:Row("Width", Slider(40, 800, 1, DWGet("width"), DWSet("width")), DWOn)
+    g:Row("Height", Slider(2, 60, 1, DWGet("height"), DWSet("height")), DWOn)
+    g:Row("Color", Swatch(DWGet("color"), DWSet("color"), true), DWOn)
+    g:Row("Color when due", Swatch(DWGet("colorDue"), DWSet("colorDue"), true), DWOn)
+    g:Note(function()
+        return "On 12.2 the percentage is an estimate from a measured sample (Blizzard hasn't published the rule). A \"?\" means the count isn't certain yet."
+    end, 30)
+    g:Finish()
+    dwH = holder:GetHeight()
+    holder:SetShown(false)
     f:Finish()
 end
 
@@ -3062,7 +3103,9 @@ local function BuildSearch(parent)
         local n = 0
         for _, entry in ipairs(UI.index) do
             if n >= #buttons then break end
-            if entry.label:lower():find(q, 1, true) then
+            -- (a form with an `available` function, such as the Doom Winds block, only shows while it says true)
+            local avail = entry.form and entry.form.available
+            if (not avail or avail()) and entry.label:lower():find(q, 1, true) then
                 n = n + 1
                 local b = buttons[n]
                 b.entry = entry

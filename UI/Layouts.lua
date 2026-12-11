@@ -147,6 +147,7 @@ local function ExtraChain(tag)
                         if rel:find("^group:res:") then
                             okRel = rel == "group:res:power" or rel == "group:res:class"
                                 or rel == "group:res:mana" or rel == "group:res:stagger"
+                                or rel == "group:res:doomwinds"
                         else
                             local rg = rel:match("^group:(.+)$")
                             for _, c in ipairs(out) do if c == rg then okRel = true end end
@@ -659,8 +660,8 @@ ResSig = function(key, depth)
         if IsLaid(c) then return "laid" end
         return ChainSig(c.pos, depth)
     end
-    if name == "mana" or name == "stagger" then
-        -- the extra mana / Stagger bar has no place of its own (Resources.lua R.AutoPos): it
+    if name == "mana" or name == "stagger" or name == "doomwinds" then
+        -- the extra mana / Stagger / Doom Winds bar has no place of its own (Resources.lua R.AutoPos): it
         -- sits a pixel above the bar under it, so its signature is that bar's (the class resource's)
         local t = NS.db.resources and NS.db.resources[name]
         if t and type(t.pos) == "table" and not t.pos.auto then return ChainSig(t.pos, depth) end
@@ -725,6 +726,7 @@ local function ResBarOn(key)
     if key == "class" then return R.ClassPower() ~= nil end
     if key == "mana" then return R.WantsExtraMana() end
     if key == "stagger" then return R.HasStagger() end
+    if key == "doomwinds" then return R.HasDoomWinds ~= nil and R.HasDoomWinds() == true end
     return true
 end
 
@@ -736,7 +738,8 @@ local function RefDead(rel)
     if rel == "group:res:gcd" then return not (cb and cb.gcd and cb.gcd.enabled == true) end
     if rel == "group:res:cast" then return not (cb and cb.cast and cb.cast.enabled == true) end
     local key = type(rel) == "string" and rel:match("^group:res:(%a+)$")
-    if key == "power" or key == "class" or key == "mana" or key == "stagger" then return not ResBarOn(key) end
+    if key == "power" or key == "class" or key == "mana" or key == "stagger"
+        or key == "doomwinds" then return not ResBarOn(key) end
     return false
 end
 

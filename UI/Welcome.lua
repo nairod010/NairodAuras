@@ -1418,6 +1418,21 @@ local function ScrollRes(delta)
     PlaceResRows(S)
 end
 
+-- what the Doom Winds bar shows, in plain words, by game version (NS.DoomWinds.Get().mode:
+-- "deck" on live, "since" on 12.2; the file may be missing)
+local function DoomWindsTip()
+    local D = NS.DoomWinds
+    local ok, g = pcall(function() return D and D.Get and D.Get() end)
+    local mode = ok and type(g) == "table" and g.mode or nil
+    local what
+    if mode == "since" then
+        what = "Shows the stacks spent since the last Doom Winds proc, with marks at 20 and 60 and an estimated chance."
+    else
+        what = "Shows the 600 cards of the proc deck (3 of them are procs): cards left, procs left and the chance of the next one."
+    end
+    return what .. " Needs the talents Ascendance and Feral Spirit or Rolling Thunder."
+end
+
 -- one row: tick, icon (a colour square when there is none), name, chip; a click
 -- anywhere on it toggles it
 local function NewResRow(parent)
@@ -1457,6 +1472,18 @@ local function NewResRow(parent)
     b.chip:SetPoint("RIGHT", -8, 0)
     b:EnableMouseWheel(true)
     b:SetScript("OnMouseWheel", function(_, delta) ScrollRes(delta) end)
+    -- a few words under the mouse for the Doom Winds row only (the other rows say it all)
+    b:SetScript("OnEnter", function()
+        local r = b.row
+        local tip = r and r.e.id == "doomwinds" and DoomWindsTip() or nil
+        if tip and GameTooltip then
+            GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+            GameTooltip:SetText(r.e.name or "Doom Winds", 1, 1, 1)
+            GameTooltip:AddLine(tip, 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end
+    end)
+    b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
     b:SetScript("OnClick", function()
         local r = b.row
         if not r or building then return end
