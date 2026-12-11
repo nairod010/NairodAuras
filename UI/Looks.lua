@@ -18,7 +18,7 @@
 --                            ForBuild multiply sizes by (see "Sizes follow the
 --                            screen" below); Get and StyleFor stay at k = 1
 --   NS.Looks.UtilityStep(k)  the Utility icons' step below Essential: 5 at k = 1
---   NS.Looks.BuffSize(size)  the Buffs group's icons: 0.875 of a main icon size
+--   NS.Looks.BuffSize(size)  the Buffs group's icons: BUFF_RATIO of a main icon size
 --                            (the look's, scaled by k), at least 12; ToBuffs /
 --                            FromBuffs(style) do it to a copied style
 --   NS.Looks.ScaleStyle(style)  the sizes of a style that starts from the defaults
@@ -325,12 +325,13 @@ local function SetIconSize(style, size)
 end
 
 -- The Buffs group's icons (cdmList "buffs": the buffs, and the tracked auras when
--- they are shown as icons) are 0.875 of the main icons: 48 becomes 42, 36 becomes
--- 32. One constant and one helper for everything that sizes them: the looks, the
--- builds without a look, "Keep my own look" and the previews. The size comes from
--- an icon size given to it (the look's, already scaled by k), never from the
--- Essential group's current size, so a fit of the main icons does not move it.
-L.BUFF_RATIO = 0.875
+-- they are shown as icons) are BUFF_RATIO of the main icons (a quarter smaller).
+-- This is the only place that has the number: one constant and one helper for
+-- everything that sizes them: the looks, the builds without a look, "Keep my own
+-- look" and the previews. The size comes from an icon size given to it (the
+-- look's, already scaled by k), never from the Essential group's current size,
+-- so a fit of the main icons does not move it.
+L.BUFF_RATIO = 0.75
 function L.BuffSize(size)
     if type(size) ~= "number" then return size end
     return math.max(12, math.floor(size * L.BUFF_RATIO + 0.5))
@@ -338,9 +339,22 @@ end
 -- and back (a Buffs group used as the model for a main icon group)
 function L.UnbuffSize(size)
     if type(size) ~= "number" then return size end
-    -- two sizes can shrink to the same number (36 and 37 both give 32): the
-    -- smaller one comes back, so a round trip gives the old size
-    return math.max(12, math.ceil((size - 0.5) / L.BUFF_RATIO))
+    -- Several sizes shrink to the same number (a quarter smaller: four sizes to
+    -- three). The ones that give `size` are lo..hi; the one that comes back is a
+    -- main size one of the looks makes on this screen (so a round trip of a
+    -- look's own size is exact), else the smallest.
+    local lo = math.ceil((size - 0.5) / L.BUFF_RATIO)
+    local hi = math.max(lo, math.ceil((size + 0.5) / L.BUFF_RATIO) - 1)
+    local k = L.ScreenFactor()
+    local mine = {}
+    for _, entry in ipairs(L.LIST) do
+        local d = DATA[entry.id]
+        if d and d.icons then mine[Scaled(d.icons.iconSize, k, "iconSize")] = true end
+    end
+    for c = lo, hi do
+        if mine[c] then return math.max(12, c) end
+    end
+    return math.max(12, lo)
 end
 
 -- a group style gets the look for its display ("bars" | "icons" | "resources")
@@ -385,7 +399,7 @@ end
 L.SetIconSize, L.UtilitySize = SetIconSize, UtilitySize
 
 -- A style that is a copy of a main (Essential or plain) icon group becomes a
--- Buffs group's: the longer side 0.875 of it, the proportions kept. Used by the
+-- Buffs group's: the longer side BuffSize of it, the proportions kept. Used by the
 -- builds without a look and by "Keep my own look"; never on a copy of a Buffs or
 -- Utility group (no shrinking twice). And the other way, for a Buffs group that
 -- is the only model of a main icon group.

@@ -231,7 +231,7 @@ end
 ----------------------------------------------------------------------------
 -- A look card (the welcome window's "Pick a look"): a small copy of the
 -- standard layout, centred, drawn with the look's own values: two buff icons
--- (0.875 of the main ones, NS.Looks.BuffSize),
+-- (smaller than the main ones, NS.Looks.BuffSize),
 -- the resource bar (as wide as the main row), five main icons (one ready, the
 -- rest on a sample cooldown: dimmed and grey, with a timer), and three Utility
 -- icons 5 px smaller. One screen pixel between the rows, as in the game.
@@ -290,10 +290,11 @@ local function Base(si, f)
     -- player's own style brings its real step (si.utilityStep, Welcome.lua OwnStyle)
     local step = si.utilityStep or 5
     M.uw, M.uh = Snap(math.max(12, w - step)), Snap(math.max(12, h - step))
-    -- the Buffs row: 0.875 of the main icons (NS.Looks.BuffSize); for the
+    -- the Buffs row: NS.Looks.BuffSize of the main icons (Looks.lua loads after
+    -- this file, but Base only runs when something is drawn); for the
     -- player's own style the real size of its Buffs group (si.buffW / buffH,
     -- Welcome.lua OwnStyle) when it has one
-    local BS = NS.Looks and NS.Looks.BuffSize or function(v) return math.max(12, math.floor(v * 0.875 + 0.5)) end
+    local BS = NS.Looks.BuffSize
     if si.buffW or si.buffH then
         M.bw, M.bh = Snap(si.buffW or si.buffH), Snap(si.buffH or si.buffW)
     else

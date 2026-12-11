@@ -501,7 +501,7 @@ local function OtherSpecStyle(key)
             if g and type(g.style) == "table" and DisplayOf(g.style) == display then
                 if g.cdmList == key then return g.style, g.cdmList == "utility", g.cdmList end
                 if not any then any = g end
-                -- Utility icons are a step smaller and Buffs icons 0.875: neither is
+                -- Utility icons are a step smaller and Buffs icons smaller still: neither is
                 -- the model of a main icon group while a plain one exists
                 if not plain and g.cdmList ~= "utility" and g.cdmList ~= "buffs" then plain = g end
             end
@@ -559,12 +559,33 @@ local function KeepLook()
         for k, v in pairs(src) do
             if k ~= "display" then style[k] = type(v) == "table" and NS.CopyTable(v) or v end
         end
-        -- The Buffs group's icons are 0.875 of the main ones. A Buffs group copied
+        -- The Buffs group's icons are smaller than the main ones (BuffSize). A Buffs group copied
         -- from another spec's Buffs group (or a Utility group) keeps its size as it
         -- is; from a main or plain icon group it becomes the smaller size; and a
         -- main icon group copied from a Buffs group (nothing else to copy) grows back.
         if key == "buffs" then
-            if kinds[key] ~= "buffs" and kinds[key] ~= "utility" then NS.Looks.ToBuffs(style) end
+            if kinds[key] == "utility" then
+                -- a Utility copy is a step too small: size from this spec's
+                -- Essential group (as Layouts does), else add the step back
+                local ess = NS.Layouts.CdmGroup("essential", NS.SpecKey())
+                local es = ess and NS.StyleOf(ess)
+                if es then
+                    local w = es.iconWidth or es.iconSize or 36
+                    local h = es.iconHeight or es.iconSize or 36
+                    NS.Looks.SetIconSize(style, NS.Looks.BuffSize(math.max(w, h)))
+                else
+                    local step = NS.Looks.UtilityStep()
+                    if style.iconWidth == nil and style.iconHeight == nil then
+                        style.iconSize = (style.iconSize or 36) + step
+                    else
+                        local w, h = style.iconWidth or style.iconSize or 36, style.iconHeight or style.iconSize or 36
+                        style.iconWidth, style.iconHeight = w + step, h + step
+                    end
+                    NS.Looks.ToBuffs(style)
+                end
+            elseif kinds[key] ~= "buffs" then
+                NS.Looks.ToBuffs(style)
+            end
         elseif key ~= "bars" and kinds[key] == "buffs" then
             NS.Looks.FromBuffs(style)
         end
@@ -787,12 +808,32 @@ local function OwnStyle()
         own.utilityStep = step
         -- The Buffs row: this spec's own Buffs group at its real size; else
         -- another spec's Buffs group exactly (what "Keep my own look" copies);
-        -- else nothing: the preview takes 0.875 of the main icons.
+        -- else nothing: the preview takes BuffSize of the main icons.
         local bg = NS.Layouts.CdmGroup("buffs", tag)
         local bst = bg and NS.StyleOf(bg)
         if not bst then
             local other, _, kind = OtherSpecStyle("buffs")
-            if other and kind == "buffs" then bst = other end
+            if other and kind == "buffs" then
+                bst = other
+            elseif other and kind == "utility" and not g then
+                -- the build copies another spec's Utility group (a step too
+                -- small) when nothing makes a main group first: the step back,
+                -- then the Buffs size (KeepLook Copy does the same)
+                local info = state.lists.essential
+                if not (info and info.enabled and state.ticks.essential) then
+                    local sz = {}
+                    for k2, v in pairs(other) do sz[k2] = v end
+                    local st = SourceStep() or NS.Looks.UtilityStep()
+                    if sz.iconWidth == nil and sz.iconHeight == nil then
+                        sz.iconSize = (sz.iconSize or 36) + st
+                    else
+                        sz.iconWidth = (sz.iconWidth or sz.iconSize or 36) + st
+                        sz.iconHeight = (sz.iconHeight or sz.iconSize or 36) + st
+                    end
+                    NS.Looks.ToBuffs(sz)
+                    bst = sz
+                end
+            end
         end
         if bst and DisplayOf(bst) == "icons" then
             own.buffW = bst.iconWidth or bst.iconSize
