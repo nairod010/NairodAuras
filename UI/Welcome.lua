@@ -384,7 +384,9 @@ local function RunBuild(look)
     building = true
     -- noFree: the groups are freed after the look is on (FreeBuilt), because the
     -- look changes the sizes of the bars they hang from
-    local opts = { noFree = true, barsAs = state.barsAs }
+    -- joinExisting: what the spec already has gets the new auras (no second
+    -- group on top of it); a group is made only where there is none
+    local opts = { noFree = true, barsAs = state.barsAs, joinExisting = true }
     if type(look) == "function" then opts.look = look
     elseif look then opts.look = NS.Looks.ForBuild(look) end
     local ok, res = pcall(NS.Layouts.Build, keys, NS.SpecKey(), opts)
@@ -403,7 +405,9 @@ local function RunBuild(look)
             if m.key == "essential" then state.builtEssential = true end
         end
     end
-    -- (res.joined: new auras added to a group the spec had; nothing to free there)
+    -- (res.joined: new auras added to a group the spec had, of any list; it is
+    -- not freed, not counted as built (Fit/Refit/partial look at res.made only))
+    if not state.firstGid and res.joined[1] then state.firstGid = res.joined[1].gid end
     for _, list in ipairs({ res.made, res.joined }) do
         for _, m in ipairs(list) do
             state.added[m.key] = (state.added[m.key] or 0) + (m.added or 0)
@@ -637,10 +641,22 @@ local function ClearHint()
     if NS.Unlock and NS.Unlock.SetHint then NS.Unlock.SetHint(nil) end
 end
 
--- is there a group of this spec on screen to move?
+-- Is there something of this spec on screen to move? A group counts only when
+-- it is live (not switched off) and holds an aura that is loaded: switched on
+-- and its talent condition met, the rule of Render/Bars.lua for o.loaded. Saved
+-- data only (never a live aura or a built frame). Used by the last screen, its
+-- preview and "Move my bars", so the three agree.
 local function AnyVisibleGroup()
-    for _, gid in ipairs(NS.GroupIDs(NS.SpecKey())) do
-        if NS.IsLiveGroup(gid) then return true end
+    local tag = NS.SpecKey()
+    for _, b in ipairs(NS.SpecData(tag).bars) do
+        if b.enabled and NS.IsLiveGroup(NS.GroupOf(b, tag)) then
+            local pass = true
+            if NS.Talents and NS.Talents.Pass then
+                local ok, p = pcall(NS.Talents.Pass, b)
+                if ok then pass = p ~= nil and p ~= false end
+            end
+            if pass then return true end
+        end
     end
     return false
 end

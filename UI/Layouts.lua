@@ -18,7 +18,8 @@
 -- tag is the spec to build in. opts.look: see ApplyLook. opts.noFree: the
 -- caller frees the new groups itself (the welcome window, after its look).
 -- opts.barsAs = "icons": the "Tracked bars" list is built as icons, into the one
--- "Buffs" group (see Build).
+-- "Buffs" group (see Build). opts.joinExisting: new entries join the spec's
+-- existing group of each list instead of making a second one (see Build).
 local ADDON, NS = ...
 
 local L = {}
@@ -754,6 +755,12 @@ end
 -- With opts.barsAs = "icons" and a Buffs group in the spec already, the buffs
 -- and tracked auras are added to THAT group (its style and place stay the
 -- player's; it is not freed): joined = { { key, name, gid, added } }.
+-- With opts.joinExisting = true (the welcome window passes it) this holds for
+-- every list: when the spec already has the Manager's group for it
+-- (CdmGroup(key, tag): made here, with at least one aura), the new entries
+-- join it, whatever the display (bars too), and no second group is made.
+-- Without it a list is joined only as in the first sentence; the rest make a
+-- new group, as before (the "All four at once" button of the options page).
 -- Returns { made = { { key, name, gid, added }, ... },
 --           joined = { ... } as above (groups that took new entries, not made),
 --           entries = total added (made and joined),
@@ -774,6 +781,7 @@ function L.Build(keys, tag, opts)
         -- barsAs "icons": the tracked bars are icons in the Buffs group (one
         -- group, so one row of icons), the "bars" list is not built on its own
         local asIcons = opts and opts.barsAs == "icons"
+        local join = opts and opts.joinExisting == true
         for _, d in ipairs(L.LISTS) do
             local mine = not want or want[d.key]
             local lists = { d.key }
@@ -802,15 +810,16 @@ function L.Build(keys, tag, opts)
                 if #fresh == 0 then
                     res.skipped[#res.skipped + 1] = { key = d.key, name = d.name,
                         reason = #list == 0 and "empty" or "nothing new" }
-                elseif asIcons and d.key == "buffs" and CdmGroup("buffs", tag) then
-                    -- the spec has its Buffs group already: the new auras join
-                    -- it (a second group would sit on top of it). Its style and
-                    -- place are the player's: nothing is changed, nothing freed.
-                    local gid = CdmGroup("buffs", tag)
+                elseif (join or (asIcons and d.key == "buffs")) and CdmGroup(d.key, tag) then
+                    -- the spec has the group for this list already: the new
+                    -- auras join it (a second group would sit on top of it).
+                    -- Its style and place are the player's: nothing is changed,
+                    -- nothing freed.
+                    local gid = CdmGroup(d.key, tag)
                     local joined, added = pcall(function()
                         local n = 0
                         for _, e in ipairs(fresh) do
-                            if not NS.HasBar(e, tag) and NS.AddBar(e, "buffs", gid, tag) then n = n + 1 end
+                            if not NS.HasBar(e, tag) and NS.AddBar(e, d.key, gid, tag) then n = n + 1 end
                         end
                         return n
                     end)
