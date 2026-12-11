@@ -388,9 +388,20 @@ function D.IconOf(cfg)
     return cfg.icon or 134400
 end
 
-local function CreateBar()
+-- plain: the options window's sample bars. The group's own bars carry the
+-- forbidden aspect for layout scripts from the start (it can only be given at
+-- creation): a centred shared row hangs them from a point the game's aura
+-- containers work out (Container.lua, "One shared row"), and a frame anchored
+-- to one must have it. It only stops layout scripts (OnSizeChanged), which no
+-- bar uses.
+local function CreateBar(plain)
     local o = setmetatable({}, Bar)
-    local f = CreateFrame("Frame", nil, UIParent)
+    local f
+    if not plain then
+        local ok, made = pcall(CreateFrame, "Frame", nil, UIParent, "DisableUntrustedLayoutScriptsTemplate")
+        if ok and made then f = made end
+    end
+    f = f or CreateFrame("Frame", nil, UIParent)
     o.f = f
     o.border = NS.Outline(f)
     o.border:SetAllPoints()
@@ -800,7 +811,7 @@ end
 ----------------------------------------------------------------------------
 
 function D.NewPreviewBar(parent)
-    local o = CreateBar()
+    local o = CreateBar(true)
     o.preview = true
     o.f:SetParent(parent)
     return o
@@ -934,7 +945,22 @@ function D.Layout(light)
             o.f:ClearAllPoints()
             if s.display == "icons" then
                 local x, y, point = D.IconCell(s, slot, #list)
-                o.f:SetPoint(point, G.anchor, point, x, y)
+                -- a centred shared row: the icons hang from the point the row
+                -- starts at (Container.lua); a refused anchor ends the shared
+                -- row of this group
+                -- (not in the preview: its stand-ins wrap at perRow around the
+                -- middle like the mover box, and the real auras must not move them)
+                local H, hv, step
+                if not D.preview then H, hv, step = NS.Containers.RowStart(gid) end
+                local done = false
+                if H then
+                    done = pcall(o.f.SetPoint, o.f, hv .. "LEFT", H, hv, slot * step, 0)
+                    if not done then
+                        NS.Containers.RowFailed(gid, "own icon anchor refused")
+                        o.f:ClearAllPoints()
+                    end
+                end
+                if not done then o.f:SetPoint(point, G.anchor, point, x, y) end
             else
                 local _, H, gap = NS.BarMetrics(s, G.anchor)
                 local step = H + gap

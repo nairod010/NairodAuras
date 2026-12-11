@@ -24,6 +24,14 @@ K.parts = setmetatable({}, { __mode = "k" })   -- aura button -> our widgets
 K.cfgOf = {}                               -- aura group key -> the bar config it shows
 K.pending = false
 
+-- One shared row (T-98): an icon group's own icons, buffs and debuffs stand in
+-- ONE row. See "One shared row" below.
+K.rows = {}         -- gid -> plan of a group laid out as one row (absent: one row per kind)
+K.rowInfo = {}      -- gid -> the /mab debug line of the last decision
+K.rowFrames = {}    -- gid -> { helper = frame, clone = { unit = measuring box } }
+K.rowFailed = {}    -- gid -> why the game refused (the group keeps one row per kind)
+K.lastLists = nil   -- the lists of the last K.Apply (to plan again after a style change)
+
 -- "group" means two things here: our bar groups (gid) and the container's
 -- aura groups (one per bar, keyed by Key).
 local function Key(gid, unit, i) return "mab_" .. gid .. "_" .. unit .. "_" .. i end
@@ -877,7 +885,11 @@ local function ButtonSig(gid, cfg)
 end
 
 local function LayoutSig(gid, i)
-    local ok, s = pcall(function() return GroupSig(gid) .. "|" .. i end)
+    -- (a shared row changes the cells and the line size without any style change)
+    local ok, s = pcall(function()
+        local plan = K.rows[gid]
+        return GroupSig(gid) .. "|" .. i .. "|" .. (plan and K.RowSig(gid, plan) or "")
+    end)
     return ok and s or nil
 end
 
@@ -977,6 +989,13 @@ local function GroupOptions(gid, unit, i, cfg)
             layout.elementHeight = math.max(0, layout.elementHeight + NS.IconGap(s) + 1)
             layout.lineSpacing = -1
             layout.groupLineSpacing = -1
+            if K.rows[gid] then
+                -- one shared row: the same along the row, so a container with no
+                -- icon takes no room and the next one starts right after the
+                -- last icon (K.Place chains them one unit back)
+                layout.elementWidth = math.max(0, layout.elementWidth + NS.IconGap(s) + 1)
+                layout.elementSpacing = -1
+            end
         end
     else
         -- the same whole-pixel sizes as our own bars (Data.lua)
@@ -1019,7 +1038,7 @@ local function Corner(s)
 end
 
 -- the container's own flow settings for a group's display
-local function ApplyFlow(f, s)
+local function ApplyFlow(f, s, gid, unit)
     local Dir = AnchorUtil.FlowDirection
     local v, h = Corner(s)
     -- the flow layout has no centring: a centred group lays its icons out from
@@ -1039,7 +1058,14 @@ local function ApplyFlow(f, s)
         -- ">": sizes are whole pixels times a fractional pixel size, so the same
         -- length can come out a hair larger there and wrap the last icon of a
         -- full line. Half a screen pixel of slack (never room for another icon).
-        f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * NS.IconGap(s) + NS.PixelSize(UIParent) / 2)
+        local plan = gid and K.rows[gid]
+        if plan and unit then
+            -- one shared row: cells are (icon + gap + 1) wide, one unit taken
+            -- back between two; a line of n icons is n * (icon + gap) + 1 long
+            f:SetFlowLayoutMaximumLineSize(K.RowLine(gid, plan, unit) * (iw + NS.IconGap(s)) + 1 + NS.PixelSize(UIParent) / 2)
+        else
+            f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * NS.IconGap(s) + NS.PixelSize(UIParent) / 2)
+        end
     else
         f:SetFlowLayoutMaximumLineSize(nil)
     end
@@ -1054,7 +1080,7 @@ end
 -- Point every aura group of one container at the bars that want it.
 local function Configure(box, list)
     local f, gid, unit = box.frame, box.gid, box.unit
-    ApplyFlow(f, NS.StyleOf(gid))
+    ApplyFlow(f, NS.StyleOf(gid), gid, unit)
     box.lsig = box.lsig or {}
     for i, cfg in ipairs(list) do
         local key = Key(gid, unit, i)
@@ -1083,6 +1109,308 @@ local function Configure(box, list)
     return true
 end
 
+----------------------------------------------------------------------------
+-- One shared row (T-98)
+-- An icon group's own icons (summons, cooldowns, items), buffs (the player
+-- container) and debuffs (the target container) stand side by side in ONE row,
+-- tight, and wrap upwards / downwards at the row limit. What the game lets us
+-- do, and what we rely on (Blizzard_CustomAuraContainer.lua, build 71371):
+--   * a container has one unit (SetUnit): two containers, chained sideways. The
+--     game does the maths: a container resizes itself, and a container anchored
+--     to it follows. Nothing is read, nothing hooked, nothing moved by Lua.
+--   * the gap is inside each icon's cell, as for rows (T-97): the cell is
+--     icon + gap + 1 wide, one unit is taken back between cells and between the
+--     containers, so a container with nothing up takes no room.
+--   * CENTRED: the start of the row is centre - (own + player + target) / 2,
+--     and those widths are secret. Two measuring containers (alpha 0, the same
+--     aura groups as the real ones, nothing of ours in them) are chained
+--     leftwards from the centre; a helper frame stretched from the far end of
+--     that chain to the centre has the start of the row as its middle. The real
+--     containers and our own icons hang from that point. A frame anchored to an
+--     aura container (or to a frame anchored to one) must carry the forbidden
+--     aspect, which can only be given at creation: the helper and our icon
+--     frames are made with DisableUntrustedLayoutScriptsTemplate (the comment at
+--     AddAuraGroup, :318-325; ForbiddenAspectTemplates.xml).
+-- Everything is set up out of combat (K.Apply). In combat only K.Place runs, as
+-- before: SetPoint and alpha, no read of any size. Not for columns, bar groups
+-- or a group with one kind and no own icon: those are laid out as before. If the
+-- game refuses an anchor the group goes back to one row per kind (K.RowFailed).
+----------------------------------------------------------------------------
+
+-- How long a line of one kind may get (in icons): the ONE place for the rule.
+--   always: everything the group holds together fits in perRow -> one row;
+--   "A": otherwise each kind wraps by itself at perRow (the shared row can get
+--        longer than perRow at peak moments);
+--   "B": otherwise what perRow leaves after the own icons is shared out between
+--        the kinds by their number of entries (each at least 1): never longer
+--        than perRow, but a kind can start a new line early.
+-- Returns the line size of the player and of the target container, and the rule
+-- that decided.
+K.ROW_RULE = "A"
+local function LineSizes(per, nOwn, nP, nT)
+    if nOwn + nP + nT <= per then return per, per, "fits" end
+    if K.ROW_RULE == "B" then
+        local room = per - nOwn
+        if nP > 0 and nT > 0 and room >= 2 then
+            local p = math.max(1, math.min(room - 1, math.floor(room * nP / (nP + nT) + 0.5)))
+            return p, room - p, "B"
+        elseif (nP > 0) ~= (nT > 0) and room >= 1 then
+            return room, room, "B"
+        end
+    end
+    return per, per, "A"
+end
+
+-- the current line size of one container (from the style as it is now)
+function K.RowLine(gid, plan, unit)
+    local per = math.max(1, NS.StyleOf(gid).perRow or 8)
+    local lp, lt = LineSizes(per, plan.nOwn, plan.n.player, plan.n.target)
+    return unit == "target" and lt or lp
+end
+
+function K.RowSig(gid, plan)
+    return plan.mode .. ":" .. K.RowLine(gid, plan, "player") .. ":" .. K.RowLine(gid, plan, "target")
+end
+
+-- what a plan depends on in the style: a change of any of it plans again
+local function PlanKey(s)
+    return table.concat({ tostring(s.display), tostring(s.growH), tostring(s.growV), tostring(s.perRow),
+        tostring(NS.IconColumns(s)) }, "|")
+end
+K.planKey = {}
+
+-- own icons the group will place (plain numbers: loaded bars no container shows)
+local function OwnLoaded(gid)
+    local n = 0
+    for _, o in ipairs(NS.Display.objs or {}) do
+        if o.gid == gid and o.loaded and not o.viaContainer and not o.resource then n = n + 1 end
+    end
+    return n
+end
+
+local function GroupName(gid)
+    local g = NS.Group(gid)
+    return g and g.name or tostring(gid)
+end
+
+-- Whether a group is laid out as one row, and how. nil: as before.
+local function MakePlan(gid, units)
+    local s = NS.StyleOf(gid)
+    if s.display ~= "icons" then return nil end
+    local per = math.max(1, s.perRow or 8)
+    local nP, nT, nOwn = #(units.player or {}), #(units.target or {}), OwnLoaded(gid)
+    if nP + nT == 0 then return nil end
+    local function Info(text)
+        K.rowInfo[gid] = ("%s: %s | own %d, player %d, target %d"):format(GroupName(gid), text, nOwn, nP, nT)
+    end
+    if NS.IconColumns(s) then Info("one row per kind (columns)") return nil end
+    if K.rowFailed[gid] then Info("one row per kind (refused: " .. K.rowFailed[gid] .. ")") return nil end
+    if nOwn == 0 and (nP == 0 or nT == 0) then Info("one row per kind (one kind only)") return nil end
+    if nOwn > per then Info("one row per kind (own icons fill a row)") return nil end
+    local plan = { mode = s.growH == "CENTER" and "center" or (s.growH == "LEFT" and "left" or "right"),
+        nOwn = nOwn, n = { player = nP, target = nT } }
+    local lp, lt, rule = LineSizes(per, nOwn, nP, nT)
+    Info(("ONE ROW (%s), line %d/%d, rule %s"):format(plan.mode, lp, lt, rule))
+    return plan
+end
+
+-- The helper frame and the measuring containers of a centred plan. False, why
+-- when the game won't make them.
+local function EnsureRowFrames(gid, plan)
+    local fr = K.rowFrames[gid]
+    if not fr then
+        fr = { clone = {} }
+        K.rowFrames[gid] = fr
+    end
+    if plan.mode ~= "center" then return true end
+    local anchor = NS.Display.Group(gid).anchor
+    if not fr.helper then
+        local ok, f = pcall(CreateFrame, "Frame", "MyAuraBars_" .. gid .. "_RowStart", anchor,
+            "DisableUntrustedLayoutScriptsTemplate")
+        if not ok or not f then return false, "row start frame: " .. tostring(f) end
+        f:SetHeight(1)
+        fr.helper = f
+    end
+    for _, unit in ipairs(K.UNITS) do
+        if plan.n[unit] > 0 and not fr.clone[unit] then
+            local ok, c = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Measure",
+                anchor, "CustomAuraContainerTemplate")
+            if not ok or not c or type(c.AddAuraGroup) ~= "function" then
+                return false, "measuring container: " .. tostring(c)
+            end
+            c:SetUnit(unit)
+            c:SetAlpha(0)
+            pcall(c.EnableMouse, c, false)
+            fr.clone[unit] = { frame = c, gid = gid, unit = unit, made = 0, used = 0 }
+        end
+    end
+    return true
+end
+
+local function BareButton(button)
+    pcall(button.EnableMouse, button, false)
+end
+
+-- A measuring container holds the same aura groups as the real one (one per
+-- entry, one frame at most, the same filters and cells): whatever the game
+-- matches, it sizes both alike. Their keys are their own.
+local function ConfigureClone(cl, list)
+    local f, gid, unit = cl.frame, cl.gid, cl.unit
+    ApplyFlow(f, NS.StyleOf(gid), gid, unit)
+    cl.lsig = cl.lsig or {}
+    for i, cfg in ipairs(list) do
+        local key = "mab_measure_" .. i
+        local opts = GroupOptions(gid, unit, i, cfg)
+        opts.initializeFrame = BareButton
+        cl.lsig[i] = nil
+        if i > cl.made then
+            f:AddAuraGroup(key, Filter(unit, cfg), opts)
+            cl.made = i
+        else
+            f:SetAuraGroupFilterString(key, Filter(unit, cfg))
+            f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
+            f:SetAuraGroupLayout(key, opts.layout)
+            f:SetAuraGroupEnabled(key, true)
+        end
+        cl.lsig[i] = LayoutSig(gid, i)
+    end
+    for i = #list + 1, cl.made do f:SetAuraGroupEnabled("mab_measure_" .. i, false) end
+    cl.used = #list
+end
+
+-- Configure every measuring container (spare ones sleep). Returns the groups
+-- whose set-up failed (their plan is dropped by the caller).
+local function ConfigureRows(lists)
+    local bad
+    for gid, fr in pairs(K.rowFrames) do
+        local plan = K.rows[gid]
+        local units = lists[gid] or {}
+        -- only a centred plan uses them; for any other group they sleep
+        local live = plan and plan.mode == "center"
+        for unit, cl in pairs(fr.clone) do
+            local ok, err = pcall(ConfigureClone, cl, live and units[unit] or {})
+            if not ok then
+                NS.Error("shared row", err)
+                -- only a group that has a plan goes back (and is configured
+                -- again): one without a plan has nothing to drop, no retry
+                if plan then
+                    K.rowFailed[gid] = tostring(err)
+                    bad = bad or {}
+                    bad[#bad + 1] = gid
+                end
+                break
+            end
+        end
+    end
+    return bad
+end
+
+-- where own icons of a centred row hang: frame, its point, the step of one icon
+function K.RowStart(gid)
+    local plan = K.rows[gid]
+    -- (while the containers are not in use, K.Place never runs: the helper would
+    -- have no points and the icons hanging from it would not be drawn)
+    if K.ok ~= true or not (plan and plan.mode == "center") or K.rowFailed[gid] then return nil end
+    local fr = K.rowFrames[gid]
+    if not (fr and fr.helper) then return nil end
+    local s = NS.StyleOf(gid)
+    return fr.helper, s.growV == "UP" and "BOTTOM" or "TOP", (NS.IconDims(s)) + NS.IconGap(s)
+end
+
+-- The game refused an anchor (or something of the row): this group goes back to
+-- one row per kind, counted in NS.Error, shown by /mab debug. The layout of the
+-- containers is set again when combat allows (RunPending).
+function K.RowFailed(gid, why)
+    if K.rowFailed[gid] then return end
+    K.rowFailed[gid] = tostring(why)
+    NS.Error("shared row", "refused (" .. GroupName(gid) .. "): " .. tostring(why))
+    K.rowInfo[gid] = ("%s: one row per kind (refused: %s)"):format(GroupName(gid), tostring(why))
+    -- (never over newer lists a rebuild in combat has already stored)
+    if K.lastLists and type(K.pending) ~= "table" then K.pending = K.lastLists end
+    if C_Timer and K.lastLists then
+        C_Timer.After(0, function() if K.RunPending then K.RunPending() end end)
+    end
+end
+
+-- Place a group's containers as one row. Errors (a refused anchor) go up to
+-- K.Place, which then falls back.
+local function PlaceRow(gid, slot, shown, plan, s)
+    local units = K.boxes[gid]
+    local fr = K.rowFrames[gid]
+    local anchor = NS.Display.Group(gid).anchor
+    local v = s.growV == "UP" and "BOTTOM" or "TOP"
+    local gap = NS.IconGap(s)
+    local step = (NS.IconDims(s)) + gap
+    local ownW = slot * step                    -- our own icons, plain numbers
+    local chain = {}
+    for _, unit in ipairs(K.UNITS) do
+        local box = units[unit]
+        if box then
+            pcall(box.frame.SetAlpha, box.frame, shown and box.used > 0 and 1 or 0)
+            if box.used > 0 then chain[#chain + 1] = box end
+        end
+    end
+    if #chain == 0 then return end
+    local function Put(f, point, rel, relPoint, x, y)
+        f:ClearAllPoints()
+        f:SetPoint(point, rel, relPoint, x, y)
+    end
+    local start, startPoint, x0 = anchor, v .. "LEFT", ownW
+    if plan.mode == "center" then
+        -- the measuring containers, from the centre leftwards (alpha 0, no widget)
+        local prev
+        for _, box in ipairs(chain) do
+            local cl = fr and fr.clone[box.unit]
+            if not cl then error("no measuring container for " .. box.unit) end
+            if prev then
+                Put(cl.frame, v .. "RIGHT", prev.frame, v .. "LEFT", 1, 0)
+            else
+                -- the lattice's trailing gap and unit are taken out here, so the
+                -- middle of the helper is where the visible row starts
+                Put(cl.frame, v .. "RIGHT", anchor, v, 1 + gap - ownW, 0)
+            end
+            prev = cl
+        end
+        local H = fr.helper
+        Put(H, v .. "LEFT", prev.frame, v .. "LEFT", 0, 0)
+        H:SetPoint(v .. "RIGHT", anchor, v, 0, 0)
+        H:SetHeight(1)
+        start, startPoint = H, v
+    elseif plan.mode == "left" then
+        startPoint, x0 = v .. "RIGHT", -ownW
+    end
+    local prevReal
+    for _, box in ipairs(chain) do
+        if not prevReal then
+            if plan.mode == "center" then
+                Put(box.frame, v .. "LEFT", start, startPoint, ownW, 0)
+            else
+                Put(box.frame, v .. (plan.mode == "left" and "RIGHT" or "LEFT"), anchor, startPoint, x0, 0)
+            end
+        elseif plan.mode == "left" then
+            Put(box.frame, v .. "RIGHT", prevReal.frame, v .. "LEFT", 1, 0)
+        else
+            Put(box.frame, v .. "LEFT", prevReal.frame, v .. "RIGHT", -1, 0)
+        end
+        prevReal = box
+    end
+end
+
+function K.DescribeRows()
+    local out, ids = {}, {}
+    for gid in pairs(K.rowInfo) do ids[#ids + 1] = gid end
+    table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
+    for _, gid in ipairs(ids) do
+        local frames = 0
+        local fr = K.rowFrames[gid]
+        if fr and K.rows[gid] then
+            for _, cl in pairs(fr.clone) do frames = frames + cl.made * 10 end
+        end
+        out[#out + 1] = "  icon row " .. K.rowInfo[gid] .. (frames > 0 and (", " .. frames .. " measuring frames") or "")
+    end
+    return out
+end
+
 -- lists: { [gid] = { player = {cfg...}, target = {cfg...} } }. False when
 -- the container can't be used (the caller falls back to direct lookups).
 function K.Apply(lists)
@@ -1092,11 +1420,33 @@ function K.Apply(lists)
         return true
     end
     K.pending = false
+    K.lastLists = lists
     -- make the containers that are newly wanted
     for gid, units in pairs(lists) do
         if NS.IsLiveGroup(gid) then
             for _, unit in ipairs(K.UNITS) do
                 if #(units[unit] or {}) > 0 and not K.Box(gid, unit) then return false end
+            end
+        end
+    end
+    -- which icon groups stand in one shared row (and the frames that takes)
+    wipe(K.rows)
+    wipe(K.rowInfo)
+    for gid, units in pairs(lists) do
+        if NS.IsLiveGroup(gid) then
+            K.planKey[gid] = PlanKey(NS.StyleOf(gid))
+            local okP, plan = pcall(MakePlan, gid, units)
+            if okP and plan then
+                local okF, why = EnsureRowFrames(gid, plan)
+                if okF then
+                    K.rows[gid] = plan
+                else
+                    K.rowFailed[gid] = why
+                    NS.Error("shared row", why)
+                    K.rowInfo[gid] = ("%s: one row per kind (refused: %s)"):format(GroupName(gid), tostring(why))
+                end
+            elseif not okP then
+                NS.Error("shared row", plan)
             end
         end
     end
@@ -1115,6 +1465,13 @@ function K.Apply(lists)
         end
     end
     EndPass()
+    -- the measuring containers; one that can't be set up drops its group back to
+    -- one row per kind, and everything is configured again without the plan
+    local bad = ConfigureRows(lists)
+    if bad then
+        for _, gid in ipairs(bad) do K.rows[gid] = nil end
+        return K.Apply(lists)
+    end
     K.StyleAll()
     return true
 end
@@ -1125,11 +1482,45 @@ function K.StyleAll()
         K.pending = K.pending or true
         return
     end
+    -- a style change that decides what a shared row is (display, growth,
+    -- perRow, columns): plan again, K.Apply ends with this function
+    if K.lastLists and not K.replanning then
+        for gid in pairs(K.lastLists) do
+            if K.planKey[gid] and NS.IsLiveGroup(gid) and K.planKey[gid] ~= PlanKey(NS.StyleOf(gid)) then
+                K.replanning = true
+                local okA, errA = pcall(K.Apply, K.lastLists)
+                K.replanning = false
+                if not okA then geterrorhandler()(errA) end
+                return
+            end
+        end
+    end
     BeginPass()
     local ok, err = pcall(function()
+        -- the measuring containers follow the style too (cells, line size)
+        for gid, fr in pairs(K.rowFrames) do
+            if K.rows[gid] and NS.IsLiveGroup(gid) then
+                for unit, cl in pairs(fr.clone) do
+                    if cl.used > 0 then
+                        local okF, errF = pcall(ApplyFlow, cl.frame, NS.StyleOf(gid), gid, unit)
+                        if not okF then geterrorhandler()(errF) end
+                        cl.lsig = cl.lsig or {}
+                        local list = K.lastLists and K.lastLists[gid] and K.lastLists[gid][unit] or {}
+                        for i = 1, cl.used do
+                            local lsig = LayoutSig(gid, i)
+                            if list[i] and not (lsig and cl.lsig[i] == lsig) then
+                                local opts = GroupOptions(gid, unit, i, list[i])
+                                local okL = pcall(cl.frame.SetAuraGroupLayout, cl.frame, "mab_measure_" .. i, opts.layout)
+                                cl.lsig[i] = okL and lsig or nil
+                            end
+                        end
+                    end
+                end
+            end
+        end
         for _, box in ipairs(EachBox()) do
             if NS.IsLiveGroup(box.gid) then
-                local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid))
+                local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid), box.gid, box.unit)
                 if not okFlow then geterrorhandler()(errFlow) end
                 box.lsig = box.lsig or {}
                 for i = 1, box.used do
@@ -1167,6 +1558,12 @@ function K.Place(gid, slot, shown)
     local units = K.boxes[gid]
     if not units then return end
     local s = NS.StyleOf(gid)
+    local plan = K.rows[gid]
+    if plan and not K.rowFailed[gid] then
+        local okR, errR = pcall(PlaceRow, gid, slot, shown, plan, s)
+        if okR then return end
+        K.RowFailed(gid, errR)
+    end
     local anchor = NS.Display.Group(gid).anchor
     local v, h = Corner(s)
     local up = v == "BOTTOM"
@@ -1234,6 +1631,14 @@ function K.Refresh(unit)
         local box = units[unit]
         if box and box.used > 0 then
             local ok, err = pcall(box.frame.UpdateAllAuras, box.frame)
+            if not ok then geterrorhandler()(err) end
+        end
+    end
+    -- the measuring containers of a shared row follow their unit the same way
+    for _, fr in pairs(K.rowFrames) do
+        local cl = fr.clone[unit]
+        if cl and cl.used > 0 then
+            local ok, err = pcall(cl.frame.UpdateAllAuras, cl.frame)
             if not ok then geterrorhandler()(err) end
         end
     end
@@ -1320,6 +1725,8 @@ local function RunPending()
     if K.relayoutLate and not K.Locked() then K.Relayout() end
 end
 
+K.RunPending = RunPending
+
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("PLAYER_TARGET_CHANGED")
@@ -1354,6 +1761,7 @@ function K.Describe()
     local out = { ("aura container: %s%s"):format(tostring(K.ok), K.why and (" (" .. K.why .. ")") or "") }
     out[#out + 1] = ("  name pass: scheduled=%s, ran=%d, retries=%d, late=%s"):format(
         tostring(K.relayoutScheduled == true), K.relayoutRan or 0, K.relayoutRetries or 0, tostring(K.relayoutLate == true))
+    for _, line in ipairs(K.DescribeRows()) do out[#out + 1] = line end
     for _, box in ipairs(EachBox()) do
         local shown = 0
         local live, idle = {}, {}      -- name lines of bars showing now / of the rest
