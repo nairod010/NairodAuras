@@ -274,16 +274,25 @@ local ROW_N = { buffs = 2, main = 5, util = 3 }
 
 -- every size of the card in the units of frame f (its screen pixel is what
 -- everything snaps to): icon sizes, gap, borders, the bar, the rows' places
-local function Measure(si, res, f)
+-- the pixel grid and the icon sizes of an icon style in the units of frame f
+-- (shared by the cards and the big layout): px, Whole(v), Snap(v), b (the icon
+-- border), gap, iw / ih (main icons), uw / uh (Utility: 5 px smaller), RowW(n, iw)
+local function Base(si, f)
     local px = NS.PixelSize(f)
     local function Whole(v) return math.floor(v / px + 0.5) * px end
     local b = si.border and math.max(0, math.floor((si.borderSize or 1) + 0.5)) * px or 0
     local function Snap(v) return math.max(2 * b + px, Whole(v or 36)) end
-    local M = { px = px, b = b, gap = Whole(math.floor((si.iconSpacing or 0) + 0.5) * px) }
+    local M = { px = px, b = b, gap = Whole(math.floor((si.iconSpacing or 0) + 0.5) * px), Whole = Whole, Snap = Snap }
     local w, h = si.iconWidth or si.iconSize or 36, si.iconHeight or si.iconSize or 36
     M.iw, M.ih = Snap(w), Snap(h)
     M.uw, M.uh = Snap(math.max(12, w - 5)), Snap(math.max(12, h - 5))
-    local function RowW(n, iw) return n * (iw + M.gap) - M.gap end
+    function M.RowW(n, iw) return n * (iw + M.gap) - M.gap end
+    return M
+end
+
+local function Measure(si, res, f)
+    local M = Base(si, f)
+    local px, Whole, RowW = M.px, M.Whole, M.RowW
     local mainW = RowW(ROW_N.main, M.iw)
     M.rb = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
     M.rh = math.max(2 * M.rb + px, Whole(res["power.height"] or 14))
@@ -360,6 +369,95 @@ local function NewBar(parent)
     return f
 end
 
+-- a bar for the big layout (cast bar, tracked bars): the same plus a name on
+-- the left and a time on the right
+local function NewBar2(parent)
+    local f = NewBar(parent)
+    f.left = f:CreateFontString(nil, "OVERLAY")
+    f.left:SetJustifyH("LEFT")
+    f.left:SetTextColor(1, 1, 1, 1)
+    f.right = f:CreateFontString(nil, "OVERLAY")
+    f.right:SetJustifyH("RIGHT")
+    f.right:SetTextColor(1, 1, 1, 1)
+    return f
+end
+
+-- the border, background and fill of a sample bar of w x h (units of a frame
+-- whose screen pixel is px). s: { border, borderSize, borderColor, bgTexture,
+-- bgColor, texture, color = {r, g, b, a}, fill = 0..1 }. Returns the border
+-- width and the width inside it. The caller sizes and places the frame.
+local function StyleBar(bar, w, h, px, s)
+    local rb = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) * px or 0
+    if rb > 0 then
+        bar.edge:SetColorTexture(unpack(s.borderColor or { 0, 0, 0, 1 }))
+        bar.edge:Show()
+    else
+        bar.edge:Hide()
+    end
+    bar.bg:ClearAllPoints()
+    bar.bg:SetPoint("TOPLEFT", rb, -rb)
+    bar.bg:SetPoint("BOTTOMRIGHT", -rb, rb)
+    bar.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
+    bar.bg:SetVertexColor(unpack(s.bgColor or { 0, 0, 0, 0.6 }))
+    local innerW = math.max(px, w - 2 * rb)
+    bar.fill:ClearAllPoints()
+    bar.fill:SetPoint("TOPLEFT", rb, -rb)
+    bar.fill:SetPoint("BOTTOMLEFT", rb, rb)
+    bar.fill:SetWidth(math.max(px, math.floor(innerW * s.fill / px + 0.5) * px))
+    bar.fill:SetTexture(NS.Media.Fetch("statusbar", s.texture))
+    bar.fill:SetTexCoord(0, s.fill, 0, 1)
+    local c = s.color
+    bar.fill:SetVertexColor(c[1], c[2], c[3], c[4] or 1)
+    return rb, innerW
+end
+
+-- one sample icon of entry e (name, icon) at size w x h, in icon style si
+local function StyleIcon(f, si, M, w, h, e, fsz, ssz)
+    if M.b > 0 then
+        f.edge:SetColorTexture(unpack(si.borderColor or { 0, 0, 0, 1 }))
+        f.edge:Show()
+    else
+        f.edge:Hide()
+    end
+    f.icon:ClearAllPoints()
+    f.icon:SetPoint("TOPLEFT", M.b, -M.b)
+    f.icon:SetPoint("BOTTOMRIGHT", -M.b, M.b)
+    f.icon:SetTexture(e.icon or SAMPLE.icon)
+    f.icon:SetTexCoord(NS.IconCoords(si, w, h))
+    SetFont(f.time, si.font, fsz, si.outline)
+    SetFont(f.stk, si.font, ssz, si.outline)
+    f.state = nil                       -- drawn again by the next tick
+end
+
+-- one sample icon's made-up state at `now`: ready, running a cooldown (grey,
+-- dimmed, a timer in whole seconds / 1:24) or, for an aura, gone. Texts and
+-- layers are set only when the state or the second changes.
+local function TickIcon(f, slot, now, desat)
+    local state, text, stacks = "ready", "", ""
+    if not slot.ready then
+        local span = slot.len + 2
+        local t = (now + slot.off) % span
+        if t < slot.len then
+            state, text = "running", NS.TimeString("mmss", slot.len - t)
+            if slot.stacks then stacks = "3" end
+        elseif slot.aura then
+            state = "gone"
+        end
+    elseif slot.stacks then
+        stacks = "3"
+    end
+    local sig = state .. "|" .. text
+    if f.state ~= sig then
+        f.state = sig
+        f.time:SetText(text)
+        f.stk:SetText(stacks)
+        -- a cooldown recovering: dimmed and grey (an aura just runs; a gone one is dim)
+        local cd = state == "running" and not slot.aura
+        f.icon:SetDesaturated(cd and desat or false)
+        f.shade:SetShown(cd or state == "gone")
+    end
+end
+
 function PV.NewCard(parent)
     local self = setmetatable({ icons = {} }, Card)
     local f = CreateFrame("Frame", nil, parent)
@@ -396,46 +494,15 @@ function Card:Set(o)
         f:SetSize(w, h)
         f:ClearAllPoints()
         f:SetPoint("TOPLEFT", c, "TOPLEFT", M.RowX(n, w) + k * (w + M.gap), -M.y[slot.row])
-        if M.b > 0 then
-            f.edge:SetColorTexture(unpack(si.borderColor or { 0, 0, 0, 1 }))
-            f.edge:Show()
-        else
-            f.edge:Hide()
-        end
-        f.icon:ClearAllPoints()
-        f.icon:SetPoint("TOPLEFT", M.b, -M.b)
-        f.icon:SetPoint("BOTTOMRIGHT", -M.b, M.b)
-        f.icon:SetTexture(e.icon or SAMPLE.icon)
-        f.icon:SetTexCoord(NS.IconCoords(si, w, h))
-        SetFont(f.time, si.font, fsz, si.outline)
-        SetFont(f.stk, si.font, ssz, si.outline)
-        f.state = nil                       -- drawn again by the next tick
+        StyleIcon(f, si, M, w, h, e, fsz, ssz)
     end
     -- the resource bar: the look's texture, background, border and height
     local bar = self.bar
     bar:SetSize(M.rw, M.rh)
     bar:ClearAllPoints()
     bar:SetPoint("TOPLEFT", c, "TOPLEFT", M.RowX(1, M.rw), -M.y.res)
-    local rb = M.rb
-    if rb > 0 then
-        bar.edge:SetColorTexture(unpack(res.borderColor or { 0, 0, 0, 1 }))
-        bar.edge:Show()
-    else
-        bar.edge:Hide()
-    end
-    bar.bg:ClearAllPoints()
-    bar.bg:SetPoint("TOPLEFT", rb, -rb)
-    bar.bg:SetPoint("BOTTOMRIGHT", -rb, rb)
-    bar.bg:SetTexture(NS.Media.Fetch("statusbar", res.bgTexture))
-    bar.bg:SetVertexColor(unpack(res.bgColor or { 0, 0, 0, 0.6 }))
-    local innerW = math.max(M.px, M.rw - 2 * rb)
-    bar.fill:ClearAllPoints()
-    bar.fill:SetPoint("TOPLEFT", rb, -rb)
-    bar.fill:SetPoint("BOTTOMLEFT", rb, rb)
-    bar.fill:SetWidth(math.max(M.px, math.floor(innerW * BAR_FILL / M.px + 0.5) * M.px))
-    bar.fill:SetTexture(NS.Media.Fetch("statusbar", res.texture))
-    bar.fill:SetTexCoord(0, BAR_FILL, 0, 1)
-    bar.fill:SetVertexColor(BAR_BLUE[1], BAR_BLUE[2], BAR_BLUE[3], 1)
+    StyleBar(bar, M.rw, M.rh, M.px, { border = res.border, borderSize = res.borderSize, borderColor = res.borderColor,
+        bgTexture = res.bgTexture, bgColor = res.bgColor, texture = res.texture, color = BAR_BLUE, fill = BAR_FILL })
     SetFont(bar.num, res.font, res.fontSize or 12, res.outline)
     bar.num:SetText("72")
     c:SetSize(math.max(1, M.W), math.max(1, M.H))
@@ -451,30 +518,537 @@ function Card:Tick(dt)
     if self.since < 0.1 then return end
     self.since = 0
     local now = GetTime()
-    for i, slot in ipairs(SLOTS) do
-        local f = self.icons[i]
-        local state, text, stacks = "ready", "", ""
-        if not slot.ready then
-            local span = slot.len + 2
-            local t = (now + slot.off) % span
-            if t < slot.len then
-                state, text = "running", NS.TimeString("mmss", slot.len - t)
-                if slot.stacks then stacks = "3" end
-            elseif slot.aura then
-                state = "gone"
-            end
-        elseif slot.stacks then
-            stacks = "3"
-        end
-        local sig = state .. "|" .. text
-        if f.state ~= sig then
-            f.state = sig
-            f.time:SetText(text)
-            f.stk:SetText(stacks)
-            -- a cooldown recovering: dimmed and grey (an aura just runs; a gone one is dim)
-            local cd = state == "running" and not slot.aura
-            f.icon:SetDesaturated(cd and self.desat or false)
-            f.shade:SetShown(cd or state == "gone")
+    for i, slot in ipairs(SLOTS) do TickIcon(self.icons[i], slot, now, self.desat) end
+end
+
+----------------------------------------------------------------------------
+-- The big layout (the welcome window's live preview): the whole standard
+-- layout, centred, in a look, with the player's own spells. From the top: buff
+-- icons (one row, at most 8), cast bar, class resource (segments), power bar,
+-- main icons (8 a row, two rows at most), Utility icons (5 px smaller, at most
+-- 8); one screen pixel between the rows. The bars are as wide as the first main
+-- row (as Layouts.lua Fit does: 150-420, else the 240 default; with no main
+-- row, 240). Tracked auras shown as BARS: up to 3 sample bars, 60 px left of the
+-- buff row growing up from its bottom edge, as the real build places them (or
+-- left of the cast bar when there are no buffs). The drawing is as wide as the
+-- farthest of them, so they make the scale smaller: see the hand-in numbers.
+-- Same light drawing as the cards: one frame per icon and per bar, made once
+-- and reused on every Set; made-up times; nothing read from an aura or a
+-- cooldown, nothing saved, no group touched; plain frames, so it works in
+-- combat too. The OnUpdate only runs while it is shown, 10 times a second at
+-- most, and sets a text only when it changed.
+--   local lay = NS.Preview.NewLayout(parent)    lay.frame: place and size it
+--   lay:Set{
+--     look  = "clean",              a look id (NS.Looks.Get): its icons, bars,
+--                                   resource and cast values; or
+--     style = { icons =, bars =, res =, cast = },
+--                                   values the caller passes ("keep my own
+--                                   look"): icons / bars as NS.Looks.StyleFor
+--                                   gives (iconSize, iconSpacing, border*, font,
+--                                   iconFontSize, iconStackSize, width, height,
+--                                   spacing, texture, fillColor, classColor...),
+--                                   res / cast as in NS.Looks.Get(id).data (a
+--                                   missing key takes the game's default);
+--     lists = { buffs =, tracked =, main =, utility = },
+--                                   each a list of { icon =, name = } (or false:
+--                                   a sample icon); an empty or missing list
+--                                   draws a few sample icons;
+--     show  = { buffs =, tracked =, main =, utility = },
+--                                   false hides a list, the rest closes up
+--                                   (nil: shown);
+--     trackedAs = "icons" | "bars", the Tracked auras card (default "icons");
+--     class = nil | false | { n =, color = {r, g, b} },
+--                                   nil: the spec's own class resource (none for
+--                                   a spec without one); false: none;
+--     bars = { class =, power =, cast = },
+--                                   booleans; default: what the profile has on
+--                                   (and the class bar for this spec), a bar
+--                                   that is off is left out and the rows close up;
+--     powerColor = {r, g, b},       default the power bar's blue;
+--     box = { w =, h = },           the pane to fit in (default 510 x 290);
+--     maxScale = 1.3 }
+--   lay:Set returns scale, w, h: the scale used (the largest that fits, at most
+--   maxScale, the sizes snapped to whole screen pixels at it) and the drawing's
+--   size in the box's units (scale applied).
+--   NS.Preview.LayoutSize(o)      -> w, h of the same drawing at scale 1
+----------------------------------------------------------------------------
+
+local Lay = {}
+Lay.__index = Lay
+
+local LAY = { maxScale = 1.3, buffs = 8, util = 8, per = 8, lines = 2, tracked = 3, barOffset = 60,
+    fitMin = 150, fitMax = 420, defaultBarW = 240 }          -- fitMin / fitMax / defaultBarW: as Layouts.lua Fit
+local SAMPLE_N = { buffs = 4, main = 5, util = 3, tracked = 2 }
+
+-- the class resource of the spec played: segments and colour, as the real class
+-- bar draws them (Resources.lua R.ClassSample); a spec without one: nil
+local function ClassSegments()
+    local R = NS.Resources
+    if not (R and R.ClassSample) then return nil end
+    local ok, n, color = pcall(R.ClassSample)
+    if ok and type(n) == "number" and type(color) == "table" then return { n = n, color = color } end
+    return nil
+end
+
+local function PlayerClassColor()
+    local _, class = UnitClass("player")
+    local c = class and ((C_ClassColor and C_ClassColor.GetClassColor and C_ClassColor.GetClassColor(class))
+        or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]))
+    if c then return { c.r, c.g, c.b, 1 } end
+    return { 0.30, 0.65, 1.00, 1 }
+end
+
+-- a table that answers from t, else from the defaults
+local function With(t, defaults)
+    return setmetatable({}, { __index = function(_, k)
+        local v = t[k]
+        if v ~= nil then return v end
+        return defaults[k]
+    end })
+end
+
+-- the four value sets of the look (or of the style the caller passes)
+local function Resolve(o)
+    local id = o.look or NS.Looks.DEFAULT
+    local st = o.style or {}
+    local look = NS.Looks.Get(id) or NS.Looks.Get(NS.Looks.DEFAULT)
+    local d = look and look.data or {}
+    local DEF = NS.DEFAULTS
+    local S = {}
+    S.icons = st.icons or NS.Looks.StyleFor(id, "icons")
+    S.bars = st.bars or NS.Looks.StyleFor(id, "bars")
+    S.res = With(st.res or d.res or {}, DEF.resources)
+    S.cast = With(st.cast or d.cast or {}, DEF.castbars.cast)
+    return S
+end
+
+-- a height from a style that may spell it flat ("power.height") or nested
+local function Dim(res, flat, group, key, default)
+    local v = res[flat]
+    if v == nil and type(res[group]) == "table" then v = res[group][key] end
+    return v or default
+end
+
+-- Which of the class resource, the power bar and the cast bar the profile has
+-- on, by the conditions the real bars use (Resources.lua R.Stack, Castbars.lua):
+-- on in the settings, and for the resources on for this spec. A new profile
+-- reads what the defaults turn on. o.bars = { class =, power =, cast = } (booleans)
+-- overrides what the caller wants to show regardless.
+local function BarsOn(o)
+    local db, DEF = NS.db, NS.DEFAULTS
+    local function Section(key)
+        local t = db and db[key]
+        if type(t) == "table" then return t end
+        return DEF and DEF[key] or {}
+    end
+    local res, cb = Section("resources"), Section("castbars")
+    local R = NS.Resources
+    local function SpecOn(key)
+        if not (db and R and R.SpecOn) then return true end
+        local ok, on = pcall(R.SpecOn, key)
+        return not ok or on ~= false
+    end
+    local on = {
+        class = type(res.class) == "table" and res.class.enabled and SpecOn("class") and true or false,
+        power = type(res.power) == "table" and res.power.enabled and SpecOn("power") and true or false,
+        cast = type(cb.cast) == "table" and cb.cast.enabled == true,
+    }
+    if type(o.bars) == "table" then
+        for k in pairs(on) do
+            if o.bars[k] ~= nil then on[k] = o.bars[k] and true or false end
         end
     end
+    return on
+end
+
+-- Everything the drawing needs, in the units of frame f (so its screen pixel is
+-- what sizes snap to): the entries of each row, sizes, places (x from the left,
+-- y from the top of the drawing), and the drawing's size.
+local function Plan(o, S, f)
+    local si, sb, res, cast = S.icons, S.bars, S.res, S.cast
+    local M = Base(si, f)
+    local px, Whole, RowW = M.px, M.Whole, M.RowW
+    local show, lists = o.show or {}, o.lists or {}
+    local asBars = o.trackedAs == "bars"
+    local P = { M = M }
+    local function Pick(list, cap)
+        local out = {}
+        if type(list) == "table" then
+            for _, e in ipairs(list) do
+                if #out >= cap then break end
+                out[#out + 1] = type(e) == "table" and e or false
+            end
+        end
+        return out
+    end
+    local function Samples(n) local t = {} for i = 1, n do t[i] = false end return t end
+
+    local buffsOn, trackedOn = show.buffs ~= false, show.tracked ~= false
+    local buffs = {}
+    if buffsOn then for _, e in ipairs(Pick(lists.buffs, LAY.buffs)) do buffs[#buffs + 1] = e end end
+    if trackedOn and not asBars then
+        for _, e in ipairs(Pick(lists.tracked, LAY.buffs)) do
+            if #buffs < LAY.buffs then buffs[#buffs + 1] = e end
+        end
+    end
+    if #buffs == 0 and (buffsOn or (trackedOn and not asBars)) then buffs = Samples(SAMPLE_N.buffs) end
+    local main, util, tb = {}, {}, {}
+    if show.main ~= false then
+        main = Pick(lists.main, LAY.per * LAY.lines)
+        if #main == 0 then main = Samples(SAMPLE_N.main) end
+    end
+    if show.utility ~= false then
+        util = Pick(lists.utility, LAY.util)
+        if #util == 0 then util = Samples(SAMPLE_N.util) end
+    end
+    if trackedOn and asBars then
+        tb = Pick(lists.tracked, LAY.tracked)
+        if #tb == 0 then tb = Samples(SAMPLE_N.tracked) end
+    end
+    P.buffs, P.main, P.util, P.tb = buffs, main, util, tb
+
+    -- the bars are as wide as the first main row (150-420), else the default
+    local line1 = math.min(LAY.per, #main)
+    local mainW = line1 > 0 and RowW(line1, M.iw) or nil
+    P.barW = Whole(LAY.defaultBarW)
+    if mainW and mainW >= LAY.fitMin and mainW <= LAY.fitMax then P.barW = mainW end
+
+    local function Height(s, v, default)
+        local b = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) * px or 0
+        return math.max(2 * b + px, Whole(v or default))
+    end
+    P.castH = Height(cast, cast.height, 20)
+    P.powerH = Height(res, Dim(res, "power.height", "power", "height", 14), 14)
+    local on = BarsOn(o)
+    P.on = on
+    local cls = o.class
+    if cls == nil then cls = ClassSegments() end
+    if not on.class then cls = nil end
+    if cls then
+        local gap = Dim(res, "class.gap", "class", "gap", 1)
+        local bp = res.border and res.borderSize or 0
+        local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, Dim(res, "class.height", "class", "height", 10),
+            cls.n or 5, gap, bp)
+        P.cls = { n = cls.n or 5, color = cls.color or { 1, 0.82, 0.2 }, H = H, segs = segs, segH = segH, top = top, shared = shared }
+    end
+
+    -- the column, top to bottom, a screen pixel between the rows
+    local y = 0
+    local function Row(key, h) P[key] = { y = y, h = h }; y = y + h + px end
+    if #buffs > 0 then Row("rBuffs", M.ih) end
+    if on.cast then Row("rCast", P.castH) end
+    if P.cls then Row("rClass", P.cls.H) end
+    if on.power then Row("rPower", P.powerH) end
+    local lines = math.min(LAY.lines, math.ceil(#main / LAY.per))
+    if #main > 0 then Row("rMain", lines * M.ih + (lines - 1) * M.gap) end
+    if #util > 0 then Row("rUtil", M.uh) end
+    local colH = math.max(0, y - px)
+    local buffsW = #buffs > 0 and RowW(#buffs, M.iw) or 0
+    local utilW = #util > 0 and RowW(#util, M.uw) or 0
+    -- the bars' width only counts while one of them is drawn
+    local barsDrawn = P.rCast or P.rClass or P.rPower
+    P.colW = math.max(barsDrawn and P.barW or 0, buffsW, mainW or 0, utilW)
+    if P.colW <= 0 then P.colW = P.barW end
+    local function CenterX(w) return math.floor((P.colW - w) / (2 * px)) * px end
+    P.CenterX = CenterX
+
+    -- tracked bars: the right edge 60 px left of the buffs (or of the cast bar),
+    -- the first bar at the bottom edge of the buffs row, the rest above it
+    local left, top = 0, 0
+    if #tb > 0 then
+        P.tbW = Whole(sb.width or 220)
+        P.tbH = Height(sb, sb.height, 20)
+        P.tbGap = math.floor((sb.spacing or 0) + 0.5) * px
+        local total = #tb * P.tbH + (#tb - 1) * P.tbGap
+        local right, bottom
+        if P.rBuffs then
+            right, bottom = CenterX(buffsW) - Whole(LAY.barOffset), P.rBuffs.y + P.rBuffs.h
+        else
+            -- above the first row that is drawn (the cast bar, else the next one)
+            local first = P.rCast or P.rClass or P.rPower or P.rMain or P.rUtil
+            right, bottom = CenterX(barsDrawn and P.barW or P.colW) - Whole(LAY.barOffset), (first and first.y or 0) - px
+        end
+        P.tbX, P.tbBottom = right - P.tbW, bottom
+        left, top = math.min(0, P.tbX), math.min(0, bottom - total)
+    end
+    P.dx, P.dy = -left, -top
+    P.W, P.H = P.colW + P.dx, colH + P.dy
+    return P
+end
+
+-- the drawing's size at scale 1
+function PV.LayoutSize(o)
+    local P = Plan(o or {}, Resolve(o or {}), UIParent)
+    return P.W, P.H
+end
+
+function PV.NewLayout(parent)
+    local self = setmetatable({ icons = {}, tbars = {}, act = {} }, Lay)
+    local f = CreateFrame("Frame", nil, parent)
+    self.frame = f
+    self.content = CreateFrame("Frame", nil, f)
+    self.content:SetPoint("CENTER")
+    self.content:SetSize(1, 1)
+    self.cast = NewBar2(self.content)
+    self.power = NewBar(self.content)
+    self.segs = CreateFrame("Frame", nil, self.content)
+    self.segs.s = {}
+    self.since = 0
+    f:SetScript("OnUpdate", function(_, dt) self:Tick(dt) end)
+    return self
+end
+
+-- one segment of the class resource (made when first needed)
+local function Seg(segs, i)
+    local s = segs.s[i]
+    if not s then
+        s = { edge = segs:CreateTexture(nil, "BACKGROUND"), bg = segs:CreateTexture(nil, "BORDER"),
+            fill = segs:CreateTexture(nil, "ARTWORK") }
+        segs.s[i] = s
+    end
+    return s
+end
+
+-- the class resource: n segments in the row's own pixels (as Resources.lua draws)
+local function StyleSegs(segs, P, res, px)
+    local c = P.cls
+    local bp = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
+    local b = c.shared and 0 or bp
+    local k = math.max(1, math.ceil(c.n * 0.6))
+    local tex, bgTex = NS.Media.Fetch("statusbar", res.texture), NS.Media.Fetch("statusbar", res.bgTexture)
+    segs:SetSize(P.barW, c.H)
+    for i = 1, c.n do
+        local sg, seg = Seg(segs, i), c.segs[i]
+        local x, w = seg.x, seg.w
+        sg.edge:ClearAllPoints()
+        sg.edge:SetPoint("TOPLEFT", segs, "TOPLEFT", x, -c.top)
+        sg.edge:SetSize(w, c.segH)
+        if b > 0 then
+            sg.edge:SetColorTexture(unpack(res.borderColor or { 0, 0, 0, 1 }))
+            sg.edge:Show()
+        else
+            sg.edge:Hide()
+        end
+        for _, t in ipairs({ sg.bg, sg.fill }) do
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", sg.edge, "TOPLEFT", b, -b)
+            t:SetPoint("BOTTOMRIGHT", sg.edge, "BOTTOMRIGHT", -b, b)
+        end
+        sg.bg:SetTexture(bgTex)
+        sg.bg:SetVertexColor(unpack(res.bgColor or { 0, 0, 0, 0.6 }))
+        sg.bg:Show()
+        sg.fill:SetTexture(tex)
+        sg.fill:SetVertexColor(c.color[1], c.color[2], c.color[3], 1)
+        sg.fill:SetShown(i <= k)
+    end
+    for i = c.n + 1, #segs.s do
+        local sg = segs.s[i]
+        sg.edge:Hide(); sg.bg:Hide(); sg.fill:Hide()
+    end
+    if c.shared and bp > 0 then
+        -- gap 0: one border round the whole row
+        segs.outer = segs.outer or segs:CreateTexture(nil, "BACKGROUND", nil, -1)
+        segs.outer:SetColorTexture(unpack(res.borderColor or { 0, 0, 0, 1 }))
+        segs.outer:SetAllPoints(segs)
+        segs.outer:Show()
+    elseif segs.outer then
+        segs.outer:Hide()
+    end
+end
+
+-- a sample bar's text: a font, a size and a place at the left or right end
+local function BarText(fs, name, size, outline, side, px, width)
+    SetFont(fs, name, size, outline)
+    fs:ClearAllPoints()
+    fs:SetPoint(side, fs:GetParent(), side, side == "LEFT" and 4 * px or -4 * px, 0)
+    fs:SetWordWrap(false)
+    if width then fs:SetWidth(width) end
+end
+
+-- the fill of a draining / filling sample bar and its time text, set only when
+-- they change. slot: { len, off, up = fills up, castText = one decimal }
+local function TickBar(f, slot, now)
+    local span = slot.len + (slot.gap or 2)
+    local t = (now + slot.off) % span
+    local running = t < slot.len
+    local frac = 0
+    local text = ""
+    if running then
+        frac = slot.up and t / slot.len or (slot.len - t) / slot.len
+        local left = slot.len - t
+        text = slot.castText and string.format("%.1f", left) or NS.TimeString("mmss", left)
+    end
+    local steps = math.floor(f.innerW * frac / f.px + 0.5)
+    local sig = steps .. "|" .. text
+    if f.sig == sig then return end
+    f.sig = sig
+    if steps > 0 then
+        f.fill:SetWidth(steps * f.px)
+        f.fill:SetTexCoord(0, math.min(1, steps * f.px / f.innerW), 0, 1)
+        f.fill:Show()
+    else
+        f.fill:Hide()
+    end
+    f.right:SetText(text)
+end
+
+function Lay:Set(o)
+    o = o or {}
+    local S = Resolve(o)
+    local box = o.box or {}
+    local boxW, boxH = box.w or 510, box.h or 290
+    local c = self.content
+    -- the largest scale that fits, then checked at that scale (sizes snap to
+    -- whole screen pixels there, so a row can come out a pixel or two wider)
+    local W1, H1 = PV.LayoutSize(o)
+    local scale = math.min(o.maxScale or LAY.maxScale, boxW / math.max(1, W1), boxH / math.max(1, H1))
+    scale = math.max(0.2, math.floor(scale * 100) / 100)
+    c:SetScale(scale)
+    local P = Plan(o, S, c)
+    for _ = 1, 8 do
+        if (P.W * scale <= boxW + 0.01 and P.H * scale <= boxH + 0.01) or scale <= 0.2 then break end
+        scale = math.max(0.2, scale * 0.97)
+        c:SetScale(scale)
+        P = Plan(o, S, c)
+    end
+    self.scale = scale
+    local M, si, res, cast, sb = P.M, S.icons, S.res, S.cast, S.bars
+    local px = M.px
+    self.desat = si.iconDesaturate ~= false
+    local fsz, ssz = NS.FontSize(si, "icons"), NS.StackSize(si, "icons")
+    c:SetSize(math.max(1, P.W), math.max(1, P.H))
+
+    -- icons: one frame each, taken in order from the pool, the rest hidden
+    wipe(self.act)
+    local used = 0
+    local function Icon(e, w, h, x, y, slot)
+        used = used + 1
+        local f = self.icons[used]
+        if not f then
+            f = NewIcon(c)
+            self.icons[used] = f
+        end
+        f:Show()
+        f:SetSize(w, h)
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", c, "TOPLEFT", x, -y)
+        StyleIcon(f, si, M, w, h, e or SAMPLE, fsz, ssz)
+        f.slot = slot
+        self.act[#self.act + 1] = f
+    end
+    local function Row(list, row, iw, ih, kind)
+        local n = #list
+        for i, e in ipairs(list) do
+            local line = math.floor((i - 1) / LAY.per)
+            local inLine = math.min(LAY.per, n - line * LAY.per)
+            local k = (i - 1) % LAY.per
+            local x = P.dx + P.CenterX(M.RowW(inLine, iw)) + k * (iw + M.gap)
+            local y = P.dy + row.y + line * (ih + M.gap)
+            local slot
+            if kind == "buffs" then
+                slot = { aura = true, len = 14 + (i * 5) % 11, off = i * 2.3, stacks = i == 2 or i == 5 }
+            elseif kind == "main" then
+                slot = i == 1 and { ready = true } or { len = 5 + (i * 7) % 11, off = i * 1.9 }
+            else
+                slot = i == 2 and { ready = true } or { len = 6 + (i * 5) % 9, off = i * 2.7 }
+            end
+            Icon(e, iw, ih, x, y, slot)
+        end
+    end
+    if P.rBuffs then Row(P.buffs, P.rBuffs, M.iw, M.ih, "buffs") end
+    if P.rMain then Row(P.main, P.rMain, M.iw, M.ih, "main") end
+    if P.rUtil then Row(P.util, P.rUtil, M.uw, M.uh, "util") end
+    for i = used + 1, #self.icons do self.icons[i]:Hide() end
+
+    -- cast bar: the look's cast values; the name is the first main spell's
+    local cb = self.cast
+    if P.rCast then
+        local ccolor = cast.classColor and PlayerClassColor() or cast.color or { 0.9, 0.73, 0.27, 1 }
+        cb:Show()
+        cb:SetSize(P.barW, P.castH)
+        cb:ClearAllPoints()
+        cb:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rCast.y))
+        local _, innerW = StyleBar(cb, P.barW, P.castH, px, { border = cast.border, borderSize = cast.borderSize,
+            borderColor = cast.borderColor, bgTexture = cast.bgTexture, bgColor = cast.bgColor, texture = cast.texture,
+            color = ccolor, fill = 0.5 })
+        cb.innerW, cb.px = innerW, px
+        local first = P.main[1]
+        BarText(cb.left, cast.font, cast.nameSize or 11, cast.outline, "LEFT", px, math.max(20, P.barW - 60))
+        BarText(cb.right, cast.font, cast.timerSize or 11, cast.outline, "RIGHT", px)
+        cb.left:SetText(first and first.name or "Casting")
+        cb.sig = nil
+    else
+        cb:Hide()
+    end
+    -- (set whether or not the bar is drawn: Tick waits for it, it means "Set has run")
+    cb.slot = { len = 2.4, off = 0, up = true, castText = true, gap = 1 }
+    self.castOn = P.rCast ~= nil
+
+    -- class resource
+    if P.cls then
+        self.segs:Show()
+        self.segs:ClearAllPoints()
+        self.segs:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rClass.y))
+        StyleSegs(self.segs, P, res, px)
+    else
+        self.segs:Hide()
+    end
+
+    -- power bar with a number
+    local pb = self.power
+    if P.rPower then
+        local pc = o.powerColor or BAR_BLUE
+        pb:Show()
+        pb:SetSize(P.barW, P.powerH)
+        pb:ClearAllPoints()
+        pb:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rPower.y))
+        StyleBar(pb, P.barW, P.powerH, px, { border = res.border, borderSize = res.borderSize, borderColor = res.borderColor,
+            bgTexture = res.bgTexture, bgColor = res.bgColor, texture = res.texture, color = pc, fill = BAR_FILL })
+        SetFont(pb.num, res.font, res.fontSize or 12, res.outline)
+        pb.num:SetText("72")
+    else
+        pb:Hide()
+    end
+
+    -- tracked auras as bars (the look's bar style), the first at the bottom
+    local tcolor = sb.classColor and PlayerClassColor() or sb.fillColor or { 0.3, 0.65, 1, 1 }
+    for i, e in ipairs(P.tb) do
+        local b = self.tbars[i]
+        if not b then
+            b = NewBar2(c)
+            self.tbars[i] = b
+        end
+        b:Show()
+        b:SetSize(P.tbW, P.tbH)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.tbX, -(P.dy + P.tbBottom - i * P.tbH - (i - 1) * P.tbGap))
+        local _, inner = StyleBar(b, P.tbW, P.tbH, px, { border = sb.border, borderSize = sb.borderSize,
+            borderColor = sb.borderColor, bgTexture = sb.bgTexture, bgColor = sb.bgColor, texture = sb.texture,
+            color = tcolor, fill = 0.6 })
+        b.innerW, b.px = inner, px
+        local fs = sb.fontSize or 12
+        BarText(b.left, sb.font, fs, sb.outline, "LEFT", px, math.max(20, P.tbW - 50))
+        BarText(b.right, sb.font, fs, sb.outline, "RIGHT", px)
+        b.left:SetText(e and e.name or "Tracked aura")
+        b.sig = nil
+        b.slot = { len = 12 + (i * 5) % 9, off = i * 3.1 }
+        self.act[#self.act + 1] = b
+    end
+    for i = #P.tb + 1, #self.tbars do self.tbars[i]:Hide() end
+    self.since = 1
+    self:Tick(0)
+    return scale, P.W * scale, P.H * scale
+end
+
+function Lay:Tick(dt)
+    -- Set has not run yet (the frame was shown early): nothing to animate
+    if not self.cast.slot then return end
+    self.since = self.since + dt
+    if self.since < 0.1 then return end
+    self.since = 0
+    local now = GetTime()
+    for _, f in ipairs(self.act) do
+        if f.innerW then TickBar(f, f.slot, now) else TickIcon(f, f.slot, now, self.desat) end
+    end
+    if self.castOn then TickBar(self.cast, self.cast.slot, now) end
 end

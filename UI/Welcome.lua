@@ -1,20 +1,34 @@
--- Welcome: a short guide in the options window's look that builds a new
--- player's bars in five steps (welcome, choose what to show, pick a look,
--- put them where you want, done). Step 1 asks to turn Blizzard's Cooldown
--- Manager OFF (our bars take its place; never turned off without the click)
--- and its main button opens Blizzard's Advanced Cooldown Settings: the guide
--- hides, and comes back on step 2 when that window closes. Step 2 only
--- chooses; step 3 builds what is ticked in the look picked (a new player), or
--- asks before it changes the look of groups you already have ("Use this
--- look" / "Keep my look"). It opens by itself whenever it is due
--- (NS.WelcomeDue in Core.lua: only the Default profile exists and it has no
--- aura at all; NS.MaybeOpenWelcome), the same for every empty profile, and
--- from /mab welcome and the General page by hand (never needed).
+-- Welcome: the setup guide, one window of two screens. It builds a new
+-- player's bars and icons in one go, or adds a spec's missing auras to a
+-- profile that already has some.
+--   Screen 1, "Setup": on the left the live preview (NS.Preview.NewLayout: the
+--   whole layout with your own spells, in the look you click, changing at once
+--   with every tick, look and Icons | Bars choice) and the looks (a profile that
+--   already has auras also gets "Keep my own look", picked at first); on the
+--   right what to show: four lists to tick (Main cooldowns, Utility, Buffs,
+--   Tracked auras shown as icons or as bars), Blizzard's Cooldown Manager, and
+--   "Build everything". A new player's build makes the groups in the look,
+--   then the resource, cast and GCD bars (BuildNew); in a profile with auras it
+--   adds what is ticked and keeps your look (KeepLook), or puts a look on every
+--   group of the spec after a confirm (UseLook). "Cooldown settings" opens
+--   Blizzard's Advanced Cooldown Settings: the guide hides and comes back on
+--   this screen, the lists read again. Building never needs it. The Cooldown
+--   Manager is never turned off without its click.
+--   Screen 2, "What next?": the result in the same preview, what was added, and
+--   three ways on: Move my bars (unlock mode, it comes back here), Change the
+--   setup (screen 1) and Open the options. Finish closes it. The bars show
+--   sample timers while it is open (W.WantsPreview).
+-- It opens by itself whenever it is due (NS.WelcomeDue in Core.lua: only the
+-- Default profile exists and it has no aura at all; NS.MaybeOpenWelcome), the
+-- same for every empty profile, and from /mab welcome, the General page and the
+-- prompt "Set up this spec?" (end of the file) by hand. W.Open(which): a number
+-- (1, 2) or an id: "welcome", "choose", "look" = screen 1, "place", "done" =
+-- screen 2. The window can be dragged by its header (the place is not saved).
 --
 -- How it closes, and what that does to the "closed" mark (NS.WelcomeDone sets
 -- db.guideClosed, only while the profile is still empty):
---   the X, Skip, Finish, Open options   closed: it doesn't come by itself again
---                                         for this empty profile
+--   the X, Skip setup, Finish, Open options   closed: it doesn't come by itself
+--                                         again for this empty profile
 --   Esc, the options window opening      only hidden: not closed (it comes
 --                                         again at the next login)
 --   the GAME closing special frames (every loading screen, losing control,
@@ -28,7 +42,7 @@
 --   combat starting, Blizzard's settings or Advanced Cooldown Settings window
 --   being open, unlock mode ("Move my bars")
 --                                         hidden for a while, back on the same
---                                         step with the same ticks when it ends
+--                                         screen with the same ticks when it ends
 -- It takes no keyboard focus and has no full-screen catcher, so movement and
 -- spells keep working. Nothing is built in combat.
 local ADDON, NS = ...
@@ -38,49 +52,43 @@ local C = UI.C
 local W = {}
 NS.Welcome = W
 
-local WIN_W, PAD = 640, 24                        -- wide enough for three look cards in a row
-local CW = WIN_W - 2 * PAD                       -- content width
-local HEAD_H, FOOT_H = 78, 62
+local WIN_W, WIN_H = 920, 640
+local LEFT_W, HEAD_H = 510, 52
+local LP_X, LP_W = 24, LEFT_W - 48                 -- the left pane's content
+local RP_X, RP_W = LEFT_W + 24, WIN_W - LEFT_W - 48    -- the right pane's content
+local PREVIEW = { x = 12, y = HEAD_H + 22, w = LEFT_W - 24, h = 268 }
+local FOOT_Y = 598                                 -- the bottom line: version, notes, Skip
 
--- The pictures of the guide (Media/Welcome/*.tga, cut from screenshots; each
--- file is a power-of-two texture, w x h is the part of it that is drawn).
--- A picture that is nil takes no room and draws nothing: set before / after
--- to nil to leave out the pair, move or fight to leave out that one.
---   before, after   step 1, side by side with their captions
---   move            "Put them where you want": unlock mode
---   fight           the last step: the bars in a fight
-local PIC_DIR = "Interface\\AddOns\\" .. ADDON .. "\\Media\\Welcome\\"
-W.PICTURES = {
-    before = { file = PIC_DIR .. "Before.tga", w = 368, h = 90, texW = 512, texH = 128 },
-    after = { file = PIC_DIR .. "After.tga", w = 368, h = 90, texW = 512, texH = 128 },
-    move = { file = PIC_DIR .. "Move.tga", w = 298, h = 194, texW = 512, texH = 256 },
-    fight = { file = PIC_DIR .. "Fight.tga", w = 298, h = 194, texW = 512, texH = 256 },
-}
+-- The one optional picture of the last screen: the layout in a fight. A
+-- picture that is set takes the preview's place there; nil draws the preview.
+-- { file = "Interface\\AddOns\\...", w = 486, h = 268, texW = 512, texH = 512 }
+W.PICTURES = { fight = nil }
 
--- the lists of step 2, in build order, with the words the player sees
+-- the lists, in build order, with the words the player sees. prev: what the
+-- live preview calls the list (Preview.lua NewLayout)
 local CARDS = {
-    { key = "essential", title = "Main cooldowns" },
-    { key = "utility", title = "Utility" },
-    { key = "buffs", title = "Buffs" },
-    { key = "bars", title = "Tracked auras" },       -- shown as icons (in the Buffs group) or as bars
+    { key = "essential", prev = "main", title = "Main cooldowns", line = "The spells you press most" },
+    { key = "utility", prev = "utility", title = "Utility", line = "Defensives and movement" },
+    { key = "buffs", prev = "buffs", title = "Buffs", line = "Procs and buffs while up" },
+    { key = "bars", prev = "tracked", title = "Tracked auras", line = "Debuffs and long effects" },
 }
-local MAX_ICONS = 6
+local MAX_ENTRIES = 16
 
 local F                                          -- the window, built on first use
-local STEPS = {}                                 -- filled below
 local state = {
-    step = 1,
+    step = 1,                                    -- the screen: 1 Setup, 2 What next?
     ticks = {},                                  -- key -> true / false
-    lists = {},                                  -- key -> { list, why, fresh, total, icons }
-    msg = nil,                                   -- step 3: what the last build said
-    offFailed = false,                           -- step 1: turning the Manager off did not work
-    cdmFailed = false,                           -- step 1: Blizzard's window would not open
+    lists = {},                                  -- key -> { total, fresh, all, have, icon, chip... }
+    msg = nil,                                   -- what the last build or click said (one fixed place)
+    offFailed = false,                           -- the Manager could not be turned off
+    cdmFailed = false,                           -- Blizzard's window would not open
     firstGid = nil,                              -- the first group built here
-    look = NS.Looks.DEFAULT,                     -- step 3: the look picked (kept going back)
-    fresh = true,                                -- step 3: the profile has no groups yet
-    partial = false,                             -- step 3: a build made groups but did not finish
+    look = NS.Looks.DEFAULT,                     -- a look id, or "own" (keep my own look)
+    fresh = true,                                -- the profile has no auras yet
+    partial = false,                             -- a build made groups but did not finish
     toFree = {},                                 -- ids of the groups built here that still hang from others
-    barsAs = "icons",                            -- step 2: the "Tracked auras" card is built as "icons" (into the Buffs group) or "bars"
+    barsAs = "icons",                            -- "Tracked auras as": "icons" (into the Buffs group) or "bars"
+    added = {},                                  -- list key -> entries added by this guide (screen 2)
 }
 
 -- Make the groups built here plain screen positions (Layouts.lua: nothing may
@@ -94,7 +102,7 @@ local function FreeBuilt(withCast)
     if not ok then NS.Error("welcome", err) end
 end
 local active = false                             -- open, or waiting to come back
-local resume = nil                               -- nil | "combat" | "settings"
+local resume = nil                               -- nil | "combat" | "settings" | "cdm" | "unlock" ...
 local hiding = false                             -- we are hiding it ourselves
 local building = false
 local HidePrompt = function() end                -- the "Set up this spec?" prompt (end of the file)
@@ -129,71 +137,20 @@ local function TextW(text, size)
     return math.ceil(F.measure:GetStringWidth())
 end
 
--- a wrapped paragraph; returns its height once set
-local function Para(parent, size, color)
-    local fs = UI.Text(parent, "", size or 13, color or C.text)
-    fs:SetWordWrap(true)
-    fs:SetJustifyV("TOP")
-    fs:SetWidth(CW)
-    return fs
-end
-local function SetPara(fs, text, width)
-    fs:SetWidth(width or CW)
-    fs:SetText(text)
-    return math.ceil(fs:GetStringHeight()) + 2
-end
-
-local function Place(region, parent, x, y)
+local function At(region, parent, x, y)
     region:ClearAllPoints()
     region:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
 end
 
-local function FitButton(b, text, minW)
-    b:SetLabel(text)
-    b:SetWidth(math.max(minW or 80, TextW(text, 12) + 28))
+-- a wrapped paragraph of at most `lines` lines
+local function Para(parent, size, color, width, lines)
+    local fs = UI.Text(parent, "", size or 12, color or C.dim)
+    fs:SetWordWrap(true)
+    fs:SetJustifyV("TOP")
+    fs:SetWidth(width)
+    if lines then fs:SetMaxLines(lines) end
+    return fs
 end
-
--- A picture with a thin border, and a caption above it when given. The
--- texture is inset by the border's pixel so the border stays visible.
-local function NewPicture(parent, caption)
-    local f = CreateFrame("Frame", nil, parent)
-    f.box = CreateFrame("Frame", nil, f)
-    UI.Tex(f.box, "BACKGROUND", C.field):SetAllPoints()
-    UI.Outline(f.box, C.edge)
-    f.tex = f.box:CreateTexture(nil, "ARTWORK")
-    f.tex:SetPoint("TOPLEFT", 1, -1)
-    f.tex:SetPoint("BOTTOMRIGHT", -1, 1)
-    if caption then
-        f.cap = UI.Text(f, caption, 12, C.dim, "CENTER")
-        f.cap:SetPoint("TOPLEFT")
-        f.cap:SetPoint("TOPRIGHT")
-    end
-    f:Hide()
-    return f
-end
-
--- Draw def (one of W.PICTURES) at this width, keeping its proportions.
--- Returns the height it takes, 0 (and hidden, no room) when def is nil.
-local function SetPicture(f, def, width)
-    if type(def) ~= "table" or type(def.file) ~= "string" then
-        f:Hide()
-        return 0
-    end
-    local h = math.floor(def.h * (width - 2) / def.w + 0.5)
-    local cap = f.cap and 18 or 0
-    f.tex:SetTexture(def.file)
-    f.tex:SetTexCoord(0, def.w / def.texW, 0, def.h / def.texH)
-    f.box:ClearAllPoints()
-    f.box:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -cap)
-    f.box:SetSize(width, h + 2)
-    f:SetSize(width, cap + h + 2)
-    f:Show()
-    return cap + h + 2
-end
-
-----------------------------------------------------------------------------
--- Step 1: welcome, and is the Cooldown Manager on
-----------------------------------------------------------------------------
 
 local function Label(globalName, fallback)
     local v = _G[globalName]
@@ -201,6 +158,16 @@ local function Label(globalName, fallback)
 end
 
 local function Red(text) return "|cffff8080" .. text .. "|r" end
+
+local function Version()
+    local v = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")
+    if not v and GetAddOnMetadata then v = GetAddOnMetadata(ADDON, "Version") end
+    return type(v) == "string" and v or ""
+end
+
+----------------------------------------------------------------------------
+-- Blizzard's Cooldown Manager
+----------------------------------------------------------------------------
 
 -- where to find the setting by hand (names from the game's own strings)
 local function FindHint()
@@ -217,13 +184,6 @@ local function CopiesInUse()
         if ok and type(n) == "number" then return n end
     end
     return 0
-end
-
--- the button's name: the game's own name for the window
-local function AdvancedLabel()
-    local s = _G.HUD_EDIT_MODE_COOLDOWN_VIEWER_SETTINGS
-    if type(s) == "string" and s ~= "" then return "Open " .. s end
-    return "Open Advanced Cooldown Settings"
 end
 
 local function CooldownManagerState()
@@ -259,9 +219,9 @@ local function CooldownWindowShown()
     return cv ~= nil and cv.IsShown ~= nil and cv:IsShown() == true
 end
 
--- The primary button of step 1. The guide hides (our own hide, not
--- finished: resume = "cdm", the same way as for "Move my bars") and comes back
--- on step 2 when Blizzard's window closes (W.AfterCooldownSettings).
+-- "Cooldown settings": the guide hides (our own hide, not finished: resume =
+-- "cdm", the same way as for "Move my bars") and comes back on screen 1 when
+-- Blizzard's window closes (W.AfterCooldownSettings).
 local function OpenAdvanced()
     if building then return end
     local M = NS.Mirror
@@ -272,12 +232,13 @@ local function OpenAdvanced()
     end
     if not (M and M.OpenCooldownSettings) then
         state.cdmFailed = true
+        state.msg = "Blizzard's window couldn't be opened here. You can open it from the General page in /mab."
         W.Update()
         return
     end
     state.msg = nil
     local from = state.step
-    state.step, state.stale = 2, true            -- where it comes back to (also after combat)
+    state.step, state.stale = 1, true            -- where it comes back to (also after combat)
     resume, hiding = "cdm", true
     F:Hide()
     hiding = false
@@ -285,6 +246,7 @@ local function OpenAdvanced()
     if not (ok and opened == true) then          -- it would not open: stay where we were
         resume = nil
         state.step, state.cdmFailed = from, true
+        state.msg = "Blizzard's window couldn't be opened here. You can open it from the General page in /mab."
         if active and not F:IsShown() then F:Show() end
         return
     end
@@ -292,108 +254,28 @@ local function OpenAdvanced()
     W.WatchCooldownWindow()
 end
 
-local function BuildStep1(S)
-    S.text = Para(S, 13)
-    S.box = CreateFrame("Frame", nil, S)
-    S.box:SetWidth(CW)
-    S.boxBg = UI.Tex(S.box, "BACKGROUND", C.accentSoft)
-    S.boxBg:SetAllPoints()
-    S.boxLine = UI.Outline(S.box, C.accentMid)
-    S.boxText = Para(S.box, 12)
-    S.boxText:SetPoint("TOPLEFT", 12, -10)
-    S.off = UI.Button(S.box, "Turn it off", 120, 26, TurnOff, "accent")
-    S.calm = Para(S, 12, C.dim)                  -- the Manager is off: one calm line
-    S.what = Para(S, 12, C.dim)                  -- what the main button is for
-    S.msgText = Para(S, 12)
-    S.picBefore = NewPicture(S, "Before")
-    S.picAfter = NewPicture(S, "After")
-end
-
-local function UpdateStep1(S)
-    local y = 0
-    y = y + SetPara(S.text, "NairodCDM takes the abilities and buffs in Blizzard's Cooldown Manager and shows them as your own bars and icons. A few quick steps set it up.") + 12
-
-    -- the Manager's state: on (turn it off), off (a calm line), not available
+-- what the Manager box says: title, one short line, and whether "Turn it off" shows
+local function CdmInfo()
     local st, reason = CooldownManagerState()
-    local msg, canTurnOff, bad, calm
     if st == "on" then
+        local sub = "You would see its icons next to yours."
         local n = CopiesInUse()
         if n > 0 then
-            msg = ("Blizzard's Cooldown Manager is on. Turn it off, or you'll see its icons next to your own. %d of your bars copy Blizzard's own bars and stop filling when it is off."):format(n)
-        else
-            msg = "Blizzard's Cooldown Manager is on. Turn it off, or you'll see its icons next to your own. Your bars don't need it."
+            sub = sub .. (" %d of your bars copy Blizzard's bars and stop filling when it is off."):format(n)
         end
-        if state.offFailed then msg = msg .. " " .. FindHint() end
-        canTurnOff = true
+        if state.offFailed then sub = FindHint() end
+        return { title = "It is on", sub = sub, off = true }
     elseif st == "off" then
-        calm = "Blizzard's Cooldown Manager is off. Your bars take its place."
+        return { title = "It is off", sub = "Your icons take its place." }
     elseif st == "unknown" and type(reason) == "string" then
         local why = reason:match("^unavailable: (.+)$")
-        if why then
-            msg = "The game says the Cooldown Manager isn't available: " .. why
-            bad = true
-        end
+        if why then return { title = "Not available", sub = why, bad = true } end
     end
-    S.box:SetShown(msg ~= nil)
-    S.off:SetShown(canTurnOff == true)
-    if msg then
-        S.boxBg:SetVertexColor(unpack(bad and { 0.94, 0.38, 0.38, 0.10 } or C.accentSoft))
-        S.boxLine(bad and { 0.94, 0.38, 0.38, 0.55 } or C.accentMid)
-        local th = SetPara(S.boxText, msg, CW - 24)
-        local h = 10 + th + 10
-        if canTurnOff then
-            FitButton(S.off, "Turn it off", 120)
-            S.off:ClearAllPoints()
-            S.off:SetPoint("TOPLEFT", S.box, "TOPLEFT", 12, -(10 + th + 8))
-            h = h + 8 + 26
-        end
-        S.box:SetHeight(h)
-        Place(S.box, S, 0, y)
-        y = y + h + 12
-    end
-    S.calm:SetShown(calm ~= nil)
-    if calm then
-        local h = SetPara(S.calm, calm)
-        Place(S.calm, S, 0, y)
-        y = y + h + 8
-    end
-
-    -- what the main button is for (and, if it can't open, what to do instead)
-    local what = "Open the Advanced Cooldown Settings to pick which abilities and buffs are tracked. The guide goes on when you close that window."
-    if state.cdmFailed then
-        what = "Blizzard's window couldn't be opened here. Go on to the next step; you can open it later from the General page."
-    end
-    local wh = SetPara(S.what, what)
-    Place(S.what, S, 0, y)
-    y = y + wh + 8
-    if state.msg then
-        local h = SetPara(S.msgText, state.msg)
-        Place(S.msgText, S, 0, y)
-        S.msgText:Show()
-        y = y + h + 8
-    else
-        S.msgText:Hide()
-    end
-    y = y + 4
-
-    -- before and after side by side, the same size (only as a pair)
-    local P = W.PICTURES
-    if type(P.before) == "table" and type(P.after) == "table" then
-        local w = math.floor((CW - 12) / 2)
-        local h = math.max(SetPicture(S.picBefore, P.before, w), SetPicture(S.picAfter, P.after, w))
-        Place(S.picBefore, S, 0, y)
-        Place(S.picAfter, S, w + 12, y)
-        y = y + h + 12
-    else
-        SetPicture(S.picBefore, nil, 0)
-        SetPicture(S.picAfter, nil, 0)
-    end
-    Place(S.text, S, 0, 0)
-    return y
+    return { title = "Can't tell if it is on", sub = "Nothing here needs it." }
 end
 
 ----------------------------------------------------------------------------
--- Step 2: choose what to show, and build it
+-- The lists to build
 ----------------------------------------------------------------------------
 
 -- read the four lists again (the spec, the talents or the Manager's data changed)
@@ -401,32 +283,38 @@ local function ReadLists()
     NS.Catalog.Dirty()
     local tag = NS.SpecKey()
     for _, card in ipairs(CARDS) do
-        local info = { fresh = 0, total = 0, icons = {} }
+        local info = { fresh = 0, total = 0, all = {}, have = {} }
         local list, why = NS.Layouts.Entries(card.key)
         if not list then
-            info.why = (why == "in combat") and "not in combat" or "can't be read now"
             info.unreadable = true
+            info.chip, info.tone = "CAN'T READ NOW", "danger"
+            if why == "in combat" then info.chip = "NOT IN COMBAT" end
         else
             info.total = #list
             for _, e in ipairs(list) do
-                if not NS.HasBar(e, tag) then
+                local item = { name = e.name, icon = e.icon }
+                if #info.all < MAX_ENTRIES then info.all[#info.all + 1] = item end
+                if NS.HasBar(e, tag) then
+                    if #info.have < MAX_ENTRIES then info.have[#info.have + 1] = item end
+                else
                     info.fresh = info.fresh + 1
-                    if #info.icons < MAX_ICONS and e.icon then info.icons[#info.icons + 1] = e.icon end
+                    if not info.icon and e.icon then info.icon = e.icon end
                 end
             end
+            info.icon = info.icon or (info.all[1] and info.all[1].icon) or nil
             if info.total == 0 then
-                info.why = "nothing here for this spec"
+                info.chip, info.tone = "NOTHING HERE", "dim"
             elseif info.fresh == 0 then
-                info.why = "already added"
+                info.chip, info.tone = "ADDED", "ok"
             end
         end
-        info.enabled = info.why == nil
+        info.enabled = info.chip == nil
         if state.ticks[card.key] == nil then state.ticks[card.key] = true end
         state.lists[card.key] = info
     end
 end
 
--- the lists are read when a step shows and when the game's data changes, not
+-- the lists are read when the window shows and when the game's data changes, not
 -- on every tick of a box. Returns true when they were read again.
 local function EnsureLists()
     if state.stale or not state.lists.essential then
@@ -452,146 +340,31 @@ local function AnyTicked()
     return false
 end
 
--- true when nothing is left to add but there is something tracked already
-local function AllHave()
+-- is every list that has something to add ticked? (and is there one)
+local function AllTicked()
     local any = false
     for _, card in ipairs(CARDS) do
         local info = state.lists[card.key]
-        if info and (info.enabled or info.unreadable) then return false end
-        if info and info.total > 0 and info.fresh == 0 then any = true end
+        if info and info.enabled then
+            any = true
+            if not state.ticks[card.key] then return false end
+        end
     end
     return any
 end
 
--- true when no list has anything to add and none is merely unreadable
-local function NothingToBuild()
+-- how many lists have something to add
+local function Addable()
+    local n = 0
     for _, card in ipairs(CARDS) do
         local info = state.lists[card.key]
-        if not info or info.enabled or info.unreadable then return false end
+        if info and info.enabled then n = n + 1 end
     end
-    return not AllHave()
-end
-
-local function BuildCard(S, card)
-    local b = CreateFrame("Button", nil, S)
-    b:SetSize(CW, 60)
-    b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.04 })
-    b.bg:SetAllPoints()
-    b.outline = UI.Outline(b, C.edge)
-    UI.Tex(b, "HIGHLIGHT", { 1, 1, 1, 0.05 }):SetAllPoints()
-    -- the tick box
-    b.box = CreateFrame("Frame", nil, b)
-    b.box:SetSize(22, 22)
-    b.box:SetPoint("LEFT", 14, 0)
-    b.boxBg = UI.Tex(b.box, "BACKGROUND", C.field)
-    b.boxBg:SetAllPoints()
-    b.boxLine = UI.Outline(b.box, C.edge)
-    b.tick = {}
-    for i, spec in ipairs({ { 7, -45, -3, -2 }, { 13, 55, 3, 0.5 } }) do
-        local s = UI.Tex(b.box, "OVERLAY", C.accent)
-        s:SetSize(spec[1], 2)
-        s:SetRotation(math.rad(spec[2]))
-        s:SetPoint("CENTER", b.box, "CENTER", spec[3], spec[4])
-        b.tick[i] = s
-    end
-    b.title = UI.Text(b, card.title, 14, C.text)
-    b.title:SetPoint("TOPLEFT", 52, -9)
-    b.count = UI.Text(b, "", 12, C.dim, "RIGHT")
-    b.count:SetPoint("TOPRIGHT", -12, -11)
-    b.icons = {}
-    for i = 1, MAX_ICONS do
-        local t = b:CreateTexture(nil, "ARTWORK")
-        t:SetSize(22, 22)
-        t:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-        t:SetPoint("TOPLEFT", 52 + (i - 1) * 26, -31)
-        b.icons[i] = t
-    end
-    b.why = UI.Text(b, "", 12, C.dim)
-    b.why:SetPoint("TOPLEFT", 52, -33)
-    b:SetScript("OnClick", function()
-        local info = state.lists[card.key]
-        if not (info and info.enabled) or building then return end
-        state.ticks[card.key] = not state.ticks[card.key]
-        W.Update()
-    end)
-    b.key = card.key
-    if card.key == "bars" then
-        -- "Show as: Icons | Bars": the selected one is the accent button
-        b.as = {}
-        b.asText = UI.Text(b, "Show as", 12, C.dim, "RIGHT")
-        b.asText:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -12 - 2 * 62, 12)
-        for i, opt in ipairs({ { "icons", "Icons" }, { "bars", "Bars" } }) do
-            local function Choose()
-                if building or state.barsAs == opt[1] then return end
-                state.barsAs = opt[1]
-                W.Update()
-            end
-            local pair = { plain = UI.Button(b, opt[2], 56, 20, Choose), sel = UI.Button(b, opt[2], 56, 20, Choose, "accent") }
-            for _, bt in pairs(pair) do bt:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -12 - (2 - i) * 62, 8) end
-            b.as[opt[1]] = pair
-        end
-    end
-    return b
-end
-
-local function BuildStep2(S)
-    S.cards = {}
-    for i, card in ipairs(CARDS) do S.cards[i] = BuildCard(S, card) end
-    S.note = Para(S, 12, C.dim)
-end
-
-local function UpdateStep2(S)
-    EnsureLists()
-    local y = 0
-    for i, card in ipairs(CARDS) do
-        local b, info = S.cards[i], state.lists[card.key]
-        Place(b, S, 0, y)
-        y = y + 66
-        local on = state.ticks[card.key] and info.enabled
-        b:SetAlpha(info.enabled and 1 or 0.5)
-        for _, t in ipairs(b.tick) do t:SetShown(on == true) end
-        b.boxLine(on and C.accent or C.edge)
-        b.bg:SetVertexColor(1, 1, 1, on and 0.07 or 0.04)
-        local count = info.enabled and ("%d to add"):format(info.fresh) or ""
-        b.count:SetText(count)
-        for j, t in ipairs(b.icons) do
-            local ic = info.enabled and info.icons[j]
-            t:SetShown(ic ~= nil and ic ~= false)
-            if ic then t:SetTexture(ic) end
-        end
-        b.why:SetShown(not info.enabled)
-        b.why:SetText(info.why or "")
-        if b.as then
-            b.asText:SetShown(info.enabled == true)
-            for id, pair in pairs(b.as) do
-                local picked = state.barsAs == id
-                pair.sel:SetShown(info.enabled == true and picked)
-                pair.plain:SetShown(info.enabled == true and not picked)
-            end
-        end
-        -- the title keeps clear of the count, whatever the font
-        b.title:SetWidth(math.max(40, CW - 52 - 12 - TextW(count, 12) - 10))
-    end
-    y = y + 2
-    local noteText
-    if AllHave() then
-        noteText = "You already have these. Go on to the next step."
-    elseif NothingToBuild() then
-        noteText = "There is nothing to build for this spec yet. You can add auras later in the options."
-    end
-    if noteText then
-        local h = SetPara(S.note, noteText, CW)
-        Place(S.note, S, 0, y)
-        S.note:Show()
-        y = y + h + 6
-    else
-        S.note:Hide()
-    end
-    return y
+    return n
 end
 
 ----------------------------------------------------------------------------
--- Step 3: pick a look, and build
+-- Building (what the big button does)
 ----------------------------------------------------------------------------
 
 -- The ticked lists, built in the given look: a look id, a function(style, key)
@@ -611,7 +384,9 @@ local function RunBuild(look)
     building = true
     -- noFree: the groups are freed after the look is on (FreeBuilt), because the
     -- look changes the sizes of the bars they hang from
-    local opts = { noFree = true, barsAs = state.barsAs }
+    -- joinExisting: what the spec already has gets the new auras (no second
+    -- group on top of it); a group is made only where there is none
+    local opts = { noFree = true, barsAs = state.barsAs, joinExisting = true }
     if type(look) == "function" then opts.look = look
     elseif look then opts.look = NS.Looks.ForBuild(look) end
     local ok, res = pcall(NS.Layouts.Build, keys, NS.SpecKey(), opts)
@@ -622,7 +397,6 @@ local function RunBuild(look)
         state.msg = Red("Something went wrong while building. Nothing more was added.")
         return "failed"
     end
-    state.builtEssential = false
     if #res.made > 0 then
         state.partial = true
         if not state.firstGid then state.firstGid = res.made[1].gid end
@@ -631,7 +405,14 @@ local function RunBuild(look)
             if m.key == "essential" then state.builtEssential = true end
         end
     end
-    -- (res.joined: new auras added to a group the spec had; nothing to free there)
+    -- (res.joined: new auras added to a group the spec had, of any list; it is
+    -- not freed, not counted as built (Fit/Refit/partial look at res.made only))
+    if not state.firstGid and res.joined[1] then state.firstGid = res.joined[1].gid end
+    for _, list in ipairs({ res.made, res.joined }) do
+        for _, m in ipairs(list) do
+            state.added[m.key] = (state.added[m.key] or 0) + (m.added or 0)
+        end
+    end
     local didSomething = #res.made > 0 or #res.joined > 0
     local problem
     if res.aborted then
@@ -649,7 +430,7 @@ local function RunBuild(look)
     return didSomething and "done" or "nothing"
 end
 
--- common start of the three buttons: nothing in combat, one at a time
+-- common start of the three builds: nothing in combat, one at a time
 local function CanBuild()
     if building then return false end
     if InCombatLockdown() then
@@ -687,7 +468,7 @@ local function BuildNew()
     local okF, errF = pcall(NS.Layouts.Fit, NS.SpecKey(), true)
     if not okF then NS.Error("welcome", errF) end
     FreeBuilt(true)                              -- the look is on: now they can be plain places
-    W.Go(state.step + 1)
+    W.Go(2)
 end
 
 -- "bars" or "icons" (a resource group is neither): what Layouts matches on
@@ -735,8 +516,8 @@ local function HasEssential()
     return NS.Layouts.CdmGroup("essential", NS.SpecKey()) ~= nil
 end
 
--- groups exist, "Keep my look": build what is ticked with the look you already
--- have: a spec with no group of a kind takes it from your other specs
+-- groups exist, "Keep my own look": build what is ticked with the look you
+-- already have: a spec with no group of a kind takes it from your other specs
 local function KeepLook()
     if not CanBuild() then return end
     local sources, small = {}, {}                -- found before building, so a new group is never one
@@ -773,11 +554,11 @@ local function KeepLook()
         if not okF then NS.Error("welcome", errF) end
     end
     FreeBuilt(false)
-    W.Go(state.step + 1)
+    W.Go(2)
 end
 
--- groups exist, "Use this look": after the player agrees, build what is
--- ticked and put the look on every group of this spec and the profile's bars
+-- groups exist, a look picked: after the player agrees, build what is ticked
+-- and put the look on every group of this spec and the profile's bars
 local function UseLook()
     if building then return end
     if InCombatLockdown() then
@@ -804,60 +585,83 @@ local function UseLook()
                 return
             end
             FreeBuilt(false)                     -- (groups made before were freed again by Looks.Apply)
-            W.Go(state.step + 1)
+            W.Go(2)
         end,
     })
 end
 
-local function BuildStepLook(S)
-    S.text = Para(S, 13)
-    S.picker = NS.LookPicker.New(S, {
-        cols = 3, gap = 12, cardW = math.floor((CW - 24) / 3), previewH = 96,
-        onSelect = function(id) state.look = id end,
-    })
-    S.msgText = Para(S, 12)
+-- is every list unreadable now (the Cooldown Manager's data not loaded, or combat)?
+local function AllUnreadable()
+    for _, card in ipairs(CARDS) do
+        local info = state.lists[card.key]
+        if not info or not info.unreadable then return false end
+    end
+    return true
 end
 
-local function UpdateStepLook(S)
-    if EnsureLists() then S.picker:Invalidate() end
-    -- after a build that made groups the profile has some, but the step stays as it was
-    if not state.partial then state.fresh = not HasAuras() end
-    local text = state.fresh
-        and "Pick a look for your bars. You can change it later in the options."
-        or "Pick a look, or keep your own. A look replaces the fonts, textures and colours of this spec's groups."
-    local y = SetPara(S.text, text) + 10
-    Place(S.text, S, 0, 0)
-    S.picker:SetSelected(state.look)
-    Place(S.picker.frame, S, 0, y)
-    y = y + S.picker.height + 10
-    if state.msg then
-        local h = SetPara(S.msgText, state.msg, CW)
-        Place(S.msgText, S, 0, y)
-        S.msgText:Show()
-        y = y + h + 4
-    else
-        S.msgText:Hide()
+-- "Tracked auras as": the player's choice while the list has something to add;
+-- else the way the spec has them already (a "Tracked bars" group that is not
+-- icons = bars). Second return: can the choice still be made?
+local function TrackedAs()
+    local info = state.lists.bars
+    if info and info.enabled then return state.barsAs, true end
+    local g = NS.Layouts.CdmGroup("bars", NS.SpecKey())
+    if g and NS.StyleOf(g).display ~= "icons" then return "bars", false end
+    return "icons", false
+end
+
+-- the big button: what it says, whether it works, what it does
+local function BuildButton()
+    if state.partial then
+        -- a build made groups but did not finish: the same build again makes
+        -- what is missing (every list may read ADDED by now)
+        local act = state.fresh and BuildNew or (state.look == "own" and KeepLook or UseLook)
+        return "Try again", act, not building
     end
-    return y
+    if AllUnreadable() then return "Build everything", nil, false end
+    if state.fresh then
+        if Addable() == 0 then return "Continue", function() W.Go(2) end, true end
+        return AllTicked() and "Build everything" or "Build selected", BuildNew,
+            AnyTicked() and not building
+    end
+    if not AnyTicked() then
+        -- nothing to add (or nothing ticked): the look alone, or on
+        if state.look == "own" then return "Continue", function() W.Go(2) end, true end
+        return "Use this look", UseLook, not building
+    end
+    return AllTicked() and "Build everything" or "Build selected",
+        state.look == "own" and KeepLook or UseLook, not building
 end
 
 ----------------------------------------------------------------------------
--- Step 4: put them where you want ("Move my bars" opens unlock mode)
+-- Move my bars (unlock mode)
 ----------------------------------------------------------------------------
 
 local function ClearHint()
     if NS.Unlock and NS.Unlock.SetHint then NS.Unlock.SetHint(nil) end
 end
 
--- is there a group of this spec on screen to move?
+-- Is there something of this spec on screen to move? A group counts only when
+-- it is live (not switched off) and holds an aura that is loaded: switched on
+-- and its talent condition met, the rule of Render/Bars.lua for o.loaded. Saved
+-- data only (never a live aura or a built frame). Used by the last screen, its
+-- preview and "Move my bars", so the three agree.
 local function AnyVisibleGroup()
-    for _, gid in ipairs(NS.GroupIDs(NS.SpecKey())) do
-        if NS.IsLiveGroup(gid) then return true end
+    local tag = NS.SpecKey()
+    for _, b in ipairs(NS.SpecData(tag).bars) do
+        if b.enabled and NS.IsLiveGroup(NS.GroupOf(b, tag)) then
+            local pass = true
+            if NS.Talents and NS.Talents.Pass then
+                local ok, p = pcall(NS.Talents.Pass, b)
+                if ok then pass = p ~= nil and p ~= false end
+            end
+            if pass then return true end
+        end
     end
     return false
 end
 
--- Hide the guide ourselves (not finished, the same step afterwards) and open
+-- Hide the guide ourselves (not finished, the same screen afterwards) and open
 -- unlock mode with its one-line hint. The guide comes back from
 -- W.AfterUnlock, which U.Exit calls however unlock mode ends.
 local function MoveBars()
@@ -882,177 +686,562 @@ local function MoveBars()
     end
 end
 
--- The last two steps show the bars with sample timers behind the guide, which
--- sits near the top (70 below it, DIALOG strata, not see-through). A picture
--- makes the window taller, and a tall window hides the player's own bars: in
--- the default layout the buffs, cast bar and resources sit just under the
--- screen's centre. So a picture is drawn only as large as lets the window end
--- no lower than a little below the centre, and is left out (no room taken)
--- when it would have to be smaller than MIN_PIC_W. The limit is fixed from
--- that default layout; the real bars are not measured.
-local MIN_PIC_W, BELOW_CENTRE = 200, 60
-
--- where the window's bottom lands below the top of the screen when its
--- content is h high, with the scale FitScale would give it (the same maths)
-local function WindowBottom(h)
-    local H = HEAD_H + h + FOOT_H
-    local want = NS.acct and NS.acct.optScale or 1
-    local s = math.min(want, (UIParent:GetHeight() - 80) / math.max(1, H), (UIParent:GetWidth() - 40) / WIN_W)
-    return (70 + H) * math.max(0.5, s)
-end
-
--- the height of a picture drawn at this width (SetPicture's own maths, no caption)
-local function PictureHeight(def, width)
-    return math.floor(def.h * (width - 2) / def.w + 0.5) + 2
-end
-
--- The widest width up to the picture's own (plus its border) that keeps the
--- window above the limit, and its height; nil when there is none of at least
--- MIN_PIC_W (or no picture). total(ph) is the step's content height with a
--- picture ph high.
-local function PictureFit(def, total)
-    if type(def) ~= "table" then return nil end
-    local limit = UIParent:GetHeight() / 2 + BELOW_CENTRE
-    for w = math.min(CW, def.w + 2), MIN_PIC_W, -10 do
-        local ph = PictureHeight(def, w)
-        if WindowBottom(total(ph)) <= limit then return w, ph end
-    end
-    return nil
-end
-
-local function BuildStepPlace(S)
-    S.text = Para(S, 13)
-    S.pic = NewPicture(S)
-    S.msgText = Para(S, 12)
-end
-
-local function UpdateStepPlace(S)
-    local text = AnyVisibleGroup()
-        and "Your bars are under the middle of the screen. You can drag them anywhere."
-        or "There are no groups in this spec to move yet. Go on to the next step."
-    local y = SetPara(S.text, text) + 10
-    Place(S.text, S, 0, 0)
-    -- unlock mode with its movers, centred, as large as the window may be
-    local def = W.PICTURES.move
-    local w, ph = PictureFit(def, function(h) return y + h + 10 end)
-    if w then
-        SetPicture(S.pic, def, w)
-        Place(S.pic, S, math.floor((CW - w) / 2), y)
-        y = y + ph + 10
-    else
-        SetPicture(S.pic, nil, 0)
-    end
-    if state.msg then
-        local h = SetPara(S.msgText, state.msg, CW)
-        Place(S.msgText, S, 0, y)
-        S.msgText:Show()
-        y = y + h + 4
-    else
-        S.msgText:Hide()
-    end
-    return y
-end
-
 ----------------------------------------------------------------------------
--- Step 5: done
+-- What the preview shows
 ----------------------------------------------------------------------------
 
-local function BuildStep3(S)
-    S.lead = Para(S, 13)
-    S.items = {}
-    for i = 1, 3 do
-        local dot = UI.Tex(S, "ARTWORK", C.accent)
-        dot:SetSize(5, 5)
-        local fs = Para(S, 13)
-        S.items[i] = { dot = dot, text = fs }
+-- Your own look, for "Keep my own look": the style of this spec's Essential (else
+-- first icon) group, or of your other specs, the first bar group's, and the
+-- profile's resource and cast bars. What a spec lacks falls back to the default look.
+local function OwnStyle()
+    local tag = NS.SpecKey()
+    local icons, bars
+    local g = NS.Layouts.CdmGroup("essential", tag)
+    if g then icons = NS.StyleOf(g) end
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local st = NS.StyleOf(gid)
+        if st.display == "icons" then
+            icons = icons or st
+        elseif st.display ~= "resources" then
+            bars = bars or st
+        end
     end
-    S.pic = NewPicture(S)
-end
-
-local function UpdateStep3(S)
-    local y = SetPara(S.lead, "You're set. Your bars are on screen with sample timers; here is what to remember.") + 12
-    Place(S.lead, S, 0, 0)
-    local lines = {
-        "|cff4fc3f7/mab|r opens the options.",
-        "Click an aura in the list to change it.",
-        "Each spec has its own bars.",
+    icons = icons or OtherSpecStyle("essential")
+    bars = bars or OtherSpecStyle("bars")
+    local look = NS.Looks.DEFAULT
+    return {
+        icons = icons or NS.Looks.StyleFor(look, "icons"),
+        bars = bars or NS.Looks.StyleFor(look, "bars"),
+        res = NS.db.resources, cast = NS.db.castbars and NS.db.castbars.cast,
     }
-    -- the three lines at this width from y; returns their height
-    local function Items(width)
-        local at = y
-        for i, it in ipairs(S.items) do
-            local h = SetPara(it.text, lines[i], width)
-            Place(it.text, S, 18, at)
-            it.dot:ClearAllPoints()
-            it.dot:SetPoint("TOPLEFT", S, "TOPLEFT", 4, -(at + 6))
-            at = at + h + 8
+end
+
+-- The arguments of NS.Preview NewLayout:Set: the ticked lists with everything
+-- in them, the unticked ones with what the spec has already, a list that can't
+-- be read as samples, an empty one not at all.
+local function PreviewArgs()
+    local lists, show = {}, {}
+    for _, card in ipairs(CARDS) do
+        local info = state.lists[card.key]
+        if not info or info.unreadable then
+            show[card.prev] = true
+        else
+            local list = (info.enabled and state.ticks[card.key]) and info.all or info.have
+            lists[card.prev] = list
+            show[card.prev] = #list > 0
         end
-        return at - y
     end
-    -- The bars in a fight go to the right of the lines (they are short), as
-    -- large as the window may be; without room the lines take the full width
-    -- and there is no picture.
-    local def = W.PICTURES.fight
-    local gap = 16
-    local itemsH = Items(CW - 18 - (type(def) == "table" and (def.w + 2 + gap) or 0))
-    local w, ph = PictureFit(def, function(h) return y + math.max(itemsH, h) + 4 end)
-    if w then
-        itemsH = Items(CW - 18 - w - gap)
-        SetPicture(S.pic, def, w)
-        Place(S.pic, S, CW - w, y)
-        return y + math.max(itemsH, ph) + 4
+    local o = { lists = lists, show = show, trackedAs = TrackedAs(), maxScale = 1.3,
+        box = { w = PREVIEW.w, h = PREVIEW.h } }
+    if state.look == "own" and not state.fresh then
+        o.style = OwnStyle()
+    else
+        o.look = state.look
     end
-    SetPicture(S.pic, nil, 0)
-    return y + Items(CW - 18)
+    return o
 end
 
 ----------------------------------------------------------------------------
--- The steps (later parts add "Pick a look" and "Put them where you want")
+-- The window: header, the two screens, the bottom line
 ----------------------------------------------------------------------------
 
-STEPS = {
-    { id = "welcome", title = "Welcome to NairodCDM", build = BuildStep1, update = UpdateStep1,
-      footer = function()
-        -- the way on is Blizzard's Advanced Cooldown Settings, whether the Manager
-        -- is on or off; only if that window can't open, a plain "Next"
-        if state.cdmFailed then
-            return { skip = true, primary = { "Next", function() W.Go(state.step + 1) end } }
-        end
-        return { skip = true, primary = { AdvancedLabel(), OpenAdvanced } }
-      end },
-    { id = "choose", title = "Choose what to show", build = BuildStep2, update = UpdateStep2,
-      footer = function()
-        -- you can go on with nothing ticked once you have groups of your own
-        local can = AnyTicked() or AllHave() or HasAuras()
-        return { back = true, skip = true,
-            primary = { "Next", function() W.Go(state.step + 1) end, can } }
-      end },
-    { id = "look", title = "Pick a look", build = BuildStepLook, update = UpdateStepLook,
-      after = function(S) S.picker:Refresh() end,
-      footer = function()
-        if state.fresh then
-            return { back = true, skip = true,
-                primary = { "Build my bars", BuildNew, (AnyTicked() or state.partial) and not building } }
-        end
-        return { back = true, skip = true,
-            second = { "Keep my look", KeepLook },
-            primary = { "Use this look", UseLook, not building } }
-      end },
-    { id = "place", title = "Put them where you want", build = BuildStepPlace, update = UpdateStepPlace,
-      footer = function()
-        return { back = true, skip = true,
-            second = { "Move my bars", MoveBars, AnyVisibleGroup() and not building },
-            primary = { "Next", function() W.Go(state.step + 1) end } }
-      end },
-    { id = "done", title = "You're all set", build = BuildStep3, update = UpdateStep3,
-      footer = function()
-        return { back = true, second = { "Open options", function() W.OpenOptions() end },
-            primary = { "Finish", function() W.Finish() end } }
-      end },
-}
+-- "DEMONOLOGY WARLOCK": the spec played and the class
+local function SpecLine()
+    local name
+    if NS.SpecReady and NS.SpecReady() then
+        local ok, n = pcall(NS.SpecName, NS.SpecKey())
+        if ok and type(n) == "string" and not n:find("^spec ") then name = n end
+    end
+    local class = UnitClass("player")
+    local parts = {}
+    if name then parts[#parts + 1] = name end
+    if type(class) == "string" then parts[#parts + 1] = class end
+    return (table.concat(parts, " ")):upper()
+end
+
+local function SectionLabel(parent, text, x, y)
+    local fs = UI.Text(parent, text, 10, C.dim)
+    At(fs, parent, x, y)
+    return fs
+end
+
+-- a small accent bar and a caption in the accent colour ("LOOK: CLEAN", "DONE")
+local function Caption(parent, x, y)
+    local bar = UI.Tex(parent, "ARTWORK", C.accent)
+    bar:SetSize(2, 12)
+    At(bar, parent, x, y)
+    local fs = UI.Text(parent, "", 11, C.accent)
+    At(fs, parent, x + 10, y)
+    fs:SetWidth(LP_W - 10)
+    return fs
+end
+
+local function Segments(parent, x, y, w)
+    local segs = {}
+    local gap = 6
+    local sw = math.floor((w - 3 * gap) / 4)
+    for i = 1, 4 do
+        local t = UI.Tex(parent, "ARTWORK", C.off)
+        t:SetSize(sw, 3)
+        At(t, parent, x + (i - 1) * (sw + gap), y)
+        segs[i] = t
+    end
+    return segs
+end
+
+-- one of the four lists: a click anywhere on the row ticks it
+local function NewRow(S, card)
+    local b = CreateFrame("Button", nil, S)
+    b:SetSize(RP_W, 46)
+    b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.04 })
+    b.bg:SetAllPoints()
+    b.outline = UI.Outline(b, C.edge)
+    UI.Tex(b, "HIGHLIGHT", { 1, 1, 1, 0.05 }):SetAllPoints()
+    b.mark = UI.Tex(b, "ARTWORK", C.accent)
+    b.mark:SetPoint("TOPLEFT", 0, 0)
+    b.mark:SetPoint("BOTTOMLEFT", 0, 0)
+    b.mark:SetWidth(3)
+    b.box = CreateFrame("Frame", nil, b)
+    b.box:SetSize(20, 20)
+    b.box:SetPoint("LEFT", 14, 0)
+    UI.Tex(b.box, "BACKGROUND", C.field):SetAllPoints()
+    b.boxLine = UI.Outline(b.box, C.edge)
+    b.tick = {}
+    for i, spec in ipairs({ { 7, -45, -3, -2 }, { 13, 55, 3, 0.5 } }) do
+        local t = UI.Tex(b.box, "OVERLAY", C.accent)
+        t:SetSize(spec[1], 2)
+        t:SetRotation(math.rad(spec[2]))
+        t:SetPoint("CENTER", b.box, "CENTER", spec[3], spec[4])
+        b.tick[i] = t
+    end
+    b.iconBg = UI.Tex(b, "ARTWORK", { 0, 0, 0, 0.6 })
+    b.iconBg:SetSize(30, 30)
+    b.iconBg:SetPoint("LEFT", 46, 0)
+    b.icon = b:CreateTexture(nil, "OVERLAY")
+    b.icon:SetPoint("TOPLEFT", b.iconBg, "TOPLEFT", 1, -1)
+    b.icon:SetPoint("BOTTOMRIGHT", b.iconBg, "BOTTOMRIGHT", -1, 1)
+    b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    b.name = UI.Text(b, card.title, 13, C.text)
+    b.name:SetPoint("TOPLEFT", 88, -8)
+    b.line = UI.Text(b, card.line, 11, C.dim)
+    b.line:SetPoint("TOPLEFT", 88, -26)
+    b.chip = UI.Chip(b)
+    b.chip:SetPoint("RIGHT", -10, 0)
+    b:SetScript("OnClick", function()
+        local info = state.lists[card.key]
+        if not (info and info.enabled) or building then return end
+        state.ticks[card.key] = not state.ticks[card.key]
+        W.Update()
+    end)
+    return b
+end
+
+-- one of the three big rows of screen 2
+local function NewBigRow(S, title, line, onClick)
+    local b = CreateFrame("Button", nil, S)
+    b:SetSize(RP_W, 62)
+    b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.04 })
+    b.bg:SetAllPoints()
+    b.outline = UI.Outline(b, C.edge)
+    UI.Tex(b, "HIGHLIGHT", { 1, 1, 1, 0.05 }):SetAllPoints()
+    b.title = UI.Text(b, title, 14, C.text)
+    b.title:SetPoint("TOPLEFT", 16, -13)
+    b.title:SetWidth(RP_W - 56)
+    b.line = UI.Text(b, line, 11, C.dim)
+    b.line:SetPoint("TOPLEFT", 16, -35)
+    b.line:SetWidth(RP_W - 56)
+    b.arrow = UI.Text(b, ">", 16, C.accent, "RIGHT")
+    b.arrow:SetPoint("RIGHT", -16, 0)
+    b:SetScript("OnClick", function() if b.enabled ~= false then onClick() end end)
+    function b:Enable(on)
+        b.enabled = on
+        b:SetAlpha(on and 1 or 0.4)
+    end
+    return b
+end
+
+local function BuildScreen1()
+    local S = CreateFrame("Frame", nil, F)
+    S:SetAllPoints()
+    -- right: what to show
+    SectionLabel(S, "YOUR SETUP", RP_X, 68):SetTextColor(unpack(C.accent))
+    S.title = UI.Text(S, "Pick what to show", 20, C.text)
+    At(S.title, S, RP_X, 86)
+    S.segs = Segments(S, RP_X, 120, RP_W)
+    S.asLabel = UI.Text(S, "Tracked auras as", 12, C.dim)
+    At(S.asLabel, S, RP_X, 142)
+    S.asIcons = UI.Choice(S, "Icons", 112, 28, function() state.barsAs = "icons"; W.Update() end)
+    S.asBars = UI.Choice(S, "Bars", 112, 28, function() state.barsAs = "bars"; W.Update() end)
+    At(S.asIcons, S, RP_X + RP_W - 228, 136)
+    At(S.asBars, S, RP_X + RP_W - 112, 136)
+    SectionLabel(S, "COOLDOWNS", RP_X, 178)
+    SectionLabel(S, "BUFFS AND DEBUFFS", RP_X, 298)
+    S.rows = {}
+    local ys = { 194, 242, 314, 362 }
+    for i, card in ipairs(CARDS) do
+        S.rows[i] = NewRow(S, card)
+        At(S.rows[i], S, RP_X, ys[i])
+    end
+    SectionLabel(S, "BLIZZARD'S COOLDOWN MANAGER", RP_X, 416)
+    S.cdm = CreateFrame("Frame", nil, S)
+    S.cdm:SetSize(RP_W, 72)
+    At(S.cdm, S, RP_X, 430)
+    S.cdmBg = UI.Tex(S.cdm, "BACKGROUND", { 1, 1, 1, 0.04 })
+    S.cdmBg:SetAllPoints()
+    S.cdmLine = UI.Outline(S.cdm, C.edge)
+    S.cdmTitle = UI.Text(S.cdm, "", 13, C.text)
+    S.cdmTitle:SetPoint("TOPLEFT", 12, -9)
+    S.cdmSub = Para(S.cdm, 11, C.dim, RP_W - 24, 3)
+    S.cdmSub:SetPoint("TOPLEFT", 12, -28)
+    S.off = UI.Button(S.cdm, "Turn it off", 100, 24, TurnOff, "accent")
+    S.off:SetPoint("TOPRIGHT", -12, -6)
+    S.msg = Para(S, 11, C.text, RP_W, 2)
+    At(S.msg, S, RP_X, 508)
+    S.build = UI.Button(S, "Build everything", 190, 42, function() if S.build.onClick then S.build.onClick() end end, "accent")
+    At(S.build, S, RP_X, 540)
+    S.settings = UI.Button(S, "Cooldown settings", RP_W - 198, 42, OpenAdvanced)
+    At(S.settings, S, RP_X + 198, 540)
+    S.note = UI.Text(S, "No reload needed. You can change all of this later.", 11, C.dim, "RIGHT")
+    S.note:SetPoint("TOPRIGHT", S, "TOPLEFT", WIN_W - 24, -FOOT_Y)
+    S.note:SetWidth(RP_W)
+
+    -- left: the look
+    S.lookCaption = Caption(S, LP_X, 366)
+    S.lookName = UI.Text(S, "", 16, C.text)
+    At(S.lookName, S, LP_X, 386)
+    S.lookName:SetWidth(LP_W)
+    S.lookHint = Para(S, 12, C.dim, LP_W, 2)
+    At(S.lookHint, S, LP_X, 412)
+    S.keep = UI.Choice(S, "Keep my own look", LP_W, 32, function()
+        if building then return end
+        state.look = "own"
+        W.Update()
+    end)
+    S.looks = {}
+    local cw = math.floor((LP_W - 18) / 3)
+    for i, look in ipairs(NS.Looks.LIST) do
+        local id = look.id
+        local b = UI.Choice(S, look.name, cw, 32, function()
+            if building then return end
+            state.look = id
+            W.Update()
+        end)
+        b.id = id
+        S.looks[i] = b
+    end
+    S.cw = cw
+    return S
+end
+
+local function BuildScreen2()
+    local S = CreateFrame("Frame", nil, F)
+    S:SetAllPoints()
+    -- right: what next
+    S.eyebrow = SectionLabel(S, "YOU'RE ALL SET", RP_X, 68)
+    local title = UI.Text(S, "What next?", 20, C.text)
+    At(title, S, RP_X, 86)
+    S.segs = Segments(S, RP_X, 120, RP_W)
+    S.move = NewBigRow(S, "Move my bars", "Drag everything where you want it", MoveBars)
+    S.change = NewBigRow(S, "Change the setup", "Back to the first screen", function() W.Go(1) end)
+    S.options = NewBigRow(S, "Open the options", "Single auras, glows, sounds, profiles", function() W.OpenOptions() end)
+    At(S.move, S, RP_X, 146)
+    At(S.change, S, RP_X, 216)
+    At(S.options, S, RP_X, 286)
+    SectionLabel(S, "ADDED", RP_X, 372)
+    S.added = {}
+    for i = 1, 4 do
+        local name = UI.Text(S, "", 13, C.text)
+        At(name, S, RP_X, 392 + (i - 1) * 22)
+        name:SetWidth(RP_W - 50)
+        local num = UI.Text(S, "", 13, C.accent, "RIGHT")
+        num:SetPoint("TOPRIGHT", S, "TOPLEFT", RP_X + RP_W, -(392 + (i - 1) * 22))
+        num:SetWidth(44)
+        S.added[i] = { name = name, num = num }
+    end
+    S.msg = Para(S, 11, C.text, RP_W, 2)
+    At(S.msg, S, RP_X, 508)
+    S.finish = UI.Button(S, "Finish", RP_W, 42, function() W.Finish() end, "accent")
+    At(S.finish, S, RP_X, 540)
+    S.note = UI.Text(S, "You can open this again from the General page.", 11, C.dim, "RIGHT")
+    S.note:SetPoint("TOPRIGHT", S, "TOPLEFT", WIN_W - 24, -FOOT_Y)
+    S.note:SetWidth(RP_W)
+
+    -- left: done
+    S.caption = Caption(S, LP_X, 366)
+    S.head = UI.Text(S, "", 18, C.text)
+    At(S.head, S, LP_X, 388)
+    S.head:SetWidth(LP_W)
+    S.lines = {}
+    for i = 1, 3 do
+        local fs = Para(S, 12, C.dim, LP_W, 2)
+        At(fs, S, LP_X, 424 + (i - 1) * 22)
+        fs:SetWidth(LP_W)
+        S.lines[i] = fs
+    end
+    return S
+end
 
 ----------------------------------------------------------------------------
--- The window
+-- Drawing the screens
+----------------------------------------------------------------------------
+
+local function ShowMsg(S)
+    if state.msg then
+        S.msg:SetText(state.msg)
+        S.msg:Show()
+    else
+        S.msg:Hide()
+    end
+end
+
+local function UpdateScreen1()
+    local S = F.s1
+    -- the lists: the row, and the segment that is lit when it is ticked
+    for i, card in ipairs(CARDS) do
+        local b, info = S.rows[i], state.lists[card.key]
+        local on = info.enabled and state.ticks[card.key] == true
+        b:SetAlpha(info.enabled and 1 or 0.5)
+        b.mark:SetShown(on)
+        for _, t in ipairs(b.tick) do t:SetShown(on) end
+        b.boxLine(on and C.accent or C.edge)
+        b.bg:SetVertexColor(1, 1, 1, on and 0.07 or 0.04)
+        local chip = info.chip
+        local tone = info.tone
+        if info.enabled then
+            chip, tone = ("%d TO ADD"):format(info.fresh), on and "accent" or "dim"
+        end
+        b.chip:Set(chip, tone)
+        b.chip:ClearAllPoints()
+        b.chip:SetPoint("RIGHT", -10, 0)
+        -- the texts keep clear of the chip, whatever its width
+        local avail = math.max(40, RP_W - 88 - b.chip.width - 22)
+        b.name:SetWidth(avail)
+        b.line:SetWidth(avail)
+        b.icon:SetShown(info.icon ~= nil)
+        b.iconBg:SetShown(info.icon ~= nil)
+        if info.icon then b.icon:SetTexture(info.icon) end
+        S.segs[i]:SetVertexColor(unpack(on and C.accent or C.off))
+    end
+    local as, canChoose = TrackedAs()
+    S.asIcons:SetSelected(as ~= "bars")
+    S.asBars:SetSelected(as == "bars")
+    S.asIcons:Enable(canChoose)
+    S.asBars:Enable(canChoose)
+
+    -- Blizzard's Cooldown Manager
+    local cdm = CdmInfo()
+    S.cdmBg:SetVertexColor(unpack(cdm.bad and { 0.94, 0.38, 0.38, 0.10 } or { 1, 1, 1, 0.04 }))
+    S.cdmLine(cdm.bad and { 0.94, 0.38, 0.38, 0.55 } or C.edge)
+    S.cdmTitle:SetText(cdm.title)
+    -- the button sits on the title row; the text below has the full width. When
+    -- turning it off failed, the button goes and the hint may take 3 lines.
+    local showOff = cdm.off == true and not state.offFailed
+    S.cdmTitle:SetWidth(RP_W - 24 - (showOff and 112 or 0))
+    S.cdmSub:SetWidth(RP_W - 24)
+    S.cdmSub:SetMaxLines(state.offFailed and 3 or 2)
+    S.cdmSub:ClearAllPoints()
+    S.cdmSub:SetPoint("TOPLEFT", 12, showOff and -38 or -28)
+    S.cdmSub:SetText(cdm.sub)
+    S.off:SetShown(showOff)
+
+    -- the look: the six, and "Keep my own look" for a profile that has auras
+    if state.fresh and state.look == "own" then state.look = NS.Looks.DEFAULT end
+    local own = state.look == "own" and not state.fresh
+    local name, line, hint
+    if own then
+        name, line = "YOUR OWN", "Your own fonts, textures and sizes stay as they are."
+        hint = "Building adds what is ticked and keeps your look. Pick a look to replace it."
+    else
+        local look = NS.Looks.Get(state.look) or NS.Looks.Get(NS.Looks.DEFAULT)
+        name, line = look.name:upper(), look.desc
+        hint = state.fresh and "Click a look to see it above. You can change it later, and undo it, in the options."
+            or "Building replaces the look of this spec's groups. You are asked first, and can undo it in the options."
+    end
+    S.lookCaption:SetText("LOOK: " .. name)
+    S.lookName:SetText(line)
+    S.lookHint:SetText(hint)
+    S.keep:SetShown(not state.fresh)
+    S.keep:SetSelected(own)
+    At(S.keep, S, LP_X, 452)
+    local y0 = state.fresh and 456 or 494
+    for i, b in ipairs(S.looks) do
+        local row, col = math.floor((i - 1) / 3), (i - 1) % 3
+        At(b, S, LP_X + col * (S.cw + 9), y0 + row * 40)
+        b:SetSelected(not own and b.id == state.look)
+    end
+
+    -- the big button
+    local label, action, enabled = BuildButton()
+    S.build:SetLabel(label)
+    S.build.onClick = action
+    S.build:Enable(enabled == true)
+    if AllUnreadable() and not state.msg then
+        S.msg:SetText("Your spells can't be read right now. This screen updates by itself when they can.")
+        S.msg:Show()
+        -- the game's own events (data loaded, talents, spec) read the lists
+        -- again; this look every 2 seconds covers the rest
+        if not W.retryQueued then
+            W.retryQueued = true
+            C_Timer.After(2, function()
+                W.retryQueued = false
+                if F and F:IsShown() and state.step == 1 and not building then
+                    state.stale = true
+                    W.Update()
+                end
+            end)
+        end
+    else
+        ShowMsg(S)
+    end
+end
+
+local function UpdateScreen2()
+    local S = F.s2
+    local shown = AnyVisibleGroup()
+    S.move:Enable(shown and not building)
+    -- the words and colours are set for both cases every time: going back to
+    -- screen 1 and building again always shows the right ones
+    local lines
+    if shown then
+        S.eyebrow:SetText("YOU'RE ALL SET")
+        S.eyebrow:SetTextColor(0.45, 0.88, 0.55, 1)
+        S.caption:SetText("DONE")
+        S.head:SetText("Your icons are on the screen.")
+        lines = {
+            "|cff4fc3f7/mab|r opens the options.",
+            "Click an aura in the list to change it.",
+            "Each spec has its own layout.",
+        }
+    else
+        S.eyebrow:SetText("NOTHING BUILT YET")
+        S.eyebrow:SetTextColor(unpack(C.dim))
+        S.caption:SetText("NOTHING YET")
+        S.head:SetText("Nothing to show for this spec yet.")
+        lines = {
+            "|cff4fc3f7/mab|r opens the options, where you can add auras yourself.",
+            "Or try again later: your spells may not be loaded yet.",
+        }
+    end
+    for _, t in ipairs(S.segs) do
+        if shown then t:SetVertexColor(0.35, 0.80, 0.45, 1) else t:SetVertexColor(unpack(C.off)) end
+    end
+    for i, fs in ipairs(S.lines) do
+        fs:SetShown(lines[i] ~= nil)
+        if lines[i] then fs:SetText(lines[i]) end
+    end
+    -- what this guide added, with numbers
+    local rows = {}
+    local a = state.added
+    local function Add(text, n) if (n or 0) > 0 then rows[#rows + 1] = { text, n } end end
+    Add("Main cooldowns", a.essential)
+    Add("Utility", a.utility)
+    if TrackedAs() == "bars" then
+        Add("Buffs", a.buffs)
+        Add("Tracked bars", a.bars)
+    else
+        Add("Buffs and tracked auras", (a.buffs or 0) + (a.bars or 0))
+    end
+    for i, r in ipairs(S.added) do
+        local row = rows[i]
+        r.name:SetShown(row ~= nil)
+        r.num:SetShown(row ~= nil)
+        if row then
+            r.name:SetText(row[1])
+            r.num:SetText(tostring(row[2]))
+        end
+    end
+    if #rows == 0 then
+        S.added[1].name:SetText("Nothing new this time.")
+        S.added[1].name:SetTextColor(unpack(C.dim))
+        S.added[1].name:Show()
+    else
+        S.added[1].name:SetTextColor(unpack(C.text))
+    end
+    ShowMsg(S)
+end
+
+-- the live preview (or the picture of the last screen, when one is set)
+local function UpdatePreview()
+    -- nothing built and nothing on screen: no sample icons that look like a result
+    local empty = state.step == 2 and not AnyVisibleGroup()
+    F.previewLabel:SetShown(not empty)
+    if empty then
+        F.lay.frame:Hide()
+        F.pic:Hide()
+        return
+    end
+    local def = state.step == 2 and W.PICTURES.fight
+    if type(def) == "table" and type(def.file) == "string" then
+        F.lay.frame:Hide()
+        local boxW, boxH = PREVIEW.w, PREVIEW.h
+        local k = math.min(boxW / def.w, boxH / def.h)
+        F.pic:SetSize(math.floor(def.w * k), math.floor(def.h * k))
+        F.pic.tex:SetTexture(def.file)
+        F.pic.tex:SetTexCoord(0, def.w / (def.texW or def.w), 0, def.h / (def.texH or def.h))
+        F.pic:Show()
+        return
+    end
+    F.pic:Hide()
+    F.lay.frame:Show()
+    local ok, err = pcall(F.lay.Set, F.lay, PreviewArgs())
+    if not ok then NS.Error("welcome", err) end
+end
+
+-- the header: the spec played, and where the tab goes after the widest text
+local function UpdateHeader()
+    local spec = SpecLine()
+    F.spec:SetText(spec)
+    local w = math.max(TextW("NairodCDM", 17), TextW(spec, 9) + 4)
+    local x = 58 + w + 36
+    F.tab:ClearAllPoints()
+    F.tab:SetPoint("TOPLEFT", F, "TOPLEFT", x, -17)
+    F.tabLine:ClearAllPoints()
+    F.tabLine:SetPoint("BOTTOMLEFT", F, "TOPLEFT", x - 8, -HEAD_H)
+    F.tabLine:SetWidth(TextW("Setup", 13) + 16)
+end
+
+-- the window scale from the options (as the options window), smaller when the
+-- window would not fit the screen (a small UI)
+local function FitScale()
+    local want = NS.acct and NS.acct.optScale or 1
+    local h, w = F:GetHeight(), F:GetWidth()
+    local room = UIParent:GetHeight() - 80      -- the window sits 70 below the top
+    local s = math.min(want, room / math.max(1, h), (UIParent:GetWidth() - 40) / math.max(1, w))
+    s = math.max(0.5, s)
+    if math.abs(F:GetScale() - s) > 0.001 then F:SetScale(s) end
+end
+
+-- redraw the current screen
+function W.Update()
+    if not F then return end
+    EnsureLists()
+    if not state.partial then state.fresh = not HasAuras() end
+    F.s1:SetShown(state.step == 1)
+    F.s2:SetShown(state.step == 2)
+    F.skip:SetShown(state.step == 1)
+    F.version:SetText(("v%s  /mab opens the options"):format(Version()))
+    UpdateHeader()
+    if state.step == 1 then UpdateScreen1() else UpdateScreen2() end
+    FitScale()
+    -- after the window has its final scale (the preview snaps to screen pixels)
+    UpdatePreview()
+end
+
+function W.Go(i)
+    if i < 1 or i > 2 then return end
+    state.step = i
+    state.msg, state.stale, state.partial = nil, true, false
+    W.Update()
+    NS.Display.UpdatePreview()
+end
+
+-- the result is shown with sample timers while the last screen is open
+function W.WantsPreview()
+    return F ~= nil and F:IsShown() and state.step == 2
+end
+
+----------------------------------------------------------------------------
+-- Closing
 ----------------------------------------------------------------------------
 
 -- how it was last closed, in plain words, for /mab debug
@@ -1159,92 +1348,17 @@ end
 
 function W.IsShown() return F ~= nil and F:IsShown() end
 
--- the result is shown with sample timers while the last step is open
-function W.WantsPreview()
-    local s = F ~= nil and F:IsShown() and STEPS[state.step]
-    return s ~= nil and s ~= false and (s.id == "place" or s.id == "done")
-end
-
-local function Footer(cfg)
-    F.back:SetShown(cfg.back == true)
-    F.skip:SetShown(cfg.skip == true)
-    F.second:SetShown(cfg.second ~= nil)
-    if cfg.second then F.second:Enable(cfg.second[3] ~= false) end
-    local p = cfg.primary
-    FitButton(F.primary, p[1], 110)
-    F.primary.onClick = p[2]
-    F.primary:Enable(p[3] ~= false)
-    F.primary:ClearAllPoints()
-    F.primary:SetPoint("BOTTOMRIGHT", F, "BOTTOMRIGHT", -PAD, 18)
-    local right = F.primary
-    if cfg.second then
-        FitButton(F.second, cfg.second[1], 110)
-        F.second.onClick = cfg.second[2]
-        F.second:ClearAllPoints()
-        F.second:SetPoint("RIGHT", F.primary, "LEFT", -8, 0)
-    end
-    F.back:ClearAllPoints()
-    F.back:SetPoint("BOTTOMLEFT", F, "BOTTOMLEFT", PAD, 18)
-    F.skip:ClearAllPoints()
-    if cfg.back then
-        F.skip:SetPoint("LEFT", F.back, "RIGHT", 8, 0)
-    else
-        F.skip:SetPoint("BOTTOMLEFT", F, "BOTTOMLEFT", PAD, 18)
-    end
-end
-
--- the window scale from the options (as the options window), smaller when the
--- window would not fit the screen (a tall step at a big scale, a small UI)
-local function FitScale()
-    local want = NS.acct and NS.acct.optScale or 1
-    local h, w = F:GetHeight(), F:GetWidth()
-    local room = UIParent:GetHeight() - 80      -- the window sits 70 below the top
-    local s = math.min(want, room / math.max(1, h), (UIParent:GetWidth() - 40) / math.max(1, w))
-    s = math.max(0.5, s)
-    if math.abs(F:GetScale() - s) > 0.001 then F:SetScale(s) end
-end
-
--- redraw the current step and fit the window to it
-function W.Update()
-    if not F then return end
-    local step = STEPS[state.step]
-    for i, s in ipairs(STEPS) do
-        if F.steps[i] then F.steps[i]:SetShown(i == state.step) end
-    end
-    if not F.steps[state.step] then
-        local S = CreateFrame("Frame", nil, F.content)
-        S:SetPoint("TOPLEFT")
-        S:SetSize(CW, 10)
-        step.build(S)
-        F.steps[state.step] = S
-        S:SetShown(true)
-    end
-    local S = F.steps[state.step]
-    F.stepLabel:SetText(("Step %d of %d"):format(state.step, #STEPS))
-    F.title:SetText(step.title)
-    local h = step.update(S)
-    S:SetHeight(math.max(1, h))
-    Footer(step.footer())
-    F:SetHeight(HEAD_H + h + FOOT_H)
-    FitScale()
-    -- after the window has its final scale (the cards snap to screen pixels)
-    if step.after then step.after(S) end
-end
-
-function W.Go(i)
-    if i < 1 or i > #STEPS then return end
-    state.step = i
-    state.msg, state.stale, state.partial = nil, true, false
-    W.Update()
-    NS.Display.UpdatePreview()
-end
+----------------------------------------------------------------------------
+-- The window
+----------------------------------------------------------------------------
 
 local function BuildWindow()
     F = CreateFrame("Frame", "MyAuraBarsWelcome", UIParent)
-    F:SetSize(WIN_W, 300)
+    F:SetSize(WIN_W, WIN_H)
     F:SetFrameStrata("DIALOG")
     F:SetToplevel(true)
     F:SetClampedToScreen(true)
+    F:SetMovable(true)
     F:EnableMouse(true)
     F:Hide()
     tinsert(UISpecialFrames, "MyAuraBarsWelcome")
@@ -1255,6 +1369,15 @@ local function BuildWindow()
         sh:SetPoint("BOTTOMRIGHT", i * 1.5, -i * 1.5 - 2)
     end
     UI.Tex(F, "BACKGROUND", C.bg):SetAllPoints()
+    -- the right pane a shade darker; the preview on a soft gradient
+    local right = UI.Tex(F, "BACKGROUND", C.side, 1)
+    right:SetPoint("TOPLEFT", F, "TOPLEFT", LEFT_W, -HEAD_H)
+    right:SetPoint("BOTTOMRIGHT", F, "BOTTOMRIGHT", 0, 0)
+    local grad = F:CreateTexture(nil, "BACKGROUND", nil, 1)
+    grad:SetTexture("Interface\\Buttons\\WHITE8X8")
+    grad:SetPoint("TOPLEFT", F, "TOPLEFT", 0, -HEAD_H)
+    grad:SetSize(LEFT_W, PREVIEW.h + 44)
+    grad:SetGradient("VERTICAL", CreateColor(0.03, 0.035, 0.045, 0.9), CreateColor(0.10, 0.12, 0.16, 0.9))
     UI.Outline(F, { 1, 1, 1, 0.09 })
     local topLine = F:CreateTexture(nil, "OVERLAY")
     topLine:SetTexture("Interface\\Buttons\\WHITE8X8")
@@ -1268,28 +1391,58 @@ local function BuildWindow()
     F.measure:SetWordWrap(false)
     F.measure:SetAlpha(0)
 
-    F.stepLabel = UI.Text(F, "", 11, C.dim)
-    F.stepLabel:SetPoint("TOPLEFT", PAD, -20)
-    F.title = UI.Text(F, "", 18, C.text)
-    F.title:SetPoint("TOPLEFT", PAD, -38)
-    F.title:SetPoint("RIGHT", F, "RIGHT", -(PAD + 30), 0)
-    local rule = UI.Tex(F, "ARTWORK", C.line)
-    rule:SetPoint("TOPLEFT", PAD, -(HEAD_H - 8))
-    rule:SetPoint("TOPRIGHT", -PAD, -(HEAD_H - 8))
-    rule:SetHeight(1)
+    -- the header: the mark, the name, the spec; drag the window by it
+    local head = CreateFrame("Frame", nil, F)
+    head:SetPoint("TOPLEFT")
+    head:SetPoint("TOPRIGHT")
+    head:SetHeight(HEAD_H)
+    head:EnableMouse(true)
+    head:RegisterForDrag("LeftButton")
+    head:SetScript("OnDragStart", function() F:StartMoving() end)
+    head:SetScript("OnDragStop", function() F:StopMovingOrSizing() end)
+    local line = UI.Tex(head, "ARTWORK", C.line)
+    line:SetPoint("BOTTOMLEFT")
+    line:SetPoint("BOTTOMRIGHT")
+    line:SetHeight(1)
+    local mark = CreateFrame("Frame", nil, head)
+    mark:SetSize(30, 30)
+    mark:SetPoint("TOPLEFT", 16, -11)
+    UI.Tex(mark, "BACKGROUND", C.accentSoft):SetAllPoints()
+    UI.Outline(mark, C.accent)
+    local n = UI.Text(mark, "N", 18, C.accent, "CENTER")
+    n:SetPoint("CENTER", 0, 0)
+    local name = UI.Text(head, "Nairod|cff4fc3f7CDM|r", 17, C.text)
+    name:SetPoint("TOPLEFT", 58, -9)
+    F.spec = UI.Text(head, "", 9, C.dim)
+    F.spec:SetPoint("TOPLEFT", 58, -30)
+    F.tab = UI.Text(head, "Setup", 13, C.text)
+    F.tabLine = UI.Tex(head, "OVERLAY", C.accent)
+    F.tabLine:SetHeight(2)
+    F.optionsButton = UI.Button(head, "Options", 70, 26, function() W.OpenOptions() end)
+    F.optionsButton:SetPoint("TOPRIGHT", -52, -13)
+    F.close = UI.Button(head, "x", 26, 26, function() W.Finish() end)
+    F.close:SetPoint("TOPRIGHT", -14, -13)
 
-    F.close = UI.Button(F, "x", 24, 24, function() W.Finish() end)
-    F.close:SetPoint("TOPRIGHT", -14, -14)
+    -- the live preview, shared by both screens, and the picture that may replace it
+    F.lay = NS.Preview.NewLayout(F)
+    F.lay.frame:SetPoint("TOPLEFT", F, "TOPLEFT", PREVIEW.x, -PREVIEW.y)
+    F.lay.frame:SetSize(PREVIEW.w, PREVIEW.h)
+    F.previewLabel = UI.Text(F, "LIVE PREVIEW, WITH YOUR OWN SPELLS", 10, C.dim)
+    F.previewLabel:SetPoint("TOPLEFT", F, "TOPLEFT", LP_X, -(HEAD_H + 12))
+    F.pic = CreateFrame("Frame", nil, F)
+    F.pic:SetPoint("TOP", F, "TOPLEFT", LEFT_W / 2, -PREVIEW.y)
+    F.pic.tex = F.pic:CreateTexture(nil, "ARTWORK")
+    F.pic.tex:SetAllPoints()
+    F.pic:Hide()
 
-    F.content = CreateFrame("Frame", nil, F)
-    F.content:SetPoint("TOPLEFT", PAD, -HEAD_H)
-    F.content:SetSize(CW, 10)
-    F.steps = {}
+    F.s1 = BuildScreen1()
+    F.s2 = BuildScreen2()
 
-    F.back = UI.Button(F, "Back", 80, 28, function() W.Go(state.step - 1) end)
-    F.skip = UI.Button(F, "Skip", 80, 28, function() W.Skip() end)
-    F.second = UI.Button(F, "", 110, 28, function() if F.second.onClick then F.second.onClick() end end)
-    F.primary = UI.Button(F, "", 110, 28, function() if F.primary.onClick then F.primary.onClick() end end, "accent")
+    -- the bottom line of the left pane
+    F.version = UI.Text(F, "", 11, C.dim)
+    F.version:SetPoint("TOPLEFT", F, "TOPLEFT", LP_X, -FOOT_Y)
+    F.skip = UI.Button(F, "Skip setup", 96, 24, function() W.Skip() end)
+    F.skip:SetPoint("TOPRIGHT", F, "TOPLEFT", LEFT_W - 24, -(FOOT_Y - 6))
 
     -- any hide we didn't do ourselves is a "not finished" close
     F:SetScript("OnHide", function() Dropped() NS.Display.UpdatePreview() end)
@@ -1307,7 +1460,7 @@ local function Place0()
     F:SetPoint("TOP", UIParent, "TOP", 0, -70)
 end
 
--- Open the guide (at a step: a number or an id). The options close first.
+-- Open the guide (at a screen: a number or an id). The options close first.
 function W.Open(which)
     HidePrompt()
     NS.welcomeRequested = nil                    -- a request is met once it is open
@@ -1317,11 +1470,16 @@ function W.Open(which)
     if NS.Options and NS.Options.IsShown and NS.Options.IsShown() and NS.Options.Close then NS.Options.Close() end
     local i = 1
     if type(which) == "number" then i = which
-    elseif type(which) == "string" then
-        for n, s in ipairs(STEPS) do if s.id == which then i = n end end
-    end
-    state.step = math.max(1, math.min(#STEPS, i))
+    elseif which == "place" or which == "done" then i = 2 end
+    state.step = math.max(1, math.min(2, i))
     state.msg, state.offFailed, state.cdmFailed, state.stale, state.partial = nil, false, false, true, false
+    state.added = {}
+    -- a profile that has auras starts on "Keep my own look"; a new one on the default look
+    if HasAuras() then
+        state.look = "own"
+    elseif state.look == "own" then
+        state.look = NS.Looks.DEFAULT
+    end
     Place0()
     ClearHint()
     resume = nil
@@ -1379,7 +1537,7 @@ end
 
 -- Unlock mode has ended (U.Exit calls this, however it ended: Lock & save,
 -- Exit, Escape, /mab lock, right-click, combat, a profile change, a cog menu
--- entry). Back on the same step, unless we are in combat (it comes back with
+-- entry). Back on the same screen, unless we are in combat (it comes back with
 -- PLAYER_REGEN_ENABLED) or the options took over (they close the guide as
 -- not finished). It waits one frame, as after Blizzard's settings: a cog
 -- menu's "Group options" exits first and opens the options right after.
@@ -1411,7 +1569,7 @@ if NS.Unlock and NS.Unlock.OnExit then NS.Unlock.OnExit(function(was) W.AfterUnl
 
 -- Blizzard's Advanced Cooldown Settings window has closed (the callback we
 -- gave to Mirror.OpenCooldownSettings, or our own watcher below). Back on
--- step 2 with the lists read again, one frame later as after Blizzard's
+-- screen 1 with the lists read again, one frame later as after Blizzard's
 -- settings (its close may also close special frames in the same call), unless
 -- we are in combat (it comes back with PLAYER_REGEN_ENABLED) or the options
 -- took over (they close the guide as not finished). Hiding the whole
@@ -1440,7 +1598,7 @@ function W.AfterCooldownSettings()
             W.WatchCooldownWindow()
             return
         end
-        state.step, state.stale = 2, true
+        state.step, state.stale = 1, true
         if not F:IsShown() then F:Show() end
     end)
 end
