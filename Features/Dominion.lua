@@ -51,6 +51,9 @@ local portalStart, portalLen, portalEnd = nil, nil, nil
 local lastPortalEnd = nil
 local counter, handN = 0, 0
 local nd = 0
+-- demons summoned since the last Tyrant (a new Tyrant starts it at the number still
+-- out); kept after the portal closes, until the last demon has left
+local total = 0
 local pool = {}
 for i = 1, CFG.pool do pool[i] = { start = 0, len = 0, endt = 0 } end
 local sure, unsureUntil = true, nil
@@ -58,7 +61,7 @@ local lastTyrant = nil
 local armedAt = nil
 local extrasOn = false
 local world = { login = false, reload = false, t = -1000 }
-local view = { demons = pool, number = 0, pair = 0, portalStart = nil, portalLen = nil, sure = true, max = CFG.max }
+local view = { demons = pool, number = 0, total = 0, pair = 0, portalStart = nil, portalLen = nil, sure = true, max = CFG.max }
 
 -- room for a whole Tyrant portal (25 s: each Hand, each demon expected and ended)
 local RING = 60
@@ -111,9 +114,10 @@ end
 
 -- One reused table; demons[1..number] are { start, len, endt }, the first to
 -- leave first. portalStart / portalLen are nil while the portal is closed.
+-- total: the demons summoned since the last Tyrant (never below number).
 function D.Get()
     local v = view
-    v.number, v.pair, v.sure = nd, counter > 0 and 1 or 0, sure
+    v.number, v.total, v.pair, v.sure = nd, total, counter > 0 and 1 or 0, sure
     v.portalStart, v.portalLen = portalStart, portalLen
     return v
 end
@@ -130,15 +134,24 @@ local function Save()
     local all = acct.dominion
     if type(all) ~= "table" then all = {}; acct.dominion = all end
     local t = all[key]
-    if type(t) ~= "table" then t = { ds = {}, dl = {} }; all[key] = t end
+    if type(t) ~= "table" then t = {}; all[key] = t end
+    -- (a record may hold only the check log, see Forget)
+    if type(t.ds) ~= "table" then t.ds = {} end
+    if type(t.dl) ~= "table" then t.dl = {} end
     t.at = GetTime()
     t.portalStart, t.portalLen, t.counter, t.nd, t.sure = portalStart, portalLen, counter, nd, sure
+    t.total = total
     for i = 1, nd do t.ds[i], t.dl[i] = pool[i].start, pool[i].len end
 end
 
+-- T-133 check: remove before the release -- Forget keeps the last check log
 local function Forget()
     local all = NS.acct and NS.acct.dominion
-    if type(all) == "table" and NS.charKey then all[NS.charKey] = nil end
+    if type(all) == "table" and NS.charKey then
+        local old = all[NS.charKey]
+        local log = type(old) == "table" and old.log or nil
+        all[NS.charKey] = log and { log = log } or nil
+    end
 end
 
 local function Num(v, lo, hi)
@@ -157,7 +170,7 @@ end
 
 local function Clear()
     portalStart, portalLen, portalEnd, lastPortalEnd = nil, nil, nil, nil
-    counter, nd = 0, 0
+    counter, nd, total = 0, 0, 0
     sure, unsureUntil = true, nil
     ExtrasOn(false)
 end
@@ -201,12 +214,18 @@ local function Process(now)
         unsureUntil, sure = nil, true
         changed = true
     end
+    -- the last demon has gone and no portal is open: the count starts over
+    if nd == 0 and not portalEnd and total ~= 0 then
+        total = 0
+        changed = true
+    end
     return changed
 end
 
 local function AddDemon(now, len)
     if nd >= CFG.pool then RemoveDemon(1) end
     nd = nd + 1
+    total = total + 1
     local e = pool[nd]
     e.start, e.len, e.endt = now, len, now + len
 end
@@ -250,6 +269,7 @@ local function Cast(spellID, now)
         local pl = Lengths()
         portalStart, portalLen, portalEnd = now, pl, now + pl
         counter, handN = CFG.counterStart, 0
+        total = nd                      -- the demons still out count again
         sure, unsureUntil = true, nil
         lastTyrant = now
         ExtrasOn(true)
@@ -295,6 +315,9 @@ local function Restore()
     if not Num(t.counter, 0, 10) then return end
     Clear()
     nd = t.nd
+    -- an older save has no total: the demons out
+    total = Num(t.total, 0, 100000) and math.floor(t.total) or nd
+    if total < nd then total = nd end
     for i = 1, nd do
         local e = pool[i]
         e.start, e.len, e.endt = t.ds[i], t.dl[i], t.ds[i] + t.dl[i]
@@ -395,7 +418,16 @@ end
 -- The one event always watched: how the world was entered (a login or a /reload).
 local world_ev = CreateFrame("Frame")
 world_ev:RegisterEvent("PLAYER_ENTERING_WORLD")
-world_ev:SetScript("OnEvent", function(_, _, isInitialLogin, isReloadingUi)
+world_ev:RegisterEvent("PLAYER_LOGOUT")           -- T-133 check: remove before the release
+world_ev:SetScript("OnEvent", function(_, event, isInitialLogin, isReloadingUi)
+    if event == "PLAYER_LOGOUT" then
+        -- T-133 check: remove before the release. The /mab debug list as plain
+        -- strings in MyAuraBarsDB.dominion[key].log (at most 60, replacing the last
+        -- one); an empty list never overwrites it, it must survive a login
+        local ok, err = pcall(D.SaveCheckLog)
+        if not ok and NS.Error then NS.Error("Dominion log", err) end
+        return
+    end
     world.login, world.reload, world.t = isInitialLogin == true, isReloadingUi == true, GetTime()
     if not active then return end
     local ok, err = pcall(function()
@@ -453,8 +485,8 @@ function D.DebugLines(P)
     if not active then return end
     local pl, dl = Lengths()
     local now = GetTime()
-    P(("Dominion of Argus: talent ranks %d / %d / %d, portal %d s, demon %d s, %s, demons %d, counter %d, portal %s"):format(
-        Rank(CFG.talent), Rank(CFG.portalTalent), Rank(CFG.demonTalent), pl, dl, sure and "sure" or "not sure", nd, counter,
+    P(("Dominion of Argus: talent ranks %d / %d / %d, portal %d s, demon %d s, %s, demons %d, summoned %d, counter %d, portal %s"):format(
+        Rank(CFG.talent), Rank(CFG.portalTalent), Rank(CFG.demonTalent), pl, dl, sure and "sure" or "not sure", nd, total, counter,
         portalEnd and ("%.1f s left"):format(portalEnd - now) or "closed"))
     for i = ringN, 1, -1 do
         local r = ring[(ringPos - i) % RING + 1]
@@ -463,4 +495,22 @@ function D.DebugLines(P)
         elseif r.a then what = what .. " " .. tostring(r.a) end
         P(("  %s s after the Tyrant: %s"):format(r.since and ("%.1f"):format(r.since) or "-", what))
     end
+end
+
+-- T-133 check: remove before the release. Called on PLAYER_LOGOUT (also a /reload).
+function D.SaveCheckLog()
+    -- no Tyrant seen in this session: the list is only talent changes, deaths...
+    -- and must not replace the log of a real test
+    if not active or ringN == 0 or lastTyrant == nil then return end
+    local acct, key = NS.acct, NS.charKey
+    if not (acct and key) then return end
+    local lines = {}
+    D.DebugLines(function(s) lines[#lines + 1] = tostring(s) end)
+    -- at most 60: the header, then the newest events
+    while #lines > 60 do table.remove(lines, 2) end
+    local all = acct.dominion
+    if type(all) ~= "table" then all = {}; acct.dominion = all end
+    local t = all[key]
+    if type(t) ~= "table" then t = {}; all[key] = t end
+    t.log = lines
 end

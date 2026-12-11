@@ -142,8 +142,12 @@ NS.DEFAULTS = {
         -- the Dominion of Argus bar (Demonology, Dominion.lua): five segments, one per
         -- demon, each draining its own time (height = the segments'); under them a strip
         -- of its own, timerHeight high, in colorTimer, that drains with the portal.
-        -- No pos: the automatic place above the bar under it
+        -- No pos: the automatic place above the bar under it.
+        -- display: "demons" (segments and the strip) or "timer" (one bar: portal time
+        -- left, demons summoned). count, for "demons": "both" ("2 / 5": active /
+        -- summoned), "active", "summoned" or "none"; any other value counts as the default
         dominion = { enabled = false, width = 240, height = 12, gap = 3, timerHeight = 4,
+            display = "demons", count = "both",
             color = { 0.58, 0.85, 0.25, 1 }, colorTimer = { 1.00, 0.70, 0.20, 1 } },
     },
     -- the player cast bar and the GCD bar (Castbars.lua)
