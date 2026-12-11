@@ -351,6 +351,15 @@ end
 local Card = {}
 Card.__index = Card
 
+-- A new FontString in the game has no font: SetText on it raises "Font not set", even
+-- with "". Every text of the preview gets one when it is made (SetFont later replaces it),
+-- so no branch, reused frame or tick can ever write to one without a font.
+local function Text(parent, layer)
+    local fs = parent:CreateFontString(nil, layer or "OVERLAY")
+    fs:SetFontObject("GameFontHighlightSmall")
+    return fs
+end
+
 -- one sample icon: a frame with the border, the icon, a dimming layer and two texts
 local function NewIcon(parent)
     local f = CreateFrame("Frame", nil, parent)
@@ -360,10 +369,10 @@ local function NewIcon(parent)
     f.shade = f:CreateTexture(nil, "ARTWORK", nil, 1)
     f.shade:SetColorTexture(0, 0, 0, 0.5)
     f.shade:SetAllPoints(f.icon)
-    f.time = f:CreateFontString(nil, "OVERLAY")
+    f.time = Text(f)
     f.time:SetPoint("CENTER")
     f.time:SetTextColor(1, 1, 1, 1)
-    f.stk = f:CreateFontString(nil, "OVERLAY")
+    f.stk = Text(f)
     f.stk:SetPoint("BOTTOMRIGHT", -1, 2)
     f.stk:SetJustifyH("RIGHT")
     f.stk:SetTextColor(1, 1, 1, 1)
@@ -377,7 +386,7 @@ local function NewBar(parent)
     f.edge:SetAllPoints()
     f.bg = f:CreateTexture(nil, "BORDER")
     f.fill = f:CreateTexture(nil, "ARTWORK")
-    f.num = f:CreateFontString(nil, "OVERLAY")
+    f.num = Text(f)
     f.num:SetPoint("CENTER")
     f.num:SetTextColor(1, 1, 1, 1)
     return f
@@ -387,10 +396,10 @@ end
 -- the left and a time on the right
 local function NewBar2(parent)
     local f = NewBar(parent)
-    f.left = f:CreateFontString(nil, "OVERLAY")
+    f.left = Text(f)
     f.left:SetJustifyH("LEFT")
     f.left:SetTextColor(1, 1, 1, 1)
-    f.right = f:CreateFontString(nil, "OVERLAY")
+    f.right = Text(f)
     f.right:SetJustifyH("RIGHT")
     f.right:SetTextColor(1, 1, 1, 1)
     return f
@@ -879,7 +888,7 @@ function PV.NewLayout(parent)
     self.content:SetSize(1, 1)
     self.cast = NewBar2(self.content)
     self.gcd = NewBar2(self.content)             -- the GCD bar above the cast bar (when asked for)
-    self.freeNote = self.content:CreateFontString(nil, "OVERLAY")
+    self.freeNote = Text(self.content)
     self.freeNote:SetJustifyH("CENTER")
     self.freeNote:SetTextColor(0.62, 0.66, 0.72, 1)
     self.power = NewBar(self.content)
@@ -984,7 +993,7 @@ local function TickBar(f, slot, now)
     else
         f.fill:Hide()
     end
-    f.right:SetText(text)
+    if not slot.noText then f.right:SetText(text) end   -- (a bar with no text is never written to)
 end
 
 function Lay:Set(o)
