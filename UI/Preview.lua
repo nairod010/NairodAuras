@@ -676,6 +676,28 @@ local function Dim(res, flat, group, key, default)
     return v or default
 end
 
+-- The Dominion of Argus settings a sample follows: the player's own (NS.db.resources.dominion:
+-- a look carries none of them), else what the look's values give (the defaults)
+local function DominionCfg(res)
+    local t = NS.db and NS.db.resources and NS.db.resources.dominion
+    if type(t) == "table" then return t end
+    local d = res and res.dominion
+    return type(d) == "table" and d or {}
+end
+local function DominionVal(res, key, default)
+    local v = DominionCfg(res)[key]
+    if v == nil then return default end
+    return v
+end
+
+-- the bar's display for a sample: the entry's own (the welcome window's choice before the
+-- build), else the profile's setting, else "demons"
+local function DominionDisplay(e, res)
+    local d = e and e.display
+    if d ~= "demons" and d ~= "timer" then d = DominionCfg(res).display end
+    return d == "timer" and "timer" or "demons"
+end
+
 -- Which of the class resource, the power bar and the cast bar the profile has
 -- on, by the conditions the real bars use (Resources.lua R.Stack, Castbars.lua):
 -- on in the settings, and for the resources on for this spec. A new profile
@@ -837,16 +859,19 @@ local function Plan(o, S, f)
         -- (Dominion of Argus above Doom Winds, which sits above Stagger and the extra mana:
         -- Resources.lua's order; five segments, one row like a points row)
         if xdom then
-            local gap = Dim(res, "dominion.gap", "dominion", "gap", 3)
+            local gap = DominionVal(res, "gap", 3)
             local bp = res.border and res.borderSize or 0
-            local segsH = Dim(res, "dominion.height", "dominion", "height", 12)
-            local timerH = Dim(res, "dominion.timerHeight", "dominion", "timerHeight", 4)
+            local segsH = DominionVal(res, "height", 12)
+            local timerH = DominionVal(res, "timerHeight", 4)
             local R_ = NS.Resources
+            -- "demons" (segments and the strip) or "timer" (the one bar): the entry's own (the
+            -- welcome window's click), else the profile's setting
+            local display = DominionDisplay(xdom, res)
             if R_ and R_.DominionRow then
                 -- the row's TOTAL height (segments + the timer strip under them) is what the stack takes
-                local d = R_.DominionRow(f, P.barW, segsH, gap, timerH, bp)
+                local d = R_.DominionRow(f, P.barW, segsH, gap, timerH, bp, display)
                 XRow("stacks", xdom, d.H, { n = 5, H = d.H, segs = d.segs, segH = d.segH, top = d.top, shared = d.shared,
-                    rowH = d.rowH, timerY = d.timerY, timerH = d.timerH })
+                    rowH = d.rowH, timerY = d.timerY, timerH = d.timerH, display = display })
             else
                 local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, segsH, 5, gap, bp)
                 XRow("stacks", xdom, H, { n = 5, H = H, segs = segs, segH = segH, top = top, shared = shared })
@@ -1021,27 +1046,40 @@ local function HideDominion(sf)
         if sf[t] then sf[t]:Hide() end
     end
     if sf.dnum then sf.dnum:Hide() end
+    if sf.dleft then sf.dleft:Hide() end
 end
 
+-- the "timer" display's sample: seconds left on the left, demons summoned on the right
+local DOM_TIMER_LEFT, DOM_SUMMONED = "9.0", "5"
+
 local function DominionDraw(sf, geo, e, barW, res, px)
+    local display = geo.display == "timer" and "timer" or "demons"
     local col = e.color or DOM_COLOR
     geo.color = col
-    StyleSegs(sf, geo, barW, res, px, 0)                 -- (no segment lit: filled by hand below)
     local bp = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
-    local b = geo.shared and 0 or bp
-    for i, frac in ipairs(DOM_FILL) do
-        local sg, seg = sf.s[i], geo.segs[i]
-        if sg and seg then
-            local fw = math.max(px, math.floor(math.max(px, seg.w - 2 * b) * frac / px + 0.5) * px)
-            sg.fill:ClearAllPoints()
-            sg.fill:SetPoint("TOPLEFT", sg.edge, "TOPLEFT", b, -b)
-            sg.fill:SetPoint("BOTTOMRIGHT", sg.edge, "BOTTOMLEFT", b + fw, b)
-            sg.fill:SetVertexColor(col[1], col[2], col[3], i == 3 and 0.45 or 1)
-            sg.fill:Show()
+    if display == "timer" then
+        -- one bar: no segments and no shared outline left over from the pooled row
+        for _, sg in ipairs(sf.s) do sg.edge:Hide(); sg.bg:Hide(); sg.fill:Hide() end
+        if sf.outer then sf.outer:Hide() end
+        sf.charge = nil
+        sf:SetSize(barW, geo.H)
+    else
+        StyleSegs(sf, geo, barW, res, px, 0)             -- (no segment lit: filled by hand below)
+        local b = geo.shared and 0 or bp
+        for i, frac in ipairs(DOM_FILL) do
+            local sg, seg = sf.s[i], geo.segs[i]
+            if sg and seg then
+                local fw = math.max(px, math.floor(math.max(px, seg.w - 2 * b) * frac / px + 0.5) * px)
+                sg.fill:ClearAllPoints()
+                sg.fill:SetPoint("TOPLEFT", sg.edge, "TOPLEFT", b, -b)
+                sg.fill:SetPoint("BOTTOMRIGHT", sg.edge, "BOTTOMLEFT", b + fw, b)
+                sg.fill:SetVertexColor(col[1], col[2], col[3], i == 3 and 0.45 or 1)
+                sg.fill:Show()
+            end
         end
     end
     -- the timer strip under the segments: its own border and background like a segment's
-    local pc = e.colorTimer or (res.dominion and res.dominion.colorTimer) or DOM_TIMER_COLOR
+    local pc = e.colorTimer or DominionVal(res, "colorTimer", DOM_TIMER_COLOR)
     local tY, tH = geo.timerY, geo.timerH
     if tY and tH and tH > 0 then
         if not sf.tedge then
@@ -1080,9 +1118,35 @@ local function DominionDraw(sf, geo, e, barW, res, px)
     end
     SetFont(sf.dnum, res.font, res.fontSize or 12, res.outline)
     sf.dnum:ClearAllPoints()
-    -- (centred on the segments, not on the whole row with the strip)
-    sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px, -((geo.rowH or geo.H) / 2))
-    sf.dnum:SetText(DOM_COUNT)
+    if display == "timer" then
+        -- the portal's seconds on the left, the demons summoned on the right, both on the one bar
+        if not sf.dleft then
+            sf.dleft = Text(sf)
+            sf.dleft:SetTextColor(1, 1, 1, 1)
+        end
+        SetFont(sf.dleft, res.font, res.fontSize or 12, res.outline)
+        sf.dleft:ClearAllPoints()
+        sf.dleft:SetPoint("LEFT", sf, "TOPLEFT", 4 * px, -(geo.H / 2))
+        sf.dleft:SetText(DOM_TIMER_LEFT)
+        sf.dleft:Show()
+        sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px, -(geo.H / 2))
+        sf.dnum:SetText(DOM_SUMMONED)
+    else
+        if sf.dleft then sf.dleft:Hide() end
+        -- (centred on the segments, not on the whole row with the strip)
+        sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px, -((geo.rowH or geo.H) / 2))
+        -- the number as set in the options: 2 active of 5 summoned, certain
+        local txt = DOM_COUNT
+        local R_ = NS.Resources
+        if R_ and R_.DominionText then
+            local cfg = {}
+            for k, v in pairs(DominionCfg(res)) do cfg[k] = v end
+            cfg.display = "demons"                       -- (this sample is the demons display, whatever the setting)
+            local ok, t = pcall(R_.DominionText, cfg, 2, 5, true)
+            if ok and type(t) == "string" then txt = t end
+        end
+        sf.dnum:SetText(txt)
+    end
     sf.dnum:Show()
 end
 

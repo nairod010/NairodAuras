@@ -106,6 +106,7 @@ local state = {
     resList = nil,                               -- the spec's resources as last read (Resources.Choices), nil when it can't be read
     resTag = nil,                                -- the spec that list is for
     resApplied = false,                          -- the clicked rows were built (a second try of the same build skips them)
+    domShow = nil,                               -- the Dominion of Argus display clicked on its chip: "demons" | "timer"; nil = as saved (written by the build)
     resScroll = 0,                               -- how far the list is scrolled (pixels)
     ticks = {},                                  -- key -> true / false
     lists = {},                                  -- key -> { total, fresh, all, have, icon, chip... }
@@ -318,7 +319,7 @@ end
 -- What was clicked belongs to one spec: another spec starts with nothing clicked.
 local function ReadResources()
     local tag = NS.SpecKey()
-    if state.resTag ~= nil and state.resTag ~= tag then state.res, state.resScroll = {}, 0 end
+    if state.resTag ~= nil and state.resTag ~= tag then state.res, state.resScroll, state.domShow = {}, 0, nil end
     state.resTag = tag
     local ok, list = pcall(NS.Resources.Choices)
     if ok and not NS.SpecReady() then list = nil end   -- (the spec is not known yet: not a list for "spec 0")
@@ -369,6 +370,37 @@ local function ResFresh()
     return state.fresh and not ResSet(NS.SpecKey())
 end
 
+-- the Dominion of Argus bar's display: as saved, and as it shows now (the chip's click, until the build)
+local function SavedDomDisplay()
+    local d = NS.db and NS.db.resources and NS.db.resources.dominion
+    return d and d.display == "timer" and "timer" or "demons"
+end
+local function DomDisplay() return state.domShow or SavedDomDisplay() end
+
+-- the build writes the clicked display (only when the setup is finished, like the other choices)
+-- The two displays have different heights: what hangs above the bar (the cast bar, the GCD
+-- bar, the buffs) is laid out again (Layouts.StackChanged; a group the player moved is left
+-- alone). afterLook: Looks.Apply has just run, so its Undo takes the display back too.
+local function ApplyDomDisplay(afterLook)
+    local want = state.domShow
+    state.domShow = nil
+    local d = NS.db and NS.db.resources and NS.db.resources.dominion
+    if want and d and want ~= SavedDomDisplay() then
+        local old = d.display
+        d.display = want
+        local ok, rec = pcall(NS.Layouts.StackChanged)
+        if not ok then NS.Error("welcome", rec); rec = nil end
+        if afterLook then
+            NS.Looks.AttachUndo(function()
+                d.display = old
+                local okU, errU = pcall(NS.Layouts.UndoStackChange, rec)
+                if not okU then NS.Error("welcome", errU) end
+                if not rec and NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
+            end)
+        end
+    end
+end
+
 local function ResView()
     local list = state.resList
     if not list then return { rows = nil, dirty = next(state.res) ~= nil } end
@@ -391,6 +423,7 @@ end
 -- The build buttons also work when only this was changed.
 local function ResDirty()
     if next(state.res) ~= nil then return true end
+    if state.domShow ~= nil and state.domShow ~= SavedDomDisplay() then return true end
     if ResFresh() then
         for _, r in ipairs(ResView().rows or {}) do
             if r.on ~= r.saved then return true end
@@ -590,7 +623,7 @@ local function ApplyResources(afterLook, look)
     if state.resApplied then return true end     -- a second try of the same build: already done
     local fresh = ResFresh()                     -- (read before the picks are built: it changes with them)
     local picks = ResPicks()
-    if #picks == 0 then return true end
+    if #picks == 0 then ApplyDomDisplay(afterLook); return true end
     local opts = look and look ~= "own" and { look = NS.Looks.ForBuild(look) } or nil
     local sent = {}
     for i, p in ipairs(picks) do sent[i] = { choice = p.choice, on = p.on } end
@@ -640,6 +673,7 @@ local function ApplyResources(afterLook, look)
         s.guideSet = type(s.guideSet) == "table" and s.guideSet or {}
         s.guideSet[NS.SpecKey()] = true
     end
+    ApplyDomDisplay(afterLook)
     state.res, state.resApplied, state.stale = {}, true, true
     return true
 end
@@ -1204,6 +1238,13 @@ local function PreviewArgs()
                 o.bars.class = r.on
                 if r.on then o.class = { n = e.max, color = e.color } end
             elseif r.on then
+                if e.id == "dominion" then
+                    -- (a copy: the display the player clicked, not yet saved; the list's entry stays as read)
+                    local c = {}
+                    for k, v in pairs(e) do c[k] = v end
+                    c.display = DomDisplay()
+                    e = c
+                end
                 extras[#extras + 1] = e
             end
         end
@@ -1438,7 +1479,9 @@ end
 local RES_TIPS = {
     doomwinds = DoomWindsTip,
     dominion = "Shows the demons that come through the Dominion of Argus portal, one segment each, with the time they have left. "
-        .. "A half filled segment means one more Hand of Gul'dan brings a demon.",
+        .. "A half filled segment means one more Hand of Gul'dan brings a demon. "
+        .. "Once ticked, click the chip to switch between DEMONS (segments and the timer) and TIMER (one bar with the portal's seconds and the demons summoned). "
+        .. "All its options are in /mab > Resources.",
 }
 local function ResTip(id)
     local t = RES_TIPS[id]
@@ -1504,6 +1547,22 @@ local function NewResRow(parent)
         -- clicking back to what is saved is no change (a new player's build sets every row anyway)
         if not ResFresh() and want == r.saved then state.res[r.e.id] = nil else state.res[r.e.id] = want end
         state.resApplied = false
+        W.Update()
+    end)
+    -- the Dominion of Argus row, once ticked: its chip is a two-way switch, DEMONS / TIMER (the
+    -- display; written by the build, the preview follows at once). Hidden for every other row.
+    b.chipBtn = CreateFrame("Button", nil, b)
+    b.chipBtn:SetAllPoints(b.chip)
+    b.chipBtn:Hide()
+    b.chipBtn:EnableMouseWheel(true)
+    b.chipBtn:SetScript("OnMouseWheel", function(_, delta) ScrollRes(delta) end)
+    b.chipBtn:SetScript("OnEnter", b:GetScript("OnEnter"))
+    b.chipBtn:SetScript("OnLeave", b:GetScript("OnLeave"))
+    b.chipBtn:SetScript("OnClick", function()
+        local r = b.row
+        if not r or building or r.e.id ~= "dominion" or not r.on then return end
+        state.domShow = DomDisplay() == "timer" and "demons" or "timer"
+        state.resApplied = false                 -- (like the row's click: a retry of a failed build writes it)
         W.Update()
     end)
     return b
@@ -1799,7 +1858,11 @@ local function UpdateResources(S)
             b.swatch:SetVertexColor(col[1], col[2], col[3], 1)
             b.icon:Hide()
         end
-        b.chip:Set(r.e.charges and "CHARGES" or RES_CHIP[r.e.kind] or "", on and "accent" or "dim")
+        local isDom = r.e.id == "dominion" and on
+        local chipText = r.e.charges and "CHARGES" or RES_CHIP[r.e.kind] or ""
+        if isDom then chipText = DomDisplay() == "timer" and "TIMER" or "DEMONS" end
+        b.chip:Set(chipText, on and "accent" or "dim")
+        b.chipBtn:SetShown(isDom)
         b.chip:ClearAllPoints()
         b.chip:SetPoint("RIGHT", -8, 0)
         b.name:SetWidth(math.max(40, rowW - 68 - b.chip.width - 16))
@@ -2359,6 +2422,7 @@ function W.Open(which)
     state.part = (which == "resources" or which == "cast") and 2 or 1
     state.cast = {}                              -- nothing clicked yet: a profile's cast bar shows as saved
     state.res, state.resApplied, state.resScroll, state.keepMsg = {}, false, 0, nil   -- (and its resources)
+    state.domShow = nil
     state.msg, state.offFailed, state.cdmFailed, state.stale, state.partial = nil, false, false, true, false
     state.added = {}
     -- a profile that has auras starts on "Keep my own look"; a new one on the default look

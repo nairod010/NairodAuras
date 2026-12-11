@@ -2380,12 +2380,36 @@ local function BuildPowerPage()
         local R_ = NS.Resources
         return R_ ~= nil and R_.HasDominion ~= nil and R_.HasDominion() == true
     end, function(g, Get, Set, On)
+        -- (Set redraws the real bar at once: Re = Resources.Layout, also in the middle of a portal)
+        local function Demons() return On() and (Get("display")() or "demons") ~= "timer" end
+        -- the display and the two heights change how tall the bar is: what hangs above it (cast bar,
+        -- GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight; a group the
+        -- player moved is left alone
+        local function SetTall(key)
+            local set = Set(key)
+            return function(v)
+                set(v)
+                if NS.Layouts and NS.Layouts.QueueStackChange then
+                    local ok, err = pcall(NS.Layouts.QueueStackChange)
+                    if not ok then NS.Error("options", err) end
+                end
+            end
+        end
+        g:Row("Display", Drop(function()
+            return { { "Demons and portal timer", "demons" }, { "Portal timer only", "timer" } }
+        end, function() return Get("display")() or "demons" end, SetTall("display"), 220), On)
+        g:Row("Number", Drop(function()
+            return { { "Active / summoned", "both" }, { "Active", "active" }, { "Summoned", "summoned" }, { "None", "none" } }
+        end, function() return Get("count")() or "both" end, Set("count"), 180), Demons)
         g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
-        g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
-        g:Row("Gap between segments", Slider(0, 12, 1, Get("gap"), Set("gap")), On)
-        g:Row("Portal timer height", Slider(2, 20, 1, Get("timerHeight"), Set("timerHeight")), On)
-        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), SetTall("height")), On)
+        g:Row("Gap between segments", Slider(0, 12, 1, Get("gap"), Set("gap")), Demons)
+        g:Row("Portal timer height", Slider(2, 20, 1, Get("timerHeight"), SetTall("timerHeight")), Demons)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), Demons)
         g:Row("Portal timer color", Swatch(Get("colorTimer"), Set("colorTimer"), true), On)
+        g:Note(function()
+            return "Summoned = all the demons that came since your last Tyrant, active = those still out. \"Portal timer only\" shows one bar: the portal's seconds on the left, the demons summoned on the right."
+        end, 30)
         g:Note(function()
             return "The number is counted from your own casts. A \"?\" means the count isn't certain, for example after a /reload while the portal is open."
         end, 30)

@@ -1065,6 +1065,22 @@ if NS.Castbars and type(NS.Castbars.Layout) == "function" then
     end)
 end
 
+-- L.QueueStackChange (below): a stack change that is asked for again and again (a slider
+-- dragged) or in a fight. stackAsk = who asked: the profile's table and the spec. One run
+-- 0.2 s after the last call (a call that is not the latest does nothing when its timer
+-- ends, so no timer is left waiting); in a fight it is only remembered, and the end of
+-- the fight runs it once. A stack that is not the one asked for any more is dropped.
+local stackAsk, stackGen = nil, 0
+local function RunQueuedStack()
+    local ask = stackAsk
+    if not ask then return end
+    if ask.db ~= NS.db or ask.tag ~= tostring(NS.SpecKey()) then stackAsk = nil; return end
+    if InCombatLockdown() then return end        -- (the end of the fight asks again)
+    stackAsk = nil
+    local ok, err = pcall(L.StackChanged)
+    if not ok then NS.Error("layouts", err) end
+end
+
 local freeEv = CreateFrame("Frame")
 freeEv:RegisterEvent("PLAYER_REGEN_ENABLED")
 freeEv:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -1072,6 +1088,7 @@ freeEv:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
 freeEv:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_ENABLED" then
         if next(pend) ~= nil or pendCast then Kick(0.3) end
+        RunQueuedStack()                         -- a height change asked for in the fight
         -- a spec change in the fight left the stack as the other spec had it
         C_Timer.After(1, function()
             local ok, err = pcall(Scan)
@@ -1437,6 +1454,45 @@ function L.SetCast(tag, place, gcdOn)
     if NS.Castbars then Try(NS.Castbars.Layout) end
     if NS.Unlock then Try(NS.Unlock.QueueSync) end
     return rec
+end
+
+-- A resource bar has just changed height (the Dominion bar's display): draw the bars
+-- again, lay out what still hangs from the stack as the setup left it (a group the player
+-- moved is never touched), make those plain places again once the layout has settled, and
+-- draw the cast bar (the buffs are measured against its place). Out of combat only.
+-- Returns the Relay record for L.UndoStackChange, or nil.
+function L.StackChanged()
+    if InCombatLockdown() then return nil end
+    local function Try(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
+    if NS.Resources then Try(NS.Resources.Layout) end
+    local okR, rec = pcall(L.Relay, NS.SpecKey(), { stack = true })
+    if not okR then NS.Error("layouts", rec); rec = nil end
+    if rec then L.Free(rec.gids, { cast = rec.cast ~= nil }) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
+    return rec
+end
+
+-- The same, asked for in the options: calls within 0.2 s of each other give one
+-- L.StackChanged; in a fight it waits for the end of it (PLAYER_REGEN_ENABLED); dropped if
+-- the profile or the spec is another one by then. (No record: nothing to undo.)
+function L.QueueStackChange()
+    stackAsk = { db = NS.db, tag = tostring(NS.SpecKey()) }
+    stackGen = stackGen + 1
+    local gen = stackGen
+    C_Timer.After(0.2, function()
+        if gen == stackGen then RunQueuedStack() end
+    end)
+end
+
+-- puts back what L.StackChanged laid out again (rec may be nil)
+function L.UndoStackChange(rec)
+    if not rec then return end
+    L.UndoRelay(rec)
+    local function Try(fn) if fn then local ok, err = pcall(fn) if not ok then NS.Error("layouts", err) end end end
+    if NS.Resources then Try(NS.Resources.Layout) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
 end
 
 -- puts the cast bar and the GCD bar back as L.SetCast found them
