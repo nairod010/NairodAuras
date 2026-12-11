@@ -264,12 +264,12 @@ function NS.IconColumns(s) return s.iconFlow == "COLUMN" end
 -- The whole grid for n icons: W, H, the corner the group grows from
 -- ("TOPLEFT"..., "TOP" / "BOTTOM" when rows are centred, "LEFT" / "RIGHT"
 -- when columns are centred), and the steps.
-function NS.IconLayout(s, n)
+function NS.IconLayout(s, n, gid)
     local per = math.max(1, s.perRow or 8)
     local iw, ih = NS.IconDims(s)
     local gap = NS.IconGap(s)
-    -- T-153: the stack count sits above its icon: the lines are that much further apart
-    local gapV = gap + NS.StackRoom(s)
+    -- T-153: the stack count of an aura group sits above its icon: the lines are that much further apart
+    local gapV = gap + NS.StackRoom(s, nil, gid)
     local L = { per = per, iw = iw, ih = ih, gap = gap, gapV = gapV, sx = iw + gap, sy = ih + gapV, col = NS.IconColumns(s) }
     n = math.max(1, n or 1)
     local inLine, lines = math.min(per, n), math.ceil(n / per)
@@ -386,16 +386,52 @@ end
 function NS.IconGap(s)
     return math.floor((s.iconSpacing or 0) + 0.5) * NS.PixelSize(UIParent)
 end
--- T-153: the height the stack count takes above an icon group's icons, in UI
--- units on whole screen pixels: the count's height and one pixel, plus a
--- positive Y nudge. 0 when the group is no icon group, shows no stacks, or the
--- count is not placed above the icon (ABOVE*).
--- (display nil: a look's icon style, which has none; f: the frame whose pixel size counts)
-function NS.StackRoom(s, f)
-    if not s or (s.display ~= nil and s.display ~= "icons") or s.showStacks == false then return 0 end
+-- T-154: is this icon group one of auras (Buffs and the groups the player made for auras)?
+-- Its stack count may stand ABOVE the icon, with room made for it; every other icon group
+-- (Essential, Utility, cooldown / item / totem groups) draws the count inside the icon, so
+-- the 1 px gaps between groups stay. gid true: a preview's buff row (no real group).
+-- A group of the Buffs list is one whatever it holds; any other group when one of its bars of
+-- the spec played is a player / target / Cooldown Manager aura. Settings only.
+function NS.IsAuraGroup(gid)
+    if gid == true then return true end
+    if not gid then return false end
+    local g = NS.db and NS.db.groups and NS.db.groups[gid]
+    if type(g) ~= "table" then return false end
+    if g.cdmList == "buffs" then return true end
+    if g.cdmList ~= nil then return false end          -- essential, utility, bars, the extra resources
+    local ok, spec = pcall(NS.SpecData, NS.SpecKey())
+    if not (ok and type(spec) == "table" and type(spec.bars) == "table") then return false end
+    for _, b in ipairs(spec.bars) do
+        if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "cdm") then return true end
+    end
+    return false
+end
+
+-- where the icon group's stack count goes: the Text tab's entry, but for a group that is
+-- not an aura group a position ABOVE* becomes the same side inside the icon (TOP*, same
+-- nudge). Returns the entry (a position of the player's own comes back unchanged) and
+-- whether it stands above the icon.
+local INSIDE = { ABOVE = "TOP", ABOVELEFT = "TOPLEFT", ABOVERIGHT = "TOPRIGHT" }
+function NS.StackEntry(gid)
     local tl = NS.db and NS.db.textLayout and NS.db.textLayout.icons
     local e = tl and tl.stacks
-    if not e or type(e.pos) ~= "string" or e.pos:sub(1, 5) ~= "ABOVE" then return 0 end
+    if type(e) ~= "table" then e = NS.DEFAULTS.textLayout.icons.stacks end
+    local pos = type(e.pos) == "string" and e.pos or "CENTER"
+    if pos:sub(1, 5) ~= "ABOVE" then return e, false end
+    if NS.IsAuraGroup(gid) then return e, true end
+    return { pos = INSIDE[pos] or "TOPRIGHT", x = e.x, y = e.y }, false
+end
+
+-- T-153: the height the stack count takes above an aura group's icons, in UI
+-- units on whole screen pixels: the count's height and one pixel, plus a
+-- positive Y nudge. 0 when the group is no icon group, no aura group (T-154), shows no
+-- stacks, or the count is not placed above the icon (ABOVE*).
+-- (display nil: a look's icon style, which has none; f: the frame whose pixel size counts;
+-- gid: the group, or true for a preview's buff row)
+function NS.StackRoom(s, f, gid)
+    if not s or (s.display ~= nil and s.display ~= "icons") or s.showStacks == false then return 0 end
+    local e, above = NS.StackEntry(gid)
+    if not above then return 0 end
     local px = NS.PixelSize(f or UIParent)
     -- the count's height, the 2 px PlaceText lifts it, one pixel, the nudge
     local h = (NS.StackSize(s, "icons") or 12) + 2 + 1 + math.max(0, e.y or 0)

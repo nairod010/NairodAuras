@@ -956,7 +956,8 @@ end
 -- T-153: the gap between icons ALONG the vertical axis of an icon group: the count sits above
 -- its icon, so every row (columns: every icon of a column) leaves room for it, as
 -- NS.IconLayout / D.IconCell do for our own icons
-local function GapV(s) return NS.IconGap(s) + NS.StackRoom(s) end
+-- (T-154: only an aura group has the room: NS.StackRoom of its gid)
+local function GapV(s, gid) return NS.IconGap(s) + NS.StackRoom(s, nil, gid) end
 
 local function GroupOptions(gid, unit, i, cfg)
     local s = NS.StyleOf(gid)
@@ -991,7 +992,7 @@ local function GroupOptions(gid, unit, i, cfg)
             -- A container of n rows is n * (icon + gap) + 1 high. Every icon keeps
             -- its place; the button keeps its own size (the layout only uses
             -- elementHeight to space the rows, CustomAuraContainerFlowLayoutMixin).
-            layout.elementHeight = math.max(0, layout.elementHeight + GapV(s) + 1)
+            layout.elementHeight = math.max(0, layout.elementHeight + GapV(s, gid) + 1)
             layout.lineSpacing = -1
             layout.groupLineSpacing = -1
             if K.rows[gid] then
@@ -1003,7 +1004,7 @@ local function GroupOptions(gid, unit, i, cfg)
             end
         else
             -- columns: the icons of a column are a gap and the room for the count apart
-            layout.elementSpacing = GapV(s)
+            layout.elementSpacing = GapV(s, gid)
         end
     else
         -- the same whole-pixel sizes as our own bars (Data.lua)
@@ -1072,7 +1073,7 @@ local function ApplyFlow(f, s, gid, unit)
             -- back between two; a line of n icons is n * (icon + gap) + 1 long
             f:SetFlowLayoutMaximumLineSize(K.RowLine(gid, plan, unit) * (iw + NS.IconGap(s)) + 1 + NS.PixelSize(UIParent) / 2)
         else
-            f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * (cols and GapV(s) or NS.IconGap(s))
+            f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * (cols and GapV(s, gid) or NS.IconGap(s))
                 + NS.PixelSize(UIParent) / 2)
         end
     else
@@ -1583,7 +1584,7 @@ function K.Place(gid, slot, shown)
         local per = math.max(1, s.perRow or 8)
         local iw, ih = NS.IconDims(s)
         -- rows: past our own rows; columns: past our own columns, sideways
-        reach = math.ceil(slot / per) * (cols and (iw + NS.IconGap(s)) or (ih + GapV(s)))
+        reach = math.ceil(slot / per) * (cols and (iw + NS.IconGap(s)) or (ih + GapV(s, gid)))
         gap = NS.IconGap(s)
     else
         local _, H, g = NS.BarMetrics(s)
@@ -1977,8 +1978,8 @@ function STYLE.stacks(button, p, e)
     else
         -- the overlay already sits over the icon (or bar): the stacks spot there. Above the
         -- icon (T-153): on the outer frame, so the count is exactly where Bars.lua puts it
-        local e2 = NS.db.textLayout[s.display == "icons" and "icons" or "bars"].stacks
-        local above = s.display == "icons" and type(e2.pos) == "string" and e2.pos:sub(1, 5) == "ABOVE"
+        local e2, above = NS.db.textLayout.bars.stacks, false
+        if s.display == "icons" then e2, above = NS.StackEntry(o.gid) end    -- (not an aura group: the corner inside)
         NS.Display.PlaceText(p.stk, above and o.f or p.text, e2)
     end
 end
