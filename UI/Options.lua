@@ -2362,7 +2362,8 @@ local function BuildCastbarsPage()
     local DIRS = function() return { { "Horizontal", "HORIZONTAL" }, { "Vertical", "VERTICAL" } } end
     local function Matching(id) return NS.Unlock.Matching(id) end
     local function Anchored(k)
-        local pos = (k == "cast") and NS.Castbars.CastPos() or DBc(k).pos
+        -- (the worked-out place: the GCD bar that follows the cast bar has { auto = true } saved)
+        local pos = (k == "cast") and NS.Castbars.CastPos() or NS.Castbars.GCDPos()
         local rel = pos and pos.relTo
         return rel ~= nil and rel ~= "UIParent"
     end
@@ -2506,6 +2507,10 @@ local function BuildCastbarsPage()
             { "Reset position", function()
                 DBc("gcd").pos = NS.CopyTable(NS.DEFAULTS.castbars.gcd.pos); Re()
             end, nil, 130 },
+            -- (Reset can drop the bar on top of the icons: this puts it back above the cast bar)
+            { "Above the cast bar", function()
+                DBc("gcd").pos = { auto = true }; Re()
+            end, nil, 150 },
         })
         f:Finish()
     end

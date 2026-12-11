@@ -13,11 +13,14 @@
 --   NS.Looks.ApplyBars(id)   only the resource, cast and GCD bars
 --   NS.Looks.CanUndo() / Undo()  put back what the last Apply changed (this
 --                            session only, nothing is saved)
+--   NS.Looks.AttachUndo(fn)  fn runs first in the next Undo (the welcome window's
+--                            cast bar place after a look: taken back before it)
 --   NS.Looks.ScreenFactor()  k = UI height / 1080, between 1 and 2 (1 when the
 --                            height is unknown): what Apply, ApplyBars and
 --                            ForBuild multiply sizes by (see "Sizes follow the
 --                            screen" below); Get and StyleFor stay at k = 1
 --   NS.Looks.UtilityStep(k)  the Utility icons' step below Essential: 5 at k = 1
+--   NS.Looks.GCDHeight(k)    the height of the GCD bar that follows the cast bar: 10 at k = 1
 --   NS.Looks.BuffSize(size)  the Buffs group's icons: BUFF_RATIO of a main icon size
 --                            (the look's, scaled by k), at least 12; ToBuffs /
 --                            FromBuffs(style) do it to a copied style
@@ -294,6 +297,12 @@ function L.UtilityStep(k)
 end
 function L.UseStep(n) heldStep = type(n) == "number" and n >= 0 and n or nil end
 
+-- The GCD bar that sits above the cast bar by itself (castbars.gcd.pos =
+-- { auto = true }, set by the welcome setup) is 10 pixels high at k = 1 and
+-- grows with the screen: round(10 * k). A look keeps this height on it (a GCD bar
+-- with a place of its own takes the look's own value, as before).
+function L.GCDHeight(k) return Scaled(10, k or L.ScreenFactor()) end
+
 -- a style that starts from the defaults (a new group copying nothing) gets
 -- the sizes of the screen too; a copy of an existing group is never passed here
 function L.ScaleStyle(style, k)
@@ -525,6 +534,12 @@ local function ApplyBarsTo(d, snap, k)
             end
             if snap then snap.bars[#snap.bars + 1] = { rec = Capture(t, keys), keys = keys } end
             SetKeys(t, keys, d[kind], k)
+            -- the GCD bar that follows the cast bar by itself keeps its own
+            -- height (10 * k), whatever the look's is; Undo restores the old one
+            if kind == "gcd" and type(t.pos) == "table" and t.pos.auto
+                and (t.orientation == nil or t.orientation == "HORIZONTAL") then
+                t.height = L.GCDHeight(k)
+            end
         end
     end
 end
@@ -592,6 +607,16 @@ function L.ApplyBars(id)
     return true
 end
 
+-- Something done right after Apply (the welcome window's cast bar place and GCD
+-- bar) that Undo has to take back first: fn runs before the look is put back. Only
+-- for the Apply that is the last one; returns false when there is none.
+function L.AttachUndo(fn)
+    if not (snapshot and snapshot.db == NS.db and type(fn) == "function") then return false end
+    snapshot.extra = snapshot.extra or {}
+    snapshot.extra[#snapshot.extra + 1] = fn
+    return true
+end
+
 -- Is there something to put back? Only for the profile it was taken in.
 function L.CanUndo()
     return snapshot ~= nil and snapshot.db == NS.db and NS.db ~= nil
@@ -606,6 +631,11 @@ function L.Undo()
     if not ok then return false, why end
     local snap = snapshot
     snapshot = nil
+    -- what was done after the look (the cast bar's place), last first
+    for i = #(snap.extra or {}), 1, -1 do
+        local okE, errE = pcall(snap.extra[i])
+        if not okE then NS.Error("looks", errE) end
+    end
     for _, r in ipairs(snap.groups) do
         if NS.Group(r.gid) == r.g and r.g.style == r.style then Restore(r.rec, STYLE_SNAP) end
     end

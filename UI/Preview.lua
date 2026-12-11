@@ -556,7 +556,7 @@ end
 --   lay:Set{
 --     look  = "clean",              a look id (NS.Looks.Get): its icons, bars,
 --                                   resource and cast values; or
---     style = { icons =, bars =, res =, cast = },
+--     style = { icons =, bars =, res =, cast =, gcd = },
 --                                   values the caller passes ("keep my own
 --                                   look"): icons / bars as NS.Looks.StyleFor
 --                                   gives (iconSize, iconSpacing, border*, font,
@@ -579,6 +579,13 @@ end
 --                                   booleans; default: what the profile has on
 --                                   (and the class bar for this spec), a bar
 --                                   that is off is left out and the rows close up;
+--     castPlace = "above" | "below" | "free",
+--                                where the cast bar is drawn (default "above" the
+--                                resources): "below" the Utility row, or "free":
+--                                by itself at the top with the note "drag it
+--                                anywhere", not part of the stack;
+--     gcd = true,                   the GCD bar above the cast bar ("above" only), 10
+--                                high (Looks.GCDHeight), the look's GCD values;
 --     powerColor = {r, g, b},       default the power bar's blue;
 --     box = { w =, h = },           the pane to fit in (default 510 x 290);
 --     k = number,                   the screen factor of the style's sizes (only
@@ -637,6 +644,7 @@ local function Resolve(o)
     S.bars = st.bars or NS.Looks.StyleFor(id, "bars")
     S.res = With(st.res or d.res or {}, DEF.resources)
     S.cast = With(st.cast or d.cast or {}, DEF.castbars.cast)
+    S.gcd = With(st.gcd or d.gcd or {}, DEF.castbars.gcd)
     return S
 end
 
@@ -739,6 +747,9 @@ local function Plan(o, S, f)
         return math.max(2 * b + px, Whole(v or default))
     end
     P.castH = Height(cast, cast.height, 20)
+    -- the GCD bar that follows the cast bar: 10 high, grown with the screen
+    -- (Looks.GCDHeight; a look is drawn unscaled, the player's own style at o.k)
+    P.gcdH = Height(S.gcd, NS.Looks.GCDHeight(fk), 10)
     P.powerH = Height(res, Dim(res, "power.height", "power", "height", 14), 14)
     local on = BarsOn(o)
     P.on = on
@@ -754,20 +765,37 @@ local function Plan(o, S, f)
     end
 
     -- the column, top to bottom, a screen pixel between the rows
+    -- o.castPlace: "above" the resources (the default), "below" the icons, or
+    -- "free": by itself at the top with a note, not part of the stack. o.gcd: the
+    -- GCD bar above the cast bar ("above" only). Top to bottom: buffs, GCD bar,
+    -- cast bar, class resource, power bar, main icons, Utility (cast bar last when below).
+    local castPlace = nil
+    if on.cast then
+        castPlace = (o.castPlace == "below" or o.castPlace == "free") and o.castPlace or "above"
+    end
+    P.castPlace = castPlace
     local y = 0
     local function Row(key, h) P[key] = { y = y, h = h }; y = y + h + px end
+    if castPlace == "free" then
+        Row("rFree", Whole(12))                       -- the note "drag it anywhere"
+        y = y + Whole(2)
+        Row("rCast", P.castH)
+        y = y + Whole(18)                             -- clear of the stack: it is somewhere by itself
+    end
     if #buffs > 0 then Row("rBuffs", M.bh) end
-    if on.cast then Row("rCast", P.castH) end
+    if castPlace == "above" and o.gcd == true then Row("rGcd", P.gcdH) end
+    if castPlace == "above" then Row("rCast", P.castH) end
     if P.cls then Row("rClass", P.cls.H) end
     if on.power then Row("rPower", P.powerH) end
     local lines = math.min(LAY.lines, math.ceil(#main / LAY.per))
     if #main > 0 then Row("rMain", lines * M.ih + (lines - 1) * M.gap) end
     if #util > 0 then Row("rUtil", M.uh) end
+    if castPlace == "below" then Row("rCast", P.castH) end
     local colH = math.max(0, y - px)
     local buffsW = #buffs > 0 and RowW(#buffs, M.bw) or 0
     local utilW = #util > 0 and RowW(#util, M.uw) or 0
     -- the bars' width only counts while one of them is drawn
-    local barsDrawn = P.rCast or P.rClass or P.rPower
+    local barsDrawn = P.rCast or P.rClass or P.rPower or P.rGcd
     P.colW = math.max(barsDrawn and P.barW or 0, buffsW, mainW or 0, utilW)
     if P.colW <= 0 then P.colW = P.barW end
     local function CenterX(w) return math.floor((P.colW - w) / (2 * px)) * px end
@@ -785,8 +813,9 @@ local function Plan(o, S, f)
         if P.rBuffs then
             right, bottom = CenterX(buffsW) - Whole(LAY.barOffset), P.rBuffs.y + P.rBuffs.h
         else
-            -- above the first row that is drawn (the cast bar, else the next one)
-            local first = P.rCast or P.rClass or P.rPower or P.rMain or P.rUtil
+            -- above the first row that is drawn (the GCD bar, the cast bar when it
+            -- is above the resources, else the next one)
+            local first = P.rGcd or (castPlace == "above" and P.rCast) or P.rClass or P.rPower or P.rMain or P.rUtil
             right, bottom = CenterX(barsDrawn and P.barW or P.colW) - Whole(LAY.barOffset), (first and first.y or 0) - px
         end
         P.tbX, P.tbBottom = right - P.tbW, bottom
@@ -811,6 +840,10 @@ function PV.NewLayout(parent)
     self.content:SetPoint("CENTER")
     self.content:SetSize(1, 1)
     self.cast = NewBar2(self.content)
+    self.gcd = NewBar2(self.content)             -- the GCD bar above the cast bar (when asked for)
+    self.freeNote = self.content:CreateFontString(nil, "OVERLAY")
+    self.freeNote:SetJustifyH("CENTER")
+    self.freeNote:SetTextColor(0.62, 0.66, 0.72, 1)
     self.power = NewBar(self.content)
     self.segs = CreateFrame("Frame", nil, self.content)
     self.segs.s = {}
@@ -898,6 +931,7 @@ local function TickBar(f, slot, now)
         frac = slot.up and t / slot.len or (slot.len - t) / slot.len
         local left = slot.len - t
         text = slot.castText and string.format("%.1f", left) or NS.TimeString("mmss", left)
+        if slot.noText then text = "" end
     end
     local steps = math.floor(f.innerW * frac / f.px + 0.5)
     local sig = steps .. "|" .. text
@@ -1005,6 +1039,38 @@ function Lay:Set(o)
     cb.slot = { len = 2.4, off = 0, up = true, castText = true, gap = 1 }
     self.castOn = P.rCast ~= nil
 
+    -- a cast bar left free is drawn by itself, with a note
+    local fn = self.freeNote
+    if P.rFree then
+        SetFont(fn, cast.font, 10, nil)
+        fn:ClearAllPoints()
+        fn:SetPoint("TOP", c, "TOPLEFT", P.dx + P.colW / 2, -(P.dy + P.rFree.y))
+        fn:SetText("drag it anywhere")
+        fn:Show()
+    else
+        fn:Hide()
+    end
+
+    -- the GCD bar above the cast bar: the look's GCD values, a quick fill, no text
+    local gb = self.gcd
+    local gcd = S.gcd
+    if P.rGcd then
+        local gcolor = gcd.classColor and PlayerClassColor() or gcd.color or { 0.27, 0.73, 0.9, 1 }
+        gb:Show()
+        gb:SetSize(P.barW, P.gcdH)
+        gb:ClearAllPoints()
+        gb:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rGcd.y))
+        local _, ginner = StyleBar(gb, P.barW, P.gcdH, px, { border = gcd.border, borderSize = gcd.borderSize,
+            borderColor = gcd.borderColor, bgTexture = gcd.bgTexture, bgColor = gcd.bgColor, texture = gcd.texture,
+            color = gcolor, fill = 0.5 })
+        gb.innerW, gb.px = ginner, px
+        gb.sig = nil
+        gb.slot = { len = 1.5, off = 0.6, up = true, castText = true, gap = 1.2, noText = true }
+    else
+        gb:Hide()
+    end
+    self.gcdOn = P.rGcd ~= nil
+
     -- class resource
     if P.cls then
         self.segs:Show()
@@ -1072,4 +1138,5 @@ function Lay:Tick(dt)
         if f.innerW then TickBar(f, f.slot, now) else TickIcon(f, f.slot, now, self.desat) end
     end
     if self.castOn then TickBar(self.cast, self.cast.slot, now) end
+    if self.gcdOn then TickBar(self.gcd, self.gcd.slot, now) end
 end
