@@ -1077,7 +1077,8 @@ end
 -- The mark of the T-153 catch-up was `true`, T-154's 2: they do not count, the branch was not
 -- released. T-155 (3): the count went onto the border (ABOVERIGHT -2, -5), so the room above the
 -- buffs is smaller than the one laid out before. T-156 (4): -2, -2, the room grows by 3 units.
-local STACK_ROOM_MARK = 4
+-- T-157 (5): -4, -7, the room shrinks by 5 units against that.
+local STACK_ROOM_MARK = 5
 local function CatchUpStackRoom()
     local marks = NS.db and NS.db.roomSpecs
     if type(marks) ~= "table" or InCombatLockdown() then return end

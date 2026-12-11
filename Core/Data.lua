@@ -421,7 +421,12 @@ function NS.StackEntry(gid)
     if NS.IsAuraGroup(gid) then return e, true end
     -- (T-155: inside the icon at the top corner, X nudge only: the Y nudge of the default,
     -- -5, lowers the count onto the border of an aura icon and would push this one into the time)
-    return { pos = INSIDE[pos] or "TOPRIGHT", x = e.x, y = math.max(0, e.y or 0) }, false
+    -- T-157: X is the nudge past the border's default (-4 on the right: 2 beyond the icon's
+    -- own 2 inset), so inside it is that nudge + 2 towards the icon: the default sits at -2 as
+    -- before, a hand-set one keeps its distance from the default; never out of the icon.
+    local x = e.x or 0
+    if pos == "ABOVERIGHT" then x = math.min(0, x + 2) elseif pos == "ABOVELEFT" then x = math.max(0, x - 2) end
+    return { pos = INSIDE[pos] or "TOPRIGHT", x = x, y = math.max(0, e.y or 0) }, false
 end
 
 -- T-155: the sizes an icon group's time and stack count are DRAWN at (settings stay as they
