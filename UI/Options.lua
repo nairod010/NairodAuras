@@ -1147,20 +1147,48 @@ local function BuildAuraPage()
         end
         return ids
     end
+    -- the spell puts a debuff of mine on the target: { ids, cooldown } or nil
+    local function DebuffInfo(c)
+        if not c or c.source ~= "cooldown" then return nil end
+        local d = NS.Catalog.DebuffOf(c)
+        return d and type(d.ids) == "table" and #d.ids > 0 and d or nil
+    end
+    local function OnTarget()
+        local c = Sel()
+        return c ~= nil and c.buffSwipe ~= nil and c.buffSwipe.unit == "target"
+    end
     f:Section("Gold swipe while its buff is up")
     f:Row("Gold swipe while its buff is up", function(cell)
         return UI.Toggle(cell, function() return SwipeOn() end, function(v)
             local c = Sel()
             if not (c and c.source == "cooldown") then return end
             if v then
-                c.buffSwipe = c.buffSwipe or { ids = SwipeIDsFor(c) }
+                if not c.buffSwipe then
+                    local d = DebuffInfo(c)
+                    if d then
+                        c.buffSwipe = { ids = d.ids, unit = "target", grey = (d.cooldown == false) or nil }
+                    else
+                        c.buffSwipe = { ids = SwipeIDsFor(c) }
+                    end
+                end
             else
+                -- off for good: the bar keeps debuffChecked, so no conversion brings it back
                 c.buffSwipe = nil
             end
             NS.Display.Rebuild()
             UI.RefreshAll()
         end)
     end, SwipeAllowed)
+    f:Row("Grey while the debuff is missing", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.grey == true end,
+            function(v)
+                local c = Sel()
+                if not (c and c.buffSwipe) then return end
+                c.buffSwipe.grey = v or nil
+                NS.Display.Rebuild()
+                UI.RefreshAll()
+            end)
+    end, function() return SwipeOn() and OnTarget() end)
     f:Row("Its spell IDs", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
@@ -1178,8 +1206,12 @@ local function BuildAuraPage()
     end, SwipeOn)
     f:Note(function()
         if not SwipeAllowed() then return "For a spell cooldown icon." end
+        local c = Sel()
+        if OnTarget() or (c and c.buffSwipe == nil and DebuffInfo(c)) then
+            return "Gold swipe while my debuff is on the target: pale gold swipe and a gold border (the Cooldown Manager's colour) over a full-colour icon while your debuff is on your target; the normal cooldown look comes back when it ends. Grey while missing keeps the icon grey otherwise."
+        end
         return "Pale gold swipe and a gold border while the spell's buff is on you (the Cooldown Manager's colour); the normal cooldown swipe comes back when it ends."
-    end, 40)
+    end, 58)
 
     -- a glow while another aura is up
     local function Glow() local c = Sel(); return c and c.glowAura end

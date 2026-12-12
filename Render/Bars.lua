@@ -155,7 +155,10 @@ function Bar:ApplyGrey()
     if cd and self.swapped == true and s.iconSwapColor == true and self.cfg and D.Follows(self.cfg) then
         cd = false
     end
-    self.icon:SetDesaturated((cd or self.condGrey or self.alwaysShow) and true or false)
+    -- staticGrey (cfg.buffSwipe.grey, set when the bar is built): a debuff-only spell's icon is
+    -- always grey; the gold overlay carries the full colour while the debuff is up. Never
+    -- tied to aura or cooldown state, so every path through here gives the same answer.
+    self.icon:SetDesaturated((cd or self.condGrey or self.alwaysShow or self.staticGrey) and true or false)
 end
 
 function Bar:FeedIdle()
@@ -1367,6 +1370,10 @@ local function RebuildBody()
         -- the game's live aura is laid over it (Container.lua, "full" overlay)
         o.alwaysShow = not o.resource and useContainer and cfg.showMissing == true
             and (cfg.source == "player" or cfg.source == "target") or nil
+        -- a cooldown icon whose gold swipe watches my debuff on the target: grey base icon
+        -- (a setting, read here once; the overlay shows the full-colour copy)
+        o.staticGrey = (cfg.source == "cooldown" and not o.resource and type(cfg.buffSwipe) == "table"
+            and cfg.buffSwipe.unit == "target" and cfg.buffSwipe.grey == true) or nil
         -- one broken bar is reported but never stops the rest from being made
         -- Bind styles the bar once; D.StyleAll(true) then leaves it alone
         o.freshStyled = xpcall(o.Bind, geterrorhandler(), o, cfg) or nil
@@ -1440,7 +1447,9 @@ local function RebuildBody()
                 -- a cooldown icon: pale gold swipe and border while the spell's buff is on you
                 local bs = c.buffSwipe
                 if c.source == "cooldown" and bs and bs.ids and #bs.ids > 0 and o.icon then
-                    overlays[#overlays + 1] = { kind = "buffswipe", bar = o, unit = "player", ids = bs.ids, cfg = c }
+                    local onTarget = bs.unit == "target"
+                    overlays[#overlays + 1] = { kind = "buffswipe", bar = o, unit = onTarget and "target" or "player",
+                        ids = bs.ids, mine = onTarget or nil, cfg = c }
                 end
                 local g = c.glowAura
                 if g and g.ids and #g.ids > 0 and not o.viaContainer then
