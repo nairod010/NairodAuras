@@ -141,6 +141,16 @@ NS.DEFAULTS = {
         --               reached = {r,g,b,a}|nil, off = true|nil }, ... }
         --       a line across the bar; `reached` is the line's colour once the bar is full to it.
         -- "value" = points for the class resource (3 shards), the raw number for power and mana.
+        -- T-211: per-point colours of the class resource, on `class` only; nil = none, so no default
+        -- list is declared here:
+        --   points = { [key] = { rules = {...}, charged = { on, color }, runes = { on, ready,
+        --                        recharging, soonest }, regen = { on, color } } }
+        --   key: NS.Resources.ClassKey(): "SoulShards" | "ComboPoints" | "HolyPower" | "Chi" |
+        --        "ArcaneCharges" | "Essence" | "Runes" (settings are per resource, shared by specs).
+        --   rules = { { which = "fixed"|"newest"|"next", point = N, color = {r,g,b,a},
+        --               buff = spellID|nil, off = true|nil }, ... }   the first rule that applies wins;
+        --        a rule with `buff` applies only while that buff is up; they beat the amount colours.
+        --   charged (combo points), runes (per rune state), regen (the refilling essence point).
         -- the Soul Fragments bar (Devourer Demon Hunter, Resources.lua): the stacks
         -- towards Void Metamorphosis, or towards Collapsing Star while in it. The
         -- spec's class resource, so ON by default (a saved profile whose power bar is

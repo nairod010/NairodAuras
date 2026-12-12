@@ -336,6 +336,11 @@ function NS.Debug()
         local ok, err = pcall(RS.SoulsDebug, NS.Print)
         if not ok then NS.Error("Soul Fragments debug", err) end
     end
+    -- the per-point colours of the class resource (T-210)
+    if RS and RS.PointsDebug then
+        local ok, err = pcall(RS.PointsDebug, NS.Print)
+        if not ok then NS.Error("class points debug", err) end
+    end
     -- the Dominion of Argus block while its bar is on: talent ranks, lengths used,
     -- the last events with the time since the Tyrant (replaces the in-game check)
     local DM = NS.Dominion

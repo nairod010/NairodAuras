@@ -2491,6 +2491,30 @@ end
 -- leaves that feature out of the sample.
 ----------------------------------------------------------------------------
 local SAMPLE_H = 250
+-- T-211: the key of the class resource's point colours ("SoulShards", "ComboPoints", ... "Runes"):
+-- NS.Resources.ClassKey() once Tracker has it, else the Enum.PowerType name of the class power
+local function ResClassKey()
+    local R_ = NS.Resources
+    if R_ and R_.ClassKey then
+        local ok, k = pcall(R_.ClassKey)
+        if ok and type(k) == "string" then return k end
+    end
+    local pt = R_ and R_.ClassPower and R_.ClassPower()
+    if pt and Enum and Enum.PowerType then
+        for name, v in pairs(Enum.PowerType) do
+            if v == pt then return name end
+        end
+    end
+    local _, class = UnitClass("player")
+    -- a Feral druid (spec 2) has combo points even out of cat form; the other specs have no class resource
+    if class == "DRUID" then
+        local SI = C_SpecializationInfo
+        local spec = SI and SI.GetSpecialization and SI.GetSpecialization()
+        if spec == nil and GetSpecialization then spec = GetSpecialization() end
+        if spec == 2 then return "ComboPoints" end
+    end
+    return nil
+end
 local function BuildResourceSample(fr, W, edit)
     local R_ = NS.Resources
     local WHITE = "Interface\\Buttons\\WHITE8x8"
@@ -2609,7 +2633,8 @@ local function BuildResourceSample(fr, W, edit)
     local function Item(i)
         local it = items[i]
         if not it then
-            it = { label = UI.Text(fr, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {} }
+            it = { label = UI.Text(fr, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {},
+                sliceFill = {}, sliceBG = {} }
             it.box = CreateFrame("Frame", nil, fr)
             it.lineHost = CreateFrame("Frame", nil, it.box)
             it.lineHost:SetAllPoints()
@@ -2673,6 +2698,53 @@ local function BuildResourceSample(fr, W, edit)
         return num
     end
 
+    -- T-211: the one-bar look's per-point colours: a background and a fill texture per slice
+    local function HideSlices(it)
+        for _, t in ipairs(it.sliceFill) do t:Hide() end
+        for _, t in ipairs(it.sliceBG) do t:Hide() end
+    end
+    local function Slices(it, b, n, innerW, innerH, pts, PC)
+        for i = 1, n do
+            local pf, pb = PC(i)
+            local x0 = math.floor(innerW * (i - 1) / n + 0.5)
+            local x1 = math.floor(innerW * i / n + 0.5)
+            local bgT = it.sliceBG[i]
+            if pb then
+                if not bgT then
+                    bgT = b.inner:CreateTexture(nil, "BACKGROUND", nil, 2)
+                    bgT:SetTexture(WHITE)
+                    it.sliceBG[i] = bgT
+                end
+                bgT:ClearAllPoints()
+                bgT:SetPoint("TOPLEFT", b.inner, "TOPLEFT", x0, 0)
+                bgT:SetSize(math.max(1, x1 - x0), innerH)
+                bgT:SetVertexColor(pb[1], pb[2], pb[3], pb[4] or 1)
+                bgT:Show()
+            elseif bgT then
+                bgT:Hide()
+            end
+            local fT = it.sliceFill[i]
+            local amount = math.max(0, math.min(1, pts - (i - 1)))
+            if pf and amount > 0 then
+                if not fT then
+                    fT = b.sb:CreateTexture(nil, "ARTWORK", nil, 2)
+                    fT:SetTexture(WHITE)
+                    it.sliceFill[i] = fT
+                end
+                fT:ClearAllPoints()
+                fT:SetPoint("TOPLEFT", b.sb, "TOPLEFT", x0, 0)
+                fT:SetSize(math.max(1, (x1 - x0) * amount), innerH)
+                fT:SetVertexColor(pf[1], pf[2], pf[3], pf[4] or 1)
+                fT:Show()
+            elseif fT then
+                fT:Hide()
+            end
+        end
+        for i = n + 1, math.max(#it.sliceBG, #it.sliceFill) do
+            if it.sliceBG[i] then it.sliceBG[i]:Hide() end
+            if it.sliceFill[i] then it.sliceFill[i]:Hide() end
+        end
+    end
     local stage = "controls"     -- which part ran last, for the error text
     local function Update()
         local s = RR()
@@ -2728,6 +2800,7 @@ local function BuildResourceSample(fr, W, edit)
                 it.box:Hide()
                 Marks(it.lines, it.lineHost, {}, 1)
                 Marks(it.divs, b.over, {}, 1)
+                HideSlices(it)
                 for _, sg in ipairs(it.segs) do sg.frame:Hide() end
                 StyleBar(b, s, w, h, bpx)
                 b.frame:SetParent(fr)
@@ -2753,6 +2826,26 @@ local function BuildResourceSample(fr, W, edit)
                 local pts = x / mod
                 local col = Colour("class", cfg, sp.rgb and { sp.rgb[1], sp.rgb[2], sp.rgb[3], 1 } or { 1, 0.82, 0.2, 1 }, x, n, mod)
                 local look = (R_ and R_.ClassLook and R_.ClassLook()) or "segments"
+                -- per-point colours (T-211): { [i] = { fill, bg } } from Resources.PointColours; while
+                -- "Buff up" is on the buffs of the class rules count as up
+                local pcs
+                if R_ and R_.PointColours then
+                    local up = {}
+                    if S.buffOn then
+                        local key = ResClassKey()
+                        local ptab = key and type(cfg.points) == "table" and cfg.points[key]
+                        for _, r in ipairs(ptab and type(ptab.rules) == "table" and ptab.rules or {}) do
+                            if r.buff and not r.off then up[#up + 1] = r.buff; up[r.buff] = true end
+                        end
+                    end
+                    local okP, res = pcall(R_.PointColours, cfg, n, mod, x, up)
+                    if okP and type(res) == "table" then pcs = res end
+                end
+                local function PC(i)
+                    local e = pcs and pcs[i]
+                    if type(e) ~= "table" then return nil, nil end
+                    return e.fill or e[1], e.bg or e[2]
+                end
                 it.bar.frame:Hide()
                 Marks(it.plines, it.bar.over, {}, 1)
                 it.bar.text:SetText("")
@@ -2777,6 +2870,7 @@ local function BuildResourceSample(fr, W, edit)
                     b.sb:SetValue(math.max(0, math.min(1, pts / n)))
                     b.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
                     b.text:SetText("")
+                    Slices(it, b, n, innerW, h - 2 * bpx, pts, PC)
                     local dw = math.max(1, math.floor((cfg.dividerWidth or 1) * k + 0.5))
                     local dc = cfg.dividerColor or { 0, 0, 0, 1 }
                     local divs = {}
@@ -2786,6 +2880,7 @@ local function BuildResourceSample(fr, W, edit)
                     Marks(it.divs, b.over, divs, h - 2 * bpx)
                 else
                     it.bar.frame:Hide()
+                    HideSlices(it)
                     Marks(it.divs, it.bar.over, {}, 1)
                     local gap = math.max(0, math.floor((cfg.gap or 0) * kw + 0.5))
                     local shared = gap == 0
@@ -2804,6 +2899,9 @@ local function BuildResourceSample(fr, W, edit)
                         sg.frame:Show()
                         sg.sb:SetValue(math.max(0, math.min(1, pts - (j - 1))))
                         sg.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
+                        local pf, pb = PC(j)
+                        if pf then sg.sb:SetStatusBarColor(pf[1], pf[2], pf[3], pf[4] or 1) end
+                        if pb then sg.bg:SetVertexColor(pb[1], pb[2], pb[3], pb[4] or 1) end
                         sg.text:SetText("")
                     end
                     for j = n + 1, #it.segs do it.segs[j].frame:Hide() end
@@ -3100,24 +3198,48 @@ local function BuildPowerPage()
             return resEdit.sel
         end
         local function Tbl() return R()[Cur()] end
+        -- T-211: the class resource's key for its point colours (NS.Resources.ClassKey once Tracker
+        -- has it, else the Enum.PowerType name of the class power)
+        local ClassKeyNow = ResClassKey
+        -- the table of a point colours entry: R().class.points[key] (make: create it)
+        local function PointsTbl(make)
+            local c = R().class
+            local k = ClassKeyNow()
+            if not (c and k) then return nil end
+            if make then
+                if type(c.points) ~= "table" then c.points = {} end
+                if type(c.points[k]) ~= "table" then c.points[k] = {} end
+            end
+            return type(c.points) == "table" and c.points[k] or nil
+        end
+        -- the table and field a list lives in ("points" = the class rules)
+        local function Home(key, make)
+            if key == "points" then return PointsTbl(make), "rules" end
+            return Tbl(), key
+        end
         local function List(key)
-            local t = Tbl()
-            return t and type(t[key]) == "table" and t[key] or {}
+            local t, field = Home(key)
+            return t and type(t[field]) == "table" and t[field] or {}
         end
         local function Item(key, i) return List(key)[i] end
         local function Changed() Re(); UI.RefreshAll() end
         local function Add(key, item)
-            local t = Tbl()
+            local t, field = Home(key, true)
             if not t then return end
-            if type(t[key]) ~= "table" then t[key] = {} end
-            t[key][#t[key] + 1] = item
+            if type(t[field]) ~= "table" then t[field] = {} end
+            t[field][#t[field] + 1] = item
             Changed()
         end
         local function Remove(key, i)
-            local t = Tbl()
-            if not (t and type(t[key]) == "table") then return end
-            table.remove(t[key], i)
-            if #t[key] == 0 then t[key] = nil end      -- empty stays nil
+            local t, field = Home(key)
+            if not (t and type(t[field]) == "table") then return end
+            table.remove(t[field], i)
+            if #t[field] == 0 then t[field] = nil end      -- empty stays nil
+            if key == "points" and next(t) == nil then
+                local c = R().class
+                c.points[ClassKeyNow()] = nil
+                if next(c.points) == nil then c.points = nil end
+            end
             Changed()
         end
         local function Move(key, i, d)
@@ -3127,7 +3249,7 @@ local function BuildPowerPage()
         end
         local function SetField(key, i, field, v)
             local it = Item(key, i)
-            if it then it[field] = v; Re() end
+            if it then it[field] = v; Re(); UI.RefreshAll() end
         end
         local function Color(row, key, i, field)
             return UI.Swatch(row, function() local it = Item(key, i); return it and it[field] end,
@@ -3279,6 +3401,174 @@ local function BuildPowerPage()
             end,
         }
 
+        -- T-211: point colours of the class resource (R().class.points[key].rules and the
+        -- resource-specific tables). Shown only while "Class resource" is picked.
+        local POINT_NAMES = { SoulShards = "Soul shards", ComboPoints = "Combo points", HolyPower = "Holy power",
+            Chi = "Chi", ArcaneCharges = "Arcane charges", Essence = "Essence", Runes = "Runes" }
+        -- which point the Shard Instability preset lights: ONE constant, to change when the choice is made
+        -- ("next" = the next empty shard, "newest" = the newest full one, "fixed" = shard POINT)
+        local SHARD_INSTABILITY_WHICH = "next"
+        local SHARD_INSTABILITY_BUFF = 1260269
+        local function MaxPoints()
+            local ok, n = pcall(NS.Resources.ClassSample)
+            return (ok and type(n) == "number" and n >= 1) and n or 10
+        end
+        local function SubGet(sub, field)
+            local t = PointsTbl()
+            return t and type(t[sub]) == "table" and t[sub][field] or nil
+        end
+        -- defaults: fields to fill in when the table is made (a colour for each swatch)
+        local function SubSet(sub, field, v, defaults)
+            local t = PointsTbl(true)
+            if not t then return end
+            if type(t[sub]) ~= "table" then t[sub] = {} end
+            for k, d in pairs(defaults or {}) do
+                if t[sub][k] == nil then t[sub][k] = { d[1], d[2], d[3], d[4] } end
+            end
+            t[sub][field] = v
+            Re()
+            UI.RefreshAll()
+        end
+        local WHICH = function()
+            return { { "Point N", "fixed" }, { "Newest full point", "newest" }, { "Next empty point", "next" } }
+        end
+        -- a card row for the resource-specific settings: label, then widgets; refresh() runs on every pass
+        local function FixedRow(show, build)
+            return { show = show, build = build }
+        end
+        local function OnWhen(sub, defaults)
+            return function(row, x)
+                local tg = UI.Toggle(row, function() return SubGet(sub, "on") == true end,
+                    function(v) SubSet(sub, "on", v or nil, defaults) end)
+                tg:SetPoint("LEFT", x, 0)
+                return tg
+            end
+        end
+        local function SubSwatch(row, sub, field, default, x)
+            local sw = UI.Swatch(row, function() return SubGet(sub, field) or default end,
+                function(c) SubSet(sub, field, c) end, true)
+            sw:SetPoint("LEFT", x, 0)
+            return sw
+        end
+        local CHARGED = { color = { 1, 0.8, 0.2, 1 } }
+        local RUNES = { ready = { 0.4, 0.85, 0.4, 1 }, recharging = { 0.45, 0.45, 0.5, 1 }, soonest = { 1, 0.85, 0.3, 1 } }
+        local REGEN = { color = { 0.7, 0.9, 1, 0.6 } }
+        sections[4] = {
+            key = "points", title = "Point colours",
+            visible = function() return Cur() == "class" and ClassKeyNow() ~= nil end,
+            titleFn = function() return "Point colours: " .. (POINT_NAMES[ClassKeyNow() or ""] or "class resource") .. " (this spec)" end,
+            note = "Colour single points. The first rule that applies wins; a rule with a buff only while that buff is up. These beat the colour by amount.",
+            build = function(row, i, key)
+                local which = UI.Dropdown(row, 130, WHICH, function() local it = Item(key, i); return it and it.which or "fixed" end,
+                    function(v) SetField(key, i, "which", v) end)
+                which:SetPoint("LEFT", 12, 0)
+                local pt = UI.Edit(row, 40, function() local it = Item(key, i); return it and tostring(it.point or 1) or "" end,
+                    function(v)
+                        local n = tonumber(v)
+                        if n then SetField(key, i, "point", math.max(1, math.min(MaxPoints(), math.floor(n)))) end
+                    end, true)
+                pt:SetPoint("LEFT", 148, 0)
+                local sw = Color(row, key, i, "color"); sw:SetPoint("LEFT", 194, 0)
+                local buff = UI.Edit(row, 64, function() local it = Item(key, i); return it and it.buff and tostring(it.buff) or "" end,
+                    function(v)
+                        local n = tonumber(v)
+                        SetField(key, i, "buff", (n and n > 0) and n or nil)
+                    end, true)
+                buff:SetPoint("LEFT", 224, 0)
+                local name = UI.Text(row, "", 12, C.text)
+                name:SetPoint("LEFT", 294, 0)
+                name:SetWidth(120)
+                local pick = UI.MenuButton(row, 100, "Pick buff", function(root)
+                    local lists = NS.Catalog.Lists()
+                    for _, k in ipairs({ "buffs", "bars" }) do
+                        for _, e in ipairs(lists[k] or {}) do
+                            if e.spellID then
+                                root:CreateButton(Icon(e.icon) .. " " .. e.name, function()
+                                    SetField(key, i, "buff", e.spellID)
+                                end)
+                            end
+                        end
+                    end
+                end)
+                pick:SetPoint("LEFT", 420, 0)
+                local on = OnToggle(row, key, i); on:SetPoint("LEFT", 530, 0)
+                local up = Button(row, "Up", 40, function() Move(key, i, -1) end); up:SetPoint("LEFT", 576, 0)
+                local down = Button(row, "Down", 48, function() Move(key, i, 1) end); down:SetPoint("LEFT", 620, 0)
+                local rm = Button(row, "Remove", 70, function() Remove(key, i) end, "danger"); rm:SetPoint("RIGHT", -10, 0)
+                return function()
+                    local it = Item(key, i)
+                    which:Refresh(); pt:Refresh(); sw:Refresh(); buff:Refresh(); on:Refresh()
+                    pt:SetShown(it ~= nil and (it.which or "fixed") == "fixed")
+                    if it and it.buff then
+                        local tex = C_Spell.GetSpellTexture(it.buff)
+                        name:SetText(Icon(tex, 14) .. " " .. (NS.Catalog.SpellName(it.buff) or "?"))
+                    else
+                        name:SetText("|cff8a8f99always|r")
+                    end
+                    up:Enable(i > 1)
+                    down:Enable(i < #List(key))
+                end
+            end,
+            -- resource-specific rows, each shown for its resource only
+            fixed = {
+                FixedRow(function() return ClassKeyNow() == "ComboPoints" end, function(row)
+                    Label(row, "Colour charged points", 12, 170)
+                    local tg = OnWhen("charged", CHARGED)(row, 190)
+                    local sw = SubSwatch(row, "charged", "color", CHARGED.color, 238)
+                    local note = UI.Text(row, "", 11, C.dim)
+                    note:SetPoint("LEFT", 272, 0)
+                    note:SetWidth(500)
+                    return function()
+                        local readable = true
+                        if NS.Resources.ChargedReadable then
+                            local ok, v = pcall(NS.Resources.ChargedReadable)
+                            if ok and v == false then readable = false end
+                        end
+                        tg:Refresh(); sw:Refresh()
+                        -- only faded, never disabled: Enable(false) would take the clicks too, and the
+                        -- colour still works out of combat (decision: the option is not dropped)
+                        tg:SetAlpha(readable and 1 or 0.6); sw:SetAlpha(readable and 1 or 0.6)
+                        note:SetText(readable and "" or "The game hides charged points in combat: this colour shows out of combat only.")
+                    end
+                end),
+                FixedRow(function() return ClassKeyNow() == "Runes" end, function(row)
+                    Label(row, "Colour each rune by state", 12, 170)
+                    local tg = OnWhen("runes", RUNES)(row, 190)
+                    Label(row, "Ready", 240, 44)
+                    local a = SubSwatch(row, "runes", "ready", RUNES.ready, 286)
+                    Label(row, "Recharging", 324, 70)
+                    local b = SubSwatch(row, "runes", "recharging", RUNES.recharging, 396)
+                    Label(row, "Next back", 434, 66)
+                    local c = SubSwatch(row, "runes", "soonest", RUNES.soonest, 504)
+                    return function() tg:Refresh(); a:Refresh(); b:Refresh(); c:Refresh() end
+                end),
+                FixedRow(function() return ClassKeyNow() == "Essence" end, function(row)
+                    Label(row, "Show the refilling point", 12, 170)
+                    local tg = OnWhen("regen", REGEN)(row, 190)
+                    local sw = SubSwatch(row, "regen", "color", REGEN.color, 238)
+                    return function() tg:Refresh(); sw:Refresh() end
+                end),
+            },
+            controls = function(parent)
+                local out = { { UI.Button(parent, "Add a rule", 110, 24, function()
+                    Add("points", { which = "fixed", point = 1, color = { 1, 0.35, 0.3, 1 } })
+                end), 110 } }
+                -- Affliction only: the Shard Instability preset (which point it lights: SHARD_INSTABILITY_WHICH)
+                out[2] = { UI.Button(parent, "Shard Instability: highlight the free shard", 300, 24, function()
+                    Add("points", { which = SHARD_INSTABILITY_WHICH, point = 1, buff = SHARD_INSTABILITY_BUFF,
+                        color = { 0.95, 0.55, 1.0, 1 } })
+                end), 300, function()
+                    local _, class = UnitClass("player")
+                    if not (class == "WARLOCK" and ClassKeyNow() == "SoulShards") then return false end
+                    local SI = C_SpecializationInfo
+                    local spec = SI and SI.GetSpecialization and SI.GetSpecialization()
+                    if spec == nil and GetSpecialization then spec = GetSpecialization() end
+                    return spec == 1
+                end }
+                return out
+            end,
+        }
+
         -- the header: a title and the bar to edit
         local tick = UI.Tex(holder, "ARTWORK", C.accent)
         tick:SetSize(3, 11)
@@ -3304,17 +3594,58 @@ local function BuildPowerPage()
             s.ctl = s.controls(holder)
         end
 
+        local function NewCard(parent)
+            local row = CreateFrame("Frame", nil, parent)
+            row:SetSize(FORM_W, ROW_H - 2)
+            row.bg = UI.Tex(row, "BACKGROUND", C.card)
+            row.bg:SetAllPoints()
+            UI.Outline(row, { 1, 1, 1, 0.045 })
+            return row
+        end
+        local function HideSection(s)
+            s.titleFS:Hide()
+            s.noteFS:Hide()
+            for _, row in ipairs(s.rows) do row:Hide() end
+            for _, fx in ipairs(s.fixedRows or {}) do if fx.row then fx.row:Hide() end end
+            for _, c in ipairs(s.ctl) do c[1]:Hide() end
+        end
         local function Place()
             pick:Refresh()
             local y = -76
             for _, s in ipairs(sections) do
+                if s.visible and not s.visible() then HideSection(s) else
                 local list = List(s.key)
+                s.titleFS:SetText(s.titleFn and s.titleFn() or s.title)
+                s.titleFS:Show()
                 s.titleFS:ClearAllPoints()
                 s.titleFS:SetPoint("TOPLEFT", 12, y)
                 y = y - 22
+                s.noteFS:Show()
                 s.noteFS:ClearAllPoints()
                 s.noteFS:SetPoint("TOPLEFT", 12, y)
                 y = y - 20
+                -- resource-specific rows (one card each, for the resource they belong to)
+                s.fixedRows = s.fixedRows or {}
+                for fi, def in ipairs(s.fixed or {}) do
+                    local fx = s.fixedRows[fi]
+                    if not fx then
+                        fx = {}
+                        s.fixedRows[fi] = fx
+                    end
+                    if def.show() then
+                        if not fx.row then
+                            fx.row = NewCard(holder)
+                            fx.refresh = def.build(fx.row)
+                        end
+                        fx.row:Show()
+                        fx.row:ClearAllPoints()
+                        fx.row:SetPoint("TOPLEFT", 0, y)
+                        y = y - ROW_H
+                        fx.refresh()
+                    elseif fx.row then
+                        fx.row:Hide()
+                    end
+                end
                 for i = 1, math.max(#s.rows, #list) do
                     if i <= #list and not s.rows[i] then
                         local row = CreateFrame("Frame", nil, holder)
@@ -3338,12 +3669,18 @@ local function BuildPowerPage()
                 end
                 local x = 0
                 for _, c in ipairs(s.ctl) do
-                    c[1]:ClearAllPoints()
-                    c[1]:SetPoint("TOPLEFT", x, y - 2)
-                    c[1]:Refresh()
-                    x = x + c[2] + 8
+                    if not c[3] or c[3]() then
+                        c[1]:Show()
+                        c[1]:ClearAllPoints()
+                        c[1]:SetPoint("TOPLEFT", x, y - 2)
+                        c[1]:Refresh()
+                        x = x + c[2] + 8
+                    else
+                        c[1]:Hide()
+                    end
                 end
                 y = y - 34
+                end
             end
             holder:SetHeight(-y + 10)
         end

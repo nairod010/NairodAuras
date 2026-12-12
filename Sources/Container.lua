@@ -2320,8 +2320,9 @@ function STYLE.powertint(button, p, e)
     button:ClearAllPoints()
     button:SetAllPoints(e.anchor)
     button:SetFrameStrata(fills[1]:GetFrameStrata())
-    -- base fill +0, the first buff on top: +10 + (count - priority); the lines are at +30
-    button:SetFrameLevel(fills[1]:GetFrameLevel() + 10 + math.max(0, (e.count or 1) - (e.prio or 1)))
+    -- base fill +0, the first buff on top: +10 + (count - priority); the lines are at +30.
+    -- Per-point buff rules (e.levelBase 20) sit above the whole-bar buff colours.
+    button:SetFrameLevel(fills[1]:GetFrameLevel() + (e.levelBase or 10) + math.max(0, (e.count or 1) - (e.prio or 1)))
     local tex = NS.Media.Fetch("statusbar", NS.db.resources.texture)
     local c = e.color or { 1, 1, 1, 1 }
     for i, fill in ipairs(fills) do
@@ -2333,7 +2334,12 @@ function STYLE.powertint(button, p, e)
         sb:ClearAllPoints()
         sb:SetAllPoints(fill)
         sb:SetStatusBarTexture(tex)
-        sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+        -- a bar whose colour comes from a curve (Resources.lua feeds it each update) starts clear
+        if e.curves and e.curves[i] then
+            sb:SetStatusBarColor(c[1], c[2], c[3], 0)
+        else
+            sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+        end
         sb:SetMinMaxValues(0, 1)
         sb:SetValue(0)
         -- faded with the bar it tints (e.shown: set by Resources.lua; the slot itself is
