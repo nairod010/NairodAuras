@@ -380,12 +380,15 @@ end
 -- debuffs, a greyed copy): the spell's look right now, so a talent or proc
 -- that replaces it shows (asked with the base spell, the game applies the
 -- override), or the icon picked when it was added (cfg.fixedIcon, or no
--- spell). Mirrored CDM bars and item bars get theirs fed instead.
+-- spell). The spell comes from Cooldowns.IconSpell: the override if the game says it
+-- readably, else the last readable one, else the base, so the icon doesn't fall back
+-- to the base spell for a moment when the game goes unreadable (entering combat).
+-- Cooldown lookups keep using SpellOf. Mirrored CDM bars and item bars get theirs fed instead.
 local FOLLOW = { cooldown = true, totem = true, player = true, target = true, selfdebuff = true }
 function D.Follows(cfg) return FOLLOW[cfg.source] == true and not cfg.fixedIcon end
 function D.IconOf(cfg)
     if D.Follows(cfg) then
-        local id = NS.Cooldowns.SpellOf(cfg)
+        local id = NS.Cooldowns.IconSpell and NS.Cooldowns.IconSpell(cfg) or NS.Cooldowns.SpellOf(cfg)
         if id then
             local ok, t = pcall(C_Spell.GetSpellTexture, id)
             -- a secret texture is fine to hand on (never compared)
