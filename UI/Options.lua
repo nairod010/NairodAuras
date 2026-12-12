@@ -2512,7 +2512,7 @@ local function BuildResourceSample(fr, W, edit)
         b.over = CreateFrame("Frame", nil, b.inner)
         b.over:SetAllPoints()
         b.over:SetFrameLevel(b.inner:GetFrameLevel() + 6)
-        b.text = b.over:CreateFontString(nil, "OVERLAY")
+        b.text = b.over:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")   -- a font from the start: SetText on a fresh FontString errors
         return b
     end
     local function StyleBar(b, s, w, h, bpx)
@@ -2541,7 +2541,8 @@ local function BuildResourceSample(fr, W, edit)
         fs:SetShown(text ~= nil and text ~= "")
     end
     -- vertical marks (lines, dividers) on `host`, from its left, over `h`; list = { { x, w, color } }
-    local function Marks(pool, host, list, h)
+    -- dx / dy: where the span starts (the border's width for a bar's inside)
+    local function Marks(pool, host, list, h, dx, dy)
         for i, m in ipairs(list) do
             local t = pool[i]
             if not t then
@@ -2550,7 +2551,7 @@ local function BuildResourceSample(fr, W, edit)
                 pool[i] = t
             end
             t:ClearAllPoints()
-            t:SetPoint("TOPLEFT", host, "TOPLEFT", m[1], 0)
+            t:SetPoint("TOPLEFT", host, "TOPLEFT", m[1] + (dx or 0), -(dy or 0))
             t:SetSize(math.max(1, m[2]), h)
             local c = m[3] or { 1, 1, 1, 1 }
             t:SetVertexColor(c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1)
@@ -2613,7 +2614,7 @@ local function BuildResourceSample(fr, W, edit)
             it.lineHost = CreateFrame("Frame", nil, it.box)
             it.lineHost:SetAllPoints()
             it.lineHost:SetFrameLevel(it.box:GetFrameLevel() + 12)
-            it.boxText = it.lineHost:CreateFontString(nil, "OVERLAY")
+            it.boxText = it.lineHost:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             items[i] = it
         end
         return it
@@ -2672,6 +2673,7 @@ local function BuildResourceSample(fr, W, edit)
         return num
     end
 
+    local stage = "controls"     -- which part ran last, for the error text
     local function Update()
         local s = RR()
         local frac = (S.pct or 0) / 100
@@ -2701,6 +2703,7 @@ local function BuildResourceSample(fr, W, edit)
         local bpx = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) or 0
         local y = -54
         for i, sp in ipairs(specs) do
+            stage = sp.name
             local it = Item(i)
             local cfg = sp.cfg
             local w = math.max(20, math.floor((cfg.width or 240) * kw))
@@ -2757,7 +2760,12 @@ local function BuildResourceSample(fr, W, edit)
                 it.box:SetPoint("TOPLEFT", 12, y)
                 it.box:SetSize(w, h)
                 it.box:Show()
-                local lw = innerW
+                -- lines as Resources.lua places them: inside the border in the one-bar look, over the
+                -- whole row (no inset) in segments
+                local lw, lx, ly, lh = w, 0, 0, h
+                if look == "bar" then
+                    lw, lx, ly, lh = innerW, bpx, bpx, h - 2 * bpx
+                end
                 if look == "bar" then
                     for _, sg in ipairs(it.segs) do sg.frame:Hide() end
                     local b = it.bar
@@ -2800,7 +2808,7 @@ local function BuildResourceSample(fr, W, edit)
                     end
                     for j = n + 1, #it.segs do it.segs[j].frame:Hide() end
                 end
-                Marks(it.lines, it.lineHost, Lines(cfg, n, mod, lw, pts / n), h)
+                Marks(it.lines, it.lineHost, Lines(cfg, n, mod, lw, pts / n), lh, lx, ly)
                 SetText(it.boxText, s, math.max(8, math.min(cfg.fontSize or s.fontSize or 12, h + 6)),
                     cfg.showText and tostring(math.floor(pts + 0.0001)) or "", cfg.textPos, it.box)
             end
@@ -2815,13 +2823,15 @@ local function BuildResourceSample(fr, W, edit)
     UI.refreshers[#UI.refreshers + 1] = function()
         if not fr:IsVisible() then return end
         -- protected: a sample error must never stop the refreshers after it (UI.RefreshAll has no pcall)
+        stage = "controls"
         local ok, err = pcall(function()
             slider:Refresh()
             buffSw:Refresh()
             buffDrop:Refresh()
+            stage = "sample"
             Update()
         end)
-        if not ok then NS.Error("options", err) end
+        if not ok then NS.Error("options", "Resources sample (" .. tostring(stage) .. "): " .. tostring(err)) end
     end
 end
 
