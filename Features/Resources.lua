@@ -2567,8 +2567,12 @@ function R.Layout()
                 d:Show()
             end
             for i = n, #one.divs do one.divs[i]:Hide() end
+            if F.divHolder then F.divHolder:Show() end
         else
             if F.one then F.one:Hide() end
+            -- the dividers sit on a frame of their own (above the per-point layers), not on
+            -- the one bar: leaving the one-bar look hides them with it (T-256)
+            if F.divHolder then F.divHolder:Hide() end
             for i = 1, n do
                 local seg = Seg(F, i)
                 StyleBordered(seg, s, segs[i].w, segH, own)
@@ -2590,6 +2594,7 @@ function R.Layout()
         F.anchor:SetSize(s.class.width, s.class.height)
         F.look = "segments"
         if F.one then F.one:Hide() end
+        if F.divHolder then F.divHolder:Hide() end
     end
     -- colour steps and lines of the class resource (T-202). The x space is the fill's: raw
     -- units (points * mod). Runes colour themselves; they get neither.
