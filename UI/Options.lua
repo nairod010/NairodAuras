@@ -5008,29 +5008,65 @@ local function Build()
     close:SetScript("OnClick", function() win:Hide() end)
     local search = BuildSearch(head)
     search:SetPoint("RIGHT", close, "LEFT", -12, 0)
-    -- T-238: "-  100%  +" left of the search box: a step of 5 % each way, the % resets to 100 %
+    -- T-241: a small scale slider left of the search box. While the thumb is held only the % label
+    -- follows: rescaling the window under the cursor moves the slider itself and makes it jump, so
+    -- the scale is applied once on release (a click on the track applies at once, on its release).
+    -- Right-click resets to 100 %. Ctrl + wheel works over the whole window (O.WheelScale).
     local zoom = CreateFrame("Frame", nil, head)
-    zoom:SetSize(22 + 4 + 52 + 4 + 22, 22)
+    zoom:SetSize(110 + 8 + 62, 20)
     zoom:SetPoint("RIGHT", search, "LEFT", -14, 0)
-    local function ZoomTip(b, text)
-        b:HookScript("OnEnter", function()
-            GameTooltip:SetOwner(b, "ANCHOR_BOTTOM")
-            GameTooltip:SetText(text, 1, 1, 1)
-            GameTooltip:Show()
-        end)
-        b:HookScript("OnLeave", function() if GameTooltip:GetOwner() == b then GameTooltip:Hide() end end)
-    end
-    local smaller = UI.Button(zoom, "-", 22, 22, function() O.WheelScale(-1) end)
-    smaller:SetPoint("LEFT")
-    ZoomTip(smaller, "Smaller (Ctrl+wheel)")
-    local pct = UI.Button(zoom, "100%", 52, 22, function() O.SetScale(1) end)
-    pct:SetPoint("LEFT", smaller, "RIGHT", 4, 0)
-    ZoomTip(pct, "Reset to 100%")
-    local larger = UI.Button(zoom, "+", 22, 22, function() O.WheelScale(1) end)
-    larger:SetPoint("LEFT", pct, "RIGHT", 4, 0)
-    ZoomTip(larger, "Larger (Ctrl+wheel)")
+    local zs = CreateFrame("Slider", nil, zoom)
+    zs:SetPoint("LEFT")
+    zs:SetSize(110, 16)
+    zs:SetOrientation("HORIZONTAL")
+    zs:SetMinMaxValues(SCALE_MIN, SCALE_MAX)
+    zs:SetValueStep(SCALE_STEP)
+    zs:SetObeyStepOnDrag(true)
+    local ztrack = UI.Tex(zs, "BACKGROUND", C.off)
+    ztrack:SetPoint("LEFT")
+    ztrack:SetPoint("RIGHT")
+    ztrack:SetHeight(4)
+    local zthumb = zs:CreateTexture(nil, "OVERLAY")
+    zthumb:SetTexture("Interface\\Buttons\\WHITE8x8")
+    zthumb:SetVertexColor(1, 1, 1, 1)
+    zthumb:SetSize(9, 14)
+    zs:SetThumbTexture(zthumb)
+    local zfill = UI.Tex(zs, "ARTWORK", C.accent)
+    zfill:SetPoint("LEFT", ztrack, "LEFT")
+    zfill:SetPoint("RIGHT", zthumb, "CENTER")
+    zfill:SetHeight(4)
+    local zlabel = UI.Text(zoom, "Scale 100%", 11, C.dim)
+    zlabel:SetPoint("LEFT", zs, "RIGHT", 8, 0)
+    local zheld, zbusy = false, false
+    local function ZoomShow(v) zlabel:SetText(("Scale %d%%"):format(v * 100 + 0.5)) end
+    zs:SetScript("OnValueChanged", function(_, v)
+        if zbusy then return end
+        ZoomShow(v)                       -- (live label only; applied on release)
+    end)
+    zs:SetScript("OnMouseDown", function(_, button) if button == "LeftButton" then zheld = true end end)
+    zs:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" then
+            zheld = false
+            O.SetScale(1)
+        elseif zheld then
+            zheld = false
+            O.SetScale(zs:GetValue())
+        end
+    end)
+    zs:SetScript("OnHide", function() zheld = false end)
+    zs:SetScript("OnEnter", function()
+        GameTooltip:SetOwner(zs, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("Window scale — drag (Ctrl+wheel also works); right-click: 100%", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    zs:SetScript("OnLeave", function() if GameTooltip:GetOwner() == zs then GameTooltip:Hide() end end)
     UI.refreshers[#UI.refreshers + 1] = function()
-        pct:SetLabel(("%d%%"):format((win and win:GetScale() or 1) * 100 + 0.5))
+        if zheld then return end          -- (never move the thumb under the mouse)
+        local v = win and win:GetScale() or 1
+        zbusy = true
+        zs:SetValue(v)
+        zbusy = false
+        ZoomShow(v)
     end
     header.title:SetPoint("RIGHT", zoom, "LEFT", -20, 0)
     local headLine = UI.Tex(head, "BORDER", C.line)
