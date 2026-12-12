@@ -380,6 +380,20 @@ function O.PreviewMenu(hit, gid, cfg, index)
     end, { cursor = true })
 end
 
+-- T-227: an item of the preview dropped before / after another of the same group
+function O.PreviewMove(gid, from, target, after)
+    if not (gid and from and target and from ~= target) then return end
+    local list = NS.BarList(Spec())
+    local keep = O.selected and list[O.selected] or nil     -- the aura that stays selected
+    NS.MoveBarTo(Spec(), from, target, after == true, gid)
+    if keep then
+        for i, c in ipairs(NS.BarList(Spec())) do
+            if c == keep then O.selected = i break end
+        end
+    end
+    UI.RefreshAll()
+end
+
 ----------------------------------------------------------------------------
 -- The sidebar tree: a row per group, per type under it, per aura.
 -- Drag an aura onto another (before / after: it joins that aura's group) or
@@ -679,6 +693,8 @@ local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     -- T-224: a click on a piece of the preview goes to its setting (the panel knows no page)
     preview.onPick = function(piece, cfg, index) O.PreviewPick(piece, preview.gid, cfg, index) end
     preview.onMenu = function(hit, cfg, index) O.PreviewMenu(hit, preview.gid, cfg, index) end
+    -- T-227: an item dragged to a new place in its group (BarList places); saved at once
+    preview.onMove = function(from, target, after) O.PreviewMove(preview.gid, from, target, after) end
     preview.frame:SetPoint("TOPLEFT", 20, -12 - (topPad or 0))
     preview.frame:SetPoint("TOPRIGHT", -20, -12 - (topPad or 0))
     preview.frame:SetHeight(PREVIEW_H)

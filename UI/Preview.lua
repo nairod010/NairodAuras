@@ -68,7 +68,11 @@ function PV.New(parent)
     self.toggle:SetPoint("TOPRIGHT", -6, -5)
     self.toggle:SetFrameLevel(f:GetFrameLevel() + 150)
     self.toggle:Hide()
-    f:HookScript("OnHide", function() self:Unhover() self.press = nil end)
+    f:HookScript("OnHide", function()
+        self:Unhover()
+        self.press = nil
+        if self.drag then self:EndDrag(false) else self:Unwatch() end
+    end)
     f:SetScript("OnUpdate", function(_, dt) self:Tick(dt) end)
     return self
 end
@@ -96,6 +100,7 @@ function Panel:WireHit(h)
         if button == "LeftButton" then
             local x, y = GetCursorPosition()
             self.press = { hit = frame, x = x, y = y }
+            self:Watch()
         end
     end)
     h:SetScript("OnMouseUp", function(frame, button)
@@ -104,6 +109,13 @@ function Panel:WireHit(h)
             if frame.piece ~= "edge" then self:Menu(frame) end
             return
         end
+        -- T-227: a release that ends a drag drops it (or cancels it); never a click
+        if button == "LeftButton" and self.drag then
+            self.press = nil
+            self:EndDrag(true)
+            return
+        end
+        if button == "LeftButton" then self:Unwatch() end
         local p = self.press
         self.press = nil
         if button ~= "LeftButton" or not p or p.hit ~= frame then return end
@@ -177,6 +189,7 @@ end
 
 -- the soft outline around the piece under the mouse, and its one-line tooltip
 function Panel:Hover(h)
+    if self.drag then return end
     local o, piece = h.bar, h.piece
     local anchor = h
     if o and (piece == "border" or piece == "body") then anchor = o.f
@@ -232,6 +245,186 @@ function Panel:Menu(h)
     if not ok and NS.Error then NS.Error("preview", err) end
 end
 
+----------------------------------------------------------------------------
+-- T-227: drag an item to a new place in its group. A press that moves farther than the click
+-- threshold starts the drag: a ghost follows the cursor, an accent line shows where it lands
+-- (before / after the nearest item). The drop goes to the owner: onMove(from, target, after) with
+-- NS.BarList places (self.index); the panel saves nothing. No OnUpdate runs unless a button is held.
+----------------------------------------------------------------------------
+
+-- the direction the items follow, as a screen step: dx, dy (y up is positive), and whether the
+-- group's order runs along a line of columns
+local function OrderStep(s, L)
+    if s.display == "icons" then
+        if L.col then return 0, (s.growV == "UP") and 1 or -1 end
+        return (s.growH == "LEFT") and -1 or 1, 0
+    end
+    return 0, (s.grow == "UP") and 1 or -1
+end
+
+local function ItemBox(o)
+    local x, y = o.f:GetCenter()
+    return x, y, o.f:GetWidth(), o.f:GetHeight()
+end
+
+function Panel:Watch()
+    if not self.dragger then self.dragger = CreateFrame("Frame") end
+    self.dragger:SetScript("OnUpdate", function() self:DragTick() end)
+end
+
+function Panel:Unwatch()
+    if self.dragger then self.dragger:SetScript("OnUpdate", nil) end
+end
+
+function Panel:StartDrag(h)
+    local o = h.bar
+    local i = o and o.pvIndex
+    if not (i and self.list[i]) then return end
+    if not self.ghost then
+        local UI, C = NS.UI, NS.UI.C
+        local g = CreateFrame("Frame", nil, UIParent)
+        g:SetFrameStrata("TOOLTIP")
+        g:EnableMouse(false)
+        g.bg = UI.Tex(g, "BACKGROUND", C.accentSoft)
+        g.bg:SetAllPoints()
+        UI.Outline(g, C.accent)
+        g.label = UI.Text(g, "", 11, C.text, "CENTER")
+        g.label:SetPoint("CENTER")
+        self.ghost = g
+        local m = CreateFrame("Frame", nil, self.content)
+        UI.Tex(m, "OVERLAY", C.accent):SetAllPoints()
+        m:EnableMouse(false)
+        m:Hide()
+        self.mark = m
+        local k = CreateFrame("Frame", nil, self.frame)
+        -- (SetPropagateKeyboardInput is restricted in combat: Esc-to-cancel is only out of combat)
+        k:SetScript("OnKeyDown", function(frame, key)
+            if InCombatLockdown() then return end
+            if key == "ESCAPE" then
+                frame:SetPropagateKeyboardInput(false)
+                self:EndDrag(false)
+            else
+                frame:SetPropagateKeyboardInput(true)
+            end
+        end)
+        self.keys = k
+    end
+    local cfg = self.list[i]
+    local scale = o.f:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    self.ghost:SetSize(math.max(24, o.f:GetWidth() * scale), math.max(24, o.f:GetHeight() * scale))
+    self.ghost.label:SetText(((cfg.label and cfg.label ~= "" and cfg.label) or cfg.name or ""))
+    self.ghost:SetAlpha(0.8)
+    self.ghost:Show()
+    self.drag = { from = i, o = o }
+    self:Unhover()
+    if not InCombatLockdown() then
+        self.keys:EnableKeyboard(true)
+        self.keys:SetPropagateKeyboardInput(true)
+    end
+    self.mark:SetFrameLevel(self.content:GetFrameLevel() + 120)
+end
+
+-- where the cursor would drop: the nearest item's list place and whether after it; nil when
+-- outside the group's area or at the item's own place
+function Panel:DropTarget()
+    local d = self.drag
+    local n = #self.list
+    if not d or n < 2 then return end
+    local es = self.edge:GetEffectiveScale()
+    local cx, cy = GetCursorPosition()
+    cx, cy = cx / es, cy / es
+    local l, r, b, t = self.edge:GetLeft(), self.edge:GetRight(), self.edge:GetBottom(), self.edge:GetTop()
+    if not (l and r and b and t) then return end
+    local pad = 12
+    if cx < l - pad or cx > r + pad or cy < b - pad or cy > t + pad then return end
+    local s = self.style or NS.StyleOf(self.gid)
+    local L = s.display == "icons" and NS.IconLayout(s, n, self.gid) or {}
+    local sx, sy = OrderStep(s, L)
+    local best, bd, bx, by
+    for i = 1, n do
+        local o = self.bars[i]
+        if o and o.f:IsShown() then
+            local x, y = ItemBox(o)
+            if x and y then
+                local k = o.f:GetEffectiveScale() / es
+                local dx, dy = (cx - x * k), (cy - y * k)
+                local dist = dx * dx + dy * dy
+                if not bd or dist < bd then best, bd, bx, by = i, dist, dx, dy end
+            end
+        end
+    end
+    if not best then return end
+    local after = (bx * sx + by * sy) > 0
+    local from = d.from
+    if best == from or (not after and best == from + 1) or (after and best == from - 1) then return end
+    return best, after, sx, sy
+end
+
+function Panel:DragTick()
+    local p = self.press
+    if not p then
+        if not self.drag then self:Unwatch() end
+        return
+    end
+    if not IsMouseButtonDown("LeftButton") then       -- the release went to nobody: cancel
+        self.press = nil
+        if self.drag then self:EndDrag(false) else self:Unwatch() end
+        return
+    end
+    local x, y = GetCursorPosition()
+    if not self.drag then
+        local h = p.hit
+        if self.single or not h or h.piece == "edge" or not h.bar or #self.list < 2 then return end
+        local dx, dy = x - p.x, y - p.y
+        if dx * dx + dy * dy <= DRAG_PX2 then return end
+        self:StartDrag(h)
+        if not self.drag then return end
+    end
+    local us = UIParent:GetEffectiveScale()
+    self.ghost:ClearAllPoints()
+    self.ghost:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / us, y / us)
+    local best, after, sx, sy = self:DropTarget()
+    local m = self.mark
+    if not best then m:Hide(); self.drag.target = nil; return end
+    local o = self.bars[best]
+    self.drag.target, self.drag.after = best, after
+    m:ClearAllPoints()
+    local f = o.f
+    if sx ~= 0 then
+        -- items follow a row: the line stands on the item's left or right edge
+        local right = (after and sx > 0) or (not after and sx < 0)
+        if right then
+            m:SetPoint("TOPLEFT", f, "TOPRIGHT", 0, 2); m:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 3, -2)
+        else
+            m:SetPoint("TOPLEFT", f, "TOPLEFT", -3, 2); m:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", 0, -2)
+        end
+    else
+        local top = (after and sy > 0) or (not after and sy < 0)
+        if top then
+            m:SetPoint("TOPLEFT", f, "TOPLEFT", -2, 3); m:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", 2, 0)
+        else
+            m:SetPoint("TOPLEFT", f, "BOTTOMLEFT", -2, 0); m:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 2, -3)
+        end
+    end
+    m:Show()
+end
+
+-- drop: true hands the move to the owner when it lands somewhere new; false cancels
+function Panel:EndDrag(drop)
+    local d = self.drag
+    self.drag = nil
+    self.press = nil          -- a release after a cancel must not count as a click
+    self:Unwatch()
+    if self.ghost then self.ghost:Hide() end
+    if self.mark then self.mark:Hide() end
+    if self.keys and not InCombatLockdown() then self.keys:EnableKeyboard(false) end
+    if not (drop and d and d.target and self.onMove) then return end
+    local from, target = self.index[d.from], self.index[d.target]
+    if not (from and target) then return end
+    local ok, err = pcall(self.onMove, from, target, d.after == true)
+    if not ok and NS.Error then NS.Error("preview", err) end
+end
+
 -- the sample's kind of motion
 local function Kind(cfg)
     if cfg.source == "cooldown" or cfg.source == "item" then return "cooldown" end
@@ -264,6 +457,7 @@ end
 -- display: "bars" | "icons" to draw the group that way whatever it is set to
 -- single (T-226): draw only `selected`, centred and larger (the aura page); the sample effects run
 function Panel:Show(gid, tag, selected, display, single)
+    if self.drag then self:EndDrag(false) end      -- the list is about to change under the drag
     self.gid, self.tag, self.selected = gid, tag, selected
     local base = NS.StyleOf(gid)
     if display and base.display ~= display then
