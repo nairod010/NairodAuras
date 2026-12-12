@@ -26,7 +26,7 @@ end
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 10,
+    version = 11,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
@@ -104,8 +104,9 @@ NS.DEFAULTS = {
         icons = {
             name = { pos = "BELOW", x = 0, y = -2, show = false },
             time = { pos = "CENTER", x = 0, y = 0 },
-            -- T-153: above the icon, top right (the count sat over the time)
-            stacks = { pos = "ABOVERIGHT", x = -5, y = -8 },
+            -- T-153: above the icon, top right (the count sat over the time). T-221: x -2 (was -5):
+            -- the count grows from its centre since T-219, and -2 puts it on the icon's centre
+            stacks = { pos = "ABOVERIGHT", x = -2, y = -8 },
         },
     },
     -- the glow and pandemic looks, global (the defaults; groups and auras may have their own)
@@ -332,6 +333,17 @@ local function Prepare(p)
     if (p.version or 0) < 10 and NS.ConvertDebuffBars and NS.Catalog then
         pcall(NS.ConvertDebuffBars, p)
         p.version = 10
+    end
+    -- T-221 (version 11): the stack count, centred since T-219, moves 3 to the right (x -5 -> -2) to
+    -- sit on the icon's centre. Only a profile whose count is still exactly the old default
+    -- (ABOVERIGHT, -5, -8) follows; one the player placed anywhere else is left alone.
+    if (p.version or 0) < 11 then
+        local tl = type(p.textLayout) == "table" and p.textLayout.icons
+        local st = type(tl) == "table" and tl.stacks
+        if type(st) == "table" and st.pos == "ABOVERIGHT" and st.x == -5 and st.y == -8 then
+            tl.stacks = NS.CopyTable(NS.DEFAULTS.textLayout.icons.stacks)
+        end
+        p.version = 11
     end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
