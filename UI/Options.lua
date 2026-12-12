@@ -1516,7 +1516,7 @@ local function BuildAuraPage()
     end, 34)
     OwnLookRows(f, "glow", "Glow", GlowOn)
     f:Row("The group's glow look", function(cell)
-        return UI.Button(cell, "Procs tab", 110, 22, function()
+        return UI.Button(cell, "Open Procs tab", 130, 22, function()
             local c = Sel()
             if c then O.group = NS.GroupOf(c, Spec()) end
             O.editAll = false
@@ -2344,17 +2344,31 @@ local function ProcsTab(f, kind)
     GroupLookRows(f, kind, "glowLook", "Glow")
     f:Section("Auras that glow")
     f:Note(function()
-        local names, total = {}, 0
+        -- (T-264) the auras that glow on a trigger and those that glow only when their spell is swapped, apart
+        local names, swaps, total = {}, {}, 0
         EachEditedAura(function(cfg)
             total = total + 1
             local g = cfg.glowAura
-            if g and g.ids and #g.ids > 0 then names[#names + 1] = AuraName(cfg) end
+            if g and g.ids and #g.ids > 0 then
+                local list = g.swapOnly == true and swaps or names
+                list[#list + 1] = AuraName(cfg)
+            end
         end)
-        if #names == 0 then
+        if #names == 0 and #swaps == 0 then
             return "None of the auras here glow yet. Give one a trigger on its page (Stacks & effects > glow while ... is up), or pick one:"
         end
-        return ("%d of %d glow on a trigger: %s. Pick one to edit:"):format(#names, total, table.concat(names, ", "))
-    end, 30)
+        local parts = {}
+        if #names > 0 then
+            parts[#parts + 1] = ("%d of %d %s on a trigger: %s."):format(#names, total, #names == 1 and "glows" or "glow",
+                table.concat(names, ", "))
+        end
+        if #swaps > 0 then
+            parts[#parts + 1] = ("%s %s only when swapped: %s."):format(
+                #names > 0 and tostring(#swaps) or ("%d of %d"):format(#swaps, total),
+                #swaps == 1 and "glows" or "glow", table.concat(swaps, ", "))
+        end
+        return table.concat(parts, " ") .. " Pick one to edit:"
+    end, 44)
     f:Row("Edit an aura's trigger", function(cell)
         return UI.MenuButton(cell, 240, "Pick an aura...", function(root)
             local any = false
