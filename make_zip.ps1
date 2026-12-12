@@ -31,7 +31,7 @@ if (-not $version) { $version = 'dev' }
 
 # what goes in
 $skipDirs  = @('.vscode', '.git', '.idea', '.claude', '.work', 'scratch', '_scratch', '--Install')
-$skipExt   = @('.zip', '.ps1', '.py', '.bak', '.tmp')
+$skipExt   = @('.zip', '.ps1', '.py', '.bak', '.tmp', '.gitignore', '.out')
 $files = Get-ChildItem -Path $src -Recurse -File | Where-Object {
     $rel = $_.FullName.Substring($src.Length + 1)
     $top = ($rel -split '[\\/]')[0]
