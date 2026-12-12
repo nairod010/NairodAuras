@@ -57,6 +57,17 @@ function PV.New(parent)
     UI.Tex(self.hover, "BACKGROUND", C.accentSoft):SetAllPoints()
     UI.Outline(self.hover, C.accent)
     self.hover:Hide()
+    -- T-226: the "Show whole group" / "Show only this aura" switch (shown only when the owner
+    -- sets onToggle: the aura page). onMenu(hit, cfg, index) opens the right-click menu.
+    self.toggle = UI.Button(f, "Show whole group", 118, 18, function()
+        if not self.onToggle then return end
+        local ok, err = pcall(self.onToggle)
+        if not ok and NS.Error then NS.Error("preview", err) end
+    end)
+    self.toggle.label:SetFont(STANDARD_TEXT_FONT, 10)
+    self.toggle:SetPoint("TOPRIGHT", -6, -5)
+    self.toggle:SetFrameLevel(f:GetFrameLevel() + 150)
+    self.toggle:Hide()
     f:HookScript("OnHide", function() self:Unhover() self.press = nil end)
     f:SetScript("OnUpdate", function(_, dt) self:Tick(dt) end)
     return self
@@ -88,6 +99,11 @@ function Panel:WireHit(h)
         end
     end)
     h:SetScript("OnMouseUp", function(frame, button)
+        -- T-226: a right click on a piece of an item opens the effects menu (never the group's edge)
+        if button == "RightButton" then
+            if frame.piece ~= "edge" then self:Menu(frame) end
+            return
+        end
         local p = self.press
         self.press = nil
         if button ~= "LeftButton" or not p or p.hit ~= frame then return end
@@ -204,6 +220,18 @@ function Panel:Pick(h)
     if not ok and NS.Error then NS.Error("preview", err) end
 end
 
+-- T-226: a right click on a piece: hand it to the owner (onMenu(hit, cfg, index)), which opens
+-- the menu at the cursor. The panel knows no page.
+function Panel:Menu(h)
+    if not self.onMenu then return end
+    local o = h.bar
+    local i = o and o.pvIndex
+    local cfg = i and self.list[i] or nil
+    if not cfg then return end
+    local ok, err = pcall(self.onMenu, h, cfg, self.index[i])
+    if not ok and NS.Error then NS.Error("preview", err) end
+end
+
 -- the sample's kind of motion
 local function Kind(cfg)
     if cfg.source == "cooldown" or cfg.source == "item" then return "cooldown" end
@@ -234,7 +262,8 @@ end
 
 -- Draw group `gid` of spec `tag`; `selected`: the cfg to outline (or nil);
 -- display: "bars" | "icons" to draw the group that way whatever it is set to
-function Panel:Show(gid, tag, selected, display)
+-- single (T-226): draw only `selected`, centred and larger (the aura page); the sample effects run
+function Panel:Show(gid, tag, selected, display, single)
     self.gid, self.tag, self.selected = gid, tag, selected
     local base = NS.StyleOf(gid)
     if display and base.display ~= display then
@@ -244,14 +273,25 @@ function Panel:Show(gid, tag, selected, display)
     end
     local list = {}
     local index = self.index
-    for k = #index, 1, -1 do index[k] = nil end
-    for at, cfg in ipairs(NS.BarList(tag)) do
-        if NS.GroupOf(cfg, tag) == gid then
-            list[#list + 1] = cfg
-            index[#list] = at         -- the place in the spec's list (a click on the aura goes there)
+    local function Scan(only)
+        list = {}
+        for k = #index, 1, -1 do index[k] = nil end
+        for at, cfg in ipairs(NS.BarList(tag)) do
+            if NS.GroupOf(cfg, tag) == gid and (not only or cfg == only) then
+                list[#list + 1] = cfg
+                index[#list] = at         -- the place in the spec's list (a click on the aura goes there)
+            end
         end
     end
+    single = single and selected ~= nil
+    Scan(single and selected or nil)
+    if single and #list == 0 then single = false; Scan(nil) end     -- not in this group: the group
+    self.single = single
     self.list = list
+    self.toggle:SetShown(self.onToggle ~= nil)
+    if self.onToggle then
+        self.toggle:SetLabel(single and "Show whole group" or "Show only this aura")
+    end
     local s = NS.StyleOf(gid)
     local K = NS.Containers
     for i, cfg in ipairs(list) do
@@ -334,12 +374,13 @@ function Panel:Layout()
     -- fit the panel
     local pw, ph = self.frame:GetWidth() - 24, self.frame:GetHeight() - 28
     local scale = 1
-    if pw > 0 and ph > 0 then scale = math.min(1, pw / math.max(1, cw), ph / math.max(1, ch)) end
+    local most = self.single and 2.5 or 1       -- an aura alone may grow; a group never does
+    if pw > 0 and ph > 0 then scale = math.min(most, pw / math.max(1, cw), ph / math.max(1, ch)) end
     self.content:SetScale(math.max(0.3, scale))
-    -- outline the aura being edited
+    -- outline the aura being edited (alone, the outline would only frame the whole preview)
     self.hl:Hide()
     for i, cfg in ipairs(self.list) do
-        if cfg == self.selected then
+        if cfg == self.selected and not self.single then
             self.hl:ClearAllPoints()
             self.hl:SetPoint("TOPLEFT", self.bars[i].f, "TOPLEFT", -3, 3)
             self.hl:SetPoint("BOTTOMRIGHT", self.bars[i].f, "BOTTOMRIGHT", 3, -3)

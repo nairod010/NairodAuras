@@ -348,6 +348,38 @@ function O.PreviewPick(piece, gid, cfg, index)
     O.GoTo(kind, map[1], map[2])
 end
 
+-- T-226: the right-click menu of a preview piece (hit: the piece's frame, gid the previewed group,
+-- cfg the aura, index its place in NS.BarList(Spec())). Items that don't fit the aura are left out.
+function O.PreviewMenu(hit, gid, cfg, index)
+    if not (hit and cfg and index and gid and NS.HasGroup(gid, Spec())) then return end
+    local kind = KindOf(gid) or "bars"
+    local resources = kind == "resources"
+    local auraSource = cfg.source == "target" or cfg.source == "player" or cfg.source == "selfdebuff"
+    -- an aura-page target: select the aura first, then jump (the page refreshes for it)
+    local function ToAura(tab, target)
+        O.selected, O.group, O.editAll = index, gid, false
+        O.GoTo("aura", tab, target)
+    end
+    local function ToGroup(tab, target)
+        O.group, O.editAll = gid, false
+        O.GoTo(kind, tab, target)
+    end
+    UI.Menu(hit, function(root)
+        root:CreateTitle((cfg.label and cfg.label ~= "" and cfg.label) or cfg.name or "Aura")
+        if not resources and auraSource then
+            root:CreateButton("Pandemic", function() ToAura("stacks", "Pandemic effect") end)
+        end
+        if not resources then
+            root:CreateButton("Proc glow", function() ToGroup("procs", "Proc glow look") end)
+            root:CreateButton("Glow when another aura is up", function() ToAura("stacks", "Glow when another aura is up") end)
+        end
+        root:CreateButton("Stacks of another aura", function() ToAura("stacks", "Stacks of another aura") end)
+        root:CreateDivider()
+        root:CreateButton("Aura page", function() O.SelectAura(index) end)
+        root:CreateButton("Group settings", function() ToGroup("layout", "Group") end)
+    end, { cursor = true })
+end
+
 ----------------------------------------------------------------------------
 -- The sidebar tree: a row per group, per type under it, per aura.
 -- Drag an aura onto another (before / after: it joins that aura's group) or
@@ -646,6 +678,7 @@ local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     local preview = NS.Preview.New(p)
     -- T-224: a click on a piece of the preview goes to its setting (the panel knows no page)
     preview.onPick = function(piece, cfg, index) O.PreviewPick(piece, preview.gid, cfg, index) end
+    preview.onMenu = function(hit, cfg, index) O.PreviewMenu(hit, preview.gid, cfg, index) end
     preview.frame:SetPoint("TOPLEFT", 20, -12 - (topPad or 0))
     preview.frame:SetPoint("TOPRIGHT", -20, -12 - (topPad or 0))
     preview.frame:SetHeight(PREVIEW_H)
@@ -1420,6 +1453,12 @@ local function BuildAuraPage()
     f:Note(function() return "Size, textures, fonts and effects are set for the whole group: click the group in the list." end)
     f:Finish()
 
+    -- T-226: the preview shows this aura alone; the corner button switches to the whole group
+    -- and back (a session choice, never saved)
+    set.preview.onToggle = function()
+        O.auraWithGroup = not O.auraWithGroup
+        UI.RefreshAll()
+    end
     UI.refreshers[#UI.refreshers + 1] = function()
         if not p:IsShown() then return end
         local c = Sel()
@@ -1430,7 +1469,7 @@ local function BuildAuraPage()
             for _, h in pairs(set.holders) do h:Hide() end
             return
         end
-        set.preview:Show(NS.GroupOf(c, Spec()), Spec(), c)
+        set.preview:Show(NS.GroupOf(c, Spec()), Spec(), c, nil, not O.auraWithGroup)
     end
 end
 
