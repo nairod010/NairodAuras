@@ -139,6 +139,7 @@ end
 local SOURCE_TEXT = {
     target = "My debuff on my target",
     player = "My buff on me",
+    selfdebuff = "A debuff on me",
     cooldown = "Spell cooldown",
     totem = "My summon / totem",
     item = "Item cooldown / count",
@@ -150,7 +151,7 @@ local function TypeOf(cfg)
     if cfg.source == "cooldown" then return "cooldown" end
     if cfg.source == "item" then return "item" end
     if cfg.source == "totem" then return "summon" end
-    if cfg.source == "target" then return "debuff" end
+    if cfg.source == "target" or cfg.source == "selfdebuff" then return "debuff" end
     if cfg.source == "player" then return "buff" end
     -- no source (an old save the data fix has not reached): by its spell
     return NS.Catalog.IsHarmful(cfg.spellID) and "debuff" or "buff"
@@ -690,6 +691,12 @@ local function BuildAuraPage()
 
     local function AuraSource()
         local c = Sel()
+        return c ~= nil and (c.source == "target" or c.source == "player" or c.source == "selfdebuff")
+    end
+    -- a debuff on me has no "show while missing" (the game container's overlay for it
+    -- would need a HARMFUL filter on the player: not built)
+    local function MissingAllowed()
+        local c = Sel()
         return c ~= nil and (c.source == "target" or c.source == "player")
     end
 
@@ -723,7 +730,8 @@ local function BuildAuraPage()
     end, HasSel)
     local function CanFollow()
         local c = Sel()
-        return c ~= nil and (c.source == "cooldown" or c.source == "totem" or c.source == "player" or c.source == "target")
+        return c ~= nil and (c.source == "cooldown" or c.source == "totem" or c.source == "player" or c.source == "target"
+            or c.source == "selfdebuff")
     end
     f:Row("Follow the spell's current icon", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and not c.fixedIcon end,
@@ -783,7 +791,17 @@ local function BuildAuraPage()
             end
             return out
         end, function() local c = Sel(); return c and c.source end,
-            function(v) local c = Sel(); if c then c.source = v; NS.Display.Rebuild() end end)
+            function(v)
+                local c = Sel()
+                if c then
+                    -- a debuff on me comes from anyone: "Only mine" off; back to a buff/debuff of mine: on
+                    if v == "selfdebuff" and c.source ~= "selfdebuff" then c.mineOnly = false end
+                    if c.source == "selfdebuff" and v ~= "selfdebuff" then c.mineOnly = true end
+                    c.source = v
+                    NS.Display.Rebuild()
+                    UI.RefreshAll()
+                end
+            end)
     end, function() return HasSel() and not Charges() end, true)
     f:Row("Spell IDs to look for", function(cell)
         return UI.Edit(cell, 160, function()
@@ -802,6 +820,19 @@ local function BuildAuraPage()
         return UI.Toggle(cell, function() local c = Sel(); return c and c.mineOnly end,
             function(v) local c = Sel(); if c then c.mineOnly = v; NS.Display.Rebuild() end end)
     end, AuraSource)
+    -- whether the game lets addons see this debuff in combat (Auras.VisibleInCombat: nil = unknown)
+    f:Note(function()
+        local c = Sel()
+        if not (c and c.source == "selfdebuff") then return "" end
+        local id = c.spellIDs and c.spellIDs[1] or c.spellID
+        local vis = id and NS.Auras and NS.Auras.VisibleInCombat and NS.Auras.VisibleInCombat(id)
+        if vis == true then return "Shows in combat." end
+        if vis == false then
+            return "The game hides this debuff from addons in combat: it shows out of combat only. Use 'Debuffs on me by kind' (a group's Layout page) for boss or dispellable debuffs."
+            -- (the bar is looked up out of combat: Bars.lua sends only never-hidden debuffs to the container)
+        end
+        return ""
+    end, 40)
     f:Row("Spell ID(s) cast", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
@@ -1029,7 +1060,7 @@ local function BuildAuraPage()
     f:Row("Show while missing (greyed)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.showMissing end,
             function(v) local c = Sel(); if c then c.showMissing = v or nil; NS.Display.Rebuild() end end)
-    end, AuraSource)
+    end, MissingAllowed)
     f:Row("Pandemic effect", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.pandemic end,
             function(v) local c = Sel(); if c then c.pandemic = v; Restyle() end end)
@@ -1097,6 +1128,58 @@ local function BuildAuraPage()
         local c = Sel()
         return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "icons"
     end)
+
+    -- the gold buff-up swipe on a cooldown icon (cfg.buffSwipe = { ids = {...} }, nil = off)
+    local function SwipeAllowed()
+        local c = Sel()
+        return c ~= nil and c.source == "cooldown"
+    end
+    local function SwipeOn()
+        local c = Sel()
+        return SwipeAllowed() and c.buffSwipe ~= nil
+    end
+    local function SwipeIDsFor(c)
+        local ids = {}
+        if type(c.id) == "number" then ids = NS.Catalog.LinkedAuraIDs(c.id) end
+        if #ids == 0 and c.spellID then ids = NS.Catalog.LinkedAuraIDs(c.spellID) end
+        if #ids == 0 then
+            for i, v in ipairs(c.spellIDs or {}) do ids[i] = v end
+        end
+        return ids
+    end
+    f:Section("Gold swipe while its buff is up")
+    f:Row("Gold swipe while its buff is up", function(cell)
+        return UI.Toggle(cell, function() return SwipeOn() end, function(v)
+            local c = Sel()
+            if not (c and c.source == "cooldown") then return end
+            if v then
+                c.buffSwipe = c.buffSwipe or { ids = SwipeIDsFor(c) }
+            else
+                c.buffSwipe = nil
+            end
+            NS.Display.Rebuild()
+            UI.RefreshAll()
+        end)
+    end, SwipeAllowed)
+    f:Row("Its spell IDs", function(cell)
+        return UI.Edit(cell, 160, function()
+            local c = Sel()
+            return c and c.buffSwipe and table.concat(c.buffSwipe.ids or {}, ", ") or ""
+        end, function(v)
+            local c = Sel()
+            if not (c and c.buffSwipe) then return end
+            local ids = ParseIDs(v)
+            if #ids == 0 then ids = SwipeIDsFor(c) end
+            if table.concat(ids, ",") ~= table.concat(c.buffSwipe.ids or {}, ",") then
+                c.buffSwipe.ids = ids
+                NS.Display.Rebuild()
+            end
+        end)
+    end, SwipeOn)
+    f:Note(function()
+        if not SwipeAllowed() then return "For a spell cooldown icon." end
+        return "Pale gold swipe and a gold border while the spell's buff is on you (the Cooldown Manager's colour); the normal cooldown swipe comes back when it ends."
+    end, 40)
 
     -- a glow while another aura is up
     local function Glow() local c = Sel(); return c and c.glowAura end
@@ -1231,9 +1314,9 @@ local function BuildAddPage()
     local p = NewPage("add", "Add an aura", "Type a few letters to find it in your Cooldown Manager. It goes into the group picked below.")
     local f, content = FormIn(p, "add", nil, 10, 20, FORM_W)
     -- stay: Shift-click / Shift-Enter adds and stays here to add more
-    local function AddEntry(e, kind, stay)
+    local function AddEntry(e, kind, stay, opts)
         if NS.HasBar(e, Spec()) then NS.Print(e.name .. " is already added") return end
-        NS.AddBar(e, kind, CurrentGroup(), Spec())
+        NS.AddBar(e, kind, CurrentGroup(), Spec(), opts)
         if stay then
             NS.Print("added " .. e.name)
             UI.RefreshAll()
@@ -1584,7 +1667,15 @@ local function BuildAddPage()
             AddEntry(e, nil)
         end, "accent")
     end)
-    f:Note(function() return "A debuff is looked for on your target, anything else on you; change it in the aura's Tracks setting." end, 26)
+    f:Row("Or add it as", function(cell)
+        return UI.Button(cell, "A debuff on me", 130, 22, function()
+            local e = NS.Catalog.FromSpell(typed)
+            if not e then NS.Print("no spell with ID " .. tostring(typed)) return end
+            typed = ""
+            AddEntry(e, nil, nil, { source = "selfdebuff" })
+        end)
+    end)
+    f:Note(function() return "A debuff is looked for on your target, anything else on you; change it in the aura's Tracks setting. \"A debuff on me\" watches that debuff on yourself, from anyone (Sated, Exhaustion, a boss debuff)." end, 40)
     f:Finish()
 end
 
@@ -1693,6 +1784,7 @@ local function NewGroupOfKind(kind)
     end
     NS.Display.Rebuild()
     O.SelectGroup(gid)
+    return gid
 end
 
 -- the bar across the top: what the page's settings change
@@ -1838,6 +1930,55 @@ local function GroupRows(f, kind)
     else
         f:Row("Hide while the aura is down", Toggle(StyleGet("hideIdle"), StyleSet("hideIdle")))
         f:Row("Hidden ones give up their slot", Toggle(StyleGet("collapse"), StyleSet("collapse")), function() return Style().hideIdle end)
+    end
+    if kind == "icons" then
+        -- "Debuffs on me" by kind (g.selfDebuffs, Container.lua K.SetSelfDebuffs): the game's own
+        -- boss / dispellable / mine filters, so they also show in combat
+        local function SelfOK() return OneGroup() and CurrentGroup() ~= nil end
+        local function SelfGet() return NS.Containers and NS.Containers.GetSelfDebuffs(CurrentGroup()) end
+        -- one change: the three kinds and the number together, out of combat only
+        local function SelfSet(key, v)
+            local gid = CurrentGroup()
+            if not gid or not NS.Containers then return end
+            if InCombatLockdown() then
+                NS.Print("Debuffs on me: change this out of combat.")
+                UI.RefreshAll()
+                return
+            end
+            local cur = SelfGet() or { max = NS.Containers.SELF_DEFAULT_MAX }
+            local t = { boss = cur.boss, dispel = cur.dispel, mine = cur.mine, max = cur.max }
+            t[key] = v
+            NS.Containers.SetSelfDebuffs(gid, t)
+            UI.RefreshAll()
+        end
+        f:Section("Debuffs on me by kind")
+        for _, k in ipairs(NS.Containers and NS.Containers.SELF_KINDS or {}) do
+            f:Row(k.label, Toggle(function() local t = SelfGet(); return t ~= nil and t[k.key] == true end,
+                function(v) SelfSet(k.key, v) end), SelfOK)
+        end
+        f:Row("Up to", Slider(1, NS.Containers and NS.Containers.SELF_MAX or 12, 1,
+            function() local t = SelfGet(); return t and t.max or (NS.Containers and NS.Containers.SELF_DEFAULT_MAX or 6) end,
+            function(v) if SelfGet() then SelfSet("max", v) end end),
+            function() return SelfOK() and SelfGet() ~= nil end)
+        f:Note(function()
+            local lines = {}
+            for _, k in ipairs(NS.Containers and NS.Containers.SELF_KINDS or {}) do
+                lines[#lines + 1] = k.label .. ": " .. k.tip
+            end
+            return table.concat(lines, " ") .. " Shows whatever debuffs of these kinds are on you, in and out of combat. A group with these uses one row per kind."
+        end, 64)
+        f:Row("New group", function(cell)
+            return UI.Button(cell, "New group: Debuffs on me", 190, 22, function()
+                if InCombatLockdown() then NS.Print("Make the group out of combat.") return end
+                local gid = NewGroupOfKind("icons")
+                local g = gid and NS.Group(gid)
+                if g then g.name = "Debuffs on me" end
+                if gid and NS.Containers then
+                    NS.Containers.SetSelfDebuffs(gid, { boss = true, dispel = true, max = NS.Containers.SELF_DEFAULT_MAX })
+                end
+                UI.RefreshAll()
+            end)
+        end)
     end
     f:Section("Anchor")
     local function Anchored()

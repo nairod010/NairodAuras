@@ -372,7 +372,7 @@ end
 -- that replaces it shows (asked with the base spell, the game applies the
 -- override), or the icon picked when it was added (cfg.fixedIcon, or no
 -- spell). Mirrored CDM bars and item bars get theirs fed instead.
-local FOLLOW = { cooldown = true, totem = true, player = true, target = true }
+local FOLLOW = { cooldown = true, totem = true, player = true, target = true, selfdebuff = true }
 function D.Follows(cfg) return FOLLOW[cfg.source] == true and not cfg.fixedIcon end
 function D.IconOf(cfg)
     if D.Follows(cfg) then
@@ -501,7 +501,7 @@ function Bar:StyleIcon(s)
     self.cd:SetAllPoints(self.icon)
     self.cd:SetAlpha(1)
     pcall(self.cd.SetDrawSwipe, self.cd, s.iconSwipe ~= false)
-    local aura = cfg and (cfg.source == "player" or cfg.source == "target")
+    local aura = cfg and (cfg.source == "player" or cfg.source == "target" or cfg.source == "selfdebuff")
     pcall(self.cd.SetReverse, self.cd, (aura and s.buffSwipeReverse ~= false) and true or false)
 
     local fsz, ssz = NS.FontSize(s, "icons"), NS.StackSize(s, "icons")
@@ -1328,6 +1328,19 @@ end
 -- The bars and groups are made here with the layout held (see D.Layout): every
 -- step below only marks it, D.Rebuild runs it once afterwards.
 
+-- A debuff on me goes to the game's container only when the game never hides any of
+-- its spell IDs (the container refuses spell-ID filters on other harmful auras, in or out
+-- of combat); the others use the lookup (Auras.lua), which works out of combat.
+local function AllVisibleInCombat(cfg)
+    local ids = cfg.spellIDs
+    if type(ids) ~= "table" or #ids == 0 then ids = { cfg.spellID } end
+    if #ids == 0 or ids[1] == nil then return false end
+    for _, id in ipairs(ids) do
+        if NS.Auras.VisibleInCombat(id) ~= true then return false end
+    end
+    return true
+end
+
 local function RebuildBody()
     for _, o in ipairs(D.objs) do
         o:Release()
@@ -1372,11 +1385,13 @@ local function RebuildBody()
                 NS.Items.Add(o)
             elseif o.alwaysShow then
                 -- shown by its overlay, not by a container group or a lookup
-            elseif useContainer and (cfg.source == "player" or cfg.source == "target") then
+            elseif useContainer and (cfg.source == "player" or cfg.source == "target"
+                or (cfg.source == "selfdebuff" and AllVisibleInCombat(cfg))) then
                 o.viaContainer = true
                 local gid = NS.GroupOf(cfg)
                 lists[gid] = lists[gid] or { player = {}, target = {} }
-                local list = lists[gid][cfg.source]
+                -- a debuff on me goes in the player list (Container.lua tells it by cfg.source)
+                local list = lists[gid][cfg.source == "selfdebuff" and "player" or cfg.source]
                 list[#list + 1] = cfg
             else
                 NS.Auras.Add(o)
@@ -1421,6 +1436,11 @@ local function RebuildBody()
                 if o.alwaysShow then
                     overlays[#overlays + 1] = { kind = "full", bar = o, unit = c.source, ids = c.spellIDs or { c.spellID },
                         mine = c.mineOnly ~= false, cfg = c }
+                end
+                -- a cooldown icon: pale gold swipe and border while the spell's buff is on you
+                local bs = c.buffSwipe
+                if c.source == "cooldown" and bs and bs.ids and #bs.ids > 0 and o.icon then
+                    overlays[#overlays + 1] = { kind = "buffswipe", bar = o, unit = "player", ids = bs.ids, cfg = c }
                 end
                 local g = c.glowAura
                 if g and g.ids and #g.ids > 0 and not o.viaContainer then

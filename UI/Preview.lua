@@ -221,7 +221,7 @@ function Panel:Step(o, i, cfg, now)
             o.stk:SetText(running and "3" or "")
         end
         if o.pvPan then
-            local aura = cfg.source == "target" or cfg.source == "player"
+            local aura = cfg.source == "target" or cfg.source == "player" or cfg.source == "selfdebuff"
             o.pvPan.root:SetShown(aura and cfg.pandemic == true and running and (len - t) < len * 0.3)
             o.pvGlow.root:SetShown(cfg.glowAura ~= nil and t > len * 0.2 and t < len * 0.8)
         end
