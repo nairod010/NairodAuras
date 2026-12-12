@@ -1217,6 +1217,28 @@ function L.Free(gids, opts)
     end
 end
 
+-- Unlock mode's "Reset position": put a group (or "res:cast", the cast bar) back at
+-- the place a setup or a look laid it at (its `laid` record), as a plain place
+-- exactly as L.Free writes it. The caller then asks L.StackChanged, which lays out
+-- again whatever hangs from the stack (this group is "laid" again, so it is one of
+-- them). Returns false for one that was never laid (the caller uses the default
+-- place), in combat, or when the record is not a usable place. Out of combat only.
+function L.ResetToLaid(gid)
+    if InCombatLockdown() then return false end
+    local t, isCast
+    if gid == "res:cast" then
+        t = NS.db and NS.db.castbars and NS.db.castbars.cast
+        isCast = true
+    else
+        t = NS.Group(gid)
+    end
+    local l = type(t) == "table" and t.laid
+    if type(l) ~= "table" or type(l.point) ~= "string" or not (Plain(l.x) and Plain(l.y)) then return false end
+    t.pos = { point = l.point, relTo = "UIParent", relPoint = "CENTER", x = l.x, y = l.y, box = (not isCast) or nil }
+    t.toFree = nil
+    return true
+end
+
 -- The groups a build has just made (ids), given their default place again for the
 -- stack as it is NOW, in LISTS order (what a group hangs from first). A build lays
 -- them out while the resource bars are as they were; the picks of the window then

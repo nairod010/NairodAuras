@@ -320,8 +320,18 @@ local function BuildBar(key)
     if F.bar then return F end
     F.bar = Bordered(F.anchor)
     F.bar:SetAllPoints()
-    F.text = F.bar.sb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    F.text:SetPoint("CENTER")
+    local textOn = F.bar.sb
+    if key == "power" or key == "mana" then
+        -- lines (T-202) sit above the fill, buff tints and all, and under the text
+        F.linesHolder = CreateFrame("Frame", nil, F.bar)
+        F.linesHolder:SetAllPoints(F.bar.sb)
+        F.linesHolder:SetFrameLevel(F.bar:GetFrameLevel() + 30)
+        textOn = CreateFrame("Frame", nil, F.bar)
+        textOn:SetAllPoints(F.bar.sb)
+        textOn:SetFrameLevel(F.bar:GetFrameLevel() + 40)
+    end
+    F.text = textOn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    F.text:SetPoint("CENTER", F.bar.sb, "CENTER")
     if key == "doomwinds" then BuildDoom(F) end
     -- the extra bars are shown by R.Layout only when on: a frame built because a
     -- group is anchored to it (unlock Resolve) must stay hidden
@@ -334,11 +344,17 @@ local function BuildPower() return BuildBar("power") end
 local function BuildClass()
     local F = Anchor("class")
     F.segs = F.segs or {}
+    if not F.linesHolder then
+        -- the lines (T-202): above the fill and any buff tint, under the text
+        F.linesHolder = CreateFrame("Frame", nil, F.anchor)
+        F.linesHolder:SetAllPoints()
+        F.linesHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 30)
+    end
     if not F.text then
         -- above the segments (their frames sit on the anchor)
         F.textHolder = CreateFrame("Frame", nil, F.anchor)
         F.textHolder:SetAllPoints()
-        F.textHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 10)
+        F.textHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 40)
         F.text = F.textHolder:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     end
     return F
@@ -351,6 +367,362 @@ local function Seg(F, i)
         F.segs[i] = seg
     end
     return seg
+end
+
+-- The "one bar with dividers" look of the class resource (T-199): one bordered bar the size
+-- of the segment row, its fill running over every point, a divider texture between the
+-- points. Made the first time the look is used.
+local function One(F)
+    if not F.one then
+        F.one = Bordered(F.anchor)
+        F.one.divs = {}
+    end
+    return F.one
+end
+
+-- "bar" or "segments": what the class resource is drawn as. Runes always use segments (each
+-- rune recharges on its own); a missing setting is "segments".
+function R.ClassLook()
+    local s = NS.db and NS.db.resources
+    local c = s and s.class
+    if not c or c.look ~= "bar" then return "segments" end
+    local pt = R.ClassPower()
+    if pt == PT.Runes then return "segments" end
+    return "bar"
+end
+
+-- The class fill StatusBars, whichever look is drawn: the segments' or the one bar's. The
+-- hook point for colours that apply to the class fill (amount colours, lines, buff colours).
+local function ClassFills(F)
+    if F.look == "bar" and F.one then return { F.one.sb } end
+    local out = {}
+    for i = 1, (F.n or 0) do
+        if F.segs[i] then out[#out + 1] = F.segs[i].sb end
+    end
+    return out
+end
+
+-- the colour of the class fill(s)
+local function ColourClassFill(F, r, g, b, a)
+    -- (r, g, b, a may be secret colours from a curve: only handed to the bar)
+    for _, sb in ipairs(ClassFills(F)) do sb:SetStatusBarColor(r, g, b, a or 1) end
+end
+
+----------------------------------------------------------------------------
+-- Colour steps by amount and lines (T-202)
+-- Settings (power, mana, class): amountColors = { { at, unit, color } }, lines = { { at,
+-- unit, width, color, reached, off } }. "value" is raw power (class: points), "percent" of the
+-- plain maximum. Everything placed comes from plain numbers; the amount itself (UnitPower,
+-- may be secret) only goes to curves and bars, never into a comparison or a sum.
+----------------------------------------------------------------------------
+
+local function PlainNum(v) return type(v) == "number" and not issecret(v) and v == v end
+
+local function ColorOf(c, defA)
+    if type(c) ~= "table" then return { 1, 1, 1, defA } end
+    local function N(i, d)
+        local v = c[i]
+        if PlainNum(v) then return math.max(0, math.min(1, v)) end
+        return d
+    end
+    return { N(1, 1), N(2, 1), N(3, 1), N(4, defA) }
+end
+
+-- the plain, usable maximum of a power type (the last plain one while it is secret)
+local function PlainMaxOf(pt)
+    local mx = UnitPowerMax("player", pt)
+    if Plain(mx) and type(mx) == "number" and mx > 0 then lastMax[pt] = mx end
+    return lastMax[pt]
+end
+
+-- The amount of one entry in the space SetValue uses: value -> at * mod, percent ->
+-- at / 100 * max * mod (mod 1 for power and mana; the class resource's display mod).
+-- nil when it can't be worked out.
+local function AmountX(e, plainMax, mod)
+    if type(e) ~= "table" or not PlainNum(e.at) then return nil end
+    if e.unit == "percent" then
+        if not (PlainNum(plainMax) and plainMax > 0) then return nil end
+        return e.at / 100 * plainMax * mod
+    end
+    return e.at * mod
+end
+
+local function CleanMod(mod) return (PlainNum(mod) and mod >= 1) and mod or 1 end
+
+-- Pure, for the preview too: the sorted plain steps { { x, color, x = x, color = {r,g,b,a} } }.
+-- cfg: a settings table (power, mana, class); plainMax: the plain maximum (class: the
+-- number of points); mod: the display mod (class), else 1.
+function R.StepPoints(cfg, plainMax, mod)
+    local out = {}
+    local list = type(cfg) == "table" and cfg.amountColors
+    if type(list) ~= "table" then return out end
+    mod = CleanMod(mod)
+    for _, e in ipairs(list) do
+        local x = AmountX(e, plainMax, mod)
+        if x and x >= 0 then
+            local col = ColorOf(e.color, 1)
+            out[#out + 1] = { x, col, x = x, color = col }
+        end
+    end
+    table.sort(out, function(a, b) return a.x < b.x end)
+    local res = {}
+    for _, p in ipairs(out) do
+        if res[#res] and res[#res].x == p.x then res[#res] = p else res[#res + 1] = p end
+    end
+    return res
+end
+
+-- Pure, for the preview too: the plain places of the lines that are on.
+--   x      the amount in the SetValue space (for a reached colour)
+--   frac   0..1 across the bar;  off  frac * width (UI units, not snapped)
+--   width  px, clamped 1..10;  color, reached  { r, g, b, a } (reached nil when not asked)
+-- width: the span the lines cover (UI units); plainMax / mod as in R.StepPoints.
+function R.LinePlaces(cfg, plainMax, mod, width)
+    local out = {}
+    local list = type(cfg) == "table" and cfg.lines
+    if type(list) ~= "table" then return out end
+    mod = CleanMod(mod)
+    local total = PlainNum(plainMax) and plainMax > 0 and plainMax * mod or nil
+    width = PlainNum(width) and width or 0
+    for _, e in ipairs(list) do
+        if type(e) == "table" and e.off ~= true and PlainNum(e.at) then
+            local frac, x
+            if e.unit == "percent" then
+                frac = e.at / 100
+                if total then x = frac * total end
+            elseif total then
+                x = e.at * mod
+                frac = x / total
+            end
+            if frac and frac > 0 and frac <= 1 then
+                local w = PlainNum(e.width) and e.width or 1
+                w = math.max(1, math.min(10, math.floor(w + 0.5)))
+                out[#out + 1] = { x = x, frac = frac, off = frac * width, width = w,
+                    color = ColorOf(e.color, 0.8),
+                    reached = (e.reached ~= nil and x) and ColorOf(e.reached, 0.8) or nil }
+            end
+        end
+    end
+    return out
+end
+
+-- A Step colour curve: (0, base), then from each step's x on its colour.
+local function MakeStepCurve(base, pts)
+    local CU = C_CurveUtil
+    if not (CU and CU.CreateColorCurve and CreateColor) then return nil end
+    local c = CU.CreateColorCurve()
+    if Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step then c:SetType(Enum.LuaCurveType.Step) end
+    if not pts[1] or pts[1].x > 0 then
+        c:AddPoint(0, CreateColor(base[1], base[2], base[3], base[4] or 1))
+    end
+    for _, p in ipairs(pts) do
+        local k = p.color
+        c:AddPoint(p.x, CreateColor(k[1], k[2], k[3], k[4]))
+    end
+    return c
+end
+
+-- one amount-colour curve per bar ("power", "mana", "class"); built when the steps, the
+-- plain maximum, the mod or the base colour change (R.Layout: all of them come through it)
+local amt = {}
+local function PrepAmount(key, cfg, plainMax, mod, base)
+    local slot = amt[key]
+    if not slot then slot = {} amt[key] = slot end
+    local pts = R.StepPoints(cfg, plainMax, mod)
+    if #pts == 0 then
+        slot.curve, slot.sig, slot.broken = nil, nil, nil
+        return
+    end
+    local parts = { tostring(plainMax), tostring(mod), ("%.3f,%.3f,%.3f,%.3f"):format(base[1] or 1, base[2] or 1, base[3] or 1, base[4] or 1) }
+    for _, p in ipairs(pts) do
+        local k = p.color
+        parts[#parts + 1] = ("%.3f:%.3f,%.3f,%.3f,%.3f"):format(p.x, k[1], k[2], k[3], k[4])
+    end
+    local sig = table.concat(parts, "|")
+    if slot.sig == sig and (slot.curve or slot.broken) then return end
+    slot.sig = sig
+    local ok, c = pcall(MakeStepCurve, base, pts)
+    if ok and c then
+        slot.curve, slot.broken = c, nil
+    else
+        slot.curve, slot.broken = nil, true
+        if not ok and NS.Error then NS.Error("amount colours", c) end
+    end
+end
+
+-- true, r, g, b, a (the colour may be secret: it only goes to a bar) or false (no steps, or
+-- the curve failed: the caller keeps the plain colour)
+local function AmountColor(key, cur)
+    local slot = amt[key]
+    if not (slot and slot.curve) then return false end
+    local ok, r, g, b, a = pcall(slot.curve.EvaluateUnpacked, slot.curve, cur)
+    if not ok then
+        slot.curve, slot.broken = nil, true
+        if NS.Error then NS.Error("amount colours", r) end
+        return false
+    end
+    return true, r, g, b, a
+end
+
+-- Lines of one bar, on a holder frame above the fill (and above buff tints, below the text).
+-- parent: the holder (its inner edge is where a line may stand); ox / span: the part of its
+-- width the lines cover; yIn: inset top and bottom; px: one screen pixel. Re-placed by R.Layout
+-- only (also when the plain maximum changes: UNIT_MAXPOWER queues a layout).
+local function LayoutLines(F, parent, cfg, plainMax, mod, ox, span, yIn, px)
+    F.lineObjs = F.lineObjs or {}
+    local objs = F.lineObjs
+    local n = 0
+    for _, L in ipairs(R.LinePlaces(cfg, plainMax, mod, span)) do
+        n = n + 1
+        local o = objs[n]
+        if not o then
+            o = { tex = parent:CreateTexture(nil, "OVERLAY") }
+            o.tex:SetTexture(WHITE)
+            objs[n] = o
+        end
+        local x = ox + math.floor(L.off / px + 0.5) * px - math.floor(L.width / 2) * px
+        o.tex:ClearAllPoints()
+        o.tex:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -yIn)
+        o.tex:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x, yIn)
+        o.tex:SetWidth(L.width * px)
+        o.tex:SetVertexColor(unpack(L.color))
+        o.tex:Show()
+        o.curve = nil
+        if L.reached and L.x and L.x > 0 then
+            -- (0, colour), (x, reached): the game picks the colour from the amount
+            local ok, c = pcall(function()
+                local CU = C_CurveUtil
+                if not (CU and CU.CreateColorCurve and CreateColor) then return nil end
+                local cv = CU.CreateColorCurve()
+                if Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step then cv:SetType(Enum.LuaCurveType.Step) end
+                local a, b = L.color, L.reached
+                cv:AddPoint(0, CreateColor(a[1], a[2], a[3], a[4]))
+                cv:AddPoint(L.x, CreateColor(b[1], b[2], b[3], b[4]))
+                return cv
+            end)
+            if ok then o.curve = c end
+        end
+    end
+    for i = n + 1, #objs do
+        objs[i].tex:Hide()
+        objs[i].curve = nil
+    end
+end
+
+local function HideLines(F)
+    for _, o in ipairs(F.lineObjs or {}) do
+        o.tex:Hide()
+        o.curve = nil
+    end
+end
+
+----------------------------------------------------------------------------
+-- Buff colours (T-203): while one of the listed buffs is up, the bar takes its colour. The
+-- aura container (Container.lua, kind "powertint") shows one of our own StatusBars per fill
+-- while the buff is up; here they are fed the base fill's own values. List order is the
+-- priority (the first buff wins, by frame level). Entries are made by R.Layout, out of combat
+-- the container configures them.
+----------------------------------------------------------------------------
+local tintEntries = {}      -- "power" | "mana" | "class" -> { entry, ... }
+local tintSig = ""
+
+-- cfg: the bar's settings; anchor: the frame the tint covers; fills: the base fill StatusBars
+-- (one, or one per segment); shown: whether the bar is drawn now
+local function BuildTints(key, cfg, anchor, fills, shown)
+    local live = {}
+    if type(cfg) == "table" and type(cfg.buffColors) == "table" and fills and fills[1] then
+        for _, b in ipairs(cfg.buffColors) do
+            if type(b) == "table" and b.off ~= true and PlainNum(b.spell) and b.spell > 0 then
+                live[#live + 1] = b
+            end
+        end
+    end
+    -- An entry object lives as long as its buff stays at its place in the list: the container
+    -- links its slot to the object (e.tint), so a layout that changed nothing must keep the
+    -- same objects; only their fields are brought up to date.
+    local old = tintEntries[key] or {}
+    local list = {}
+    for k, b in ipairs(live) do
+        local e = old[k]
+        if not (e and e.ids[1] == b.spell) then
+            e = { kind = "powertint", unit = "player", mine = false, key = key, ids = { b.spell } }
+        end
+        e.anchor, e.fills, e.color, e.prio, e.count, e.shown = anchor, fills, ColorOf(b.color, 1), k, #live, shown
+        list[#list + 1] = e
+    end
+    tintEntries[key] = list
+end
+
+-- a bar shown or hidden: its tint bars follow (they sit outside the bar's frames)
+local function ShowTints(key, on)
+    for _, e in ipairs(tintEntries[key] or {}) do
+        e.shown = on
+        local p = e.tint
+        if p then
+            for _, sb in ipairs(p.bars) do pcall(sb.SetAlpha, sb, on and 1 or 0) end
+        end
+    end
+end
+
+-- hands the entries to the container when they changed (a signature of the plain parts)
+local function PublishTints()
+    -- the texture is part of the signature: the tint bars take it when the slots are styled
+    local parts, flat = { "tex:" .. tostring(NS.db and NS.db.resources and NS.db.resources.texture) }, {}
+    for _, key in ipairs({ "power", "mana", "class", "classpt" }) do
+        for _, e in ipairs(tintEntries[key] or {}) do
+            local c = e.color
+            parts[#parts + 1] = ("%s:%d:%d/%d:%d:%s:%.3f,%.3f,%.3f,%.3f:%s"):format(key, e.ids[1], e.prio, e.count,
+                #e.fills, tostring(e.anchor) .. tostring(e.fills[1]), c[1], c[2], c[3], c[4], e.csig or "")
+            flat[#flat + 1] = e
+        end
+    end
+    local sig = table.concat(parts, "|")
+    if sig == tintSig then return end
+    tintSig = sig
+    if NS.Containers and NS.Containers.SetTints then
+        local ok, err = pcall(NS.Containers.SetTints, flat)
+        if not ok and NS.Error then NS.Error("buff colours", err) end
+    end
+end
+
+-- Feed the tint bars of fill i the base fill's own range and value (secret values only go to
+-- the bars). A refused call (the slot locked in combat) just leaves that frame as it was.
+local function FeedTints(key, i, lo, hi, v, smooth)
+    local list = tintEntries[key]
+    if not list then return end
+    for _, e in ipairs(list) do
+        local p = e.tint
+        -- a per-point entry (T-210) holds bars for the points in e.pmap only
+        local j = p and (e.pmap and e.pmap[i] or (not e.pmap and i))
+        local sb = j and p.bars[j]
+        if sb then
+            if e.solid then
+                -- "next point" tint: the whole point's area, its colour from the curve
+                pcall(sb.SetMinMaxValues, sb, 0, 1)
+                pcall(sb.SetValue, sb, 1)
+            else
+                pcall(sb.SetMinMaxValues, sb, lo, hi)
+                if smooth and SMOOTH then pcall(sb.SetValue, sb, v, SMOOTH) else pcall(sb.SetValue, sb, v) end
+            end
+            local cv = e.curves and e.curves[j]
+            if cv then
+                -- the colour comes from the amount; it may be secret and only goes to the bar
+                local ok, r, g, b, a = pcall(cv.EvaluateUnpacked, cv, v)
+                if ok then pcall(sb.SetStatusBarColor, sb, r, g, b, a) end
+            end
+        end
+    end
+end
+
+-- each update: the lines with a reached colour take their colour from the amount
+local function UpdateLineColours(F, cur)
+    for _, o in ipairs(F.lineObjs or {}) do
+        local cv = o.curve
+        if cv then
+            local ok, r, g, b, a = pcall(cv.EvaluateUnpacked, cv, cur)
+            if ok then o.tex:SetVertexColor(r, g, b, a) else o.curve = nil end
+        end
+    end
 end
 
 -- The geometry of the Dominion of Argus bar, shared by the bar and the preview.
@@ -452,6 +824,479 @@ local function TextOf(pt, token, mode)
     return mode
 end
 
+----------------------------------------------------------------------------
+-- Per-point colours of the class resource (T-210)
+-- NS.db.resources.class.points[key] = { rules = { { which = "fixed"|"newest"|"next", point,
+-- color, buff, off } }, charged = { on, color }, runes = { on, ready, recharging, soonest },
+-- regen = { on, color } }; key: R.ClassKey(). Rules are piecewise constant in the raw amount x,
+-- so for each point the winner is worked out HERE, from plain numbers, for every interval of x,
+-- and handed to the game as a Step colour curve of x: the (secret) amount only ever goes into
+-- EvaluateUnpacked and the colour comes back into a bar. Priority: a buff rule that is up
+-- (an aura-container slot, Container.lua "powertint") beats an always rule, which beats the
+-- amount steps and the plain colour; lines stay on top.
+----------------------------------------------------------------------------
+
+local POINT_KEYS = { SoulShards = true, ComboPoints = true, HolyPower = true, Chi = true,
+    ArcaneCharges = true, Essence = true, Runes = true }
+local CLEAR = { 0, 0, 0, 0 }
+
+-- the Enum.PowerType key of the class resource (or of pt), or nil
+function R.ClassKey(pt)
+    pt = pt or R.ClassPower()
+    if not pt then return nil end
+    for k, v in pairs(PT) do
+        if v == pt and POINT_KEYS[k] then return k end
+    end
+    return nil
+end
+
+local function PointCfg(key)
+    local c = NS.db and NS.db.resources and NS.db.resources.class
+    local p = c and c.points
+    if key and type(p) == "table" and type(p[key]) == "table" then return p[key] end
+    return nil
+end
+
+-- the usable rules of a key's settings, in priority order:
+-- { which, point (fixed), color = {r,g,b,a}, buff = spellID|nil }
+local function NormRules(pc, n)
+    local out = {}
+    local list = type(pc) == "table" and pc.rules
+    if type(list) ~= "table" then return out end
+    for _, r in ipairs(list) do
+        if type(r) == "table" and r.off ~= true then
+            local which, ok = r.which, true
+            local point
+            if which == "fixed" then
+                point = PlainNum(r.point) and math.floor(r.point + 0.5) or nil
+                ok = point ~= nil and point >= 1 and (not n or n < 1 or point <= n)
+            elseif which ~= "newest" and which ~= "next" then
+                ok = false
+            end
+            local buff
+            if ok and r.buff ~= nil then
+                if PlainNum(r.buff) and r.buff > 0 then buff = r.buff else ok = false end
+            end
+            if ok then out[#out + 1] = { which = which, point = point, color = ColorOf(r.color, 1), buff = buff } end
+        end
+    end
+    return out
+end
+
+-- does a rule apply to point i at the plain amount x (n points of m raw units each)? and to
+-- what: "fill" (the point's fill) or "bg" (the empty point, the one filling)
+local function RuleHits(r, i, n, m, x)
+    if r.which == "fixed" then return r.point == i, "fill" end
+    if r.which == "newest" then return x >= i * m and (i == n or x < (i + 1) * m), "fill" end
+    return x >= (i - 1) * m and x < i * m, "bg"
+end
+
+-- the winning colour for point i at x: a rule whose buff is up first, then the always rules
+local function PickRule(rules, i, n, m, x, buffsUp, kind)
+    if buffsUp then
+        for _, r in ipairs(rules) do
+            if r.buff and buffsUp[r.buff] then
+                local hit, k = RuleHits(r, i, n, m, x)
+                if hit and k == kind then return r.color end
+            end
+        end
+    end
+    for _, r in ipairs(rules) do
+        if not r.buff then
+            local hit, k = RuleHits(r, i, n, m, x)
+            if hit and k == kind then return r.color end
+        end
+    end
+    return nil
+end
+
+-- Pure, for the sample: the colour of each point at the plain amount x.
+--   cfg: the key's settings table; n points of mod raw units; buffsUp: { [spellID] = true }
+--   returns { [i] = { fill = {r,g,b,a}|nil, bg = {r,g,b,a}|nil } }, i = 1..n (nil: the normal colour)
+function R.PointColours(cfg, n, mod, x, buffsUp)
+    local out = {}
+    n = PlainNum(n) and math.max(0, math.floor(n)) or 0
+    mod = CleanMod(mod)
+    x = PlainNum(x) and x or 0
+    local rules = NormRules(cfg, n)
+    for i = 1, n do
+        out[i] = { fill = PickRule(rules, i, n, mod, x, buffsUp or {}, "fill"),
+            bg = PickRule(rules, i, n, mod, x, buffsUp or {}, "bg") }
+    end
+    return out
+end
+
+-- A Step curve for point i over the ALWAYS rules (buff rules are slots of their own): the
+-- colour of the winner on each interval of x, clear where none applies. nil when none ever does.
+local function PointCurve(rules, i, n, m, kind)
+    local bps = (kind == "fill") and { 0, i * m, (i + 1) * m } or { 0, (i - 1) * m, i * m }
+    table.sort(bps)
+    local pts, any, last = {}, false, nil
+    for _, x in ipairs(bps) do
+        if x ~= last and x <= (n + 1) * m then
+            local c = PickRule(rules, i, n, m, x, nil, kind)
+            if c then any = true end
+            pts[#pts + 1] = { x = x, color = c or CLEAR }
+        end
+        last = x
+    end
+    if not any then return nil end
+    return MakeStepCurve(CLEAR, pts)
+end
+
+-- a curve for a buff rule's tint bar on point i: its colour only where the rule hits
+local function BuffPointCurve(r, i, n, m, kind)
+    local pts
+    if kind == "fill" then
+        pts = { { x = 0, color = CLEAR }, { x = i * m, color = r.color } }
+        if i < n then pts[3] = { x = (i + 1) * m, color = CLEAR } end
+    else
+        pts = (i == 1) and { { x = 0, color = r.color } } or
+            { { x = 0, color = CLEAR }, { x = (i - 1) * m, color = r.color } }
+        pts[#pts + 1] = { x = i * m, color = CLEAR }
+    end
+    return MakeStepCurve(CLEAR, pts)
+end
+
+-- the layers of each point: R.frames.class.pts[i] = { rule (fill overlay bar), under (texture
+-- under the fill), cb (charged), regen }, made when a setting asks for them
+local function PointRegion(F, i)
+    if F.look == "bar" then return F.slices and F.slices[i] end
+    return F.segs[i] and F.segs[i].sb
+end
+
+local function HidePoints(F)
+    F.ptsOn = false
+    F.ptSig = nil
+    for _, P in ipairs(F.pts or {}) do
+        P.ruleOn, P.underOn, P.cbOn, P.regenOn = false, false, false, false
+        if P.rule then P.rule:Hide() end
+        if P.cb then P.cb:Hide() end
+        if P.regen then P.regen:Hide() end
+        for _, t in pairs(P.unders or {}) do t:Hide() end
+    end
+end
+
+local function NewPointBar(parent)
+    local sb = CreateFrame("StatusBar", nil, parent)
+    sb:SetStatusBarColor(0, 0, 0, 0)
+    return sb
+end
+
+-- the plain set of charged combo points (nil: unknown), kept while the game hides it
+local function ReadCharged()
+    if not GetUnitChargedPowerPoints then return nil end
+    local ok, t = pcall(GetUnitChargedPowerPoints, "player")
+    if not ok then return nil end
+    if issecret(t) then return false end
+    local set = {}
+    if type(t) == "table" then
+        for _, v in ipairs(t) do
+            if issecret(v) then return false end
+            if PlainNum(v) then set[v] = true end
+        end
+    end
+    return true, set
+end
+
+-- true: the game answers plainly, false: it hides the answer (in combat), nil: no such API
+function R.ChargedReadable()
+    local r = ReadCharged()
+    return r
+end
+
+local function ApplyCharged(F)
+    if not (F.pts and F.ptsOn) then return end
+    local ok, set = ReadCharged()
+    if ok == true then
+        F.chargedSet = set
+    elseif ok == false then
+        return      -- hidden: what was last plain stays
+    else
+        F.chargedSet = F.chargedSet or {}
+    end
+    for i, P in ipairs(F.pts) do
+        if P.cb and P.cbOn then P.cb:SetAlpha(F.chargedSet[i] and 1 or 0) end
+    end
+end
+function R.UpdateCharged()
+    local F = R.frames.class
+    if F then ApplyCharged(F) end
+end
+
+-- the rune state colours { ready, recharging, soonest } (each nil: the usual look), or nil
+function R.RuneColours()
+    local pc = PointCfg("Runes")
+    local rn = pc and pc.runes
+    if type(rn) ~= "table" or rn.on ~= true then return nil end
+    local out = {}
+    for _, k in ipairs({ "ready", "recharging", "soonest" }) do
+        if type(rn[k]) == "table" then out[k] = ColorOf(rn[k], 1) end
+    end
+    return out
+end
+
+-- /mab debug: what the per-point colours stand on (T-210); lines go to print
+function R.PointsDebug(print)
+    local pt = R.ClassPower()
+    local key = R.ClassKey(pt)
+    if not pt then print("class points: no class resource for this spec") return end
+    local okS, sec = false, nil
+    if issecretvalue then okS, sec = pcall(function() return issecretvalue(UnitPower("player", pt)) end) end
+    local sec2
+    if GetPowerTypeSecrecy then
+        local ok, v = pcall(GetPowerTypeSecrecy, pt)
+        sec2 = ok and tostring(v) or "error"
+    end
+    local mx = UnitPowerMax and UnitPowerMax("player", pt)
+    local pc = PointCfg(key)
+    local nr = 0
+    for _ in ipairs(NormRules(pc, nil)) do nr = nr + 1 end
+    local slots = #(tintEntries.classpt or {})
+    local ch = R.ChargedReadable()
+    local buff = "n/a"
+    if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
+        local ok, a = pcall(C_UnitAuras.GetPlayerAuraBySpellID, 1260269)
+        buff = ok and (a and "visible" or "not up / hidden") or "error"
+    end
+    print(("class points: %s power type %s, UnitPower secret now: %s, secrecy %s, plain max %s"):format(
+        tostring(key), tostring(pt), okS and tostring(sec) or "?", tostring(sec2), tostring(PlainNum(mx) and mx or "secret")))
+    print(("  rules %d, buff slots %d, charged readable: %s, buff 1260269 (Shard Instability): %s"):format(
+        nr, slots, ch == nil and "no API" or tostring(ch), buff))
+end
+
+-- buff rules: one tint slot per rule (entries kept while their rule stays: see BuildTints)
+local function BuildPointTints(F, buffed, n, m, shown)
+    local old = tintEntries.classpt or {}
+    local list = {}
+    for k, r in ipairs(buffed) do
+        local e = old[k]
+        local ident = r.which .. ":" .. tostring(r.point)
+        if not (e and e.ids[1] == r.buff and e.ident == ident) then
+            e = { kind = "powertint", unit = "player", mine = false, key = "classpt", ids = { r.buff },
+                ident = ident, levelBase = 20 }
+        end
+        local fills, points, pmap = {}, {}, {}
+        if r.which == "fixed" then
+            points[1] = r.point
+        else
+            for i = 1, n do points[i] = i end
+        end
+        for j, i in ipairs(points) do
+            local region = PointRegion(F, i)
+            if not region then return end
+            fills[j] = region
+            pmap[i] = j
+        end
+        local csig = ("%d|%d|%.3f,%.3f,%.3f,%.3f"):format(n, m, r.color[1], r.color[2], r.color[3], r.color[4])
+        e.anchor, e.fills, e.points, e.pmap = F.anchor, fills, points, pmap
+        e.color, e.prio, e.count, e.shown = r.color, k, #buffed, shown
+        e.solid = r.which == "next" or nil
+        if r.which == "fixed" then
+            e.curves, e.csig = nil, csig
+        elseif e.csig ~= csig or not e.curves then
+            local curves = {}
+            for j, i in ipairs(points) do
+                local ok, c = pcall(BuffPointCurve, r, i, n, m, r.which == "newest" and "fill" or "bg")
+                curves[j] = ok and c or nil
+            end
+            e.curves, e.csig = curves, csig
+        end
+        list[#list + 1] = e
+    end
+    tintEntries.classpt = list
+end
+
+-- Layout (R.Layout, out of combat): holders, the layers each point needs, curves when the
+-- settings changed, the buff slots. Nothing is made while no rule / charged / regen is set.
+local function LayoutPoints(F, s, pt, n, mod, W, bpx, px)
+    local key = R.ClassKey(pt)
+    local pc = (pt ~= PT.Runes) and PointCfg(key) or nil
+    local rules = NormRules(pc, n)
+    local always, buffed = {}, {}
+    for _, r in ipairs(rules) do
+        if r.buff then buffed[#buffed + 1] = r else always[#always + 1] = r end
+    end
+    local charged = key == "ComboPoints" and pc and type(pc.charged) == "table" and pc.charged.on == true and pc.charged or nil
+    local regen = key == "Essence" and pc and type(pc.regen) == "table" and pc.regen.on == true and pc.regen or nil
+    if #rules == 0 and not charged and not regen then
+        HidePoints(F)
+        BuildPointTints(F, {}, n, mod, false)
+        return
+    end
+    F.pts = F.pts or {}
+    if not F.ruleHolder then
+        F.chargeHolder = CreateFrame("Frame", nil, F.anchor)
+        F.chargeHolder:SetAllPoints()
+        F.chargeHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 4)
+        F.ruleHolder = CreateFrame("Frame", nil, F.anchor)
+        F.ruleHolder:SetAllPoints()
+        F.ruleHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 5)
+    end
+    -- the one bar: a slice frame per point, laid like the dividers
+    if F.look == "bar" and F.one then
+        F.slices = F.slices or {}
+        local inner = math.max(px, W - 2 * bpx)
+        for i = 1, n do
+            local fr = F.slices[i]
+            if not fr then
+                fr = CreateFrame("Frame", nil, F.anchor)
+                F.slices[i] = fr
+            end
+            local x0 = math.floor(inner * (i - 1) / n / px + 0.5) * px
+            local x1 = math.floor(inner * i / n / px + 0.5) * px
+            fr:ClearAllPoints()
+            fr:SetPoint("TOPLEFT", F.one.sb, "TOPLEFT", x0, 0)
+            fr:SetPoint("BOTTOMLEFT", F.one.sb, "BOTTOMLEFT", x0, 0)
+            fr:SetWidth(math.max(px, x1 - x0))
+        end
+        for i = n + 1, #F.slices do F.slices[i]:ClearAllPoints() end
+    end
+    -- curves, rebuilt only when what they depend on changed
+    local parts = { tostring(key), tostring(n), tostring(mod), tostring(F.look), tostring(charged ~= nil), tostring(regen ~= nil) }
+    for _, r in ipairs(always) do
+        local c = r.color
+        parts[#parts + 1] = ("%s:%s:%.3f,%.3f,%.3f,%.3f"):format(r.which, tostring(r.point), c[1], c[2], c[3], c[4])
+    end
+    if regen then
+        local c = ColorOf(regen.color, 1)
+        parts[#parts + 1] = ("regen:%.3f,%.3f,%.3f,%.3f"):format(c[1], c[2], c[3], c[4])
+    end
+    local sig = table.concat(parts, "|")
+    local rebuild = F.ptSig ~= sig
+    F.ptSig = sig
+    -- the base fill's own texture (R.Layout styles it from the ROOT settings: `s` here is the
+    -- class table, which has none, so it must not be read from it); fetched on every layout
+    local tex = NS.Media.Fetch("statusbar", DB().texture)
+    local lookKey = F.look == "bar" and "bar" or "seg"
+    for i = 1, n do
+        local region = PointRegion(F, i)
+        local P = F.pts[i]
+        if not P then P = { unders = {} } F.pts[i] = P end
+        if region then
+            if rebuild then
+                local okF, cf = pcall(PointCurve, always, i, n, mod, "fill")
+                local okB, cb = pcall(PointCurve, always, i, n, mod, "bg")
+                P.fillCurve, P.bgCurve = okF and cf or nil, okB and cb or nil
+                P.regenCurve = nil
+                if regen then
+                    local c = ColorOf(regen.color, 1)
+                    local ok, cv = pcall(BuffPointCurve, { color = c }, i, n, mod, "bg")
+                    P.regenCurve = ok and cv or nil
+                end
+            end
+            -- the fill overlay (fixed / newest rules)
+            P.ruleOn = P.fillCurve ~= nil
+            if P.ruleOn then
+                if not P.rule then P.rule = NewPointBar(F.ruleHolder) end
+                P.rule:ClearAllPoints()
+                P.rule:SetAllPoints(region)
+                P.rule:SetStatusBarTexture(tex)
+                P.rule:Show()
+            elseif P.rule then
+                P.rule:Hide()
+            end
+            -- the underlay of the empty point (next rule): a texture between the background and the fill
+            P.underOn = P.bgCurve ~= nil
+            for k, t in pairs(P.unders) do if k ~= lookKey then t:Hide() end end
+            if P.underOn then
+                local t = P.unders[lookKey]
+                if not t then
+                    local owner = (F.look == "bar") and F.one.sb or region
+                    t = owner:CreateTexture(nil, "BACKGROUND", nil, 1)
+                    P.unders[lookKey] = t
+                end
+                -- the bar's texture over the whole point, as a full fill would show it
+                t:SetTexture(tex)
+                t:SetTexCoord(0, 1, 0, 1)
+                t:ClearAllPoints()
+                t:SetAllPoints(region)
+                t:Show()
+            elseif P.unders[lookKey] then
+                P.unders[lookKey]:Hide()
+            end
+            -- charged combo points: a plain colour, shown on the charged ones
+            P.cbOn = charged ~= nil
+            if P.cbOn then
+                if not P.cb then P.cb = NewPointBar(F.chargeHolder) end
+                local c = ColorOf(charged.color, 1)
+                P.cb:ClearAllPoints()
+                P.cb:SetAllPoints(region)
+                P.cb:SetStatusBarTexture(tex)
+                P.cb:SetStatusBarColor(c[1], c[2], c[3], c[4])
+                P.cb:SetAlpha((F.chargedSet and F.chargedSet[i]) and 1 or 0)
+                P.cb:Show()
+            elseif P.cb then
+                P.cb:Hide()
+            end
+            -- essence: the filling point's partial refill, under the next-point curve's alpha
+            P.regenOn = regen ~= nil and P.regenCurve ~= nil
+            if P.regenOn then
+                if not P.regen then P.regen = NewPointBar(F.chargeHolder) end
+                P.regen:ClearAllPoints()
+                P.regen:SetAllPoints(region)
+                P.regen:SetStatusBarTexture(tex)
+                P.regen:SetMinMaxValues(0, 1000)
+                P.regen:Show()
+            elseif P.regen then
+                P.regen:Hide()
+            end
+        end
+    end
+    for i = n + 1, #F.pts do
+        local P = F.pts[i]
+        P.ruleOn, P.underOn, P.cbOn, P.regenOn = false, false, false, false
+        if P.rule then P.rule:Hide() end
+        if P.cb then P.cb:Hide() end
+        if P.regen then P.regen:Hide() end
+        for _, t in pairs(P.unders) do t:Hide() end
+    end
+    F.ptsOn = true
+    F.regenAny = regen ~= nil
+    BuildPointTints(F, buffed, n, mod, F.cOn and true or false)
+    ApplyCharged(F)
+end
+
+-- each update (the class resource's power events and frames): the layers follow the raw amount
+local function UpdatePoints(F, raw)
+    if not (F.pts and F.ptsOn) then return end
+    local m = F.mod
+    -- read once; it may be secret, so it only goes to SetValue (no test, no `or`)
+    local partial, havePartial = nil, false
+    if F.regenAny and UnitPartialPower then
+        local ok, v = pcall(UnitPartialPower, "player", PT.Essence)
+        if ok then partial, havePartial = v, true end
+    end
+    for i = 1, F.n do
+        local P = F.pts[i]
+        if P then
+            local lo, hi = (i - 1) * m, i * m
+            if P.ruleOn then
+                P.rule:SetMinMaxValues(lo, hi)
+                P.rule:SetValue(raw)
+                local ok, r, g, b, a = pcall(P.fillCurve.EvaluateUnpacked, P.fillCurve, raw)
+                if ok then P.rule:SetStatusBarColor(r, g, b, a) end
+            end
+            if P.underOn then
+                local t = P.unders[F.look == "bar" and "bar" or "seg"]
+                if t then
+                    local ok, r, g, b, a = pcall(P.bgCurve.EvaluateUnpacked, P.bgCurve, raw)
+                    if ok then t:SetVertexColor(r, g, b, a) end
+                end
+            end
+            if P.cbOn then
+                P.cb:SetMinMaxValues(lo, hi)
+                P.cb:SetValue(raw)
+            end
+            if P.regenOn then
+                if havePartial then pcall(P.regen.SetValue, P.regen, partial) end
+                local ok, r, g, b, a = pcall(P.regenCurve.EvaluateUnpacked, P.regenCurve, raw)
+                if ok then P.regen:SetStatusBarColor(r, g, b, a) end
+            end
+        end
+    end
+end
+
 -- A power fills a bar and its text: the power bar (the power the player has
 -- now) and the extra mana bar share this, so they look and smooth alike.
 -- cur / mx stay opaque: they only reach the bar and the text.
@@ -461,11 +1306,18 @@ local function FillPower(F, cfg, pt, token)
     local sb = F.bar.sb
     sb:SetMinMaxValues(0, mx)
     if s.smooth and SMOOTH then sb:SetValue(cur, SMOOTH) else sb:SetValue(cur) end
-    if cfg.colorByType then
+    -- colour steps by amount (the curve already holds the plain colour below the first step);
+    -- the colour may be secret: it only goes to the bar
+    local have, r, g, b, a = AmountColor(F.key, cur)
+    if have then
+        sb:SetStatusBarColor(r, g, b, a)
+    elseif cfg.colorByType then
         sb:SetStatusBarColor(PowerColor(token, pt))
     else
         sb:SetStatusBarColor(unpack(cfg.color))
     end
+    UpdateLineColours(F, cur)
+    FeedTints(F.key, 1, 0, mx, cur, s.smooth)
     local mode = TextOf(pt, token, cfg.text)
     if mode == "none" then
         F.text:SetText("")
@@ -1069,19 +1921,26 @@ local function UpdateRunes(F)
         order[i] = e
     end
     pcall(table.sort, order, function(a, c) return a.left < c.left end)
+    -- colours by state (T-210): ready / recharging / the soonest one back
+    local rc = R.RuneColours()
+    local soonestDone = false
     for i = 1, 6 do
         local seg, e = F.segs[i], order[i]
         if seg then
             local sb = seg.sb
-            if e.ready or e.left <= 0 or not Plain(e.start) then
+            if not Plain(e.start) or not Plain(e.ready) or e.ready or e.left <= 0 then
                 sb:SetMinMaxValues(0, 1)
                 sb:SetValue(1)
-                sb:SetStatusBarColor(r, g, b, 1)
+                local c = rc and rc.ready
+                if c then sb:SetStatusBarColor(c[1], c[2], c[3], c[4]) else sb:SetStatusBarColor(r, g, b, 1) end
             else
                 recharging = true
                 sb:SetMinMaxValues(e.start, e.start + e.dur)
                 sb:SetValue(now)
-                sb:SetStatusBarColor(r * 0.55, g * 0.55, b * 0.55, 1)
+                local c = rc and ((not soonestDone and rc.soonest) or rc.recharging)
+                soonestDone = true
+                if c then sb:SetStatusBarColor(c[1], c[2], c[3], c[4])
+                else sb:SetStatusBarColor(r * 0.55, g * 0.55, b * 0.55, 1) end
             end
         end
     end
@@ -1114,12 +1973,30 @@ function R.UpdateClass()
     local raw = F.mod > 1 and UnitPower("player", pt, true) or UnitPower("player", pt)
     local r, g, b = ClassColor(pt)
     if not s.class.colorByType then r, g, b = unpack(s.class.color) end
-    for i = 1, F.n do
-        local sb = F.segs[i].sb
-        sb:SetMinMaxValues((i - 1) * F.mod, i * F.mod)
+    if F.look == "bar" and F.one then
+        -- one fill over every point: 0 to max (in raw units), so partial points fill smoothly
+        local sb = F.one.sb
+        sb:SetMinMaxValues(0, F.n * F.mod)
         sb:SetValue(raw)
-        sb:SetStatusBarColor(r, g, b, 1)
+        FeedTints("class", 1, 0, F.n * F.mod, raw)
+    else
+        for i = 1, F.n do
+            local sb = F.segs[i].sb
+            sb:SetMinMaxValues((i - 1) * F.mod, i * F.mod)
+            sb:SetValue(raw)
+            FeedTints("class", i, (i - 1) * F.mod, i * F.mod, raw)
+        end
     end
+    -- colour steps by amount, the same raw value for every fill; else the plain colour
+    local have, cr, cg, cb, ca = AmountColor("class", raw)
+    if have then ColourClassFill(F, cr, cg, cb, ca) else ColourClassFill(F, r, g, b) end
+    -- per-point layers and buff slots (T-210): the same raw value, one range per point
+    local okP, errP = pcall(UpdatePoints, F, raw)
+    if not okP and NS.Error then NS.Error("class points", errP) end
+    for i = 1, F.n do
+        FeedTints("classpt", i, (i - 1) * F.mod, i * F.mod, raw)
+    end
+    UpdateLineColours(F, raw)
     -- the count: a secret number is fine to hand to the text as it is
     if F.text:IsShown() then F.text:SetText(UnitPower("player", pt)) end
 end
@@ -1302,7 +2179,15 @@ function R.Layout()
     do  -- whole pixels, a border exactly borderSize pixels wide
         local px, W, H = NS.SegmentRow(P.anchor, s.power.width, s.power.height, 1, 1, s.border and s.borderSize or 0)
         P.anchor:SetSize(W, H)
-        StyleBordered(P.bar, s, W, H, s.border and math.floor(s.borderSize + 0.5) * px or 0)
+        local pb = s.border and math.floor(s.borderSize + 0.5) * px or 0
+        StyleBordered(P.bar, s, W, H, pb)
+        -- colour steps and lines (T-202), from plain numbers
+        local ppt, ptoken = UnitPowerType("player")
+        local pmax = PlainMaxOf(ppt)
+        local base = s.power.colorByType and { PowerColor(ptoken, ppt) } or s.power.color
+        PrepAmount("power", s.power, pmax, 1, base)
+        LayoutLines(P, P.linesHolder, s.power, pmax, 1, 0, math.max(px, W - 2 * pb), 0, px)
+        BuildTints("power", s.power, P.bar.sb, { P.bar.sb }, pOn and true or false)
     end
     SetFont(P.text, s, s.fontSize)
     P.text:ClearAllPoints()
@@ -1331,24 +2216,96 @@ function R.Layout()
         F.rowBorder:SetShown(shared and bp > 0)
         F.rowBorder:SetVertexColor(unpack(s.borderColor))
         local own = shared and 0 or math.floor(bp + 0.5) * px
-        for i = 1, n do
-            local seg = Seg(F, i)
-            StyleBordered(seg, s, segs[i].w, segH, own)
-            if shared and bpx > 0 then
-                -- the outline reaches out over the row's border: b-wide dividers
-                seg.border:ClearAllPoints()
-                seg.border:SetPoint("TOPLEFT", -bpx, bpx)
-                seg.border:SetPoint("BOTTOMRIGHT", bpx, -bpx)
-                seg.border:SetThickness(bpx)
-                seg.border:Show()
+        F.look = R.ClassLook()
+        if F.look == "bar" then
+            -- one bordered bar as big as the row, dividers between the points
+            for i = 1, #F.segs do F.segs[i]:Hide() end
+            F.rowBorder:Hide()
+            local one = One(F)
+            StyleBordered(one, s, W, H, bpx)
+            one:ClearAllPoints()
+            one:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", 0, 0)
+            one:Show()
+            local c = s.class
+            local dpx = math.max(1, math.floor((tonumber(c.dividerWidth) or 1) + 0.5))
+            local col = (type(c.dividerColor) == "table" and c.dividerColor) or { 0, 0, 0, 1 }
+            local inner = math.max(px, W - 2 * bpx)
+            for i = 1, n - 1 do
+                local d = one.divs[i]
+                if not d then
+                    -- on a frame above the per-point layers (T-210), under the lines
+                    if not F.divHolder then
+                        F.divHolder = CreateFrame("Frame", nil, F.anchor)
+                        F.divHolder:SetAllPoints()
+                        F.divHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 28)
+                    end
+                    d = F.divHolder:CreateTexture(nil, "OVERLAY")
+                    d:SetTexture(WHITE)
+                    one.divs[i] = d
+                end
+                -- at i/n of the inner width, on whole pixels
+                local x = math.floor(inner * i / n / px + 0.5) * px - math.floor(dpx / 2) * px
+                d:ClearAllPoints()
+                d:SetPoint("TOPLEFT", one.sb, "TOPLEFT", x, 0)
+                d:SetPoint("BOTTOMLEFT", one.sb, "BOTTOMLEFT", x, 0)
+                d:SetWidth(dpx * px)
+                d:SetVertexColor(col[1] or 0, col[2] or 0, col[3] or 0, col[4] or 1)
+                d:Show()
             end
-            seg:ClearAllPoints()
-            seg:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", segs[i].x, -top)
-            seg:Show()
+            for i = n, #one.divs do one.divs[i]:Hide() end
+        else
+            if F.one then F.one:Hide() end
+            for i = 1, n do
+                local seg = Seg(F, i)
+                StyleBordered(seg, s, segs[i].w, segH, own)
+                if shared and bpx > 0 then
+                    -- the outline reaches out over the row's border: b-wide dividers
+                    seg.border:ClearAllPoints()
+                    seg.border:SetPoint("TOPLEFT", -bpx, bpx)
+                    seg.border:SetPoint("BOTTOMRIGHT", bpx, -bpx)
+                    seg.border:SetThickness(bpx)
+                    seg.border:Show()
+                end
+                seg:ClearAllPoints()
+                seg:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", segs[i].x, -top)
+                seg:Show()
+            end
+            for i = n + 1, #F.segs do F.segs[i]:Hide() end
         end
-        for i = n + 1, #F.segs do F.segs[i]:Hide() end
     else
         F.anchor:SetSize(s.class.width, s.class.height)
+        F.look = "segments"
+        if F.one then F.one:Hide() end
+    end
+    -- colour steps and lines of the class resource (T-202). The x space is the fill's: raw
+    -- units (points * mod). Runes colour themselves; they get neither.
+    if pt and pt ~= PT.Runes then
+        local n, mod = F.n, F.mod
+        local cr, cg, cb = ClassColor(pt)
+        local base = s.class.colorByType and { cr, cg, cb, 1 } or s.class.color
+        PrepAmount("class", s.class, n, mod, base)
+        local px = NS.PixelSize(F.anchor)
+        local bpx = math.floor((s.border and s.borderSize or 0) + 0.5) * px
+        local W = F.anchor:GetWidth()
+        if F.look == "bar" then
+            LayoutLines(F, F.linesHolder, s.class, n, mod, bpx, math.max(px, W - 2 * bpx), bpx, px)
+        else
+            -- segments: over the whole row
+            LayoutLines(F, F.linesHolder, s.class, n, mod, 0, W, 0, px)
+        end
+        -- buff colours: one tint bar over the one bar, or one over each segment
+        local fills = ClassFills(F)
+        BuildTints("class", s.class, F.anchor, fills, cOn and true or false)
+        -- per-point colours, charged points, essence regen (T-210)
+        F.cOn = cOn and true or false
+        local okP, errP = pcall(LayoutPoints, F, s.class, pt, n, mod, W, bpx, px)
+        if not okP and NS.Error then NS.Error("class points", errP) end
+    else
+        PrepAmount("class", nil, nil, 1, { 1, 1, 1, 1 })
+        HideLines(F)
+        BuildTints("class", nil)
+        HidePoints(F)
+        tintEntries.classpt = {}
     end
     SetFont(F.text, s, s.class.fontSize or s.fontSize)
     F.text:ClearAllPoints()
@@ -1376,6 +2333,13 @@ function R.Layout()
             E.anchor:SetSize(W, H)
             local b = s.border and math.floor(s.borderSize + 0.5) * px or 0
             StyleBordered(E.bar, s, W, H, b)
+            if key == "mana" then
+                local mmax = PlainMaxOf(PT.Mana)
+                local base = c.colorByType and { PowerColor("MANA", PT.Mana) } or c.color
+                PrepAmount("mana", c, mmax, 1, base)
+                LayoutLines(E, E.linesHolder, c, mmax, 1, 0, math.max(px, W - 2 * b), 0, px)
+                BuildTints("mana", c, E.bar.sb, { E.bar.sb }, show and true or false)
+            end
             SetFont(E.text, s, s.fontSize)
             E.text:ClearAllPoints()
             local ep = c.textPos or "CENTER"
@@ -1385,6 +2349,7 @@ function R.Layout()
         elseif E then
             E.anchor:Hide()
         end
+        if key == "mana" and not IsOn("mana") then BuildTints("mana", nil) end
     end
     -- UNIT_AURA is watched only while the Soul Fragments bar is on
     R.SoulsActive(IsOn("souls"))
@@ -1393,6 +2358,13 @@ function R.Layout()
     if NS.DoomWinds then NS.DoomWinds.SetActive(IsOn("doomwinds")) end
     LayoutDominion(s, show)
     if NS.Dominion then NS.Dominion.SetActive(IsOn("dominion")) end
+
+    -- buff colour slots: handed over when changed, faded with their bars (T-203)
+    PublishTints()
+    ShowTints("power", pOn and true or false)
+    ShowTints("mana", IsOn("mana") and show and true or false)
+    ShowTints("class", cOn and true or false)
+    ShowTints("classpt", cOn and true or false)
 
     R.ApplyPositions()
     R.UpdatePower()
@@ -1447,6 +2419,8 @@ ev:SetScript("OnEvent", function(_, event, unit, powerToken)
         QueueLayout()
     elseif event == "RUNE_POWER_UPDATE" then
         R.UpdateClass()
+    elseif event == "UNIT_POWER_POINT_CHARGE" then
+        R.UpdateCharged()
     elseif event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then
         -- a screen pixel is a different size now: re-snap everything
         QueueLayout()
@@ -1479,10 +2453,21 @@ poll:SetScript("OnUpdate", function()
 end)
 
 function R.Init()
+    -- new buff-colour slots start empty: fed once the container has configured them (T-203)
+    if NS.Containers then
+        NS.Containers.onTintsApplied = function()
+            R.UpdatePower()
+            R.UpdateMana()
+            R.UpdateClass()
+        end
+    end
     ev:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")
     ev:RegisterUnitEvent("UNIT_MAXPOWER", "player")
     ev:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
     ev:RegisterEvent("RUNE_POWER_UPDATE")
+    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("UNIT_POWER_POINT_CHARGE") then
+        ev:RegisterUnitEvent("UNIT_POWER_POINT_CHARGE", "player")
+    end
     ev:RegisterUnitEvent("UNIT_MAXHEALTH", "player")
     ev:RegisterEvent("PLAYER_REGEN_DISABLED")
     ev:RegisterEvent("PLAYER_REGEN_ENABLED")

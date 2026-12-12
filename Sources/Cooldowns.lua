@@ -27,6 +27,27 @@ function C.SpellOf(cfg)
     return cfg.castID or cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
 end
 
+-- The spell whose texture a bar's icon shows (T-194). The ability's own ID (Corruption, 172)
+-- is asked with the game's override applied (Hellcaller: Wither replaces Corruption). Every
+-- readable answer is trusted, in and out of combat (an override that ended is forgotten); the
+-- last readable override is only used while the answer is refused or secret, so the icon
+-- never falls back to the base spell's picture just because combat hid the answer. Every
+-- read is plain-checked; nothing is compared when secret.
+C.iconSpell = setmetatable({}, { __mode = "k" })
+function C.IconSpell(cfg)
+    local base = C.SpellOf(cfg)
+    if type(base) ~= "number" or not C_Spell.GetOverrideSpell then return base end
+    local ok, o = pcall(C_Spell.GetOverrideSpell, base)
+    local plain = ok and not issecret(o) and type(o) == "number"
+    -- every readable answer is trusted, in combat too (a proc's override that ended is gone)
+    if plain then
+        C.iconSpell[cfg] = (o ~= base) and o or nil
+        return (o ~= base) and o or base
+    end
+    -- refused or secret: the last readable override, else the base
+    return C.iconSpell[cfg] or base
+end
+
 -- Every spell ID a bar's cooldown may live on: what the spell has turned into
 -- right now (Command Demon becomes Axe Toss with a Felguard out), the spell
 -- itself, and any extra IDs typed in (a pet's own ability, say).
@@ -269,6 +290,7 @@ function C.DescribeSwap(bar)
         else
             parts[#parts + 1] = "texture=err"
         end
+        parts[#parts + 1] = "iconSpell=" .. Plain(C.IconSpell(bar.cfg)) .. " (remembered " .. Plain(C.iconSpell[bar.cfg]) .. ")"
         parts[#parts + 1] = "swapped=" .. Plain(bar.swapped)
         parts[#parts + 1] = "replaced=" .. Plain(bar.replaced)
         parts[#parts + 1] = "gate=" .. (NS.Containers and NS.Containers.DescribeGate and NS.Containers.DescribeGate(bar) or "none")

@@ -26,7 +26,7 @@ end
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 8,
+    version = 10,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
@@ -62,7 +62,7 @@ NS.DEFAULTS = {
         outline = "OUTLINE",    -- "" | "OUTLINE" | "THICKOUTLINE"
         showName = true,
         showTime = true,
-        timeFormat = "dec1",    -- "dec1" | "dec0" | "blizzard"
+        timeFormat = "dec1",    -- "dec1" | "dec0" ("blizzard" in old saves reads as "dec0")
         showStacks = true,
         stackSize = 13,
 
@@ -126,8 +126,31 @@ NS.DEFAULTS = {
         outline = "OUTLINE",
         power = { enabled = true, width = 240, height = 14, text = "auto", textPos = "CENTER",
             colorByType = true, color = { 0.30, 0.65, 1.00, 1 }, pos = { point = "CENTER", x = 0, y = -210 } },
+        -- T-200: look "segments" (one cell per point, the default) or "bar" (one bar with
+        -- divider lines between the points; a Death Knight's runes always use segments)
         class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER",
+            look = "segments", dividerWidth = 1, dividerColor = { 0, 0, 0, 1 },
             colorByType = true, color = { 1.00, 0.82, 0.20, 1 }, pos = { point = "CENTER", x = 0, y = -192 } },
+        -- T-200: three lists on `power`, `mana` and `class`. Their default is nil on purpose (nil
+        -- = empty): a default list would merge into a saved one, so none is declared here.
+        --   amountColors = { { at = 50, unit = "percent"|"value", color = {r,g,b,a} }, ... }
+        --       from `at` up the bar takes `color`; below the lowest step it keeps its normal colour.
+        --   buffColors = { { spell = <spellID>, color = {r,g,b,a}, off = true|nil }, ... }
+        --       list order is the priority (the first is highest); a buff colour beats an amount colour.
+        --   lines = { { at = 50, unit = "percent"|"value", width = 2, color = {1,1,1,0.8},
+        --               reached = {r,g,b,a}|nil, off = true|nil }, ... }
+        --       a line across the bar; `reached` is the line's colour once the bar is full to it.
+        -- "value" = points for the class resource (3 shards), the raw number for power and mana.
+        -- T-211: per-point colours of the class resource, on `class` only; nil = none, so no default
+        -- list is declared here:
+        --   points = { [key] = { rules = {...}, charged = { on, color }, runes = { on, ready,
+        --                        recharging, soonest }, regen = { on, color } } }
+        --   key: NS.Resources.ClassKey(): "SoulShards" | "ComboPoints" | "HolyPower" | "Chi" |
+        --        "ArcaneCharges" | "Essence" | "Runes" (settings are per resource, shared by specs).
+        --   rules = { { which = "fixed"|"newest"|"next", point = N, color = {r,g,b,a},
+        --               buff = spellID|nil, off = true|nil }, ... }   the first rule that applies wins;
+        --        a rule with `buff` applies only while that buff is up; they beat the amount colours.
+        --   charged (combo points), runes (per rune state), regen (the refilling essence point).
         -- the Soul Fragments bar (Devourer Demon Hunter, Resources.lua): the stacks
         -- towards Void Metamorphosis, or towards Collapsing Star while in it. The
         -- spec's class resource, so ON by default (a saved profile whose power bar is
@@ -247,7 +270,7 @@ end
 -- no longer used and is cleared at load; it stays in this list so that an old
 -- save without a profiles table does not move it into the profile. Whether the
 -- welcome window is due now comes from the profile: NS.WelcomeDue, below.
-local ACCOUNT_KEYS = { optScale = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
+local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
     welcome = true }
 
 local function CharKey()
@@ -292,6 +315,24 @@ local function Prepare(p)
         end
         p.version = 8
     end
+    -- T-174 (version 9): the source "cdm" (a copy of the Cooldown Manager's Tracked Bar)
+    -- is gone: every bar of the profile with that source or none becomes a totem,
+    -- target or player bar (NS.FixCdmBar through NS.RepairCdmBars). Like NS.FixSummons it
+    -- needs Data.lua and the Catalog (the game's own harmful / summon answers); Prepare
+    -- runs at ADDON_LOADED, when every file is loaded, but if they were not, the version
+    -- stays below 9 and the next Prepare tries again. Data only, no frames.
+    if (p.version or 0) < 9 and NS.RepairCdmBars and NS.Catalog then
+        NS.RepairCdmBars(p)
+        p.version = 9
+    end
+    -- T-182 (version 10): a cooldown icon still as imported whose spell puts a debuff on the
+    -- target gets the gold swipe on the target (NS.ConvertDebuffBars). The game's aura list is
+    -- of the spec played, so a bar it can't decide is left (debuffChecked unset) and looked at
+    -- again by NS.ConvertDebuffBars(db) when that spec is played; the version moves on anyway.
+    if (p.version or 0) < 10 and NS.ConvertDebuffBars and NS.Catalog then
+        pcall(NS.ConvertDebuffBars, p)
+        p.version = 10
+    end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
     -- 1.5: the pandemic look was per group: keep the first group's
@@ -325,6 +366,10 @@ local function LoadStore()
     end
     root.welcome = nil                          -- the old account flag (see ACCOUNT_KEYS)
     root.chars = root.chars or {}
+    -- the minimap button (UI/Launcher.lua): account-wide, not per profile
+    if type(root.minimap) ~= "table" then root.minimap = {} end
+    if type(root.minimap.angle) ~= "number" then root.minimap.angle = 225 end
+    root.minimap.hide = root.minimap.hide == true
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
     for _, prof in pairs(root.profiles) do
@@ -347,14 +392,20 @@ function NS.ProfileName() return NS.acct.chars[NS.charKey] end
 
 -- The welcome guide: when it is due, and when it comes by itself.
 --
--- It is due when ALL of these hold: the account has no profile with a name
--- other than "Default"; that profile has no aura at all (groups do not count,
--- nor do the resource, cast and GCD bars); and the player has not closed the
--- guide for this empty profile (db.guideClosed, set by the guide's X, Skip,
--- Finish and Open options while the profile is still empty). It opens by
--- itself at login, /reload and after a loading screen, once per session, and
--- again after resetting the profile, deleting a profile or switching to
--- Default (NS.GuideMayBeDue). /mab welcome and the General page open it by hand.
+-- It is due for the ACTIVE profile when both hold: the profile has no aura at
+-- all (groups do not count, nor do the resource, cast and GCD bars; a copy of
+-- another profile, or a new one an import fills, has auras), and the player has
+-- not closed the guide for this empty profile (db.guideClosed, set by the
+-- guide's X, Skip, Finish and Open options while the profile is still empty:
+-- per profile, so the next new profile gets the guide again). How many profiles
+-- exist does not matter (T-162). By itself (T-163) it does not open the guide but
+-- offers it: the small "Set up this spec?" prompt (UI/Welcome.lua W.OfferGuide;
+-- "Set it up" opens the guide, "Not now" hides the prompt for this session only,
+-- "Don't ask again" closes it for this profile for good). That happens at login,
+-- /reload and after a loading screen, once per session, and again after making or
+-- switching to a profile, resetting it or deleting a profile (NS.GuideMayBeDue),
+-- once the options window is really closed. /mab welcome and the General page open
+-- the guide itself, by hand.
 --
 -- When it opens by itself (T-88): never before the world is really there
 -- (NS.worldReady: PLAYER_ENTERING_WORLD and the end of the loading screen,
@@ -362,13 +413,16 @@ function NS.ProfileName() return NS.acct.chars[NS.charKey] end
 -- PLAYER_ENTERING_WORLD, so a guide opened earlier is gone at once). While it
 -- is due and has not been shown, NS.GuideWatch checks about once a second
 -- (a C_Timer chain, no OnUpdate) and NS.MaybeOpenWelcome opens it as soon as
--- nothing is in the way. "Tried" is set only when it was really shown (in
--- W.Open); a failed opening is recorded and tried again, at most 3 times. If
--- the game (not the player's Esc) closes it, it comes back, at most 3 times;
+-- nothing is in the way. "Tried" is set only when the prompt (or a guide that was
+-- asked for) was really shown (in W.OfferGuide / W.Open); a prompt that something
+-- hides unanswered (options, a game window, a fight, a loading screen) clears it
+-- again, so the watch offers it once more. A failed showing is recorded and
+-- tried again, at most 3 times. If the game (not the player's Esc) closes a guide
+-- that opened by itself, it comes back, at most 3 times;
 -- the game also closes it when the player opens a Blizzard window (game menu,
 -- Edit Mode), so the automatic opening waits while one is open.
 local MAX_TRIES = 3
-local guide = { opened = 0, failed = 0, returns = 0 }
+local guide = { opened = 0, offered = 0, failed = 0, returns = 0 }
 NS.guideState = guide                           -- blocked / closed: set here and in Welcome.lua
 
 -- Has this profile no aura? Reads the tables as they are: NS.SpecData,
@@ -393,9 +447,6 @@ end
 function NS.WelcomeWhyNot()
     local acct, db = NS.acct, NS.db
     if not (acct and db and type(acct.profiles) == "table") then return "the profiles are not loaded" end
-    for name in pairs(acct.profiles) do
-        if name ~= "Default" then return "another profile exists" end
-    end
     if not NS.ProfileIsEmpty(db) then
         db.guideClosed = nil                    -- it has auras now: an old "closed" mark is gone
         return "the profile has auras"
@@ -516,8 +567,14 @@ function NS.MaybeOpenWelcome()
         if GameWindowOpen() then guide.blocked = "a game window is open" return end
     end
     NS.welcomeRequested = nil
-    local ok, err = pcall(W.Open)
-    if ok and W.IsActive and W.IsActive() then
+    -- By itself (T-163) it is the small "Set up this spec?" prompt (UI/Welcome.lua W.OfferGuide:
+    -- "Set it up" opens the guide); /mab welcome and the General page (asked) open the guide.
+    local offer = not asked and type(W.OfferGuide) == "function"
+    local ok, err = pcall(offer and W.OfferGuide or W.Open)
+    if offer and ok and err == true then
+        guide.offered = guide.offered + 1       -- (the prompt is up; the guide, when it is asked for, is not "opened by itself")
+        guide.blocked = nil
+    elseif not offer and ok and W.IsActive and W.IsActive() then
         NS.guideAuto = not asked                 -- (W.Open clears it first): did it open by itself?
         if not asked then guide.opened = guide.opened + 1 end
     else
@@ -527,7 +584,7 @@ function NS.MaybeOpenWelcome()
         if ok then err = "the window did not show" end
         guide.blocked = "error"
         NS.Error("welcome", err)
-        if W.OpenFailed then pcall(W.OpenFailed) end
+        if W.OpenFailed and not offer then pcall(W.OpenFailed) end
     end
 end
 
@@ -546,17 +603,22 @@ end
 
 -- one line for /mab debug
 function NS.GuideDebugLine()
-    return ("welcome guide: %s | world ready: %s | opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
+    return ("welcome guide: %s | world ready: %s | prompt shown by itself: %d (showing now: %s), guide opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
         NS.WelcomeWhyNot() and ("not due (" .. NS.WelcomeWhyNot() .. ")") or "due",
-        tostring(NS.worldReady == true), guide.opened, guide.returns, guide.failed,
+        tostring(NS.worldReady == true), guide.offered,
+        tostring(NS.Welcome ~= nil and NS.Welcome.OfferShown ~= nil and NS.Welcome.OfferShown() == true),
+        guide.opened, guide.returns, guide.failed,
         guide.blocked or "nothing", guide.closed or "not closed yet")
 end
 
--- Resetting the profile, deleting a profile or switching to Default can make
--- the guide due during play. Then it may open again once: as soon as the
--- options window is really closed (NS.OptionsClosed, one frame later). Only
--- these three do this; deleting the last aura by hand waits for the next
--- login, so the guide does not jump up while somebody is rearranging things.
+-- Making a profile, switching to one (SetProfile), resetting the profile or
+-- deleting a profile can make the guide due during play (an empty, not closed
+-- profile). Then it may open again once: as soon as the options window is really
+-- closed (NS.OptionsClosed, one frame later). Only these do this; deleting the
+-- last aura by hand waits for the next login, so the guide does not jump up while
+-- somebody is rearranging things. An import into a new profile fills it in the
+-- same call, so by the time the guide is looked at again (a frame later at the
+-- earliest, NS.MaybeOpenWelcome asks NS.WelcomeDue again) it is not due.
 function NS.GuideMayBeDue()
     if not NS.WelcomeDue() then return end
     NS.welcomeAutoTried = nil
@@ -630,7 +692,7 @@ function NS.SetProfile(name)
     NS.db = Prepare(NS.acct.profiles[name])
     Reload()
     NS.Print("profile: " .. name)
-    if name == "Default" then NS.GuideMayBeDue() end   -- an empty Default: the guide may come
+    NS.GuideMayBeDue()                          -- an empty profile that is not closed: the guide may come
     return true
 end
 
@@ -773,17 +835,24 @@ ev:SetScript("OnEvent", function(self, event, arg1)
             NS.MaybeOpenWelcome()
         end
         NS.Catalog.Dirty()
-        NS.Mirror.Sync()
+        NS.Mirror.ApplyHide()
         NS.Auras.UpdateAll()
         return
     end
-    -- the viewer may have rebuilt its items, or the spec's list changed
+    -- the Tracked Bars list may have changed, or the spec's
     NS.Catalog.Dirty()
+    -- T-182: icons of this spec the conversion could not decide yet (the game's aura list is of
+    -- the spec played); marked bars are never looked at twice. Data only.
+    if NS.ConvertDebuffBars and NS.db and (NS.db.version or 0) >= 10 and not InCombatLockdown() then
+        local okC, done = pcall(NS.ConvertDebuffBars, NS.db)
+        -- the events below that rebuild anyway need no second one
+        local rebuilds = event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD"
+            or not NS.Display.built
+        if okC and (done or 0) > 0 and not rebuilds then NS.Display.Rebuild() end
+    end
     -- (or the bars still wait for the game to report the spec)
     if event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD" or not NS.Display.built then
         NS.Display.Rebuild()
-    else
-        NS.Mirror.Sync()
     end
     NS.Mirror.ApplyHide()
     if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
@@ -803,6 +872,12 @@ SlashCmdList.MYAURABARS = function(msg)
         NS.Display.SetLocked(true)
     elseif msg == "unlock" then
         NS.Display.SetLocked(false)
+    elseif msg == "minimap" then
+        -- show / hide the minimap button (UI/Launcher.lua)
+        if NS.Launcher and NS.Launcher.SetShown then
+            NS.Launcher.SetShown(NS.acct.minimap.hide)
+            NS.Print("minimap button " .. (NS.acct.minimap.hide and "hidden." or "shown."))
+        end
     elseif msg == "debug" then
         NS.Debug()
     elseif msg == "probe" then
@@ -849,7 +924,7 @@ end
 function NS.Debug()
     local P = NS.Print
     local v = _G[NS.Mirror.VIEWER]
-    P("Tracked Bars viewer:", v and "found" or "MISSING", "| items watched:", NS.Mirror.Count())
+    P("Tracked Bars viewer:", v and "found" or "MISSING", "| hidden by us:", tostring(NS.Mirror.hidden == true))
     local lists, why = NS.Catalog.Lists()
     P("catalog: bars", #lists.bars, "buffs", #lists.buffs, why and ("(" .. why .. ")") or "")
     local target = UnitExists("target") and (UnitName("target") or "?") or "none"
@@ -872,8 +947,6 @@ function NS.Debug()
             extra = ("cooldown of %s (checks %s): %s%s via %s, text: %s"):format(tostring(NS.Cooldowns.SpellOf(b)),
                 table.concat(NS.Cooldowns.Candidates(b), ","), tostring(NS.Cooldowns.state[o]),
                 o.cdSpell and (" on " .. o.cdSpell) or "", tostring(o.cdPath or "-"), tostring(o.textPath or "-"))
-        elseif b.source == "cdm" then
-            extra = "item=" .. tostring(b.id and NS.Mirror.HasItem(b.id))
         else
             local ids = {}
             for i, id in ipairs(b.spellIDs or {}) do

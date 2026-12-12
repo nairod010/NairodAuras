@@ -38,12 +38,10 @@ local function TimeFmt(s)
     return "dec0"
 end
 
--- our own formatting, as opposed to copying the Cooldown Manager's text
--- "As the Cooldown Manager shows it" copies Blizzard's own text, which only
--- bars copying the Cooldown Manager have; every other bar formats its own
--- (1.2 style when that option is picked).
-local function OwnTimeText(s, o)
-    return s.timeFormat ~= "blizzard" or not (o and o.cfg and o.cfg.source == "cdm")
+-- every bar formats its own time text now (the copied Cooldown Manager bars,
+-- which used the game's own text, are gone); kept as a function for its callers
+local function OwnTimeText()
+    return true
 end
 
 local function ShowFull(fill)
@@ -78,6 +76,11 @@ function Bar:Tick()
     if not c then return end
     local s = S(self)
     local showText = OwnTimeText(s, self) and self.time:IsShown()
+    -- replace: the spell's cooldown time is not written (the debuff's own time shows on the overlay)
+    if self.hideOwnCooldown then
+        showText = false
+        self.time:SetText("")
+    end
     if c.kind == "times" then
         local left = c.expires - GetTime()
         if left <= 0 then
@@ -129,6 +132,7 @@ end
 -- nothing (the icon still greys out and its text runs).
 function Bar:Swipe(dur, start, length)
     local cd = self.cd
+    if self.hideOwnCooldown then pcall(cd.Clear, cd) return end
     if (issecret(dur) or dur ~= nil) and pcall(cd.SetCooldownFromDurationObject, cd, dur) then return end
     if Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         if pcall(cd.SetCooldown, cd, start, length) then return end
@@ -157,7 +161,10 @@ function Bar:ApplyGrey()
     if cd and self.swapped == true and s.iconSwapColor == true and self.cfg and D.Follows(self.cfg) then
         cd = false
     end
-    self.icon:SetDesaturated((cd or self.condGrey or self.alwaysShow) and true or false)
+    -- staticGrey (cfg.buffSwipe.grey, set when the bar is built): a debuff-only spell's icon is
+    -- always grey; the gold overlay carries the full colour while the debuff is up. Never
+    -- tied to aura or cooldown state, so every path through here gives the same answer.
+    self.icon:SetDesaturated((cd or self.condGrey or self.alwaysShow or self.staticGrey) and true or false)
 end
 
 function Bar:FeedIdle()
@@ -298,7 +305,7 @@ function Bar:FeedReady()
     self:NoSwipe()
     self:Grey(false)
     -- an icon simply lights up; a bar spells it out
-    self.time:SetText(Icons(self) and "" or "Ready")
+    self.time:SetText((Icons(self) or self.hideOwnCooldown) and "" or "Ready")
     self:SetActive(true)
     self.spark:Hide()
 end
@@ -373,12 +380,15 @@ end
 -- debuffs, a greyed copy): the spell's look right now, so a talent or proc
 -- that replaces it shows (asked with the base spell, the game applies the
 -- override), or the icon picked when it was added (cfg.fixedIcon, or no
--- spell). Mirrored CDM bars and item bars get theirs fed instead.
-local FOLLOW = { cooldown = true, totem = true, player = true, target = true }
+-- spell). The spell comes from Cooldowns.IconSpell: the override if the game says it
+-- readably, else the last readable one, else the base, so the icon doesn't fall back
+-- to the base spell for a moment when the game goes unreadable (entering combat).
+-- Cooldown lookups keep using SpellOf. Mirrored CDM bars and item bars get theirs fed instead.
+local FOLLOW = { cooldown = true, totem = true, player = true, target = true, selfdebuff = true }
 function D.Follows(cfg) return FOLLOW[cfg.source] == true and not cfg.fixedIcon end
 function D.IconOf(cfg)
     if D.Follows(cfg) then
-        local id = NS.Cooldowns.SpellOf(cfg)
+        local id = NS.Cooldowns.IconSpell and NS.Cooldowns.IconSpell(cfg) or NS.Cooldowns.SpellOf(cfg)
         if id then
             local ok, t = pcall(C_Spell.GetSpellTexture, id)
             -- a secret texture is fine to hand on (never compared)
@@ -501,9 +511,10 @@ function Bar:StyleIcon(s)
 
     self.cd:ClearAllPoints()
     self.cd:SetAllPoints(self.icon)
-    self.cd:SetAlpha(1)
-    pcall(self.cd.SetDrawSwipe, self.cd, s.iconSwipe ~= false)
-    local aura = cfg and (cfg.source == "player" or cfg.source == "cdm" or cfg.source == "target")
+    -- hideOwnCooldown (buffSwipe.replace): our swipe and the widget's own numbers stay hidden
+    self.cd:SetAlpha(self.hideOwnCooldown and 0 or 1)
+    pcall(self.cd.SetDrawSwipe, self.cd, s.iconSwipe ~= false and not self.hideOwnCooldown)
+    local aura = cfg and (cfg.source == "player" or cfg.source == "target" or cfg.source == "selfdebuff")
     pcall(self.cd.SetReverse, self.cd, (aura and s.buffSwipeReverse ~= false) and true or false)
 
     local fsz, ssz = NS.FontSize(s, "icons"), NS.StackSize(s, "icons")
@@ -1243,7 +1254,7 @@ D.GREY_IF = {
     { "noTarget", "No enemy target" },
     { "noCombat", "Out of combat" },
 }
-local OWN_DRAWN = { cooldown = true, item = true, totem = true, cdm = true }
+local OWN_DRAWN = { cooldown = true, item = true, totem = true }
 function D.CanGrey(cfg) return cfg ~= nil and OWN_DRAWN[cfg.source] == true end
 
 local function Plain(v) if issecret(v) then return nil end return v end
@@ -1330,13 +1341,25 @@ end
 -- The bars and groups are made here with the layout held (see D.Layout): every
 -- step below only marks it, D.Rebuild runs it once afterwards.
 
+-- A debuff on me goes to the game's container only when the game never hides any of
+-- its spell IDs (the container refuses spell-ID filters on other harmful auras, in or out
+-- of combat); the others use the lookup (Auras.lua), which works out of combat.
+local function AllVisibleInCombat(cfg)
+    local ids = cfg.spellIDs
+    if type(ids) ~= "table" or #ids == 0 then ids = { cfg.spellID } end
+    if #ids == 0 or ids[1] == nil then return false end
+    for _, id in ipairs(ids) do
+        if NS.Auras.VisibleInCombat(id) ~= true then return false end
+    end
+    return true
+end
+
 local function RebuildBody()
     for _, o in ipairs(D.objs) do
         o:Release()
         D.pool[#D.pool + 1] = o
     end
     wipe(D.objs)
-    NS.Mirror.Clear()
     NS.Auras.Clear()
     NS.Cooldowns.Clear()
     NS.Totems.Clear()
@@ -1357,6 +1380,16 @@ local function RebuildBody()
         -- the game's live aura is laid over it (Container.lua, "full" overlay)
         o.alwaysShow = not o.resource and useContainer and cfg.showMissing == true
             and (cfg.source == "player" or cfg.source == "target") or nil
+        -- a cooldown icon whose gold swipe watches my debuff on the target: grey base icon
+        -- (a setting, read here once; the overlay shows the full-colour copy)
+        -- buffSwipe.replace: the icon shows only my debuff, so it is grey while the debuff
+        -- is missing (replace implies grey) and our own cooldown swipe and cooldown time are
+        -- hidden (o.hideOwnCooldown). Both are settings read here, never aura state.
+        -- The charge count is kept: it counts the spell's charges, not its cooldown.
+        local bsw = (cfg.source == "cooldown" and not o.resource and type(cfg.buffSwipe) == "table"
+            and cfg.buffSwipe.unit == "target") and cfg.buffSwipe or nil
+        o.hideOwnCooldown = (bsw and bsw.replace == true) or nil
+        o.staticGrey = (bsw and (bsw.grey == true or bsw.replace == true)) or nil
         -- one broken bar is reported but never stops the rest from being made
         -- Bind styles the bar once; D.StyleAll(true) then leaves it alone
         o.freshStyled = xpcall(o.Bind, geterrorhandler(), o, cfg) or nil
@@ -1367,9 +1400,7 @@ local function RebuildBody()
             -- spell's segments by Cooldowns.lua
             if o.charges then NS.Cooldowns.Add(o) end
         elseif o.loaded then
-            if cfg.source == "cdm" then
-                if cfg.id then NS.Mirror.Want(cfg.id, o) end
-            elseif cfg.source == "cooldown" then
+            if cfg.source == "cooldown" then
                 NS.Cooldowns.Add(o)
             elseif cfg.source == "totem" then
                 NS.Totems.Add(o)
@@ -1377,11 +1408,13 @@ local function RebuildBody()
                 NS.Items.Add(o)
             elseif o.alwaysShow then
                 -- shown by its overlay, not by a container group or a lookup
-            elseif useContainer and (cfg.source == "player" or cfg.source == "target") then
+            elseif useContainer and (cfg.source == "player" or cfg.source == "target"
+                or (cfg.source == "selfdebuff" and AllVisibleInCombat(cfg))) then
                 o.viaContainer = true
                 local gid = NS.GroupOf(cfg)
                 lists[gid] = lists[gid] or { player = {}, target = {} }
-                local list = lists[gid][cfg.source]
+                -- a debuff on me goes in the player list (Container.lua tells it by cfg.source)
+                local list = lists[gid][cfg.source == "selfdebuff" and "player" or cfg.source]
                 list[#list + 1] = cfg
             else
                 NS.Auras.Add(o)
@@ -1427,6 +1460,13 @@ local function RebuildBody()
                     overlays[#overlays + 1] = { kind = "full", bar = o, unit = c.source, ids = c.spellIDs or { c.spellID },
                         mine = c.mineOnly ~= false, cfg = c }
                 end
+                -- a cooldown icon: pale gold swipe and border while the spell's buff is on you
+                local bs = c.buffSwipe
+                if c.source == "cooldown" and bs and bs.ids and #bs.ids > 0 and o.icon then
+                    local onTarget = bs.unit == "target"
+                    overlays[#overlays + 1] = { kind = "buffswipe", bar = o, unit = onTarget and "target" or "player",
+                        ids = bs.ids, mine = onTarget or nil, cfg = c }
+                end
                 local g = c.glowAura
                 if g and g.ids and #g.ids > 0 and not o.viaContainer then
                     overlays[#overlays + 1] = { kind = "glow", bar = o, unit = Unit(g.unit), ids = g.ids, cfg = c }
@@ -1436,7 +1476,7 @@ local function RebuildBody()
         NS.Containers.ApplyOverlays(overlays)
     end
     Mark("overlays")
-    NS.Mirror.Sync()
+    NS.Mirror.ApplyHide()
     NS.Auras.UpdateAll()
     NS.Cooldowns.UpdateAll()
     NS.Totems.Sync()

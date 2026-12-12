@@ -40,9 +40,11 @@
 --   three ways on: Move my bars (unlock mode, it comes back here), Change the
 --   setup (screen 1) and Open the options. Finish closes it. The bars show
 --   sample timers while it is open (W.WantsPreview).
--- It opens by itself whenever it is due (NS.WelcomeDue in Core.lua: only the
--- Default profile exists and it has no aura at all; NS.MaybeOpenWelcome), the
--- same for every empty profile, and from /mab welcome, the General page and the
+-- It is offered by itself whenever it is due (NS.WelcomeDue in Core.lua: the active
+-- profile has no aura at all and the player has not closed the guide for it;
+-- NS.MaybeOpenWelcome): the small "Set up this spec?" prompt comes first (W.OfferGuide,
+-- the end of the file), for every new empty profile too once the options window is
+-- closed, and "Set it up" opens the guide. It opens directly from /mab welcome, the General page and the
 -- prompt "Set up this spec?" (end of the file) by hand. W.Open(which): a number
 -- (1, 2) or an id: "welcome", "choose", "look" = screen 1, "place", "done" =
 -- screen 2. The window can be dragged by its header (the place is not saved).
@@ -207,16 +209,6 @@ local function FindHint()
         Label("ENABLE_COOLDOWN_VIEWER", "Enable Cooldown Manager"))
 end
 
--- how many of your bars copy Blizzard's own bars (they stop when it is off)
-local function CopiesInUse()
-    local M = NS.Mirror
-    if M and M.CopiesInUse then
-        local ok, n = pcall(M.CopiesInUse)
-        if ok and type(n) == "number" then return n end
-    end
-    return 0
-end
-
 local function CooldownManagerState()
     local M = NS.Mirror
     if M and M.CooldownManagerState then
@@ -290,10 +282,6 @@ local function CdmInfo()
     local st, reason = CooldownManagerState()
     if st == "on" then
         local sub = "You would see its icons next to yours."
-        local n = CopiesInUse()
-        if n > 0 then
-            sub = sub .. (" %d of your bars copy Blizzard's bars and stop filling when it is off."):format(n)
-        end
         if state.offFailed then sub = FindHint() end
         return { title = "It is on", sub = sub, off = true }
     elseif st == "off" then
@@ -2596,8 +2584,8 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         elseif resume == "settings" or resume == "unlocked" or resume == "cdm" or resume == "cdmback" then
             resume = "combat"
         end
-        -- (resume == "unlock": unlock mode closes itself on this same event and
-        -- tells us through W.AfterUnlock, whichever of us hears it first)
+        -- (resume == "unlock": unlock mode only pauses on this event: it stays active,
+        -- tells nobody, and brings its movers back at PLAYER_REGEN_ENABLED)
     elseif event == "PLAYER_REGEN_ENABLED" then
         -- unlock mode is gone but never told us (it can't happen, but never wait forever)
         if resume == "unlock" and not (NS.Unlock and NS.Unlock.active) then
@@ -2644,10 +2632,21 @@ end)
 --   no guide, options, unlock mode or Blizzard settings window is open.
 -- It takes no keyboard focus and has no catcher; it hides when combat starts
 -- (and comes back after it if the spec and the rest still hold).
+--
+-- The same prompt is also what comes BY ITSELF for a new or empty profile (T-163,
+-- promptKind "profile", W.OfferGuide called by NS.MaybeOpenWelcome in Core.lua once
+-- nothing is in the way): body "This profile is new and has no bars yet.", the same
+-- three buttons. "Set it up" opens the guide at its first screen, "Not now" hides it for
+-- this session only (nothing is saved: it comes again at the next login or /reload and with
+-- the next new profile), "Don't ask again" is the guide's Skip (NS.WelcomeDone, this
+-- profile for good). Something else hiding it unanswered (options, a game window, unlock
+-- mode, a fight, a loading screen) re-arms the watch in Core.lua, which offers it again.
 ----------------------------------------------------------------------------
 
 local PROMPT_POLL, PROMPT_TRIES, PROMPT_NOTHING = 0.5, 40, 3
 local prompt, promptSpec                         -- the frame, the spec it asks about
+local promptKind = "spec"                        -- "spec" (a spec change) or "profile" (T-163: a new / empty profile)
+local profileOffer = false                       -- the new-profile offer is showing and not answered
 local lastSpec                                   -- the spec we saw last (nil: not known yet)
 local pending, pollToken, tries, nothing = nil, 0, 0, 0
 
@@ -2747,17 +2746,31 @@ local function BuildPrompt()
         return function()
             local key = promptSpec
             pending = nil
+            profileOffer = false                 -- (answered: nothing to bring back)
             P:Hide()
             fn(key)
         end
     end
-    P.yes = UI.Button(P, "Set it up", 90, 26, Answer(function()
-        if InCombatLockdown() then return end
-        local ok, err = pcall(W.Open, "choose")
-        if not ok then NS.Error("welcome", err) end
-    end), "accent")
+    -- (T-163: the same buttons answer the new-profile offer, promptKind "profile")
+    P.yes = UI.Button(P, "Set it up", 90, 26, function()
+        if InCombatLockdown() then
+            -- the click came in a fight: the offer waits for its end like any other hiding
+            if profileOffer then HidePrompt() end
+            return
+        end
+        Answer(function()
+            local ok, err = pcall(W.Open, "choose")
+            if not ok then NS.Error("welcome", err) end
+        end)()
+    end, "accent")
+    -- "Not now": for this session only. Nothing is saved: the offer comes again at the next
+    -- login or /reload (a new Lua session) and with the next new profile (NS.GuideMayBeDue).
     P.later = UI.Button(P, "Not now", 90, 26, Answer(function() end))
     P.never = UI.Button(P, "Don't ask again", 90, 26, Answer(function(key)
+        if promptKind == "profile" then
+            NS.WelcomeDone()                      -- like the guide's Skip: this profile, for good
+            return
+        end
         local spec = key and SpecEntry(key)       -- kept in the spec's own entry
         if spec then spec.noSetup = true end
     end))
@@ -2768,6 +2781,17 @@ local function BuildPrompt()
         acc = acc + dt
         if acc < 0.5 then return end
         acc = 0
+        if promptKind == "profile" then
+            -- the new-profile offer: gone when the profile is no longer due (auras, closed);
+            -- hidden and brought back by the watch when a window or a fight comes in the way
+            if not NS.WelcomeDue() then
+                profileOffer = false
+                self:Hide()
+            elseif WindowInTheWay() or InCombatLockdown() then
+                HidePrompt()
+            end
+            return
+        end
         local spec = SpecEntry(NS.SpecKey())
         if NS.SpecKey() ~= promptSpec or not spec or #spec.groupOrder > 0 or WindowInTheWay() then
             pending = nil
@@ -2777,10 +2801,11 @@ local function BuildPrompt()
     return P
 end
 
-local function ShowPrompt(key)
+local function ShowPrompt(key, kind)
     prompt = prompt or BuildPrompt()
     local P = prompt
     promptSpec = key
+    promptKind = kind or "spec"
     P:SetScale(NS.acct and NS.acct.optScale or 1)
     local function W12(text)
         P.measure:SetText(text)
@@ -2796,7 +2821,7 @@ local function ShowPrompt(key)
     P.body:ClearAllPoints()
     P.body:SetPoint("TOPLEFT", 16, -42)
     P.body:SetWidth(width - 32)
-    P.body:SetText("This spec has no bars yet.")
+    P.body:SetText(promptKind == "profile" and "This profile is new and has no bars yet." or "This spec has no bars yet.")
     local bodyH = math.ceil(P.body:GetStringHeight()) + 2
     P.yes:ClearAllPoints()
     P.yes:SetPoint("BOTTOMLEFT", P, "BOTTOMLEFT", 16, 16)
@@ -2838,7 +2863,30 @@ HidePrompt = function()
     pending = nil
     pollToken = pollToken + 1
     if prompt and prompt:IsShown() then prompt:Hide() end
+    -- the new-profile offer hidden by something else (options, a game window, combat, a
+    -- loading screen): it was not answered, so the guide's watch offers it again when nothing
+    -- is in the way (NS.MaybeOpenWelcome asks the same questions)
+    if profileOffer then
+        profileOffer = false
+        NS.welcomeAutoTried = nil
+        if NS.GuideWatch then NS.GuideWatch() end
+    end
 end
+
+-- T-163: what comes by itself for a new or empty profile (NS.MaybeOpenWelcome, once
+-- everything is clear: combat, world, options, unlock mode, game windows): not the guide but
+-- the small "Set up this spec?" prompt, whose "Set it up" opens the guide at its first screen.
+-- Returns true when the prompt is shown. /mab welcome and the General page still open the
+-- guide itself (NS.welcomeRequested).
+function W.OfferGuide()
+    if profileOffer and prompt and prompt:IsShown() then return true end
+    HidePrompt()                                 -- a spec-change prompt gives way: never two
+    ShowPrompt(nil, "profile")
+    profileOffer = prompt ~= nil and prompt:IsShown()
+    if profileOffer then NS.welcomeAutoTried = true end   -- shown: the watch stops (HidePrompt re-arms)
+    return profileOffer
+end
+function W.OfferShown() return profileOffer == true end
 
 local pev = CreateFrame("Frame")
 pev:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -2851,7 +2899,9 @@ pev:SetScript("OnEvent", function(_, event)
         HidePrompt()
         lastSpec = NS.SpecReady() and NS.SpecKey() or nil
     elseif event == "PLAYER_REGEN_DISABLED" then
-        if prompt and prompt:IsShown() then
+        if profileOffer then
+            HidePrompt()                         -- the new-profile offer: the watch brings it back after the fight
+        elseif prompt and prompt:IsShown() then
             pending = promptSpec                 -- asks again after combat if it still holds
             prompt:Hide()
         end

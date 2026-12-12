@@ -53,7 +53,8 @@ local function ExportGroups(tag)
     for i, gid in ipairs(NS.GroupIDs(tag)) do
         local g = NS.Group(gid)
         groups[i] = { name = g.name, pos = NS.CopyTable(g.pos), style = NS.CopyTable(g.style),
-            disabled = g.disabled, match = g.match and NS.CopyTable(g.match) or nil }
+            disabled = g.disabled, match = g.match and NS.CopyTable(g.match) or nil,
+            selfDebuffs = type(g.selfDebuffs) == "table" and NS.CopyTable(g.selfDebuffs) or nil }
         index[gid] = i
     end
     return groups, index
@@ -215,6 +216,7 @@ local function ApplySpec(tag, data, mode, sharedUIDs)
         if made then
             made.disabled = g.disabled
             made.match = g.match and NS.CopyTable(g.match) or nil
+            made.selfDebuffs = type(g.selfDebuffs) == "table" and NS.CopyTable(g.selfDebuffs) or nil
         end
         spec.groupOrder[#spec.groupOrder + 1] = gid
         map[i] = gid
