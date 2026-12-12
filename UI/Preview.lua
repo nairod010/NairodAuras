@@ -69,6 +69,7 @@ function PV.New(parent)
     self.toggle:SetFrameLevel(f:GetFrameLevel() + 150)
     self.toggle:Hide()
     self:MakePlus()
+    self:MakeZoom()
     f:HookScript("OnHide", function()
         self:Unhover()
         self:PlusLeave()
@@ -128,6 +129,135 @@ function Panel:WireHit(h)
         if dx * dx + dy * dy > DRAG_PX2 then return end
         self:Pick(frame)
     end)
+end
+
+----------------------------------------------------------------------------
+-- T-242: zoom and pan of the group preview. The view is the content's scale (fit * zoom, zoom 1 =
+-- Fit up to 3) and its offset from the panel's centre (panX, panY, in panel units). At Fit nothing
+-- differs from before (the content centred, no clipping). Zoomed: the panel clips its children, the
+-- wheel zooms around the cursor (Ctrl + wheel is the window's scale: onCtrlWheel(d), set by the
+-- owner) and a drag on the empty background pans. Per panel and session: never saved; it goes back
+-- to Fit when another group (or the aura-alone view) is shown.
+----------------------------------------------------------------------------
+local ZOOM_STEP, ZOOM_MAX = 1.25, 3
+local TALL_BELOW, TALL_CAP = 0.8, 230      -- grow the panel when a group would fit below 80 %; at most 230
+
+function Panel:MakeZoom()
+    local f = self.frame
+    self.zoom, self.panX, self.panY, self.fit, self.cw, self.ch = 1, 0, 0, 1, 1, 1
+    local UI = NS.UI
+    local zb = CreateFrame("Frame", nil, f)
+    zb:SetSize(18 + 2 + 40 + 2 + 18, 18)
+    zb:SetPoint("TOPRIGHT", -6, -5)
+    zb:SetFrameLevel(f:GetFrameLevel() + 150)
+    local function Tip(b, text)
+        b:HookScript("OnEnter", function()
+            GameTooltip:SetOwner(b, "ANCHOR_BOTTOM")
+            GameTooltip:SetText(text, 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        b:HookScript("OnLeave", function() if GameTooltip:GetOwner() == b then GameTooltip:Hide() end end)
+    end
+    local out = UI.Button(zb, "-", 18, 18, function() self:ZoomTo(self.zoom / ZOOM_STEP) end)
+    out:SetPoint("LEFT")
+    local lab = UI.Button(zb, "Fit", 40, 18, function() self:ZoomTo(1) end)
+    lab:SetPoint("LEFT", out, "RIGHT", 2, 0)
+    local into = UI.Button(zb, "+", 18, 18, function() self:ZoomTo(self.zoom * ZOOM_STEP) end)
+    into:SetPoint("LEFT", lab, "RIGHT", 2, 0)
+    for _, b in ipairs({ out, lab, into }) do b.label:SetFont(STANDARD_TEXT_FONT, 10) end
+    Tip(out, "Zoom out (mouse wheel)")
+    Tip(lab, "Back to Fit")
+    Tip(into, "Zoom in (mouse wheel; drag the background to move)")
+    self.zoomBox, self.zoomLabel = zb, lab
+    zb:Hide()
+    f:EnableMouse(true)
+    f:EnableMouseWheel(true)
+    f:SetScript("OnMouseWheel", function(_, d)
+        if IsControlKeyDown() then
+            if self.onCtrlWheel then
+                local ok, err = pcall(self.onCtrlWheel, d)
+                if not ok and NS.Error then NS.Error("preview", err) end
+            end
+            return
+        end
+        if self.single or #self.list == 0 then return end
+        local es = f:GetEffectiveScale()
+        local mx, my = GetCursorPosition()
+        local fx, fy = f:GetCenter()
+        if not (es and es > 0 and fx) then return end
+        self:ZoomTo(self.zoom * (d > 0 and ZOOM_STEP or 1 / ZOOM_STEP), mx / es - fx, my / es - fy)
+    end)
+    f:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" or self.zoom <= 1 then return end
+        local x, y = GetCursorPosition()
+        self.press = { hit = f, x = x, y = y }
+        self:Watch()
+    end)
+    f:SetScript("OnMouseUp", function(_, button)
+        if button ~= "LeftButton" then return end
+        if self.drag then
+            self.press = nil
+            self:EndDrag(true)
+        else
+            self.press = nil
+            self:Unwatch()
+        end
+    end)
+end
+
+-- the content's scale and place for the current zoom / pan (and the panel's clip)
+function Panel:ApplyView()
+    local f = self.frame
+    local s = math.max(0.3, self.fit * self.zoom)
+    self.content:SetScale(s)
+    self.content:ClearAllPoints()
+    if self.zoom <= 1 then
+        self.panX, self.panY = 0, 0
+        self.content:SetPoint("CENTER", 0, -4)
+    else
+        -- the content stays at least partly in view
+        local pw, ph = f:GetWidth() - 24, f:GetHeight() - 28
+        local mx = math.max(0, (self.cw * s - pw) / 2) + 24
+        local my = math.max(0, (self.ch * s - ph) / 2) + 24
+        self.panX = math.max(-mx, math.min(mx, self.panX))
+        self.panY = math.max(-my, math.min(my, self.panY))
+        self.content:SetPoint("CENTER", f, "CENTER", self.panX / s, self.panY / s - 4)
+    end
+    f:SetClipsChildren(self.zoom > 1)
+    if self.zoomLabel then
+        self.zoomLabel:SetLabel(self.zoom <= 1 and "Fit" or ("%d%%"):format(self.zoom * 100 + 0.5))
+    end
+end
+
+-- zoom to z (1 = Fit .. 3), keeping the point under (cx, cy) (from the panel's centre) in place
+function Panel:ZoomTo(z, cx, cy)
+    if self.single then return end
+    z = math.max(1, math.min(ZOOM_MAX, z))
+    if z < 1.001 then z = 1 end
+    local s = math.max(0.3, self.fit * self.zoom)
+    local s2 = math.max(0.3, self.fit * z)
+    if z > 1 then
+        local ccx, ccy = cx or 0, cy or 0
+        local cX, cY = self.panX, self.panY - 4 * s          -- the content's centre now
+        self.panX = ccx - (ccx - cX) * s2 / s
+        self.panY = ccy - (ccy - cY) * s2 / s + 4 * s2
+    end
+    self.zoom = z
+    self:ApplyView()
+end
+
+function Panel:StartPan(px, py)
+    self.drag = { pan = true, cx = px, cy = py, ox = self.panX, oy = self.panY }
+    self:Unhover()
+end
+
+function Panel:PanTick(x, y)
+    local d = self.drag
+    local es = self.frame:GetEffectiveScale()
+    if not (es and es > 0) then return end
+    self.panX = d.ox + (x - d.cx) / es
+    self.panY = d.oy + (y - d.cy) / es
+    self:ApplyView()
 end
 
 ----------------------------------------------------------------------------
@@ -509,10 +639,15 @@ function Panel:DragTick()
     local x, y = GetCursorPosition()
     if not self.drag then
         local h = p.hit
-        if not h or h.piece == "edge" or not h.bar then return end
+        if not h then return end
         local dx, dy = x - p.x, y - p.y
         if dx * dx + dy * dy <= DRAG_PX2 then return end
-        if TEXT_PIECE[h.piece] and self.onTextMove and self:TextKind() then
+        if h == self.frame or h.piece == "edge" then
+            -- T-242: the empty background (the panel, the group's edge) pans a zoomed view
+            if self.zoom > 1 then self:StartPan(p.x, p.y) end
+        elseif not h.bar then
+            return
+        elseif TEXT_PIECE[h.piece] and self.onTextMove and self:TextKind() then
             self:StartTextDrag(h, p.x, p.y)             -- T-233: a text moves, the item stays
         elseif not self.single and #self.list >= 2 then
             self:StartDrag(h)
@@ -520,6 +655,7 @@ function Panel:DragTick()
         if not self.drag then return end
     end
     if self.drag.text then self:TextTick(x, y) return end
+    if self.drag.pan then self:PanTick(x, y) return end
     local us = UIParent:GetEffectiveScale()
     self.ghost:ClearAllPoints()
     self.ghost:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / us, y / us)
@@ -560,6 +696,7 @@ function Panel:EndDrag(drop)
     if self.snapDot then self.snapDot:Hide() end
     if self.keys and not InCombatLockdown() then self.keys:EnableKeyboard(false) end
     if d and d.text then self:EndTextDrag(d, drop) return end
+    if d and d.pan then return end
     if not (drop and d and d.target and self.onMove) then return end
     local from, target = self.index[d.from], self.index[d.target]
     if not (from and target) then return end
@@ -746,6 +883,12 @@ end
 function Panel:Show(gid, tag, selected, display, single)
     -- (an item drag: the list is about to change under it. A text drag survives: the same items stay)
     if self.drag and not self.drag.text then self:EndDrag(false) end
+    -- T-242: another group (or the aura-alone view) starts at Fit; the same group keeps its zoom
+    local viewKey = tostring(gid) .. (single and "|alone" or "|group")
+    if viewKey ~= self.viewKey then
+        self.viewKey = viewKey
+        self.zoom, self.panX, self.panY = 1, 0, 0
+    end
     self.gid, self.tag, self.selected = gid, tag, selected
     local base = NS.StyleOf(gid)
     if display and base.display ~= display then
@@ -868,12 +1011,35 @@ function Panel:Layout()
         if not o.pvHits then self:MakeHits(o) end
         self:FitHits(o, s)
     end
-    -- fit the panel
-    local pw, ph = self.frame:GetWidth() - 24, self.frame:GetHeight() - 28
+    -- fit the panel. T-242: a group that would fit below 80 % at the normal height (and is held back
+    -- by its height, not its width) makes the panel taller, up to 230; back to the normal height when
+    -- it is small again. Only set when the wanted height really changes (no relayout loop).
+    local f = self.frame
+    local pw = f:GetWidth() - 24
+    local baseH = self.baseH or 130
+    local wantH = baseH
+    if not self.single and total > 0 and pw > 0 then
+        local hs = (baseH - 28) / math.max(1, ch)
+        local ws = pw / math.max(1, cw)
+        if hs < TALL_BELOW and hs < ws then
+            wantH = math.min(TALL_CAP, math.max(baseH, math.ceil(ch * math.min(1, ws) + 28)))
+        end
+    end
+    if math.abs(f:GetHeight() - wantH) > 0.5 then f:SetHeight(wantH) end
+    local ph = f:GetHeight() - 28
     local scale = 1
     local most = self.single and 2.5 or 1       -- an aura alone may grow; a group never does
     if pw > 0 and ph > 0 then scale = math.min(most, pw / math.max(1, cw), ph / math.max(1, ch)) end
-    self.content:SetScale(math.max(0.3, scale))
+    if self.single then self.zoom = 1 end
+    self.fit, self.cw, self.ch = scale, cw, ch
+    self.zoomBox:ClearAllPoints()
+    if self.toggle:IsShown() then
+        self.zoomBox:SetPoint("TOPRIGHT", self.toggle, "TOPLEFT", -6, 0)
+    else
+        self.zoomBox:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -5)
+    end
+    self.zoomBox:SetShown(not self.single and n > 0)
+    self:ApplyView()
     -- outline the aura being edited (alone, the outline would only frame the whole preview)
     self.hl:Hide()
     for i, cfg in ipairs(self.list) do
