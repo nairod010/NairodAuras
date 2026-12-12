@@ -1907,6 +1907,19 @@ function K.Describe()
             out[#out + 1] = ("  debuff on me %s: %s"):format(tostring(cfg.name), table.concat(parts, ", "))
         end
     end
+    -- buff colours of the resource bars: one tint slot per entry, and whether its bars exist yet
+    do
+        local per = {}
+        for _, e in ipairs(K.tints or {}) do
+            local t = per[e.key] or { n = 0, ok = 0 }
+            per[e.key] = t
+            t.n = t.n + 1
+            if e.tint then t.ok = t.ok + 1 end
+        end
+        for key, t in pairs(per) do
+            out[#out + 1] = ("  buff colours, %s bar: %d tint slot(s), %d configured"):format(tostring(key), t.n, t.ok)
+        end
+    end
     -- gold swipe icons: which unit's aura lights them, whether the base icon stays grey, who made it
     for _, cfg in ipairs(NS.BarList and NS.BarList() or {}) do
         local bs = cfg.buffSwipe
@@ -1989,7 +2002,7 @@ end
 K.ovl = {}                 -- unit -> { frame, made = {kind=n}, frames = {kind={...}}, parts = {key=p}, entries = {kind={...}} }
 K.ovlPending = false
 K.OVL_FILTER = { player = "HELPFUL", target = "HARMFUL" }
-K.KINDS = { "stacks", "full", "glow", "pip", "buffswipe" }
+K.KINDS = { "stacks", "full", "glow", "pip", "buffswipe", "powertint" }
 -- Blizzard's pale gold for an item's aura (ITEM_AURA_COLOR), the buff-up swipe and border
 K.BUFF_SWIPE_COLOR = { 1, 0.95, 0.57, 0.7 }
 K.BUFF_BORDER_COLOR = { 1, 0.95, 0.57, 1 }
@@ -2290,6 +2303,51 @@ function STYLE.buffswipe(button, p, e)
     StylePandemic(p, e.cfg, type(bs) == "table" and bs.pandemic == true)
 end
 
+-- One buff colour of a resource bar (T-203). The slot's button sits over the bar and holds our
+-- own StatusBar(s), one per fill (the power fill, the one bar, or a segment): the game shows the
+-- button only while the buff is up, Resources.lua feeds the bars the base fill's own values
+-- (secret values go straight to the bars). Set up out of combat only.
+function INIT.powertint(button, box, key, e)
+    local p = { key = key, bars = {} }
+    if button.EnableMouse then button:EnableMouse(false) end
+    box.parts[key] = p
+    FirstStyle("powertint", button, box, key, e)
+end
+
+function STYLE.powertint(button, p, e)
+    local fills = e.fills
+    if type(fills) ~= "table" or not fills[1] or not e.anchor then return end
+    button:ClearAllPoints()
+    button:SetAllPoints(e.anchor)
+    button:SetFrameStrata(fills[1]:GetFrameStrata())
+    -- base fill +0, the first buff on top: +10 + (count - priority); the lines are at +30
+    button:SetFrameLevel(fills[1]:GetFrameLevel() + 10 + math.max(0, (e.count or 1) - (e.prio or 1)))
+    local tex = NS.Media.Fetch("statusbar", NS.db.resources.texture)
+    local c = e.color or { 1, 1, 1, 1 }
+    for i, fill in ipairs(fills) do
+        local sb = p.bars[i]
+        if not sb then
+            sb = CreateFrame("StatusBar", nil, button)
+            p.bars[i] = sb
+        end
+        sb:ClearAllPoints()
+        sb:SetAllPoints(fill)
+        sb:SetStatusBarTexture(tex)
+        sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+        sb:SetMinMaxValues(0, 1)
+        sb:SetValue(0)
+        -- faded with the bar it tints (e.shown: set by Resources.lua; the slot itself is
+        -- shown by the game with the buff, whatever the bar does)
+        sb:SetAlpha(e.shown == false and 0 or 1)
+        sb:Show()
+    end
+    for i = #fills + 1, #p.bars do p.bars[i]:Hide() end
+    -- one slot, one bar entry: a slot given to another entry lets the old one go
+    if p.entry and p.entry ~= e and p.entry.tint == p then p.entry.tint = nil end
+    p.entry = e
+    e.tint = p
+end
+
 function STYLE.pip(button, p, e)
     local o = e.bar
     local s = NS.StyleOf(o.gid)
@@ -2394,6 +2452,13 @@ local function DisableSlots(box, kind, from)
             -- a slot that is off follows no icon any more
             local p = box.parts[key]
             if p and p.icon then K.UnmirrorIcon(p.icon) end
+        elseif kind == "powertint" then
+            -- ... and a tint slot that is off is fed by no bar (T-203)
+            local p = box.parts[key]
+            if p then
+                if p.entry and p.entry.tint == p then p.entry.tint = nil end
+                p.entry = nil
+            end
         end
         pcall(box.frame.SetAuraSlotEnabled, box.frame, key, false)
     end
@@ -2496,6 +2561,17 @@ local function ApplyGates(gated)
 end
 
 -- entries: { { kind, bar = our Bar, unit = "player"|"target", ids, mine, cfg }, ... }
+-- The buff colours of the class resources (T-203): entries { kind = "powertint", unit = "player",
+-- ids = { spell }, mine = false, anchor, fills, color, prio, count } made by Resources.lua. They
+-- join whatever the bars ask for (K.ovlLast) in the same overlay container.
+K.tints = {}
+K.ovlLast = nil
+function K.SetTints(list)
+    K.tints = list or {}
+    if not K.Ready() then return end
+    K.ApplyOverlays(K.ovlLast or {})
+end
+
 function K.ApplyOverlays(entries)
     if not K.Ready() then return end
     if InCombatLockdown() then
@@ -2503,9 +2579,17 @@ function K.ApplyOverlays(entries)
         -- let go of theirs now and stay closed until the pass at combat end
         ReleaseGates()
         K.ovlPending = entries
+        K.ovlLast = entries
         return
     end
     K.ovlPending = false
+    K.ovlLast = entries
+    if #K.tints > 0 then
+        local merged = {}
+        for _, e in ipairs(entries) do merged[#merged + 1] = e end
+        for _, e in ipairs(K.tints) do merged[#merged + 1] = e end
+        entries = merged
+    end
     local lists = { player = {}, target = {} }
     local gated = { player = {}, target = {} }
     for _, unit in pairs({ "player", "target" }) do
@@ -2542,6 +2626,9 @@ function K.ApplyOverlays(entries)
     if ApplyGates(gated) and NS.Cooldowns and NS.Cooldowns.UpdateAll then
         NS.Cooldowns.UpdateAll()
     end
+    -- fresh tint slots start empty: the resource bars feed them again at once (a pass that
+    -- waited for the end of combat would otherwise leave them at 0 until the next power event)
+    if #K.tints > 0 and K.onTintsApplied then pcall(K.onTintsApplied) end
 end
 
 -- every overlay container: the unit ones and the gated glows' own

@@ -2483,6 +2483,348 @@ local function BuildResourceGroupPage()
 end
 
 -- the player's power bar and class resource (Resources.lua)
+----------------------------------------------------------------------------
+-- T-204: a live sample at the top of the Resources page: the power bar, the extra mana bar and
+-- the class resource drawn with the player's look, amount colours, lines and the class look.
+-- Plain numbers only (this is the options window). `edit` = { sel = <bar the editors below
+-- work on> }, for the buff list. Every Resources.lua call is guarded: a missing one just
+-- leaves that feature out of the sample.
+----------------------------------------------------------------------------
+local SAMPLE_H = 250
+local function BuildResourceSample(fr, W, edit)
+    local R_ = NS.Resources
+    local WHITE = "Interface\\Buttons\\WHITE8x8"
+    local S = { pct = 60, buffOn = false, pick = {} }
+    local function RR() return NS.db.resources end
+
+    -- one bordered bar: the border colour behind, an inset fill and background, text and marks over
+    local function MakeBar(parent)
+        local b = { marks = {} }
+        b.frame = CreateFrame("Frame", nil, parent)
+        b.edge = b.frame:CreateTexture(nil, "BACKGROUND")
+        b.edge:SetTexture(WHITE)
+        b.edge:SetAllPoints()
+        b.inner = CreateFrame("Frame", nil, b.frame)
+        b.bg = b.inner:CreateTexture(nil, "BACKGROUND")
+        b.bg:SetAllPoints()
+        b.sb = CreateFrame("StatusBar", nil, b.inner)
+        b.sb:SetAllPoints()
+        b.over = CreateFrame("Frame", nil, b.inner)
+        b.over:SetAllPoints()
+        b.over:SetFrameLevel(b.inner:GetFrameLevel() + 6)
+        b.text = b.over:CreateFontString(nil, "OVERLAY")
+        return b
+    end
+    local function StyleBar(b, s, w, h, bpx)
+        b.frame:SetSize(math.max(1, w), math.max(1, h))
+        b.edge:SetVertexColor(unpack(s.borderColor))
+        b.edge:SetShown(bpx > 0)
+        b.inner:ClearAllPoints()
+        b.inner:SetPoint("TOPLEFT", bpx, -bpx)
+        b.inner:SetPoint("BOTTOMRIGHT", -bpx, bpx)
+        b.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
+        b.bg:SetVertexColor(unpack(s.bgColor))
+        b.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
+        b.sb:SetMinMaxValues(0, 1)
+    end
+    local function SetText(fs, s, size, text, pos, anchor)
+        local path = NS.Media.Fetch("font", s.font)
+        local outline = s.outline ~= "" and s.outline or nil
+        if not fs:SetFont(path, size, outline) then fs:SetFont(STANDARD_TEXT_FONT, size, outline) end
+        fs:SetText(text or "")
+        fs:ClearAllPoints()
+        pos = pos or "CENTER"
+        if pos == "ABOVE" then fs:SetPoint("BOTTOM", anchor, "TOP", 0, 3)
+        elseif pos == "OUTRIGHT" then fs:SetPoint("LEFT", anchor, "RIGHT", 4, 0)
+        elseif pos == "OUTLEFT" then fs:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
+        else fs:SetPoint(pos, anchor, pos, pos == "LEFT" and 4 or (pos == "RIGHT" and -4 or 0), 0) end
+        fs:SetShown(text ~= nil and text ~= "")
+    end
+    -- vertical marks (lines, dividers) on `host`, from its left, over `h`; list = { { x, w, color } }
+    local function Marks(pool, host, list, h)
+        for i, m in ipairs(list) do
+            local t = pool[i]
+            if not t then
+                t = host:CreateTexture(nil, "OVERLAY", nil, 3)
+                t:SetTexture(WHITE)
+                pool[i] = t
+            end
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", host, "TOPLEFT", m[1], 0)
+            t:SetSize(math.max(1, m[2]), h)
+            local c = m[3] or { 1, 1, 1, 1 }
+            t:SetVertexColor(c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1)
+            t:Show()
+        end
+        for i = #list + 1, #pool do pool[i]:Hide() end
+    end
+
+    -- the sample's own controls
+    local function BuffColor(key)
+        local cfg = RR()[key]
+        local list = cfg and cfg.buffColors
+        if type(list) ~= "table" then return nil end
+        local want = S.pick[key]
+        if want and want > 0 then
+            local e = list[want]
+            if e and not e.off and e.color then return e.color end
+        end
+        for _, e in ipairs(list) do
+            if not e.off and e.color then return e.color end
+        end
+        return nil
+    end
+    local function EnabledBuffs(key)
+        local out = {}
+        local cfg = RR()[key]
+        for i, e in ipairs(cfg and type(cfg.buffColors) == "table" and cfg.buffColors or {}) do
+            if not e.off then out[#out + 1] = { i, e } end
+        end
+        return out
+    end
+    local title = UI.Text(fr, "Sample amount", 12, C.text)
+    title:SetPoint("TOPLEFT", 12, -16)
+    local slider = UI.Slider(fr, 0, 100, 1, function() return S.pct end, function(v) S.pct = v end, 200)
+    slider:SetPoint("TOPLEFT", 120, -14)
+    local buffLabel = UI.Text(fr, "Buff up", 12, C.text)
+    buffLabel:SetPoint("TOPLEFT", 420, -16)
+    local buffSw = UI.Toggle(fr, function() return S.buffOn end, function(v) S.buffOn = v end)
+    buffSw:SetPoint("TOPLEFT", 480, -15)
+    local buffDrop = UI.Dropdown(fr, 230, function()
+        local out = { { "First enabled buff", 0 } }
+        for _, it in ipairs(EnabledBuffs(edit.sel)) do
+            out[#out + 1] = { (NS.Catalog.SpellName(it[2].spell) or tostring(it[2].spell)) .. "  |cff8a8f99" .. tostring(it[2].spell) .. "|r", it[1] }
+        end
+        return out
+    end, function() return S.pick[edit.sel] or 0 end, function(v) S.pick[edit.sel] = v end)
+    buffDrop:SetPoint("TOPLEFT", 530, -12)
+    local rule = UI.Tex(fr, "ARTWORK", C.line)
+    rule:SetHeight(1)
+    rule:SetPoint("TOPLEFT", 0, -44)
+    rule:SetPoint("TOPRIGHT", 0, -44)
+
+    -- the sample bars: a label, then the bar
+    local items = {}
+    local function Item(i)
+        local it = items[i]
+        if not it then
+            it = { label = UI.Text(fr, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {} }
+            it.box = CreateFrame("Frame", nil, fr)
+            it.lineHost = CreateFrame("Frame", nil, it.box)
+            it.lineHost:SetAllPoints()
+            it.lineHost:SetFrameLevel(it.box:GetFrameLevel() + 12)
+            it.boxText = it.lineHost:CreateFontString(nil, "OVERLAY")
+            items[i] = it
+        end
+        return it
+    end
+
+    -- the colour of a sample: a buff beats an amount step beats the normal colour
+    local function Colour(key, cfg, base, x, plainMax, mod)
+        if S.buffOn then
+            local c = BuffColor(key)
+            if c then return c end
+        end
+        if R_ and R_.StepPoints then
+            local ok, steps = pcall(R_.StepPoints, cfg, plainMax, mod)
+            if ok and type(steps) == "table" then
+                local pick
+                for _, st in ipairs(steps) do
+                    if type(st[1]) == "number" and st[1] <= x then pick = st[2] end
+                end
+                if pick then return pick end
+            end
+        end
+        return base
+    end
+    -- the lines for a bar of inner width w: { { x, width, color } }, the reached colour once the
+    -- sample is up to the line
+    -- LinePlaces: x = the amount, frac = 0..1 across the bar, off = frac * w (UI units). `frac` here
+    -- is the sample's fill (0..1): a line shows its reached colour once the fill is up to it.
+    local function Lines(cfg, plainMax, mod, w, frac)
+        local out = {}
+        if R_ and R_.LinePlaces then
+            local ok, list = pcall(R_.LinePlaces, cfg, plainMax, mod, w)
+            if ok and type(list) == "table" then
+                for _, ln in ipairs(list) do
+                    if type(ln.off) == "number" and type(ln.frac) == "number" then
+                        local lw = math.max(1, ln.width or 1)
+                        local c = (ln.reached and frac >= ln.frac) and ln.reached or ln.color
+                        out[#out + 1] = { math.max(0, math.min(w - lw, ln.off - lw / 2)), lw, c }
+                    end
+                end
+            end
+        end
+        return out
+    end
+    local function PlainMax(pt)
+        local ok, mx = pcall(UnitPowerMax, "player", pt)
+        if ok and not issecretvalue(mx) and type(mx) == "number" and mx > 0 then return mx end
+        return 100
+    end
+    local function PowerText(cfg, token, v, mx, frac)
+        local mode = cfg.text or "auto"
+        if mode == "auto" then mode = token == "MANA" and "percent" or "value" end
+        if mode == "none" then return "" end
+        local num = AbbreviateNumbers and AbbreviateNumbers(v) or tostring(math.floor(v))
+        if mode == "percent" then return ("%d%%"):format(frac * 100 + 0.5) end
+        if mode == "both" then return ("%s  |cffb0b4bc%d%%|r"):format(num, frac * 100 + 0.5) end
+        return num
+    end
+
+    local function Update()
+        local s = RR()
+        local frac = (S.pct or 0) / 100
+        local specs = {}
+        local pt, token = UnitPowerType("player")
+        token = token or "MANA"
+        specs[#specs + 1] = { key = "power", name = "Power bar", cfg = s.power, pt = pt, token = token }
+        if R_ and R_.HasExtraMana and R_.HasExtraMana() then
+            specs[#specs + 1] = { key = "mana", name = "Extra mana bar", cfg = s.mana, pt = 0, token = "MANA" }
+        end
+        local cn, cRGB
+        if R_ and R_.ClassSample then
+            local ok, n, rgb = pcall(R_.ClassSample)
+            if ok and n then cn, cRGB = n, rgb end
+        end
+        if cn then specs[#specs + 1] = { key = "class", name = "Class resource", cfg = s.class, class = true, n = cn, rgb = cRGB } end
+
+        -- sizes: the player's own, scaled down to fit the panel (width and total height)
+        local maxW, need = 1, 0
+        for _, sp in ipairs(specs) do
+            maxW = math.max(maxW, sp.cfg.width or 240)
+            need = need + (sp.cfg.height or 10) + 22
+        end
+        local kw = math.min(1, (W - 40) / maxW)
+        local kh = math.min(1, (SAMPLE_H - 66) / math.max(1, need))
+        local k = math.min(kw, kh)
+        local bpx = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) or 0
+        local y = -54
+        for i, sp in ipairs(specs) do
+            local it = Item(i)
+            local cfg = sp.cfg
+            local w = math.max(20, math.floor((cfg.width or 240) * kw))
+            local h = math.max(2 * bpx + 2, math.floor((cfg.height or 10) * k + 0.5))
+            it.label:ClearAllPoints()
+            it.label:SetPoint("TOPLEFT", 12, y)
+            it.label:SetText(sp.name)
+            it.label:Show()
+            y = y - 16
+            local innerW = w - 2 * bpx
+            local fontSize = math.max(8, math.min(s.fontSize or 12, h))
+            if not sp.class then
+                local mx = PlainMax(sp.pt)
+                local v = frac * mx
+                local base = cfg.color or { 0.3, 0.65, 1, 1 }
+                if cfg.colorByType and R_ and R_.PowerRGB then
+                    local r, g, b2 = R_.PowerRGB(sp.token, sp.pt)
+                    base = { r, g, b2, 1 }
+                end
+                local col = Colour(sp.key, cfg, base, v, mx, 1)
+                local b = it.bar
+                it.box:Hide()
+                Marks(it.lines, it.lineHost, {}, 1)
+                Marks(it.divs, b.over, {}, 1)
+                for _, sg in ipairs(it.segs) do sg.frame:Hide() end
+                StyleBar(b, s, w, h, bpx)
+                b.frame:SetParent(fr)
+                b.frame:ClearAllPoints()
+                b.frame:SetPoint("TOPLEFT", 12, y)
+                b.frame:Show()
+                b.sb:SetValue(frac)
+                b.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
+                SetText(b.text, s, fontSize, PowerText(cfg, sp.token, v, mx, frac), cfg.textPos, b.sb)
+                Marks(it.plines, b.over, Lines(cfg, mx, 1, innerW, frac), h - 2 * bpx)
+                it.boxText:SetText("")
+            else
+                -- the class resource: whole points, partial for a spec with a display mod (Destruction)
+                local cpt = R_ and R_.ClassPower and R_.ClassPower()
+                local n, mod = sp.n, 1
+                if cpt and R_.Segments then
+                    local ok, nn, mm = pcall(R_.Segments, cpt)
+                    if ok and type(mm) == "number" and mm >= 1 then mod = mm end
+                    if ok and type(nn) == "number" then n = nn end
+                end
+                local x = frac * n * mod
+                if mod == 1 then x = math.floor(x + 0.0001) end
+                local pts = x / mod
+                local col = Colour("class", cfg, sp.rgb and { sp.rgb[1], sp.rgb[2], sp.rgb[3], 1 } or { 1, 0.82, 0.2, 1 }, x, n, mod)
+                local look = (R_ and R_.ClassLook and R_.ClassLook()) or "segments"
+                it.bar.frame:Hide()
+                Marks(it.plines, it.bar.over, {}, 1)
+                it.bar.text:SetText("")
+                it.box:ClearAllPoints()
+                it.box:SetPoint("TOPLEFT", 12, y)
+                it.box:SetSize(w, h)
+                it.box:Show()
+                local lw = innerW
+                if look == "bar" then
+                    for _, sg in ipairs(it.segs) do sg.frame:Hide() end
+                    local b = it.bar
+                    StyleBar(b, s, w, h, bpx)
+                    b.frame:SetParent(it.box)
+                    b.frame:ClearAllPoints()
+                    b.frame:SetPoint("TOPLEFT")
+                    b.frame:Show()
+                    b.sb:SetValue(math.max(0, math.min(1, pts / n)))
+                    b.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
+                    b.text:SetText("")
+                    local dw = math.max(1, math.floor((cfg.dividerWidth or 1) * k + 0.5))
+                    local dc = cfg.dividerColor or { 0, 0, 0, 1 }
+                    local divs = {}
+                    for d = 1, n - 1 do
+                        divs[d] = { math.floor(innerW * d / n + 0.5) - math.floor(dw / 2), dw, dc }
+                    end
+                    Marks(it.divs, b.over, divs, h - 2 * bpx)
+                else
+                    it.bar.frame:Hide()
+                    Marks(it.divs, it.bar.over, {}, 1)
+                    local gap = math.max(0, math.floor((cfg.gap or 0) * kw + 0.5))
+                    local shared = gap == 0
+                    local segW = shared and (w + (n - 1) * bpx) / n or (w - gap * (n - 1)) / n
+                    local step = shared and (segW - bpx) or (segW + gap)
+                    for j = 1, n do
+                        local sg = it.segs[j]
+                        if not sg then
+                            sg = MakeBar(it.box)
+                            it.segs[j] = sg
+                        end
+                        StyleBar(sg, s, segW, h, bpx)
+                        sg.frame:SetParent(it.box)
+                        sg.frame:ClearAllPoints()
+                        sg.frame:SetPoint("TOPLEFT", (j - 1) * step, 0)
+                        sg.frame:Show()
+                        sg.sb:SetValue(math.max(0, math.min(1, pts - (j - 1))))
+                        sg.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
+                        sg.text:SetText("")
+                    end
+                    for j = n + 1, #it.segs do it.segs[j].frame:Hide() end
+                end
+                Marks(it.lines, it.lineHost, Lines(cfg, n, mod, lw, pts / n), h)
+                SetText(it.boxText, s, math.max(8, math.min(cfg.fontSize or s.fontSize or 12, h + 6)),
+                    cfg.showText and tostring(math.floor(pts + 0.0001)) or "", cfg.textPos, it.box)
+            end
+            y = y - h - 8
+        end
+        for i = #specs + 1, #items do
+            items[i].label:Hide()
+            items[i].bar.frame:Hide()
+            items[i].box:Hide()
+        end
+    end
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not fr:IsVisible() then return end
+        -- protected: a sample error must never stop the refreshers after it (UI.RefreshAll has no pcall)
+        local ok, err = pcall(function()
+            slider:Refresh()
+            buffSw:Refresh()
+            buffDrop:Refresh()
+            Update()
+        end)
+        if not ok then NS.Error("options", err) end
+    end
+end
+
 local function BuildPowerPage()
     local p = NewPage("power", "Resources", "Your power bar and class resource (combo points, holy power, runes...).")
     local f, content = FormIn(p, "power", nil, 10, 20, FORM_W)
@@ -2494,6 +2836,11 @@ local function BuildPowerPage()
     local function GetA(k) return function() return R()[k] end end
     local function SetA(k) return function(v) R()[k] = v; Re() end end
     local function HasClass() return NS.Resources.ClassPower() ~= nil end
+
+    -- T-204: the live sample (bar picked in the editors at the end of the page: resEdit.sel)
+    local resEdit = { sel = "power" }
+    f:Section("Sample")
+    f:Block(SAMPLE_H, function(fr, w) BuildResourceSample(fr, w, resEdit) end)
 
     f:Section("Power bar")
     f:Row("Show the power bar", Toggle(Get("power", "enabled"), Set("power", "enabled")))
@@ -2533,7 +2880,21 @@ local function BuildPowerPage()
     f:Row("Width", Slider(40, 800, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") end)
     MatchRows("class", ClassOn)
     f:Row("Height", Slider(2, 60, 1, Get("class", "height"), Set("class", "height")), ClassOn)
-    f:Row("Gap between segments", Slider(0, 12, 1, Get("class", "gap"), Set("class", "gap")), ClassOn)
+    -- T-200: "segments" (one cell per point) or "bar" (one bar, divider lines between the points)
+    local function OneBar() return R().class.look == "bar" end
+    f:Row("Look", Drop(function() return { { "Segments", "segments" }, { "One bar with dividers", "bar" } } end,
+        function() return R().class.look == "bar" and "bar" or "segments" end, Set("class", "look"), 200), ClassOn)
+    f:Note(function()
+        local _, class = UnitClass("player")
+        if class == "DEATHKNIGHT" then return "Runes always use segments: each rune recharges in its own cell." end
+        return ""
+    end, 18)
+    f:Row("Divider width", Slider(1, 6, 1, function() return R().class.dividerWidth or 1 end, Set("class", "dividerWidth")),
+        function() return ClassOn() and OneBar() end)
+    f:Row("Divider color", Swatch(function() return R().class.dividerColor or { 0, 0, 0, 1 } end, Set("class", "dividerColor"), true),
+        function() return ClassOn() and OneBar() end)
+    f:Row("Gap between segments", Slider(0, 12, 1, Get("class", "gap"), Set("class", "gap")),
+        function() return ClassOn() and not OneBar() end)
     f:Row("Show the count", Toggle(function() return R().class.showText == true end, Set("class", "showText")), ClassOn)
     local function ClassText() return ClassOn() and R().class.showText == true end
     f:Row("Count position", Drop(function()
@@ -2595,6 +2956,7 @@ local function BuildPowerPage()
     f:NewLine()
     local baseH = -f.y + 12
     local blocks = {}
+    local curExtra = 0      -- the shown extra block's height (the editors of T-200 sit under it)
     UI.refreshers[#UI.refreshers + 1] = function()
         if not p:IsVisible() then return end
         local extra = 0
@@ -2603,6 +2965,7 @@ local function BuildPowerPage()
             b.holder:SetShown(has)
             if has then extra = math.max(extra, b.h) end
         end
+        curExtra = extra
         content:SetHeight(baseH + extra)
     end
     -- A block of its own at the end of the page for a bar only some specs have: key = the
@@ -2703,6 +3066,286 @@ local function BuildPowerPage()
             return "The bar fills until Void Metamorphosis can be used. During Metamorphosis it shows the souls towards Collapsing Star."
         end, 30)
     end)
+
+    ----------------------------------------------------------------------
+    -- T-200: colours by amount, colours while a buff is up, and lines, for the power bar,
+    -- the extra mana bar and the class resource. One editor at the end of the page (under the
+    -- spec's extra block): a dropdown picks the bar, three sections list its steps. The rows
+    -- are a pool, one per list entry, placed by Place() on every refresh; the lists are
+    -- R()[bar].amountColors / buffColors / lines, nil while empty (Core.lua DEFAULTS).
+    ----------------------------------------------------------------------
+    do
+        local holder = CreateFrame("Frame", nil, content)
+        holder:SetSize(FORM_W, 10)
+        local function Bars()
+            local out = { { "Power bar", "power" } }
+            if NS.Resources.HasExtraMana and NS.Resources.HasExtraMana() then out[#out + 1] = { "Extra mana bar", "mana" } end
+            out[#out + 1] = { "Class resource", "class" }
+            return out
+        end
+        local function Cur()
+            local found = false
+            for _, b in ipairs(Bars()) do if b[2] == resEdit.sel then found = true end end
+            if not found then resEdit.sel = "power" end
+            return resEdit.sel
+        end
+        local function Tbl() return R()[Cur()] end
+        local function List(key)
+            local t = Tbl()
+            return t and type(t[key]) == "table" and t[key] or {}
+        end
+        local function Item(key, i) return List(key)[i] end
+        local function Changed() Re(); UI.RefreshAll() end
+        local function Add(key, item)
+            local t = Tbl()
+            if not t then return end
+            if type(t[key]) ~= "table" then t[key] = {} end
+            t[key][#t[key] + 1] = item
+            Changed()
+        end
+        local function Remove(key, i)
+            local t = Tbl()
+            if not (t and type(t[key]) == "table") then return end
+            table.remove(t[key], i)
+            if #t[key] == 0 then t[key] = nil end      -- empty stays nil
+            Changed()
+        end
+        local function Move(key, i, d)
+            local l = List(key)
+            local j = i + d
+            if l[i] and l[j] then l[i], l[j] = l[j], l[i]; Changed() end
+        end
+        local function SetField(key, i, field, v)
+            local it = Item(key, i)
+            if it then it[field] = v; Re() end
+        end
+        local function Color(row, key, i, field)
+            return UI.Swatch(row, function() local it = Item(key, i); return it and it[field] end,
+                function(c) SetField(key, i, field, c) end, true)
+        end
+        -- the amount: a whole number, 0-100 for a percent
+        local function AtEdit(row, key, i)
+            return UI.Edit(row, 60, function() local it = Item(key, i); return it and tostring(it.at or 0) or "" end,
+                function(v)
+                    local n = tonumber(v)
+                    local it = Item(key, i)
+                    if not (n and it) then return end
+                    if it.unit ~= "value" then n = math.max(0, math.min(100, n)) end
+                    if n ~= it.at then it.at = n; Re() end
+                end, true)
+        end
+        local function UnitDrop(row, key, i)
+            return UI.Dropdown(row, 96, function()
+                return { { "percent", "percent" }, { Cur() == "class" and "points" or "number", "value" } }
+            end, function() local it = Item(key, i); return it and it.unit == "value" and "value" or "percent" end,
+                function(v) SetField(key, i, "unit", v) end)
+        end
+        local function OnToggle(row, key, i)
+            return UI.Toggle(row, function() local it = Item(key, i); return it ~= nil and not it.off end,
+                function(v) SetField(key, i, "off", (not v) or nil) end)
+        end
+        local function Button(row, text, w, fn, style)
+            return UI.Button(row, text, w, 22, fn, style)
+        end
+        local function Label(row, text, x, w)
+            local fs = UI.Text(row, text, 12, C.text)
+            fs:SetPoint("LEFT", x, 0)
+            if w then fs:SetWidth(w) end
+            return fs
+        end
+
+        local sections = {}
+        local function Spell(id)
+            local tex = id and C_Spell.GetSpellTexture(id)
+            return Icon(tex, 16) .. " " .. (id and NS.Catalog.SpellName(id) or "?") .. "  |cff8a8f99" .. tostring(id or "") .. "|r"
+        end
+        local typed = ""
+        sections[1] = {
+            key = "amountColors", title = "Color by amount",
+            note = "From this amount up, the bar takes this colour. Below the lowest step it keeps its normal colour.",
+            -- build(row, i) -> a function refreshing the row's widgets
+            build = function(row, i, key)
+                Label(row, "Step " .. i, 12, 56)
+                local at = AtEdit(row, key, i); at:SetPoint("LEFT", 76, 0)
+                local unit = UnitDrop(row, key, i); unit:SetPoint("LEFT", 146, 0)
+                local sw = Color(row, key, i, "color"); sw:SetPoint("LEFT", 254, 0)
+                local rm = Button(row, "Remove", 70, function() Remove(key, i) end, "danger"); rm:SetPoint("RIGHT", -10, 0)
+                return function() at:Refresh(); unit:Refresh(); sw:Refresh() end
+            end,
+            controls = function(parent)
+                return { { UI.Button(parent, "Add a step", 110, 24, function()
+                    Add("amountColors", { at = 50, unit = "percent", color = { 1, 0.35, 0.3, 1 } })
+                end), 110 } }
+            end,
+        }
+        sections[2] = {
+            key = "buffColors", title = "Color while a buff is up",
+            note = "The first buff in the list wins; a buff colour beats the amount colour.",
+            build = function(row, i, key)
+                local name = UI.Text(row, "", 12, C.text)
+                name:SetPoint("LEFT", 12, 0)
+                name:SetWidth(330)
+                local sw = Color(row, key, i, "color"); sw:SetPoint("LEFT", 352, 0)
+                local on = OnToggle(row, key, i); on:SetPoint("LEFT", 386, 0)
+                local up = Button(row, "Up", 44, function() Move(key, i, -1) end); up:SetPoint("LEFT", 436, 0)
+                local down = Button(row, "Down", 54, function() Move(key, i, 1) end); down:SetPoint("LEFT", 486, 0)
+                local rm = Button(row, "Remove", 70, function() Remove(key, i) end, "danger"); rm:SetPoint("RIGHT", -10, 0)
+                return function()
+                    local it = Item(key, i)
+                    name:SetText(it and Spell(it.spell) or "")
+                    sw:Refresh(); on:Refresh()
+                    up:Enable(i > 1)
+                    down:Enable(i < #List(key))
+                end
+            end,
+            controls = function(parent)
+                local id = UI.Edit(parent, 90, function() return typed end, function(v) typed = v or "" end, true)
+                local addBtn = UI.Button(parent, "Add by spell ID", 120, 24, function()
+                    local n = tonumber(typed)
+                    if not n or n <= 0 then NS.Print("type a spell ID first") return end
+                    typed = ""
+                    Add("buffColors", { spell = n, color = { 1, 0.82, 0.2, 1 } })
+                end)
+                -- the Cooldown Manager's tracked buffs (the same list as the glow's picker)
+                local pick = UI.MenuButton(parent, 230, "Pick a tracked buff", function(root)
+                    local lists = NS.Catalog.Lists()
+                    for _, k in ipairs({ "buffs", "bars" }) do
+                        for _, e in ipairs(lists[k] or {}) do
+                            if e.spellID then
+                                root:CreateButton(Icon(e.icon) .. " " .. e.name, function()
+                                    Add("buffColors", { spell = e.spellID, color = { 1, 0.82, 0.2, 1 } })
+                                end)
+                            end
+                        end
+                    end
+                end)
+                return { { id, 90 }, { addBtn, 120 }, { pick, 230 } }
+            end,
+        }
+        sections[3] = {
+            key = "lines", title = "Lines",
+            note = "A line across the bar at this amount. The optional \"reached\" colour is used once the bar is filled up to the line.",
+            build = function(row, i, key)
+                Label(row, "Line " .. i, 12, 50)
+                local at = AtEdit(row, key, i); at:SetPoint("LEFT", 66, 0)
+                local unit = UnitDrop(row, key, i); unit:SetPoint("LEFT", 136, 0)
+                local w = UI.Edit(row, 36, function() local it = Item(key, i); return it and tostring(it.width or 2) or "" end,
+                    function(v)
+                        local n = tonumber(v)
+                        if n then SetField(key, i, "width", math.max(1, math.min(10, n))) end
+                    end, true)
+                w:SetPoint("LEFT", 242, 0)
+                Label(row, "px", 282, 20)
+                local sw = Color(row, key, i, "color"); sw:SetPoint("LEFT", 306, 0)
+                Label(row, "Reached", 342, 56)
+                local reached = UI.Toggle(row, function() local it = Item(key, i); return it ~= nil and it.reached ~= nil end,
+                    function(v)
+                        local it = Item(key, i)
+                        if not it then return end
+                        if v then
+                            local c = it.color or { 1, 1, 1, 0.8 }
+                            it.reached = { c[1], c[2], c[3], c[4] or 1 }
+                        else
+                            it.reached = nil
+                        end
+                        Re()
+                    end)
+                reached:SetPoint("LEFT", 400, 0)
+                local rsw = Color(row, key, i, "reached"); rsw:SetPoint("LEFT", 444, 0)
+                Label(row, "On", 480, 20)
+                local on = OnToggle(row, key, i); on:SetPoint("LEFT", 504, 0)
+                local rm = Button(row, "Remove", 70, function() Remove(key, i) end, "danger"); rm:SetPoint("RIGHT", -10, 0)
+                return function()
+                    local it = Item(key, i)
+                    at:Refresh(); unit:Refresh(); w:Refresh(); sw:Refresh(); reached:Refresh(); on:Refresh()
+                    rsw:Refresh()
+                    rsw:Enable(it ~= nil and it.reached ~= nil)
+                end
+            end,
+            controls = function(parent)
+                return { { UI.Button(parent, "Add a line", 110, 24, function()
+                    Add("lines", { at = 50, unit = "percent", width = 2, color = { 1, 1, 1, 0.8 } })
+                end), 110 } }
+            end,
+        }
+
+        -- the header: a title and the bar to edit
+        local tick = UI.Tex(holder, "ARTWORK", C.accent)
+        tick:SetSize(3, 11)
+        tick:SetPoint("TOPLEFT", 2, -15)
+        local head = UI.Text(holder, "COLOURS AND LINES", 11, C.dim)
+        head:SetPoint("TOPLEFT", 12, -14)
+        local rule = UI.Tex(holder, "ARTWORK", C.line)
+        rule:SetHeight(1)
+        rule:SetPoint("LEFT", head, "RIGHT", 10, 0)
+        rule:SetPoint("RIGHT", holder, "LEFT", FORM_W, 0)
+        local pickLabel = UI.Text(holder, "Edit the", 12, C.text)
+        pickLabel:SetPoint("TOPLEFT", 12, -44)
+        local pick = UI.Dropdown(holder, 220, Bars, Cur, function(v) resEdit.sel = v end)
+        pick:SetPoint("TOPLEFT", 80, -40)
+
+        local ROW_H = 32
+        for _, s in ipairs(sections) do
+            s.rows, s.refresh = {}, {}
+            s.titleFS = UI.Text(holder, s.title, 13, C.text)
+            s.noteFS = UI.Text(holder, s.note, 11, C.dim)
+            s.noteFS:SetWordWrap(true)
+            s.noteFS:SetWidth(FORM_W - 8)
+            s.ctl = s.controls(holder)
+        end
+
+        local function Place()
+            pick:Refresh()
+            local y = -76
+            for _, s in ipairs(sections) do
+                local list = List(s.key)
+                s.titleFS:ClearAllPoints()
+                s.titleFS:SetPoint("TOPLEFT", 12, y)
+                y = y - 22
+                s.noteFS:ClearAllPoints()
+                s.noteFS:SetPoint("TOPLEFT", 12, y)
+                y = y - 20
+                for i = 1, math.max(#s.rows, #list) do
+                    if i <= #list and not s.rows[i] then
+                        local row = CreateFrame("Frame", nil, holder)
+                        row:SetSize(FORM_W, ROW_H - 2)
+                        row.bg = UI.Tex(row, "BACKGROUND", C.card)
+                        row.bg:SetAllPoints()
+                        UI.Outline(row, { 1, 1, 1, 0.045 })
+                        s.rows[i] = row
+                        s.refresh[i] = s.build(row, i, s.key)
+                    end
+                    local row = s.rows[i]
+                    if row then
+                        row:SetShown(i <= #list)
+                        if i <= #list then
+                            row:ClearAllPoints()
+                            row:SetPoint("TOPLEFT", 0, y)
+                            y = y - ROW_H
+                            s.refresh[i]()
+                        end
+                    end
+                end
+                local x = 0
+                for _, c in ipairs(s.ctl) do
+                    c[1]:ClearAllPoints()
+                    c[1]:SetPoint("TOPLEFT", x, y - 2)
+                    c[1]:Refresh()
+                    x = x + c[2] + 8
+                end
+                y = y - 34
+            end
+            holder:SetHeight(-y + 10)
+        end
+        -- after the extra block's own refresher (registered above): place under it, size the page
+        UI.refreshers[#UI.refreshers + 1] = function()
+            if not p:IsVisible() then return end
+            Place()
+            holder:ClearAllPoints()
+            holder:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(baseH + curExtra))
+            content:SetHeight(baseH + curExtra + holder:GetHeight())
+        end
+    end
     f:Finish()
 end
 

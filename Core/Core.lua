@@ -126,8 +126,21 @@ NS.DEFAULTS = {
         outline = "OUTLINE",
         power = { enabled = true, width = 240, height = 14, text = "auto", textPos = "CENTER",
             colorByType = true, color = { 0.30, 0.65, 1.00, 1 }, pos = { point = "CENTER", x = 0, y = -210 } },
+        -- T-200: look "segments" (one cell per point, the default) or "bar" (one bar with
+        -- divider lines between the points; a Death Knight's runes always use segments)
         class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER",
+            look = "segments", dividerWidth = 1, dividerColor = { 0, 0, 0, 1 },
             colorByType = true, color = { 1.00, 0.82, 0.20, 1 }, pos = { point = "CENTER", x = 0, y = -192 } },
+        -- T-200: three lists on `power`, `mana` and `class`. Their default is nil on purpose (nil
+        -- = empty): a default list would merge into a saved one, so none is declared here.
+        --   amountColors = { { at = 50, unit = "percent"|"value", color = {r,g,b,a} }, ... }
+        --       from `at` up the bar takes `color`; below the lowest step it keeps its normal colour.
+        --   buffColors = { { spell = <spellID>, color = {r,g,b,a}, off = true|nil }, ... }
+        --       list order is the priority (the first is highest); a buff colour beats an amount colour.
+        --   lines = { { at = 50, unit = "percent"|"value", width = 2, color = {1,1,1,0.8},
+        --               reached = {r,g,b,a}|nil, off = true|nil }, ... }
+        --       a line across the bar; `reached` is the line's colour once the bar is full to it.
+        -- "value" = points for the class resource (3 shards), the raw number for power and mana.
         -- the Soul Fragments bar (Devourer Demon Hunter, Resources.lua): the stacks
         -- towards Void Metamorphosis, or towards Collapsing Star while in it. The
         -- spec's class resource, so ON by default (a saved profile whose power bar is
