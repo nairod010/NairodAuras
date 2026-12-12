@@ -4228,9 +4228,18 @@ end
 local function BuildCastbarsPage()
     local p = NewPage("castbars", "Cast bars", "Your cast bar and a global cooldown bar.")
     O.castTab = O.castTab or "cast"
+    -- T-245: the PREVIEW box on top (like the Resources sample's); the tabs and forms sit under it
+    local CAST_PV_H = 110
+    local box = CreateFrame("Frame", nil, p)
+    box:SetPoint("TOPLEFT", 20, -8)
+    box:SetPoint("TOPRIGHT", -20, -8)
+    box:SetHeight(CAST_PV_H)
+    UI.Tex(box, "BACKGROUND", C.field):SetAllPoints()
+    UI.Outline(box, C.line)
+    UI.Text(box, "PREVIEW", 9, C.dim):SetPoint("TOPLEFT", 8, -6)
     local bar = CreateFrame("Frame", nil, p)
-    bar:SetPoint("TOPLEFT", 20, -8)
-    bar:SetPoint("TOPRIGHT", -20, -8)
+    bar:SetPoint("TOPLEFT", box, "BOTTOMLEFT", 0, -8)
+    bar:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 0, -8)
     bar:SetHeight(28)
     local line = UI.Tex(bar, "ARTWORK", C.line)
     line:SetPoint("BOTTOMLEFT")
@@ -4273,6 +4282,402 @@ local function BuildCastbarsPage()
     local SIDES3 = function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end
     local SIDES2 = function() return { { "Left", "LEFT" }, { "Right", "RIGHT" } } end
     local DIRS = function() return { { "Horizontal", "HORIZONTAL" }, { "Vertical", "VERTICAL" } } end
+
+    ----------------------------------------------------------------------
+    -- T-245: the live sample in the PREVIEW box: the selected tab's cast bar or GCD bar, built and
+    -- painted by Castbars.lua's sample functions (plain numbers), centred and scaled down to fit.
+    -- Hover outlines a piece, a click goes to its section, and the cast bar's name and time can
+    -- be dragged (nameX / nameY, timerX / timerY; Shift at release snaps the side; Esc restores).
+    -- Everything here is options window only: the real bars are touched only through Re().
+    ----------------------------------------------------------------------
+    local CBm = NS.Castbars
+    local pv = { objs = {}, hits = {}, tickHits = {}, t = 0, paintAcc = 0, styleAcc = 0 }
+    local txt = {}                         -- text drag state
+    local TXT_PX2 = 25
+    local watcher = CreateFrame("Frame")   -- its OnUpdate only runs while a button is held
+    local function Cfg(tab) return NS.db and NS.db.castbars and NS.db.castbars[tab] end
+
+    local hover = CreateFrame("Frame", nil, box)
+    hover:SetFrameLevel(box:GetFrameLevel() + 200)
+    hover:EnableMouse(false)
+    UI.Tex(hover, "BACKGROUND", C.accentSoft):SetAllPoints()
+    UI.Outline(hover, C.accent)
+    hover:Hide()
+    local function ClearHover(h)
+        if h and pv.hovered ~= h then return end
+        local was = pv.hovered
+        pv.hovered = nil
+        hover:Hide()
+        if was and GameTooltip:IsShown() and GameTooltip:GetOwner() == was then GameTooltip:Hide() end
+    end
+    local function ShowHover(h)
+        if txt.drag then return end
+        local def, o = h.def, h.obj
+        local to = def.hoverTo and def.hoverTo(o) or h
+        pv.hovered = h
+        hover:ClearAllPoints()
+        hover:SetPoint("TOPLEFT", to, "TOPLEFT", -1, 1)
+        hover:SetPoint("BOTTOMRIGHT", to, "BOTTOMRIGHT", 1, -1)
+        hover:Show()
+        GameTooltip:SetOwner(h, "ANCHOR_TOP")
+        GameTooltip:SetText(def.text and (def.tip .. " — drag to move (Shift: snap)") or def.tip, 1, 1, 1)
+        GameTooltip:Show()
+    end
+
+    -- the text drag (the same behaviour as the Resources sample's): live X / Y, Shift snaps the side
+    local function TextWrite(d, x, y, side, done)
+        local cfg = d.cfg
+        cfg[d.def.fx], cfg[d.def.fy] = x, y
+        if side then cfg[d.def.side] = side end
+        Re()
+        local now = GetTime()
+        if done or now - (txt.at or 0) >= 0.05 then
+            txt.at = now
+            UI.RefreshAll()
+        end
+    end
+    local function SpotXY(value, region, fs)
+        local l, r, b, t = region:GetLeft(), region:GetRight(), region:GetBottom(), region:GetTop()
+        if not (l and r and b and t) then return end
+        local w = math.max(6, fs:GetStringWidth() or 0)
+        local cy = (b + t) / 2
+        if value == "LEFT" then return l + 4 + w / 2, cy
+        elseif value == "RIGHT" then return r - 4 - w / 2, cy end
+        return (l + r) / 2, cy
+    end
+    local function Nearest(d)
+        local es = d.hit:GetEffectiveScale()
+        local cx, cy = GetCursorPosition()
+        cx, cy = cx / es, cy / es
+        local best, bd, bl, bx, by
+        for _, e in ipairs(SIDES3()) do
+            local x, y = SpotXY(e[2], d.region, d.fs)
+            if x then
+                local dist = (x - cx) ^ 2 + (y - cy) ^ 2
+                if not bd or dist < bd then best, bd, bl, bx, by = e[2], dist, e[1], x, y end
+            end
+        end
+        return best, bl, bx, by
+    end
+    local function EndText(drop)
+        local d = txt.drag
+        txt.drag, txt.press = nil, nil
+        watcher:SetScript("OnUpdate", nil)
+        if txt.dot then txt.dot:Hide() end
+        if txt.keys and not InCombatLockdown() then txt.keys:EnableKeyboard(false) end
+        if not d then return end
+        if GameTooltip:IsShown() and GameTooltip:GetOwner() == d.hit then GameTooltip:Hide() end
+        if not drop then
+            TextWrite(d, d.ox, d.oy, d.oside, true)
+            return
+        end
+        if IsShiftKeyDown() then
+            local value = Nearest(d)
+            if value then
+                TextWrite(d, 0, 0, value, true)
+                return
+            end
+        end
+        TextWrite(d, d.x, d.y, nil, true)
+    end
+    local function StartText(p0)
+        local h = p0.hit
+        local def, cfg = h.def, Cfg("cast")
+        if not cfg then return end
+        local ox, oy = tonumber(cfg[def.fx]) or 0, tonumber(cfg[def.fy]) or 0
+        txt.drag = { hit = h, def = def, cfg = cfg, fs = def.region(h.obj), region = h.obj.sb, cx = p0.x, cy = p0.y,
+            ox = ox, oy = oy, x = ox, y = oy, oside = cfg[def.side] }
+        if not txt.keys then
+            local k = CreateFrame("Frame", nil, box)
+            -- (SetPropagateKeyboardInput is restricted in combat: Esc-to-cancel is out of combat only)
+            k:SetScript("OnKeyDown", function(frame, key)
+                if InCombatLockdown() then return end
+                if not txt.drag then
+                    frame:EnableKeyboard(false)
+                    frame:SetPropagateKeyboardInput(true)
+                    return
+                end
+                if key == "ESCAPE" then
+                    frame:SetPropagateKeyboardInput(false)
+                    EndText(false)
+                else
+                    frame:SetPropagateKeyboardInput(true)
+                end
+            end)
+            txt.keys = k
+        end
+        if not InCombatLockdown() then
+            txt.keys:EnableKeyboard(true)
+            txt.keys:SetPropagateKeyboardInput(true)
+        end
+        ClearHover(h)
+    end
+    local function TextTick()
+        local p0 = txt.press
+        if not p0 then
+            if not txt.drag then watcher:SetScript("OnUpdate", nil) end
+            return
+        end
+        if not IsMouseButtonDown("LeftButton") then
+            if txt.drag then EndText(false) else watcher:SetScript("OnUpdate", nil) end
+            return
+        end
+        local x, y = GetCursorPosition()
+        if not txt.drag then
+            local dx, dy = x - p0.x, y - p0.y
+            if dx * dx + dy * dy <= TXT_PX2 then return end
+            StartText(p0)
+            if not txt.drag then return end
+        end
+        local d = txt.drag
+        local es = d.hit:GetEffectiveScale()
+        if not (es and es > 0) then return end
+        local nx = math.max(-100, math.min(100, math.floor(d.ox + (x - d.cx) / es + 0.5)))
+        local ny = math.max(-50, math.min(50, math.floor(d.oy + (y - d.cy) / es + 0.5)))
+        if nx ~= d.x or ny ~= d.y then
+            d.x, d.y = nx, ny
+            TextWrite(d, nx, ny, nil, false)
+        end
+        local tip
+        if IsShiftKeyDown() then
+            local value, label, sx, sy = Nearest(d)
+            if value then
+                if not txt.dot then
+                    local dot = CreateFrame("Frame", nil, box)
+                    dot:SetSize(9, 9)
+                    dot:EnableMouse(false)
+                    UI.Tex(dot, "OVERLAY", C.accent):SetAllPoints()
+                    txt.dot = dot
+                end
+                local dot, region = txt.dot, d.region
+                dot:SetFrameLevel(box:GetFrameLevel() + 220)
+                dot:ClearAllPoints()
+                dot:SetPoint("CENTER", region, "BOTTOMLEFT", sx - region:GetLeft(), sy - region:GetBottom())
+                dot:Show()
+                tip = "Snap: " .. tostring(label)
+            end
+        end
+        if not tip then
+            if txt.dot then txt.dot:Hide() end
+            tip = ("X %d, Y %d"):format(d.x, d.y)
+        end
+        if d.tip ~= tip then
+            d.tip = tip
+            GameTooltip:SetOwner(d.hit, "ANCHOR_TOP")
+            GameTooltip:SetText(tip, 1, 1, 1)
+            GameTooltip:Show()
+        end
+    end
+
+    -- the pieces of each tab: where a click goes (section or row title, found by tab), the hit frame's
+    -- region, and which are texts (draggable). level: stacking of the hit frames.
+    local function Edge(which)
+        return { key = "edge" .. which, tip = "Border", target = "Border", level = 2, edge = which,
+            region = function(o) return o.anchor end, shown = function(o, s) return s.border == true end }
+    end
+    local DEFS = {
+        cast = {
+            { key = "sb", tip = "Fill", target = "Fill", level = 0, region = function(o) return o.sb end },
+            Edge("top"), Edge("bottom"), Edge("left"), Edge("right"),
+            { key = "icon", tip = "Spell icon", target = "Spell icon", level = 3, region = function(o) return o.icon end },
+            { key = "lat", tip = "Latency", target = "Latency", level = 4, region = function(o) return o.latency end },
+            { key = "spark", tip = "Spark", target = "Spark", level = 5, pad = 3, region = function(o) return o.spark end },
+            { key = "gcd", tip = "Global cooldown mark", target = "Where the global cooldown ends", level = 5, pad = 3,
+                region = function(o) return o.gcdLine end },
+            { key = "name", tip = "Spell name", target = "Spell name", level = 7, pad = 4, text = true,
+                fx = "nameX", fy = "nameY", side = "nameSide", region = function(o) return o.name end },
+            { key = "time", tip = "Time", target = "Time", level = 7, pad = 4, text = true,
+                fx = "timerX", fy = "timerY", side = "timerSide", region = function(o) return o.time end },
+        },
+        gcd = {
+            { key = "sb", tip = "Fill", target = "Fill", level = 0, region = function(o) return o.sb end },
+            Edge("top"), Edge("bottom"), Edge("left"), Edge("right"),
+            { key = "spark", tip = "Spark", target = "Spark", level = 5, pad = 3, region = function(o) return o.spark end },
+        },
+    }
+    local function Jump(tab, target) O.GoTo("castbars", tab, target) end
+
+    -- the frame over one piece (made once, parented to the sample's holder so it scales with it)
+    local function MakeHit(tab, o, def, region)
+        local h = CreateFrame("Frame", nil, o.holder)
+        h:EnableMouse(true)
+        h:SetFrameLevel(o.holder:GetFrameLevel() + 60 + (def.level or 0))
+        h.def, h.obj, h.tab = def, o, tab
+        local pad = def.pad or 0
+        h:ClearAllPoints()
+        if def.edge then
+            local t = math.max(3, (tonumber(Cfg(tab) and Cfg(tab).borderSize) or 1) + 2)
+            if def.edge == "top" then
+                h:SetPoint("TOPLEFT", region, "TOPLEFT"); h:SetPoint("TOPRIGHT", region, "TOPRIGHT"); h:SetHeight(t)
+            elseif def.edge == "bottom" then
+                h:SetPoint("BOTTOMLEFT", region, "BOTTOMLEFT"); h:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT"); h:SetHeight(t)
+            elseif def.edge == "left" then
+                h:SetPoint("TOPLEFT", region, "TOPLEFT", 0, -t); h:SetPoint("BOTTOMLEFT", region, "BOTTOMLEFT", 0, t); h:SetWidth(t)
+            else
+                h:SetPoint("TOPRIGHT", region, "TOPRIGHT", 0, -t); h:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", 0, t); h:SetWidth(t)
+            end
+        else
+            h:SetPoint("TOPLEFT", region, "TOPLEFT", -pad, pad)
+            h:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", pad, -pad)
+        end
+        h:SetScript("OnEnter", function(frame) ShowHover(frame) end)
+        h:SetScript("OnLeave", function(frame) ClearHover(frame) end)
+        if def.text then
+            h:SetScript("OnMouseDown", function(frame, button)
+                if button ~= "LeftButton" then return end
+                local x, y = GetCursorPosition()
+                txt.press = { hit = frame, x = x, y = y }
+                watcher:SetScript("OnUpdate", TextTick)
+            end)
+            h:SetScript("OnMouseUp", function(frame, button)
+                if button ~= "LeftButton" then return end
+                if txt.drag then
+                    txt.press = nil
+                    EndText(true)
+                    return
+                end
+                local p0 = txt.press
+                txt.press = nil
+                watcher:SetScript("OnUpdate", nil)
+                if p0 and p0.hit == frame and frame:IsMouseOver() then Jump(tab, def.target) end
+            end)
+        else
+            h:SetScript("OnMouseUp", function(frame, button)
+                if button == "LeftButton" and frame:IsMouseOver() then Jump(tab, def.target) end
+            end)
+        end
+        return h
+    end
+
+    local function Sample(tab)
+        local o = pv.objs[tab]
+        if o ~= nil then return o or nil end
+        local mk
+        if CBm then
+            if tab == "cast" then mk = CBm.NewCastSample else mk = CBm.NewGCDSample end
+        end
+        local holder = CreateFrame("Frame", nil, box)
+        holder:SetSize(1, 1)
+        o = mk and mk(holder) or nil
+        if not o then
+            holder:Hide()
+            pv.objs[tab] = false
+            return nil
+        end
+        o.holder = holder
+        pv.objs[tab] = o
+        pv.hits[tab] = {}
+        for _, def in ipairs(DEFS[tab]) do
+            local region = def.region(o)
+            if region then pv.hits[tab][#pv.hits[tab] + 1] = MakeHit(tab, o, def, region) end
+        end
+        return o
+    end
+
+    -- lay the selected tab's sample out from the settings, centred and (only ever) scaled down
+    local function Place(tab)
+        local o = Sample(tab)
+        if not o then return end
+        local W, H, left, top
+        if tab == "cast" then W, H, left, top = CBm.StyleCastSample(o)
+        else W, H = CBm.StyleGCDSample(o); left, top = 0, 0 end
+        if not W then return end
+        local aw, ah = box:GetWidth() - 24, box:GetHeight() - 30
+        local fit = (aw > 0 and ah > 0) and math.min(1, aw / math.max(1, W), ah / math.max(1, H)) or 1
+        fit = math.max(0.2, fit)
+        o.holder:SetScale(fit)
+        o.holder:SetSize(math.max(1, W), math.max(1, H))
+        o.holder:ClearAllPoints()
+        o.holder:SetPoint("CENTER", box, "CENTER", 0, -6 / fit)
+        o.anchor:ClearAllPoints()
+        o.anchor:SetPoint("TOPLEFT", o.holder, "TOPLEFT", left or 0, -(top or 0))
+    end
+    -- hit frames only for the pieces that are shown now
+    local function SyncHits(tab)
+        local o, list, s = pv.objs[tab], pv.hits[tab], Cfg(tab)
+        if not (o and list and s) then return end
+        for _, h in ipairs(list) do
+            local def = h.def
+            local region = def.region(o)
+            local on = region ~= nil and region:IsShown() == true
+            if on and def.shown then on = def.shown(o, s) end
+            if on and def.text then on = (region:GetText() or "") ~= "" end
+            h:SetShown(on)
+            if not on and pv.hovered == h then ClearHover(h) end
+        end
+        if tab == "cast" then
+            -- the channel ticks: a hit frame each, made on demand
+            local ticks = o.ticks or {}
+            for k = 1, math.max(#ticks, #pv.tickHits) do
+                local th = pv.tickHits[k]
+                local tex = ticks[k]
+                if tex and not th then
+                    th = MakeHit("cast", o, { key = "tick" .. k, tip = "Channel tick", target = "Marks on the bar", level = 5,
+                        pad = 3, region = function(oo) return oo.ticks and oo.ticks[k] end }, tex)
+                    pv.tickHits[k] = th
+                end
+                if th then
+                    th:SetShown(tex ~= nil and tex:IsShown() == true)
+                    if not (tex and tex:IsShown()) and pv.hovered == th then ClearHover(th) end
+                end
+            end
+        end
+    end
+    local function Restyle()
+        local tab = O.castTab
+        for t, o in pairs(pv.objs) do
+            if o then o.holder:SetShown(t == tab) end
+        end
+        Place(tab)
+        SyncHits(tab)
+    end
+    -- the animation: a cast fills over 2.5 s then rests 0.4 s; with channel colour or ticks on, every
+    -- second loop is a channel (drains); the GCD bar runs a 1.5 s loop
+    local CAST_LOOP, CAST_FILL = 2.9, 2.5
+    local function Paint()
+        local tab = O.castTab
+        local o = pv.objs[tab]
+        if not o then return end
+        if tab == "cast" then
+            local s = Cfg("cast") or {}
+            local idx = math.floor(pv.t / CAST_LOOP)
+            local frac = math.min(1, (pv.t - idx * CAST_LOOP) / CAST_FILL)
+            local kind = ((s.channelColorOn or s.ticks) and idx % 2 == 1) and "channel" or "cast"
+            CBm.PaintCastSample(o, frac, kind)
+        else
+            CBm.PaintGCDSample(o, (pv.t % 1.5) / 1.5)
+        end
+    end
+    -- only while the page is shown (a hidden frame runs no OnUpdate)
+    box:SetScript("OnUpdate", function(_, dt)
+        if pv.failed then return end
+        pv.t = pv.t + dt
+        pv.styleAcc, pv.paintAcc = pv.styleAcc + dt, pv.paintAcc + dt
+        local ok, err = pcall(function()
+            if pv.styleAcc >= 0.1 then
+                pv.styleAcc = 0
+                Restyle()                   -- (a slider drag changes settings without a refresh)
+            end
+            if pv.paintAcc >= 1 / 30 then
+                pv.paintAcc = 0
+                Paint()
+            end
+        end)
+        if not ok then
+            pv.failed = true                -- (one report, then the preview stands still)
+            NS.Error("options", "Cast bars preview: " .. tostring(err))
+        end
+    end)
+    box:HookScript("OnHide", function()
+        ClearHover()
+        if txt.drag then EndText(false) else txt.press = nil; watcher:SetScript("OnUpdate", nil) end
+    end)
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not p:IsShown() then return end
+        local ok, err = pcall(Restyle)
+        if not ok then NS.Error("options", "Cast bars preview: " .. tostring(err)) end
+    end
+
     local function Matching(id) return NS.Unlock.Matching(id) end
     local function Anchored(k)
         -- (the worked-out place: the GCD bar that follows the cast bar has { auto = true } saved)
