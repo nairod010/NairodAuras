@@ -1905,6 +1905,15 @@ function K.Describe()
             out[#out + 1] = ("  debuff on me %s: %s"):format(tostring(cfg.name), table.concat(parts, ", "))
         end
     end
+    -- gold swipe icons: which unit's aura lights them, whether the base icon stays grey, who made it
+    for _, cfg in ipairs(NS.BarList and NS.BarList() or {}) do
+        local bs = cfg.buffSwipe
+        if type(bs) == "table" then
+            local ids = type(bs.ids) == "table" and table.concat(bs.ids, ",") or "?"
+            out[#out + 1] = ("  gold swipe %s: unit %s, grey base %s, %s, ids %s"):format(tostring(cfg.name),
+                tostring(bs.unit or "player"), tostring(bs.grey == true), bs.auto and "made by import" or "set by hand", ids)
+        end
+    end
     for _, box in ipairs(EachBox()) do
         local shown = 0
         local live, idle = {}, {}      -- name lines of bars showing now / of the rest

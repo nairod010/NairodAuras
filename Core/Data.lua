@@ -856,8 +856,65 @@ function NS.AddBar(entry, kind, group, tag, opts)
         group = (group and NS.HasGroup(group, tag)) and group or NS.FirstGroup(tag),
         enabled = true, label = "", customColor = false, color = { 1, 0.8, 0.2, 1 },
     }
+    -- T-182: a cooldown spell that puts a debuff on the target gets the gold swipe on the
+    -- target while it is up; a debuff-only spell (no real cooldown) keeps its icon grey
+    if source == "cooldown" and not (opts and opts.charges) then
+        NS.GiveDebuffSwipe(list[#list], entry)
+    end
+    -- decided at import: the conversion never looks at it (a swipe the player removes stays off)
+    if source == "cooldown" then list[#list].debuffChecked = true end
     RebuildIfCurrent(tag)
     return list[#list]
+end
+
+-- T-182: cfg.buffSwipe for a cooldown bar whose spell puts a debuff on the target:
+-- { ids = the debuff's IDs, unit = "target", grey = true when the spell has no real
+-- cooldown (its icon stays grey, the overlay lights it), auto = true: made by the
+-- import / conversion }. Returns true when it set one. Never touches a bar that
+-- has a buffSwipe already. Data only, out of combat.
+function NS.GiveDebuffSwipe(cfg, entry)
+    if type(cfg) ~= "table" or rawget(cfg, "buffSwipe") ~= nil or not NS.Catalog then return false end
+    local ok, d = pcall(NS.Catalog.DebuffOf, entry)
+    if not ok or type(d) ~= "table" or type(d.ids) ~= "table" or #d.ids == 0 then return false end
+    cfg.buffSwipe = { ids = d.ids, unit = "target", grey = d.cooldown == false or nil, auto = true }
+    return true
+end
+
+-- One-time conversion (Core.lua Prepare, version 10): a cooldown bar still exactly as
+-- imported gets the debuff swipe. "As imported" = source "cooldown", made from a
+-- Cooldown Manager entry (id), and none of buffSwipe, glowAura, showMissing, stackAura
+-- set. A bar the answer can't be found for now (another spec's, the game not ready)
+-- is left unmarked and looked at again; every other examined bar is marked
+-- debuffChecked, so a swipe the player turned off never comes back.
+-- Returns converted, undecided.
+function NS.ConvertDebuffBars(p)
+    local done, open = 0, 0
+    NS.EachRawBar(p, function(b)
+        if type(b) ~= "table" or rawget(b, "ref") ~= nil or rawget(b, "debuffChecked") then return end
+        if rawget(b, "source") ~= "cooldown" or not rawget(b, "id") or rawget(b, "charges") then
+            b.debuffChecked = true
+            return
+        end
+        if rawget(b, "buffSwipe") or rawget(b, "glowAura") or rawget(b, "showMissing") or rawget(b, "stackAura") then
+            b.debuffChecked = true
+            return
+        end
+        local C = NS.Catalog
+        if not C or not C.IsHarmful then open = open + 1 return end
+        local harmful = C.IsHarmful(rawget(b, "castID") or rawget(b, "spellID") or 0)
+        if not harmful then
+            -- not a debuff spell for sure: nothing to do, ever
+            b.debuffChecked = true
+            return
+        end
+        if NS.GiveDebuffSwipe(b, b) then
+            done = done + 1
+            b.debuffChecked = true
+        else
+            open = open + 1     -- harmful, but the aura list is not readable for it now
+        end
+    end)
+    return done, open
 end
 
 -- One bar made before summons had their own rule: a known summon (Catalog
@@ -934,6 +991,8 @@ local function EachRawBar(p, fn)
         for _, cls in pairs(p.classes) do Each(type(cls) == "table" and cls.bars) end
     end
 end
+
+NS.EachRawBar = EachRawBar
 
 -- One-time repair (Core.lua Prepare, flag summonsFixed83) of a profile's bars.
 function NS.RepairSummonBars(p)

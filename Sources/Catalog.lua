@@ -294,7 +294,7 @@ local function GroupBuffEntries()
 end
 
 C.cache, C.cacheAt, C.why = nil, 0, nil
-function C.Dirty() C.cacheAt = 0 end
+function C.Dirty() C.cacheAt = 0; C.poolDirty = true end
 
 -- one empty list per kind (callers index lists[kind.key] and lists.bars)
 local function EmptyLists()
@@ -617,6 +617,112 @@ function C.LinkedAuraIDs(entry)
     Take(entry.spellID)
     Take(entry.castID)
     return out
+end
+
+-- T-182: the debuff a cooldown spell puts on the target.
+-- The Cooldown Manager's own aura entries (Tracked Buffs / Tracked Bars of the spec
+-- played: C.AuraPool) say which spells leave an aura; the harmful ones, not a summon,
+-- are the debuffs. A spell is a debuff spell when its own IDs (the cast spell and the
+-- spell the entry is drawn with) are among a harmful aura entry's IDs; only when
+-- that finds nothing are the entry's linked IDs tried, against the aura entries' first
+-- ID (Wither's entry links Corruption's auras, 146739 / 445474). hasAura is never used
+-- (it is wrong for real buffs). Out of combat; the last answer is kept while in combat.
+local debuffPool, debuffPoolAt = nil, 0
+local function DebuffPool()
+    if InCombatLockdown() then return debuffPool end
+    local now = GetTime()
+    if debuffPool and not C.poolDirty and now - debuffPoolAt < 5 then return debuffPool end
+    local list = C.AuraPool()
+    if not list then return debuffPool end
+    local byPrimary, byAny = {}, {}
+    for _, e in ipairs(list) do
+        local harmful, summon = false, false
+        for _, id in ipairs(e.spellIDs or {}) do
+            if C.IsHarmful(id) then harmful = true end
+            if C.IsSummon(id) then summon = true end
+        end
+        if harmful and not summon then
+            for i, id in ipairs(e.spellIDs or {}) do
+                if i == 1 then byPrimary[id] = byPrimary[id] or e end
+                byAny[id] = byAny[id] or e
+            end
+        end
+    end
+    -- an empty answer (the Cooldown Manager's data not loaded yet) is not kept
+    if #list == 0 then return nil end
+    C.poolDirty = false
+    debuffPool, debuffPoolAt = { primary = byPrimary, any = byAny }, now
+    return debuffPool
+end
+
+-- Whether a spell has a real cooldown (more than the global cooldown, or charges).
+-- true / false, nil when the game can't say. Out of combat; every read plain-checked.
+function C.HasRealCooldown(spellID)
+    spellID = PlainNumber(spellID)
+    if not spellID then return nil end
+    local ch = C_Spell and C_Spell.GetSpellCharges
+    if ch then
+        local ok, info = pcall(ch, spellID)
+        if ok and type(info) == "table" and Readable(info) then
+            local mx = info.maxCharges
+            if Readable(mx) and type(mx) == "number" and mx > 1 then return true end
+        end
+    end
+    local base = (C_Spell and C_Spell.GetSpellBaseCooldown) or GetSpellBaseCooldown
+    if type(base) ~= "function" then return nil end
+    local ok, ms = pcall(base, spellID)
+    if not ok or not Readable(ms) or type(ms) ~= "number" then return nil end
+    return ms > 1500
+end
+
+-- entry: a Catalog entry (castID, spellID, spellIDs) or a spell ID.
+-- Returns { ids = {aura IDs}, cooldown = true/false/nil->true } or nil when the spell
+-- puts no debuff on the target (or the game can't say now). `cooldown` is true
+-- when it has a real cooldown OR the game can't tell (the normal cooldown look).
+function C.DebuffOf(entry)
+    local mine, linked = {}, {}
+    local function Take(v)
+        v = PlainNumber(v)
+        if v then mine[#mine + 1] = v end
+    end
+    if type(entry) == "table" then
+        if entry.summon or entry.slot or entry.itemID then return nil end
+        Take(entry.castID)
+        Take(entry.spellID)
+        if entry.spellIDs then
+            Take(entry.spellIDs[1])
+            for i = 2, #entry.spellIDs do
+                local v = PlainNumber(entry.spellIDs[i])
+                if v then linked[#linked + 1] = v end
+            end
+        end
+    else
+        Take(entry)
+    end
+    if #mine == 0 then return nil end
+    for _, id in ipairs(mine) do
+        if C.IsSummon(id) then return nil end
+    end
+    local pool = DebuffPool()
+    if not pool then return nil end
+    local hit
+    for _, id in ipairs(mine) do hit = hit or pool.primary[id] end
+    for _, id in ipairs(mine) do hit = hit or pool.any[id] end
+    for _, id in ipairs(linked) do hit = hit or pool.primary[id] end
+    if not hit then return nil end
+    local ids, seen = {}, {}
+    for _, id in ipairs(hit.spellIDs or {}) do
+        if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
+    end
+    for _, id in ipairs(mine) do
+        if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
+    end
+    local real
+    for _, id in ipairs(mine) do
+        real = C.HasRealCooldown(id)
+        if real ~= nil then break end
+    end
+    return { ids = ids, cooldown = real ~= false }
 end
 
 -- /mab debug: the plain flags the game gives a Cooldown Manager entry, so we can

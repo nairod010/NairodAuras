@@ -26,7 +26,7 @@ end
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 9,
+    version = 10,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
@@ -301,6 +301,14 @@ local function Prepare(p)
     if (p.version or 0) < 9 and NS.RepairCdmBars and NS.Catalog then
         NS.RepairCdmBars(p)
         p.version = 9
+    end
+    -- T-182 (version 10): a cooldown icon still as imported whose spell puts a debuff on the
+    -- target gets the gold swipe on the target (NS.ConvertDebuffBars). The game's aura list is
+    -- of the spec played, so a bar it can't decide is left (debuffChecked unset) and looked at
+    -- again by NS.ConvertDebuffBars(db) when that spec is played; the version moves on anyway.
+    if (p.version or 0) < 10 and NS.ConvertDebuffBars and NS.Catalog then
+        pcall(NS.ConvertDebuffBars, p)
+        p.version = 10
     end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
@@ -810,6 +818,15 @@ ev:SetScript("OnEvent", function(self, event, arg1)
     end
     -- the Tracked Bars list may have changed, or the spec's
     NS.Catalog.Dirty()
+    -- T-182: icons of this spec the conversion could not decide yet (the game's aura list is of
+    -- the spec played); marked bars are never looked at twice. Data only.
+    if NS.ConvertDebuffBars and NS.db and (NS.db.version or 0) >= 10 and not InCombatLockdown() then
+        local okC, done = pcall(NS.ConvertDebuffBars, NS.db)
+        -- the events below that rebuild anyway need no second one
+        local rebuilds = event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD"
+            or not NS.Display.built
+        if okC and (done or 0) > 0 and not rebuilds then NS.Display.Rebuild() end
+    end
     -- (or the bars still wait for the game to report the spec)
     if event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD" or not NS.Display.built then
         NS.Display.Rebuild()
