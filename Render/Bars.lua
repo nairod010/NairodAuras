@@ -449,12 +449,43 @@ end
 -- Puts a text where the global text layout says. entry = { pos, x, y };
 -- region: what it sits on (the bar's fill or the icon).
 local JUSTIFY = { LEFT = "LEFT", TOPLEFT = "LEFT", BOTTOMLEFT = "LEFT", RIGHT = "RIGHT", TOPRIGHT = "RIGHT", BOTTOMRIGHT = "RIGHT" }
+
+-- T-219: the width of "88" in the font of fs (a plain number), measured on a hidden helper
+-- FontString given the same font, size and outline: never by setting text on the real one
+-- (a stack count can be secret). Cached by font; PlaceText runs after every restyle, which
+-- sets the font first, so a changed font or size is measured again.
+local measure, measured = nil, {}
+local function WidthOf88(fs)
+    local path, size, flags = fs:GetFont()
+    if not path or not size then return 0 end
+    local key = path .. "|" .. size .. "|" .. tostring(flags)
+    local w = measured[key]
+    if w then return w end
+    if not measure then
+        measure = UIParent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        measure:SetAlpha(0)
+    end
+    if not measure:SetFont(path, size, flags) then return 0 end
+    measure:SetText("88")
+    w = measure:GetStringWidth()
+    if type(w) ~= "number" or w ~= w then return 0 end
+    measured[key] = w
+    return w
+end
+
 function D.PlaceText(fs, region, entry)
     local pos, x, y = entry.pos or "CENTER", entry.x or 0, entry.y or 0
     pos = pos:gsub("^ICON:", "")
     fs:ClearAllPoints()
     local above, below = pos:match("^ABOVE(.*)$"), pos:match("^BELOW(.*)$")
-    if above then
+    if above and entry.center and (above == "RIGHT" or above == "LEFT") then
+        -- an aura icon's count above the corner grows from its centre: the centre is where a
+        -- two-digit count's is (the text's far edge at the corner nudge), so "88" looks as it
+        -- always did and one digit sits centred under the same spot
+        local half = WidthOf88(fs) / 2
+        fs:SetPoint("BOTTOM", region, "TOP" .. above, above == "RIGHT" and (x - half) or (x + half), y + 2)
+        fs:SetJustifyH("CENTER")
+    elseif above then
         fs:SetPoint("BOTTOM" .. above, region, "TOP" .. above, x, y + 2)
         fs:SetJustifyH(above ~= "" and above or "CENTER")
     elseif below then

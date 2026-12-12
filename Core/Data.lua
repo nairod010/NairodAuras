@@ -419,7 +419,9 @@ function NS.StackEntry(gid)
     if type(e) ~= "table" then e = NS.DEFAULTS.textLayout.icons.stacks end
     local pos = type(e.pos) == "string" and e.pos or "CENTER"
     if pos:sub(1, 5) ~= "ABOVE" then return e, false end
-    if NS.IsAuraGroup(gid) then return e, true end
+    -- T-219: an aura icon's count above the corner grows from its centre (center = true, read by
+    -- Display.PlaceText for every consumer); a copy, the saved entry is never changed
+    if NS.IsAuraGroup(gid) then return { pos = e.pos, x = e.x, y = e.y, center = true }, true end
     -- (T-155: inside the icon at the top corner, X nudge only: the Y nudge of the default,
     -- -5, lowers the count onto the border of an aura icon and would push this one into the time)
     -- T-157 / T-158: the inside X is relative to the default: the default sits 2 in from the

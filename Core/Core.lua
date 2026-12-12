@@ -26,7 +26,7 @@ end
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 10,
+    version = 11,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
@@ -104,8 +104,9 @@ NS.DEFAULTS = {
         icons = {
             name = { pos = "BELOW", x = 0, y = -2, show = false },
             time = { pos = "CENTER", x = 0, y = 0 },
-            -- T-153: above the icon, top right (the count sat over the time)
-            stacks = { pos = "ABOVERIGHT", x = -5, y = -8 },
+            -- T-153: above the icon, top right (the count sat over the time). T-221: x -2 (was -5):
+            -- the count grows from its centre since T-219, and -2 puts it on the icon's centre
+            stacks = { pos = "ABOVERIGHT", x = -2, y = -8 },
         },
     },
     -- the glow and pandemic looks, global (the defaults; groups and auras may have their own)
@@ -124,11 +125,12 @@ NS.DEFAULTS = {
         font = "Fira Sans",
         fontSize = 12,
         outline = "OUTLINE",
-        power = { enabled = true, width = 240, height = 14, text = "auto", textPos = "CENTER",
+        -- T-239: textX / textY nudge a bar's text from its textPos spot (power, class, mana, souls, stagger)
+        power = { enabled = true, width = 240, height = 14, text = "auto", textPos = "CENTER", textX = 0, textY = 0,
             colorByType = true, color = { 0.30, 0.65, 1.00, 1 }, pos = { point = "CENTER", x = 0, y = -210 } },
         -- T-200: look "segments" (one cell per point, the default) or "bar" (one bar with
         -- divider lines between the points; a Death Knight's runes always use segments)
-        class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER",
+        class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER", textX = 0, textY = 0,
             look = "segments", dividerWidth = 1, dividerColor = { 0, 0, 0, 1 },
             colorByType = true, color = { 1.00, 0.82, 0.20, 1 }, pos = { point = "CENTER", x = 0, y = -192 } },
         -- T-200: three lists on `power`, `mana` and `class`. Their default is nil on purpose (nil
@@ -158,15 +160,15 @@ NS.DEFAULTS = {
         -- text: "full" ("32 / 50"), "value" ("32") or "none"; colorReady at the maximum
         -- (Void Metamorphosis can be used / Collapsing Star can be cast), colorStar
         -- while in Void Metamorphosis
-        souls = { enabled = true, width = 240, height = 12, text = "full", textPos = "CENTER",
+        souls = { enabled = true, width = 240, height = 12, text = "full", textPos = "CENTER", textX = 0, textY = 0,
             color = { 0.45, 0.35, 0.95, 1 }, colorReady = { 0.80, 0.60, 1.00, 1 },
             colorStar = { 0.30, 0.70, 1.00, 1 } },
         -- extra bars, off for everyone (Resources.lua). No default pos: nil = the
         -- automatic place, 1 pixel above the bar under it (a default table would
         -- merge into a plain place saved later)
-        mana = { enabled = false, width = 240, height = 10, text = "auto", textPos = "CENTER",
+        mana = { enabled = false, width = 240, height = 10, text = "auto", textPos = "CENTER", textX = 0, textY = 0,
             colorByType = true, color = { 0.18, 0.47, 1.00, 1 } },
-        stagger = { enabled = false, width = 240, height = 10, text = "value", textPos = "CENTER",
+        stagger = { enabled = false, width = 240, height = 10, text = "value", textPos = "CENTER", textX = 0, textY = 0,
             -- the colour of the stagger level: color below 30% of the player's health,
             -- colorMid from 30%, colorHigh from 60% (Blizzard's limits)
             color = { 0.52, 1.00, 0.52, 1 }, colorMid = { 1.00, 0.84, 0.25, 1 },
@@ -332,6 +334,17 @@ local function Prepare(p)
     if (p.version or 0) < 10 and NS.ConvertDebuffBars and NS.Catalog then
         pcall(NS.ConvertDebuffBars, p)
         p.version = 10
+    end
+    -- T-221 (version 11): the stack count, centred since T-219, moves 3 to the right (x -5 -> -2) to
+    -- sit on the icon's centre. Only a profile whose count is still exactly the old default
+    -- (ABOVERIGHT, -5, -8) follows; one the player placed anywhere else is left alone.
+    if (p.version or 0) < 11 then
+        local tl = type(p.textLayout) == "table" and p.textLayout.icons
+        local st = type(tl) == "table" and tl.stacks
+        if type(st) == "table" and st.pos == "ABOVERIGHT" and st.x == -5 and st.y == -8 then
+            tl.stacks = NS.CopyTable(NS.DEFAULTS.textLayout.icons.stacks)
+        end
+        p.version = 11
     end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)

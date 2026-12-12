@@ -291,6 +291,110 @@ function O.SelectAura(index)
     O.ShowPage("aura")
 end
 
+-- T-224: go to a page, a tab of it and a section title or a setting's label, as a search hit does:
+-- set the tab, show the page (built if need be), then scroll to the target and flash it.
+-- page: "bars" | "icons" | "resources" (a group page of the current group's kind: ResolvePage
+-- takes care of it) | "aura" | ...; tab: the tab id or nil; target: a section title or a row
+-- label or nil. A target that isn't found just leaves the tab shown. The interactive preview
+-- (Preview.lua, through O.PreviewPick) and anything that jumps to a setting use it.
+function O.GoTo(page, tab, target)
+    if page == "bars" or page == "icons" then
+        O.groupTab = tab or O.groupTab
+    elseif page == "resources" then
+        O.resTab = tab or O.resTab
+    elseif page == "castbars" then
+        O.castTab = tab or O.castTab
+    elseif page == "aura" then
+        O.auraTab = tab or O.auraTab
+    end
+    O.ShowPage(page)
+    if not target then return end
+    local shown = ResolvePage(page)
+    local function Find(list)
+        for _, e in ipairs(list) do
+            if e.label == target and e.page == shown and (tab == nil or e.tab == tab) then return e end
+        end
+    end
+    local entry = Find(UI.sections) or Find(UI.index)
+    if entry then UI.Reveal(entry) end
+end
+
+-- T-224: where each piece of the preview leads. Section titles are those of the group pages
+-- (BuildDisplayPage, BuildResourceGroupPage). kind: "bars" | "icons" | "resources".
+local PICK = {
+    bars = { time = { "text", "Font" }, name = { "text", "Font" }, stacks = { "text", "Stacks" },
+        border = { "appearance", "Border" }, fill = { "appearance", "Bar texture" }, edge = { "layout", "Group" } },
+    icons = { time = { "text", "Font" }, name = { "text", "Font" }, stacks = { "text", "Stacks" },
+        border = { "appearance", "Border" }, fill = { "appearance", "Border" }, edge = { "layout", "Group" } },
+    resources = { time = { "text", "Font" }, name = { "text", "Name" }, stacks = { "text", "Stack count" },
+        border = { "appearance", "Border" }, fill = { "appearance", "Textures" }, edge = { "layout", "Group" } },
+}
+-- a piece of a preview was clicked: piece = "body" | "time" | "name" | "stacks" | "border" | "fill" | "edge",
+-- gid the previewed group, cfg the aura (nil for the group's edge), index its place in NS.BarList(Spec()).
+function O.PreviewPick(piece, gid, cfg, index)
+    if piece == "body" then
+        if cfg and index then
+            if O.page == "aura" and O.selected == index then return end    -- already on it
+            O.SelectAura(index)
+        end
+        return
+    end
+    if not (gid and NS.HasGroup(gid, Spec())) then return end
+    local kind = KindOf(gid) or "bars"
+    local map = PICK[kind] and PICK[kind][piece]
+    if not map then return end
+    O.group = gid
+    O.editAll = false
+    O.GoTo(kind, map[1], map[2])
+end
+
+-- T-226: the right-click menu of a preview piece (hit: the piece's frame, gid the previewed group,
+-- cfg the aura, index its place in NS.BarList(Spec())). Items that don't fit the aura are left out.
+-- hit is the menu's owner: it sets the menu's scale and when it closes (pass an unscaled frame).
+function O.PreviewMenu(hit, gid, cfg, index)
+    if not (hit and cfg and index and gid and NS.HasGroup(gid, Spec())) then return end
+    local kind = KindOf(gid) or "bars"
+    local resources = kind == "resources"
+    local auraSource = cfg.source == "target" or cfg.source == "player" or cfg.source == "selfdebuff"
+    -- an aura-page target: select the aura first, then jump (the page refreshes for it)
+    local function ToAura(tab, target)
+        O.selected, O.group, O.editAll = index, gid, false
+        O.GoTo("aura", tab, target)
+    end
+    local function ToGroup(tab, target)
+        O.group, O.editAll = gid, false
+        O.GoTo(kind, tab, target)
+    end
+    UI.Menu(hit, function(root)
+        root:CreateTitle((cfg.label and cfg.label ~= "" and cfg.label) or cfg.name or "Aura")
+        if not resources and auraSource then
+            root:CreateButton("Pandemic", function() ToAura("stacks", "Pandemic effect") end)
+        end
+        if not resources then
+            root:CreateButton("Proc glow", function() ToGroup("procs", "Proc glow look") end)
+            root:CreateButton("Glow when another aura is up", function() ToAura("stacks", "Glow when another aura is up") end)
+        end
+        root:CreateButton("Stacks of another aura", function() ToAura("stacks", "Stacks of another aura") end)
+        root:CreateDivider()
+        root:CreateButton("Aura page", function() O.SelectAura(index) end)
+        root:CreateButton("Group settings", function() ToGroup("layout", "Group") end)
+    end, { cursor = true })
+end
+
+-- T-227: an item of the preview dropped before / after another of the same group
+function O.PreviewMove(gid, from, target, after)
+    if not (gid and from and target and from ~= target) then return end
+    local list = NS.BarList(Spec())
+    local keep = O.selected and list[O.selected] or nil     -- the aura that stays selected
+    NS.MoveBarTo(Spec(), from, target, after == true, gid)
+    if keep then
+        for i, c in ipairs(NS.BarList(Spec())) do
+            if c == keep then O.selected = i break end
+        end
+    end
+    UI.RefreshAll()
+end
+
 ----------------------------------------------------------------------------
 -- The sidebar tree: a row per group, per type under it, per aura.
 -- Drag an aura onto another (before / after: it joins that aura's group) or
@@ -551,8 +655,55 @@ local function NewPage(id, title, subtitle)
     return p
 end
 
+----------------------------------------------------------------------------
+-- T-238: the window's scale. O.SetScale(v) clamps to 0.5-2.0 in steps of 0.05 and never above what
+-- still fits the screen (the whole window stays on screen: a window bigger than the screen has its
+-- title bar and close button out of reach); it saves NS.acct.optScale (the General slider's key, also
+-- read by the welcome window), keeps the window's centre where it was (moved back inside the screen)
+-- and refreshes the controls. The -/%/+ group in the top bar, the slider and Ctrl + mouse wheel use it.
+----------------------------------------------------------------------------
+local SCALE_MIN, SCALE_MAX, SCALE_STEP = 0.5, 2.0, 0.05
+local function ScaleFit()
+    local fit = math.min(UIParent:GetWidth() / WIN_W, UIParent:GetHeight() / WIN_H)
+    return math.max(SCALE_MIN, math.floor(fit * 20 + 0.0001) / 20)
+end
+-- fromBuild: the saved value is only clamped to the range (a screen that fits less shows it smaller
+-- for now, without changing what was saved)
+function O.SetScale(v, fromBuild)
+    v = tonumber(v) or 1
+    v = math.max(SCALE_MIN, math.min(SCALE_MAX, math.floor(v * 20 + 0.5) / 20))
+    local shown = math.min(v, ScaleFit())
+    if not fromBuild then v = shown end
+    NS.acct.optScale = v
+    if not win then return end
+    local old = win:GetScale()
+    local cx, cy = win:GetCenter()
+    win:SetScale(shown)
+    if cx and cy and old and old > 0 then
+        local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+        local hw, hh = win:GetWidth() * shown / 2, win:GetHeight() * shown / 2
+        local ux = math.max(hw, math.min(sw - hw, cx * old))
+        local uy = math.max(hh, math.min(sh - hh, cy * old))
+        win:ClearAllPoints()
+        win:SetPoint("CENTER", UIParent, "BOTTOMLEFT", ux / shown, uy / shown)
+    end
+    if win:IsShown() then UI.RefreshAll() end
+end
+-- Ctrl + wheel steps the scale by one notch
+function O.WheelScale(d)
+    O.SetScale((win and win:GetScale() or NS.acct.optScale or 1) + (d > 0 and SCALE_STEP or -SCALE_STEP))
+end
+-- a scroll area that changes the scale on Ctrl + wheel and scrolls as before on a plain wheel
+local function CtrlWheel(sf)
+    local old = sf:GetScript("OnMouseWheel")
+    sf:SetScript("OnMouseWheel", function(self, d, ...)
+        if IsControlKeyDown() then O.WheelScale(d) elseif old then old(self, d, ...) end
+    end)
+end
+
 local function FormIn(parent, page, tab, top, left, width)
     local sf, content = UI.ScrollBody(parent, width)
+    CtrlWheel(sf)
     sf:SetPoint("TOPLEFT", left or 20, -(top or 10))
     sf:SetPoint("BOTTOMRIGHT", -28, 8)
     return UI.Form(content, width, page, tab, sf), content
@@ -587,6 +738,26 @@ end
 local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     local p = NewPage(id, title, subtitle)
     local preview = NS.Preview.New(p)
+    -- T-224: a click on a piece of the preview goes to its setting (the panel knows no page)
+    preview.onPick = function(piece, cfg, index) O.PreviewPick(piece, preview.gid, cfg, index) end
+    -- (the menu's owner is the unscaled preview frame, not the hit piece: the menu takes its owner's
+    -- scale, and a piece sits in the content scaled to fit the preview)
+    -- T-233: a text dragged in the preview moves the shared Text layout (X / Y; Shift: the anchor)
+    -- T-234: the dashed "+" slot opens Add aura with this group picked (the page focuses its search
+    -- box when it shows)
+    preview.onAdd = function(gid)
+        if not (gid and NS.HasGroup(gid, Spec())) then return end
+        O.group, O.editAll = gid, false
+        O.ShowPage("add")
+    end
+    preview.onTextMove = function(kind, key, x, y, pos, done) O.PreviewTextMove(kind, key, x, y, pos, done) end
+    preview.textSpots = function(kind) return O.TextSpots(kind) end
+    preview.onMenu = function(_, cfg, index) O.PreviewMenu(preview.frame, preview.gid, cfg, index) end
+    -- T-227: an item dragged to a new place in its group (BarList places); saved at once
+    preview.onMove = function(from, target, after) O.PreviewMove(preview.gid, from, target, after) end
+    -- T-242: the preview's normal height (it grows for big groups) and Ctrl + wheel over it = the window's scale
+    preview.baseH = PREVIEW_H
+    preview.onCtrlWheel = function(d) O.WheelScale(d) end
     preview.frame:SetPoint("TOPLEFT", 20, -12 - (topPad or 0))
     preview.frame:SetPoint("TOPRIGHT", -20, -12 - (topPad or 0))
     preview.frame:SetHeight(PREVIEW_H)
@@ -1361,6 +1532,12 @@ local function BuildAuraPage()
     f:Note(function() return "Size, textures, fonts and effects are set for the whole group: click the group in the list." end)
     f:Finish()
 
+    -- T-226: the preview shows this aura alone; the corner button switches to the whole group
+    -- and back (a session choice, never saved)
+    set.preview.onToggle = function()
+        O.auraWithGroup = not O.auraWithGroup
+        UI.RefreshAll()
+    end
     UI.refreshers[#UI.refreshers + 1] = function()
         if not p:IsShown() then return end
         local c = Sel()
@@ -1371,7 +1548,7 @@ local function BuildAuraPage()
             for _, h in pairs(set.holders) do h:Hide() end
             return
         end
-        set.preview:Show(NS.GroupOf(c, Spec()), Spec(), c)
+        set.preview:Show(NS.GroupOf(c, Spec()), Spec(), c, nil, not O.auraWithGroup)
     end
 end
 
@@ -1814,6 +1991,28 @@ local function RoomChanged(kind, key)
     if kind == "icons" and key == "stacks" and NS.Layouts and NS.Layouts.QueueStackChange then
         local ok, err = pcall(NS.Layouts.QueueStackChange)
         if not ok then NS.Error("options", err) end
+    end
+end
+-- T-233: the Text tab's position list of a kind ("bars" | "icons"), for the preview's anchor snap
+function O.TextSpots(kind)
+    return (kind == "icons" and ICON_POS or BAR_POS)()
+end
+-- T-233: a text dragged in the preview: the same write as the Text tab's rows (the entry's x, y, pos;
+-- Restyle; the stack room), then the sliders follow (RefreshAll, about 20 times a second at most;
+-- always when the drag is done)
+function O.PreviewTextMove(kind, key, x, y, pos, done)
+    local layout = NS.db and NS.db.textLayout and NS.db.textLayout[kind]
+    local e = layout and layout[key]
+    if not e then return end
+    if not done and (e.x or 0) == x and (e.y or 0) == y and e.pos == pos then return end
+    e.x, e.y = x, y
+    if pos then e.pos = pos end
+    Restyle()
+    RoomChanged(kind, key)
+    local now = GetTime()
+    if done or now - (O.textDragAt or 0) >= 0.05 then
+        O.textDragAt = now
+        UI.RefreshAll()
     end
 end
 local function TextRows(f, kind, key, label, items)
@@ -2490,7 +2689,7 @@ end
 -- work on> }, for the buff list. Every Resources.lua call is guarded: a missing one just
 -- leaves that feature out of the sample.
 ----------------------------------------------------------------------------
-local SAMPLE_H = 250
+local SAMPLE_H = 270
 -- T-211: the key of the class resource's point colours ("SoulShards", "ComboPoints", ... "Runes"):
 -- NS.Resources.ClassKey() once Tracker has it, else the Enum.PowerType name of the class power
 local function ResClassKey()
@@ -2514,6 +2713,12 @@ local function ResClassKey()
         if spec == 2 then return "ComboPoints" end
     end
     return nil
+end
+-- T-240: the text position lists of the Resources page (a bar's dropdown and the sample's Shift snap)
+local function ResPowerPos() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end
+local function ResClassPos()
+    return { { "Center", "CENTER" }, { "Left", "LEFT" }, { "Right", "RIGHT" }, { "Above", "ABOVE" },
+        { "Left of the bar", "OUTLEFT" }, { "Right of the bar", "OUTRIGHT" } }
 end
 local function BuildResourceSample(fr, W, edit)
     local R_ = NS.Resources
@@ -2551,17 +2756,19 @@ local function BuildResourceSample(fr, W, edit)
         b.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
         b.sb:SetMinMaxValues(0, 1)
     end
-    local function SetText(fs, s, size, text, pos, anchor)
+    -- dx, dy: the bar's text X / Y offset (T-239: cfg.textX / textY)
+    local function SetText(fs, s, size, text, pos, anchor, dx, dy)
         local path = NS.Media.Fetch("font", s.font)
         local outline = s.outline ~= "" and s.outline or nil
         if not fs:SetFont(path, size, outline) then fs:SetFont(STANDARD_TEXT_FONT, size, outline) end
         fs:SetText(text or "")
         fs:ClearAllPoints()
         pos = pos or "CENTER"
-        if pos == "ABOVE" then fs:SetPoint("BOTTOM", anchor, "TOP", 0, 3)
-        elseif pos == "OUTRIGHT" then fs:SetPoint("LEFT", anchor, "RIGHT", 4, 0)
-        elseif pos == "OUTLEFT" then fs:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
-        else fs:SetPoint(pos, anchor, pos, pos == "LEFT" and 4 or (pos == "RIGHT" and -4 or 0), 0) end
+        dx, dy = tonumber(dx) or 0, tonumber(dy) or 0
+        if pos == "ABOVE" then fs:SetPoint("BOTTOM", anchor, "TOP", dx, 3 + dy)
+        elseif pos == "OUTRIGHT" then fs:SetPoint("LEFT", anchor, "RIGHT", 4 + dx, dy)
+        elseif pos == "OUTLEFT" then fs:SetPoint("RIGHT", anchor, "LEFT", -4 + dx, dy)
+        else fs:SetPoint(pos, anchor, pos, (pos == "LEFT" and 4 or (pos == "RIGHT" and -4 or 0)) + dx, dy) end
         fs:SetShown(text ~= nil and text ~= "")
     end
     -- vertical marks (lines, dividers) on `host`, from its left, over `h`; list = { { x, w, color } }
@@ -2628,13 +2835,76 @@ local function BuildResourceSample(fr, W, edit)
     rule:SetPoint("TOPLEFT", 0, -44)
     rule:SetPoint("TOPRIGHT", 0, -44)
 
+    -- T-236: the sample is drawn in a PREVIEW box under the controls, like the group previews
+    -- (field background, line outline, a small PREVIEW label); the bars are centred in it
+    local BOX_W, BOX_H = W - 12, SAMPLE_H - 56
+    local pbox = CreateFrame("Frame", nil, fr)
+    pbox:SetFrameLevel(fr:GetFrameLevel())
+    pbox:SetPoint("TOPLEFT", 6, -50)
+    pbox:SetSize(BOX_W, BOX_H)
+    UI.Tex(pbox, "BACKGROUND", C.field):SetAllPoints()
+    UI.Outline(pbox, C.line)
+    UI.Text(pbox, "PREVIEW", 9, C.dim):SetPoint("TOPLEFT", 8, -6)
+
     -- the sample bars: a label, then the bar
     local items = {}
+    -- T-228: a point of the class resource (segments look) is clickable: it adds a "point N" colour
+    -- rule in the editor below (edit.AddPointRule). Hover: an accent outline and a soft fill.
+    local function ClearHover(it, hit)
+        if hit and it.hovHit ~= hit then return end
+        local was = it.hovHit
+        it.hovHit = nil
+        if it.hov then it.hov:Hide() end
+        if was and GameTooltip:IsShown() and GameTooltip:GetOwner() == was then GameTooltip:Hide() end
+    end
+    local function ShowHover(it, hit)
+        if not it.hov then
+            local hv = CreateFrame("Frame", nil, it.box)
+            hv:EnableMouse(false)
+            UI.Tex(hv, "BACKGROUND", C.accentSoft):SetAllPoints()
+            UI.Outline(hv, C.accent)
+            it.hov = hv
+        end
+        it.hovHit = hit
+        it.hov:SetFrameLevel(it.box:GetFrameLevel() + 40)
+        it.hov:ClearAllPoints()
+        it.hov:SetPoint("TOPLEFT", hit, "TOPLEFT", -1, 1)
+        it.hov:SetPoint("BOTTOMRIGHT", hit, "BOTTOMRIGHT", 1, -1)
+        it.hov:Show()
+        GameTooltip:SetOwner(hit, "ANCHOR_TOP")
+        GameTooltip:SetText(("Point %d — add a colour rule"):format(hit.point or 0), 1, 1, 1)
+        GameTooltip:Show()
+    end
+    local function HideHits(it)
+        ClearHover(it)
+        for _, h in ipairs(it.hits) do h:Hide() end
+    end
+    -- the hit frame over point j (a segment's frame)
+    local function PointHit(it, j, seg)
+        local hit = it.hits[j]
+        if not hit then
+            hit = CreateFrame("Frame", nil, it.box)
+            hit:EnableMouse(true)
+            hit:SetScript("OnEnter", function(h) ShowHover(it, h) end)
+            hit:SetScript("OnLeave", function(h) ClearHover(it, h) end)
+            hit:SetScript("OnMouseUp", function(h, button)
+                if button ~= "LeftButton" or not h:IsMouseOver() or not edit.AddPointRule then return end
+                local ok, err = pcall(edit.AddPointRule, h.point)
+                if not ok then NS.Error("options", "point rule: " .. tostring(err)) end
+            end)
+            it.hits[j] = hit
+        end
+        hit.point = j
+        hit:SetFrameLevel(it.box:GetFrameLevel() + 30)
+        hit:ClearAllPoints()
+        hit:SetAllPoints(seg.frame)
+        hit:Show()
+    end
     local function Item(i)
         local it = items[i]
         if not it then
-            it = { label = UI.Text(fr, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {},
-                sliceFill = {}, sliceBG = {} }
+            it = { label = UI.Text(pbox, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {},
+                sliceFill = {}, sliceBG = {}, hits = {} }
             it.box = CreateFrame("Frame", nil, fr)
             it.lineHost = CreateFrame("Frame", nil, it.box)
             it.lineHost:SetAllPoints()
@@ -2644,6 +2914,217 @@ local function BuildResourceSample(fr, W, edit)
         end
         return it
     end
+
+    ------------------------------------------------------------------------
+    -- T-240: drag a bar's text in the sample to move it. Its textX / textY (-60..60) change live,
+    -- through the same relayout as the Text X / Y sliders (which follow, about 20 times a second);
+    -- Shift at release snaps textPos to the nearest of the bar's position list (X / Y back to 0);
+    -- Esc (out of combat) puts back what it was; a click without movement scrolls to the bar's text
+    -- row and flashes it. The text's own frame sits above the point hit frames, so the points are
+    -- covered only where the text is.
+    ------------------------------------------------------------------------
+    local TXT_PX2 = 25
+    local txt = {}                      -- press / drag state; txt.at: the last slider refresh
+    local watcher = CreateFrame("Frame")    -- its OnUpdate only runs while a button is held
+    local function TextWrite(cfg, x, y, pos, done)
+        cfg.textX, cfg.textY = x, y
+        if pos then cfg.textPos = pos end
+        if NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
+        if NS.Unlock and NS.Unlock.QueueSync then pcall(NS.Unlock.QueueSync) end
+        local now = GetTime()
+        if done or now - (txt.at or 0) >= 0.05 then
+            txt.at = now
+            UI.RefreshAll()
+        end
+    end
+    -- where a spot of the list puts the text's centre (the bar's own frame units)
+    local function SpotXY(value, region, fs)
+        local l, r, b, t = region:GetLeft(), region:GetRight(), region:GetBottom(), region:GetTop()
+        if not (l and r and b and t) then return end
+        local w, h = math.max(6, fs:GetStringWidth() or 0), math.max(6, fs:GetStringHeight() or 0)
+        local cx, cy = (l + r) / 2, (b + t) / 2
+        if value == "LEFT" then return l + 4 + w / 2, cy
+        elseif value == "RIGHT" then return r - 4 - w / 2, cy
+        elseif value == "ABOVE" then return cx, t + 3 + h / 2
+        elseif value == "OUTLEFT" then return l - 4 - w / 2, cy
+        elseif value == "OUTRIGHT" then return r + 4 + w / 2, cy end
+        return cx, cy
+    end
+    local function Nearest(d)
+        local es = d.hit:GetEffectiveScale()
+        local cx, cy = GetCursorPosition()
+        cx, cy = cx / es, cy / es
+        local best, bd, bl, bx, by
+        for _, e in ipairs(d.spots()) do
+            local x, y = SpotXY(e[2], d.region, d.fs)
+            if x then
+                local dist = (x - cx) ^ 2 + (y - cy) ^ 2
+                if not bd or dist < bd then best, bd, bl, bx, by = e[2], dist, e[1], x, y end
+            end
+        end
+        return best, bl, bx, by
+    end
+    local function EndText(drop)
+        local d = txt.drag
+        txt.drag, txt.press = nil, nil
+        watcher:SetScript("OnUpdate", nil)
+        if txt.dot then txt.dot:Hide() end
+        if txt.keys and not InCombatLockdown() then txt.keys:EnableKeyboard(false) end
+        if not d then return end
+        if GameTooltip:IsShown() and GameTooltip:GetOwner() == d.hit then GameTooltip:Hide() end
+        if not drop then
+            TextWrite(d.cfg, d.ox, d.oy, d.opos, true)
+            return
+        end
+        if IsShiftKeyDown() then
+            local value = Nearest(d)
+            if value then
+                TextWrite(d.cfg, 0, 0, value, true)
+                return
+            end
+        end
+        TextWrite(d.cfg, d.x, d.y, nil, true)
+    end
+    local function StartText(p, x, y)
+        local h = p.hit
+        local cfg = RR()[h.key]
+        if not cfg then return end
+        local ox, oy = tonumber(cfg.textX) or 0, tonumber(cfg.textY) or 0
+        txt.drag = { hit = h, cfg = cfg, fs = h.fs, region = h.region, spots = h.spots, cx = p.x, cy = p.y,
+            ox = ox, oy = oy, x = ox, y = oy, opos = cfg.textPos }
+        if not txt.keys then
+            local k = CreateFrame("Frame", nil, fr)
+            -- (SetPropagateKeyboardInput is restricted in combat: Esc-to-cancel is out of combat only)
+            k:SetScript("OnKeyDown", function(frame, key)
+                if InCombatLockdown() then return end
+                if not txt.drag then
+                    frame:EnableKeyboard(false)
+                    frame:SetPropagateKeyboardInput(true)
+                    return
+                end
+                if key == "ESCAPE" then
+                    frame:SetPropagateKeyboardInput(false)
+                    EndText(false)
+                else
+                    frame:SetPropagateKeyboardInput(true)
+                end
+            end)
+            txt.keys = k
+        end
+        if not InCombatLockdown() then
+            txt.keys:EnableKeyboard(true)
+            txt.keys:SetPropagateKeyboardInput(true)
+        end
+        if GameTooltip:GetOwner() == h then GameTooltip:Hide() end
+    end
+    local function TextTick()
+        local p = txt.press
+        if not p then
+            if not txt.drag then watcher:SetScript("OnUpdate", nil) end
+            return
+        end
+        if not IsMouseButtonDown("LeftButton") then
+            -- (no drag: the release script handles the click)
+            if txt.drag then EndText(false) else watcher:SetScript("OnUpdate", nil) end
+            return
+        end
+        local x, y = GetCursorPosition()
+        if not txt.drag then
+            local dx, dy = x - p.x, y - p.y
+            if dx * dx + dy * dy <= TXT_PX2 then return end
+            StartText(p, x, y)
+            if not txt.drag then return end
+        end
+        local d = txt.drag
+        local es = d.hit:GetEffectiveScale()
+        if not (es and es > 0) then return end
+        local nx = math.max(-60, math.min(60, math.floor(d.ox + (x - d.cx) / es + 0.5)))
+        local ny = math.max(-60, math.min(60, math.floor(d.oy + (y - d.cy) / es + 0.5)))
+        if nx ~= d.x or ny ~= d.y then
+            d.x, d.y = nx, ny
+            TextWrite(d.cfg, nx, ny, nil, false)
+        end
+        local tip
+        if IsShiftKeyDown() then
+            local value, label, sx, sy = Nearest(d)
+            if value then
+                if not txt.dot then
+                    local dot = CreateFrame("Frame", nil, fr)
+                    dot:SetSize(9, 9)
+                    dot:EnableMouse(false)
+                    UI.Tex(dot, "OVERLAY", C.accent):SetAllPoints()
+                    txt.dot = dot
+                end
+                local dot, region = txt.dot, d.region
+                dot:SetFrameLevel(fr:GetFrameLevel() + 120)
+                dot:ClearAllPoints()
+                dot:SetPoint("CENTER", region, "BOTTOMLEFT", sx - region:GetLeft(), sy - region:GetBottom())
+                dot:Show()
+                tip = "Snap: " .. tostring(label)
+            end
+        end
+        if not tip then
+            if txt.dot then txt.dot:Hide() end
+            tip = ("X %d, Y %d"):format(d.x, d.y)
+        end
+        if d.tip ~= tip then
+            d.tip = tip
+            GameTooltip:SetOwner(d.hit, "ANCHOR_TOP")
+            GameTooltip:SetText(tip, 1, 1, 1)
+            GameTooltip:Show()
+        end
+    end
+    -- the frame over an item's text (made once per item, re-aimed at the text on every pass)
+    local function TextHit(it, key, fs, region, spots)
+        local h = it.textHit
+        if not h then
+            h = CreateFrame("Frame", nil, fr)
+            h:EnableMouse(true)
+            h:SetScript("OnEnter", function(frame)
+                if txt.drag then return end
+                GameTooltip:SetOwner(frame, "ANCHOR_TOP")
+                GameTooltip:SetText("Text — drag to move (Shift: snap)", 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            h:SetScript("OnLeave", function(frame)
+                if not txt.drag and GameTooltip:GetOwner() == frame then GameTooltip:Hide() end
+            end)
+            h:SetScript("OnMouseDown", function(frame, button)
+                if button ~= "LeftButton" then return end
+                local x, y = GetCursorPosition()
+                txt.press = { hit = frame, x = x, y = y }
+                watcher:SetScript("OnUpdate", TextTick)
+            end)
+            h:SetScript("OnMouseUp", function(frame, button)
+                if button ~= "LeftButton" then return end
+                if txt.drag then
+                    txt.press = nil
+                    EndText(true)
+                    return
+                end
+                local p = txt.press
+                txt.press = nil
+                watcher:SetScript("OnUpdate", nil)
+                if not (p and p.hit == frame and frame:IsMouseOver()) then return end
+                -- a click: to the bar's text row of this page, flashed
+                local want = frame.key == "class" and "Count position" or (frame.key == "power" and "Text position")
+                if not want then return end
+                for _, e in ipairs(UI.index) do
+                    if e.page == "power" and e.label == want then UI.Reveal(e) return end
+                end
+            end)
+            it.textHit = h
+        end
+        h.key, h.fs, h.region, h.spots = key, fs, region, spots
+        h:SetFrameLevel(fr:GetFrameLevel() + 80)
+        h:ClearAllPoints()
+        h:SetPoint("TOPLEFT", fs, "TOPLEFT", -4, 3)
+        h:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 4, -3)
+        h:SetShown(fs:IsShown() and (fs:GetText() or "") ~= "")
+    end
+    fr:HookScript("OnHide", function()
+        if txt.drag then EndText(false) else txt.press = nil; watcher:SetScript("OnUpdate", nil) end
+    end)
 
     -- the colour of a sample: a buff beats an amount step beats the normal colour
     local function Colour(key, cfg, base, x, plainMax, mod)
@@ -2763,25 +3244,32 @@ local function BuildResourceSample(fr, W, edit)
         end
         if cn then specs[#specs + 1] = { key = "class", name = "Class resource", cfg = s.class, class = true, n = cn, rgb = cRGB } end
 
-        -- sizes: the player's own, scaled down to fit the panel (width and total height)
-        local maxW, need = 1, 0
+        -- sizes: the player's own, scaled down to fit the PREVIEW box (width and total height). Each
+        -- label + bar is 16 + h + 8 tall; the stack is centred in the box under its PREVIEW label.
+        local maxW, sumH = 1, 0
         for _, sp in ipairs(specs) do
             maxW = math.max(maxW, sp.cfg.width or 240)
-            need = need + (sp.cfg.height or 10) + 22
+            sumH = sumH + (sp.cfg.height or 10)
         end
-        local kw = math.min(1, (W - 40) / maxW)
-        local kh = math.min(1, (SAMPLE_H - 66) / math.max(1, need))
+        local kw = math.min(1, (BOX_W - 24) / maxW)
+        local kh = math.min(1, math.max(0.05, (BOX_H - 18 - 8 - (24 * #specs - 8)) / math.max(1, sumH)))
         local k = math.min(kw, kh)
         local bpx = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) or 0
-        local y = -54
+        local stack = -8
+        for _, sp in ipairs(specs) do
+            sp.w = math.max(20, math.floor((sp.cfg.width or 240) * kw))
+            sp.h = math.max(2 * bpx + 2, math.floor((sp.cfg.height or 10) * k + 0.5))
+            stack = stack + 16 + sp.h + 8
+        end
+        local y = -(18 + math.max(0, math.floor((BOX_H - 18 - 6 - stack) / 2)))
         for i, sp in ipairs(specs) do
             stage = sp.name
             local it = Item(i)
             local cfg = sp.cfg
-            local w = math.max(20, math.floor((cfg.width or 240) * kw))
-            local h = math.max(2 * bpx + 2, math.floor((cfg.height or 10) * k + 0.5))
+            local w, h = sp.w, sp.h
+            local x = math.max(0, math.floor((BOX_W - w) / 2))      -- centred; the label stands on the bar's left edge
             it.label:ClearAllPoints()
-            it.label:SetPoint("TOPLEFT", 12, y)
+            it.label:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
             it.label:SetText(sp.name)
             it.label:Show()
             y = y - 16
@@ -2798,6 +3286,7 @@ local function BuildResourceSample(fr, W, edit)
                 local col = Colour(sp.key, cfg, base, v, mx, 1)
                 local b = it.bar
                 it.box:Hide()
+                HideHits(it)
                 Marks(it.lines, it.lineHost, {}, 1)
                 Marks(it.divs, b.over, {}, 1)
                 HideSlices(it)
@@ -2805,11 +3294,12 @@ local function BuildResourceSample(fr, W, edit)
                 StyleBar(b, s, w, h, bpx)
                 b.frame:SetParent(fr)
                 b.frame:ClearAllPoints()
-                b.frame:SetPoint("TOPLEFT", 12, y)
+                b.frame:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
                 b.frame:Show()
                 b.sb:SetValue(frac)
                 b.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
-                SetText(b.text, s, fontSize, PowerText(cfg, sp.token, v, mx, frac), cfg.textPos, b.sb)
+                SetText(b.text, s, fontSize, PowerText(cfg, sp.token, v, mx, frac), cfg.textPos, b.sb, cfg.textX, cfg.textY)
+                TextHit(it, sp.key, b.text, b.sb, ResPowerPos)
                 Marks(it.plines, b.over, Lines(cfg, mx, 1, innerW, frac), h - 2 * bpx)
                 it.boxText:SetText("")
             else
@@ -2821,10 +3311,11 @@ local function BuildResourceSample(fr, W, edit)
                     if ok and type(mm) == "number" and mm >= 1 then mod = mm end
                     if ok and type(nn) == "number" then n = nn end
                 end
-                local x = frac * n * mod
-                if mod == 1 then x = math.floor(x + 0.0001) end
-                local pts = x / mod
-                local col = Colour("class", cfg, sp.rgb and { sp.rgb[1], sp.rgb[2], sp.rgb[3], 1 } or { 1, 0.82, 0.2, 1 }, x, n, mod)
+                -- (amt: the sample amount in points. Not `x`: that is the bar's centred left offset)
+                local amt = frac * n * mod
+                if mod == 1 then amt = math.floor(amt + 0.0001) end
+                local pts = amt / mod
+                local col = Colour("class", cfg, sp.rgb and { sp.rgb[1], sp.rgb[2], sp.rgb[3], 1 } or { 1, 0.82, 0.2, 1 }, amt, n, mod)
                 local look = (R_ and R_.ClassLook and R_.ClassLook()) or "segments"
                 -- per-point colours (T-211): { [i] = { fill, bg } } from Resources.PointColours; while
                 -- "Buff up" is on the buffs of the class rules count as up
@@ -2838,7 +3329,7 @@ local function BuildResourceSample(fr, W, edit)
                             if r.buff and not r.off then up[#up + 1] = r.buff; up[r.buff] = true end
                         end
                     end
-                    local okP, res = pcall(R_.PointColours, cfg, n, mod, x, up)
+                    local okP, res = pcall(R_.PointColours, cfg, n, mod, amt, up)
                     if okP and type(res) == "table" then pcs = res end
                 end
                 local function PC(i)
@@ -2850,7 +3341,7 @@ local function BuildResourceSample(fr, W, edit)
                 Marks(it.plines, it.bar.over, {}, 1)
                 it.bar.text:SetText("")
                 it.box:ClearAllPoints()
-                it.box:SetPoint("TOPLEFT", 12, y)
+                it.box:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
                 it.box:SetSize(w, h)
                 it.box:Show()
                 -- lines as Resources.lua places them: inside the border in the one-bar look, over the
@@ -2860,6 +3351,7 @@ local function BuildResourceSample(fr, W, edit)
                     lw, lx, ly, lh = innerW, bpx, bpx, h - 2 * bpx
                 end
                 if look == "bar" then
+                    HideHits(it)         -- (the one-bar look has no single points to click)
                     for _, sg in ipairs(it.segs) do sg.frame:Hide() end
                     local b = it.bar
                     StyleBar(b, s, w, h, bpx)
@@ -2882,6 +3374,7 @@ local function BuildResourceSample(fr, W, edit)
                     it.bar.frame:Hide()
                     HideSlices(it)
                     Marks(it.divs, it.bar.over, {}, 1)
+                    local canPoint = ResClassKey() ~= nil
                     local gap = math.max(0, math.floor((cfg.gap or 0) * kw + 0.5))
                     local shared = gap == 0
                     local segW = shared and (w + (n - 1) * bpx) / n or (w - gap * (n - 1)) / n
@@ -2903,21 +3396,30 @@ local function BuildResourceSample(fr, W, edit)
                         if pf then sg.sb:SetStatusBarColor(pf[1], pf[2], pf[3], pf[4] or 1) end
                         if pb then sg.bg:SetVertexColor(pb[1], pb[2], pb[3], pb[4] or 1) end
                         sg.text:SetText("")
+                        if canPoint then PointHit(it, j, sg) elseif it.hits[j] then it.hits[j]:Hide() end
                     end
                     for j = n + 1, #it.segs do it.segs[j].frame:Hide() end
+                    for j = n + 1, #it.hits do
+                        if it.hovHit == it.hits[j] then ClearHover(it) end
+                        it.hits[j]:Hide()
+                    end
                 end
                 Marks(it.lines, it.lineHost, Lines(cfg, n, mod, lw, pts / n), lh, lx, ly)
                 SetText(it.boxText, s, math.max(8, math.min(cfg.fontSize or s.fontSize or 12, h + 6)),
-                    cfg.showText and tostring(math.floor(pts + 0.0001)) or "", cfg.textPos, it.box)
+                    cfg.showText and tostring(math.floor(pts + 0.0001)) or "", cfg.textPos, it.box, cfg.textX, cfg.textY)
+                TextHit(it, "class", it.boxText, it.box, ResClassPos)
             end
             y = y - h - 8
         end
         for i = #specs + 1, #items do
+            HideHits(items[i])
+            if items[i].textHit then items[i].textHit:Hide() end
             items[i].label:Hide()
             items[i].bar.frame:Hide()
             items[i].box:Hide()
         end
     end
+    fr:HookScript("OnHide", function() for _, it in pairs(items) do ClearHover(it) end end)
     UI.refreshers[#UI.refreshers + 1] = function()
         if not fr:IsVisible() then return end
         -- protected: a sample error must never stop the refreshers after it (UI.RefreshAll has no pcall)
@@ -2973,8 +3475,11 @@ local function BuildPowerPage()
         return { { "Auto (mana in %, others as a number)", "auto" }, { "Number", "value" }, { "Percent", "percent" },
             { "Number and percent", "both" }, { "None", "none" } }
     end, Get("power", "text"), Set("power", "text"), 240), PowerOn)
-    f:Row("Text position", Drop(function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end,
-        Get("power", "textPos"), Set("power", "textPos")), function() return PowerOn() and R().power.text ~= "none" end)
+    local function PowerText() return PowerOn() and R().power.text ~= "none" end
+    f:Row("Text position", Drop(ResPowerPos, Get("power", "textPos"), Set("power", "textPos")), PowerText)
+    -- T-239 / T-240: the text's own nudge (also dragged in the sample)
+    f:Row("Text X offset", Slider(-60, 60, 1, function() return R().power.textX or 0 end, Set("power", "textX")), PowerText)
+    f:Row("Text Y offset", Slider(-60, 60, 1, function() return R().power.textY or 0 end, Set("power", "textY")), PowerText)
     f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
     f:Row("Color", Swatch(Get("power", "color"), Set("power", "color"), true), function() return PowerOn() and not R().power.colorByType end)
 
@@ -3005,10 +3510,10 @@ local function BuildPowerPage()
         function() return ClassOn() and not OneBar() end)
     f:Row("Show the count", Toggle(function() return R().class.showText == true end, Set("class", "showText")), ClassOn)
     local function ClassText() return ClassOn() and R().class.showText == true end
-    f:Row("Count position", Drop(function()
-        return { { "Center", "CENTER" }, { "Left", "LEFT" }, { "Right", "RIGHT" }, { "Above", "ABOVE" },
-            { "Left of the bar", "OUTLEFT" }, { "Right of the bar", "OUTRIGHT" } }
-    end, function() return R().class.textPos or "CENTER" end, Set("class", "textPos"), 180), ClassText)
+    f:Row("Count position", Drop(ResClassPos,
+        function() return R().class.textPos or "CENTER" end, Set("class", "textPos"), 180), ClassText)
+    f:Row("Count X offset", Slider(-60, 60, 1, function() return R().class.textX or 0 end, Set("class", "textX")), ClassText)
+    f:Row("Count Y offset", Slider(-60, 60, 1, function() return R().class.textY or 0 end, Set("class", "textY")), ClassText)
     f:Row("Count size", Slider(6, 32, 1, function() return R().class.fontSize or R().fontSize end, Set("class", "fontSize")), ClassText)
     f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn)
     f:Row("Color", Swatch(Get("class", "color"), Set("class", "color"), true), function() return ClassOn() and not R().class.colorByType end)
@@ -3569,6 +4074,24 @@ local function BuildPowerPage()
             end,
         }
 
+        -- T-228: a click on a point of the sample adds one "point N, always" rule (no buff, the default
+        -- colour), switches the editor to the class resource, scrolls to the new row and flashes it.
+        -- Nothing is added without a class resource; N is held to the resource's point count.
+        resEdit.AddPointRule = function(n)
+            if not ClassKeyNow() then return end
+            n = math.max(1, math.min(MaxPoints(), math.floor(tonumber(n) or 1)))
+            resEdit.sel = "class"
+            Add("points", { which = "fixed", point = n, color = { 1, 0.35, 0.3, 1 } })
+            local row = sections[4].rows[#List("points")]
+            if row then
+                -- (the page body is resized by the refresh: scroll once it has settled)
+                C_Timer.After(0.05, function()
+                    if p:IsVisible() and row:IsShown() then UI.Reveal({ form = f, cell = row }) end
+                end)
+            end
+            return row
+        end
+
         -- the header: a title and the bar to edit
         local tick = UI.Tex(holder, "ARTWORK", C.accent)
         tick:SetSize(3, 11)
@@ -3653,6 +4176,10 @@ local function BuildPowerPage()
                         row.bg = UI.Tex(row, "BACKGROUND", C.card)
                         row.bg:SetAllPoints()
                         UI.Outline(row, { 1, 1, 1, 0.045 })
+                        -- T-228: a row can be flashed by UI.Reveal (row.y: its place in the page body)
+                        row.flash = UI.Tex(row, "BORDER", C.accentSoft)
+                        row.flash:SetAllPoints()
+                        row.flash:Hide()
                         s.rows[i] = row
                         s.refresh[i] = s.build(row, i, s.key)
                     end
@@ -3662,6 +4189,7 @@ local function BuildPowerPage()
                         if i <= #list then
                             row:ClearAllPoints()
                             row:SetPoint("TOPLEFT", 0, y)
+                            row.y = y - (baseH + curExtra)
                             y = y - ROW_H
                             s.refresh[i]()
                         end
@@ -3700,9 +4228,18 @@ end
 local function BuildCastbarsPage()
     local p = NewPage("castbars", "Cast bars", "Your cast bar and a global cooldown bar.")
     O.castTab = O.castTab or "cast"
+    -- T-245: the PREVIEW box on top (like the Resources sample's); the tabs and forms sit under it
+    local CAST_PV_H = 110
+    local box = CreateFrame("Frame", nil, p)
+    box:SetPoint("TOPLEFT", 20, -8)
+    box:SetPoint("TOPRIGHT", -20, -8)
+    box:SetHeight(CAST_PV_H)
+    UI.Tex(box, "BACKGROUND", C.field):SetAllPoints()
+    UI.Outline(box, C.line)
+    UI.Text(box, "PREVIEW", 9, C.dim):SetPoint("TOPLEFT", 8, -6)
     local bar = CreateFrame("Frame", nil, p)
-    bar:SetPoint("TOPLEFT", 20, -8)
-    bar:SetPoint("TOPRIGHT", -20, -8)
+    bar:SetPoint("TOPLEFT", box, "BOTTOMLEFT", 0, -8)
+    bar:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 0, -8)
     bar:SetHeight(28)
     local line = UI.Tex(bar, "ARTWORK", C.line)
     line:SetPoint("BOTTOMLEFT")
@@ -3745,6 +4282,402 @@ local function BuildCastbarsPage()
     local SIDES3 = function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end
     local SIDES2 = function() return { { "Left", "LEFT" }, { "Right", "RIGHT" } } end
     local DIRS = function() return { { "Horizontal", "HORIZONTAL" }, { "Vertical", "VERTICAL" } } end
+
+    ----------------------------------------------------------------------
+    -- T-245: the live sample in the PREVIEW box: the selected tab's cast bar or GCD bar, built and
+    -- painted by Castbars.lua's sample functions (plain numbers), centred and scaled down to fit.
+    -- Hover outlines a piece, a click goes to its section, and the cast bar's name and time can
+    -- be dragged (nameX / nameY, timerX / timerY; Shift at release snaps the side; Esc restores).
+    -- Everything here is options window only: the real bars are touched only through Re().
+    ----------------------------------------------------------------------
+    local CBm = NS.Castbars
+    local pv = { objs = {}, hits = {}, tickHits = {}, t = 0, paintAcc = 0, styleAcc = 0 }
+    local txt = {}                         -- text drag state
+    local TXT_PX2 = 25
+    local watcher = CreateFrame("Frame")   -- its OnUpdate only runs while a button is held
+    local function Cfg(tab) return NS.db and NS.db.castbars and NS.db.castbars[tab] end
+
+    local hover = CreateFrame("Frame", nil, box)
+    hover:SetFrameLevel(box:GetFrameLevel() + 200)
+    hover:EnableMouse(false)
+    UI.Tex(hover, "BACKGROUND", C.accentSoft):SetAllPoints()
+    UI.Outline(hover, C.accent)
+    hover:Hide()
+    local function ClearHover(h)
+        if h and pv.hovered ~= h then return end
+        local was = pv.hovered
+        pv.hovered = nil
+        hover:Hide()
+        if was and GameTooltip:IsShown() and GameTooltip:GetOwner() == was then GameTooltip:Hide() end
+    end
+    local function ShowHover(h)
+        if txt.drag then return end
+        local def, o = h.def, h.obj
+        local to = def.hoverTo and def.hoverTo(o) or h
+        pv.hovered = h
+        hover:ClearAllPoints()
+        hover:SetPoint("TOPLEFT", to, "TOPLEFT", -1, 1)
+        hover:SetPoint("BOTTOMRIGHT", to, "BOTTOMRIGHT", 1, -1)
+        hover:Show()
+        GameTooltip:SetOwner(h, "ANCHOR_TOP")
+        GameTooltip:SetText(def.text and (def.tip .. " — drag to move (Shift: snap)") or def.tip, 1, 1, 1)
+        GameTooltip:Show()
+    end
+
+    -- the text drag (the same behaviour as the Resources sample's): live X / Y, Shift snaps the side
+    local function TextWrite(d, x, y, side, done)
+        local cfg = d.cfg
+        cfg[d.def.fx], cfg[d.def.fy] = x, y
+        if side then cfg[d.def.side] = side end
+        Re()
+        local now = GetTime()
+        if done or now - (txt.at or 0) >= 0.05 then
+            txt.at = now
+            UI.RefreshAll()
+        end
+    end
+    local function SpotXY(value, region, fs)
+        local l, r, b, t = region:GetLeft(), region:GetRight(), region:GetBottom(), region:GetTop()
+        if not (l and r and b and t) then return end
+        local w = math.max(6, fs:GetStringWidth() or 0)
+        local cy = (b + t) / 2
+        if value == "LEFT" then return l + 4 + w / 2, cy
+        elseif value == "RIGHT" then return r - 4 - w / 2, cy end
+        return (l + r) / 2, cy
+    end
+    local function Nearest(d)
+        local es = d.hit:GetEffectiveScale()
+        local cx, cy = GetCursorPosition()
+        cx, cy = cx / es, cy / es
+        local best, bd, bl, bx, by
+        for _, e in ipairs(SIDES3()) do
+            local x, y = SpotXY(e[2], d.region, d.fs)
+            if x then
+                local dist = (x - cx) ^ 2 + (y - cy) ^ 2
+                if not bd or dist < bd then best, bd, bl, bx, by = e[2], dist, e[1], x, y end
+            end
+        end
+        return best, bl, bx, by
+    end
+    local function EndText(drop)
+        local d = txt.drag
+        txt.drag, txt.press = nil, nil
+        watcher:SetScript("OnUpdate", nil)
+        if txt.dot then txt.dot:Hide() end
+        if txt.keys and not InCombatLockdown() then txt.keys:EnableKeyboard(false) end
+        if not d then return end
+        if GameTooltip:IsShown() and GameTooltip:GetOwner() == d.hit then GameTooltip:Hide() end
+        if not drop then
+            TextWrite(d, d.ox, d.oy, d.oside, true)
+            return
+        end
+        if IsShiftKeyDown() then
+            local value = Nearest(d)
+            if value then
+                TextWrite(d, 0, 0, value, true)
+                return
+            end
+        end
+        TextWrite(d, d.x, d.y, nil, true)
+    end
+    local function StartText(p0)
+        local h = p0.hit
+        local def, cfg = h.def, Cfg("cast")
+        if not cfg then return end
+        local ox, oy = tonumber(cfg[def.fx]) or 0, tonumber(cfg[def.fy]) or 0
+        txt.drag = { hit = h, def = def, cfg = cfg, fs = def.region(h.obj), region = h.obj.sb, cx = p0.x, cy = p0.y,
+            ox = ox, oy = oy, x = ox, y = oy, oside = cfg[def.side] }
+        if not txt.keys then
+            local k = CreateFrame("Frame", nil, box)
+            -- (SetPropagateKeyboardInput is restricted in combat: Esc-to-cancel is out of combat only)
+            k:SetScript("OnKeyDown", function(frame, key)
+                if InCombatLockdown() then return end
+                if not txt.drag then
+                    frame:EnableKeyboard(false)
+                    frame:SetPropagateKeyboardInput(true)
+                    return
+                end
+                if key == "ESCAPE" then
+                    frame:SetPropagateKeyboardInput(false)
+                    EndText(false)
+                else
+                    frame:SetPropagateKeyboardInput(true)
+                end
+            end)
+            txt.keys = k
+        end
+        if not InCombatLockdown() then
+            txt.keys:EnableKeyboard(true)
+            txt.keys:SetPropagateKeyboardInput(true)
+        end
+        ClearHover(h)
+    end
+    local function TextTick()
+        local p0 = txt.press
+        if not p0 then
+            if not txt.drag then watcher:SetScript("OnUpdate", nil) end
+            return
+        end
+        if not IsMouseButtonDown("LeftButton") then
+            if txt.drag then EndText(false) else watcher:SetScript("OnUpdate", nil) end
+            return
+        end
+        local x, y = GetCursorPosition()
+        if not txt.drag then
+            local dx, dy = x - p0.x, y - p0.y
+            if dx * dx + dy * dy <= TXT_PX2 then return end
+            StartText(p0)
+            if not txt.drag then return end
+        end
+        local d = txt.drag
+        local es = d.hit:GetEffectiveScale()
+        if not (es and es > 0) then return end
+        local nx = math.max(-100, math.min(100, math.floor(d.ox + (x - d.cx) / es + 0.5)))
+        local ny = math.max(-50, math.min(50, math.floor(d.oy + (y - d.cy) / es + 0.5)))
+        if nx ~= d.x or ny ~= d.y then
+            d.x, d.y = nx, ny
+            TextWrite(d, nx, ny, nil, false)
+        end
+        local tip
+        if IsShiftKeyDown() then
+            local value, label, sx, sy = Nearest(d)
+            if value then
+                if not txt.dot then
+                    local dot = CreateFrame("Frame", nil, box)
+                    dot:SetSize(9, 9)
+                    dot:EnableMouse(false)
+                    UI.Tex(dot, "OVERLAY", C.accent):SetAllPoints()
+                    txt.dot = dot
+                end
+                local dot, region = txt.dot, d.region
+                dot:SetFrameLevel(box:GetFrameLevel() + 220)
+                dot:ClearAllPoints()
+                dot:SetPoint("CENTER", region, "BOTTOMLEFT", sx - region:GetLeft(), sy - region:GetBottom())
+                dot:Show()
+                tip = "Snap: " .. tostring(label)
+            end
+        end
+        if not tip then
+            if txt.dot then txt.dot:Hide() end
+            tip = ("X %d, Y %d"):format(d.x, d.y)
+        end
+        if d.tip ~= tip then
+            d.tip = tip
+            GameTooltip:SetOwner(d.hit, "ANCHOR_TOP")
+            GameTooltip:SetText(tip, 1, 1, 1)
+            GameTooltip:Show()
+        end
+    end
+
+    -- the pieces of each tab: where a click goes (section or row title, found by tab), the hit frame's
+    -- region, and which are texts (draggable). level: stacking of the hit frames.
+    local function Edge(which)
+        return { key = "edge" .. which, tip = "Border", target = "Border", level = 2, edge = which,
+            region = function(o) return o.anchor end, shown = function(o, s) return s.border == true end }
+    end
+    local DEFS = {
+        cast = {
+            { key = "sb", tip = "Fill", target = "Fill", level = 0, region = function(o) return o.sb end },
+            Edge("top"), Edge("bottom"), Edge("left"), Edge("right"),
+            { key = "icon", tip = "Spell icon", target = "Spell icon", level = 3, region = function(o) return o.icon end },
+            { key = "lat", tip = "Latency", target = "Latency", level = 4, region = function(o) return o.latency end },
+            { key = "spark", tip = "Spark", target = "Spark", level = 5, pad = 3, region = function(o) return o.spark end },
+            { key = "gcd", tip = "Global cooldown mark", target = "Where the global cooldown ends", level = 5, pad = 3,
+                region = function(o) return o.gcdLine end },
+            { key = "name", tip = "Spell name", target = "Spell name", level = 7, pad = 4, text = true,
+                fx = "nameX", fy = "nameY", side = "nameSide", region = function(o) return o.name end },
+            { key = "time", tip = "Time", target = "Time", level = 7, pad = 4, text = true,
+                fx = "timerX", fy = "timerY", side = "timerSide", region = function(o) return o.time end },
+        },
+        gcd = {
+            { key = "sb", tip = "Fill", target = "Fill", level = 0, region = function(o) return o.sb end },
+            Edge("top"), Edge("bottom"), Edge("left"), Edge("right"),
+            { key = "spark", tip = "Spark", target = "Spark", level = 5, pad = 3, region = function(o) return o.spark end },
+        },
+    }
+    local function Jump(tab, target) O.GoTo("castbars", tab, target) end
+
+    -- the frame over one piece (made once, parented to the sample's holder so it scales with it)
+    local function MakeHit(tab, o, def, region)
+        local h = CreateFrame("Frame", nil, o.holder)
+        h:EnableMouse(true)
+        h:SetFrameLevel(o.holder:GetFrameLevel() + 60 + (def.level or 0))
+        h.def, h.obj, h.tab = def, o, tab
+        local pad = def.pad or 0
+        h:ClearAllPoints()
+        if def.edge then
+            local t = math.max(3, (tonumber(Cfg(tab) and Cfg(tab).borderSize) or 1) + 2)
+            if def.edge == "top" then
+                h:SetPoint("TOPLEFT", region, "TOPLEFT"); h:SetPoint("TOPRIGHT", region, "TOPRIGHT"); h:SetHeight(t)
+            elseif def.edge == "bottom" then
+                h:SetPoint("BOTTOMLEFT", region, "BOTTOMLEFT"); h:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT"); h:SetHeight(t)
+            elseif def.edge == "left" then
+                h:SetPoint("TOPLEFT", region, "TOPLEFT", 0, -t); h:SetPoint("BOTTOMLEFT", region, "BOTTOMLEFT", 0, t); h:SetWidth(t)
+            else
+                h:SetPoint("TOPRIGHT", region, "TOPRIGHT", 0, -t); h:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", 0, t); h:SetWidth(t)
+            end
+        else
+            h:SetPoint("TOPLEFT", region, "TOPLEFT", -pad, pad)
+            h:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", pad, -pad)
+        end
+        h:SetScript("OnEnter", function(frame) ShowHover(frame) end)
+        h:SetScript("OnLeave", function(frame) ClearHover(frame) end)
+        if def.text then
+            h:SetScript("OnMouseDown", function(frame, button)
+                if button ~= "LeftButton" then return end
+                local x, y = GetCursorPosition()
+                txt.press = { hit = frame, x = x, y = y }
+                watcher:SetScript("OnUpdate", TextTick)
+            end)
+            h:SetScript("OnMouseUp", function(frame, button)
+                if button ~= "LeftButton" then return end
+                if txt.drag then
+                    txt.press = nil
+                    EndText(true)
+                    return
+                end
+                local p0 = txt.press
+                txt.press = nil
+                watcher:SetScript("OnUpdate", nil)
+                if p0 and p0.hit == frame and frame:IsMouseOver() then Jump(tab, def.target) end
+            end)
+        else
+            h:SetScript("OnMouseUp", function(frame, button)
+                if button == "LeftButton" and frame:IsMouseOver() then Jump(tab, def.target) end
+            end)
+        end
+        return h
+    end
+
+    local function Sample(tab)
+        local o = pv.objs[tab]
+        if o ~= nil then return o or nil end
+        local mk
+        if CBm then
+            if tab == "cast" then mk = CBm.NewCastSample else mk = CBm.NewGCDSample end
+        end
+        local holder = CreateFrame("Frame", nil, box)
+        holder:SetSize(1, 1)
+        o = mk and mk(holder) or nil
+        if not o then
+            holder:Hide()
+            pv.objs[tab] = false
+            return nil
+        end
+        o.holder = holder
+        pv.objs[tab] = o
+        pv.hits[tab] = {}
+        for _, def in ipairs(DEFS[tab]) do
+            local region = def.region(o)
+            if region then pv.hits[tab][#pv.hits[tab] + 1] = MakeHit(tab, o, def, region) end
+        end
+        return o
+    end
+
+    -- lay the selected tab's sample out from the settings, centred and (only ever) scaled down
+    local function Place(tab)
+        local o = Sample(tab)
+        if not o then return end
+        local W, H, left, top
+        if tab == "cast" then W, H, left, top = CBm.StyleCastSample(o)
+        else W, H = CBm.StyleGCDSample(o); left, top = 0, 0 end
+        if not W then return end
+        local aw, ah = box:GetWidth() - 24, box:GetHeight() - 30
+        local fit = (aw > 0 and ah > 0) and math.min(1, aw / math.max(1, W), ah / math.max(1, H)) or 1
+        fit = math.max(0.2, fit)
+        o.holder:SetScale(fit)
+        o.holder:SetSize(math.max(1, W), math.max(1, H))
+        o.holder:ClearAllPoints()
+        o.holder:SetPoint("CENTER", box, "CENTER", 0, -6 / fit)
+        o.anchor:ClearAllPoints()
+        o.anchor:SetPoint("TOPLEFT", o.holder, "TOPLEFT", left or 0, -(top or 0))
+    end
+    -- hit frames only for the pieces that are shown now
+    local function SyncHits(tab)
+        local o, list, s = pv.objs[tab], pv.hits[tab], Cfg(tab)
+        if not (o and list and s) then return end
+        for _, h in ipairs(list) do
+            local def = h.def
+            local region = def.region(o)
+            local on = region ~= nil and region:IsShown() == true
+            if on and def.shown then on = def.shown(o, s) end
+            if on and def.text then on = (region:GetText() or "") ~= "" end
+            h:SetShown(on)
+            if not on and pv.hovered == h then ClearHover(h) end
+        end
+        if tab == "cast" then
+            -- the channel ticks: a hit frame each, made on demand
+            local ticks = o.ticks or {}
+            for k = 1, math.max(#ticks, #pv.tickHits) do
+                local th = pv.tickHits[k]
+                local tex = ticks[k]
+                if tex and not th then
+                    th = MakeHit("cast", o, { key = "tick" .. k, tip = "Channel tick", target = "Marks on the bar", level = 5,
+                        pad = 3, region = function(oo) return oo.ticks and oo.ticks[k] end }, tex)
+                    pv.tickHits[k] = th
+                end
+                if th then
+                    th:SetShown(tex ~= nil and tex:IsShown() == true)
+                    if not (tex and tex:IsShown()) and pv.hovered == th then ClearHover(th) end
+                end
+            end
+        end
+    end
+    local function Restyle()
+        local tab = O.castTab
+        for t, o in pairs(pv.objs) do
+            if o then o.holder:SetShown(t == tab) end
+        end
+        Place(tab)
+        SyncHits(tab)
+    end
+    -- the animation: a cast fills over 2.5 s then rests 0.4 s; with channel colour or ticks on, every
+    -- second loop is a channel (drains); the GCD bar runs a 1.5 s loop
+    local CAST_LOOP, CAST_FILL = 2.9, 2.5
+    local function Paint()
+        local tab = O.castTab
+        local o = pv.objs[tab]
+        if not o then return end
+        if tab == "cast" then
+            local s = Cfg("cast") or {}
+            local idx = math.floor(pv.t / CAST_LOOP)
+            local frac = math.min(1, (pv.t - idx * CAST_LOOP) / CAST_FILL)
+            local kind = ((s.channelColorOn or s.ticks) and idx % 2 == 1) and "channel" or "cast"
+            CBm.PaintCastSample(o, frac, kind)
+        else
+            CBm.PaintGCDSample(o, (pv.t % 1.5) / 1.5)
+        end
+    end
+    -- only while the page is shown (a hidden frame runs no OnUpdate)
+    box:SetScript("OnUpdate", function(_, dt)
+        if pv.failed then return end
+        pv.t = pv.t + dt
+        pv.styleAcc, pv.paintAcc = pv.styleAcc + dt, pv.paintAcc + dt
+        local ok, err = pcall(function()
+            if pv.styleAcc >= 0.1 then
+                pv.styleAcc = 0
+                Restyle()                   -- (a slider drag changes settings without a refresh)
+            end
+            if pv.paintAcc >= 1 / 30 then
+                pv.paintAcc = 0
+                Paint()
+            end
+        end)
+        if not ok then
+            pv.failed = true                -- (one report, then the preview stands still)
+            NS.Error("options", "Cast bars preview: " .. tostring(err))
+        end
+    end)
+    box:HookScript("OnHide", function()
+        ClearHover()
+        if txt.drag then EndText(false) else txt.press = nil; watcher:SetScript("OnUpdate", nil) end
+    end)
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not p:IsShown() then return end
+        local ok, err = pcall(Restyle)
+        if not ok then NS.Error("options", "Cast bars preview: " .. tostring(err)) end
+    end
+
     local function Matching(id) return NS.Unlock.Matching(id) end
     local function Anchored(k)
         -- (the worked-out place: the GCD bar that follows the cast bar has { auto = true } saved)
@@ -4295,10 +5228,8 @@ local function BuildGeneralPage()
     f:Row("Show minimap button", Toggle(function() return not NS.acct.minimap.hide end, function(v)
         if NS.Launcher then NS.Launcher.SetShown(v) end
     end), function() return NS.Launcher ~= nil end)
-    f:Row("Window scale", Slider(0.6, 1.4, 0.05, function() return NS.acct.optScale or 1 end, function(v)
-        NS.acct.optScale = v
-        win:SetScale(v)
-    end))
+    f:Row("Window scale", Slider(SCALE_MIN, SCALE_MAX, SCALE_STEP, function() return win and win:GetScale() or NS.acct.optScale or 1 end,
+        function(v) O.SetScale(v) end))
     f:Row("Window font", function(cell)
         return UI.MediaPicker(cell, 220, "font", function() return NS.acct.uiFont or NS.Media.UI_FONT_DEFAULT end,
             function(v) NS.acct.uiFont = v; O.fontChanged = true end)
@@ -4496,7 +5427,10 @@ local function Build()
     win:SetClampedToScreen(true)
     win:SetMovable(true)
     win:EnableMouse(true)
-    win:SetScale(NS.acct.optScale or 1)
+    O.SetScale(NS.acct.optScale or 1, true)
+    -- T-238: Ctrl + wheel anywhere on the window (the scroll areas do the same themselves)
+    win:EnableMouseWheel(true)
+    win:SetScript("OnMouseWheel", function(_, d) if IsControlKeyDown() then O.WheelScale(d) end end)
     win:Hide()
     tinsert(UISpecialFrames, "MyAuraBarsOptions")
     -- a soft shadow: rings of faint black growing out of the edge
@@ -4666,6 +5600,7 @@ local function Build()
     treeChild = CreateFrame("Frame", nil, treeSF)
     treeChild:SetSize(SIDE_W - 22, 1)
     treeSF:SetScrollChild(treeChild)
+    CtrlWheel(treeSF)
     local ghost = CreateFrame("Frame", nil, UIParent)
     ghost:SetFrameStrata("TOOLTIP")
     ghost:SetHeight(22)
@@ -4707,7 +5642,67 @@ local function Build()
     close:SetScript("OnClick", function() win:Hide() end)
     local search = BuildSearch(head)
     search:SetPoint("RIGHT", close, "LEFT", -12, 0)
-    header.title:SetPoint("RIGHT", search, "LEFT", -20, 0)
+    -- T-241: a small scale slider left of the search box. While the thumb is held only the % label
+    -- follows: rescaling the window under the cursor moves the slider itself and makes it jump, so
+    -- the scale is applied once on release (a click on the track applies at once, on its release).
+    -- Right-click resets to 100 %. Ctrl + wheel works over the whole window (O.WheelScale).
+    local zoom = CreateFrame("Frame", nil, head)
+    zoom:SetSize(110 + 8 + 62, 20)
+    zoom:SetPoint("RIGHT", search, "LEFT", -14, 0)
+    local zs = CreateFrame("Slider", nil, zoom)
+    zs:SetPoint("LEFT")
+    zs:SetSize(110, 16)
+    zs:SetOrientation("HORIZONTAL")
+    zs:SetMinMaxValues(SCALE_MIN, SCALE_MAX)
+    zs:SetValueStep(SCALE_STEP)
+    zs:SetObeyStepOnDrag(true)
+    local ztrack = UI.Tex(zs, "BACKGROUND", C.off)
+    ztrack:SetPoint("LEFT")
+    ztrack:SetPoint("RIGHT")
+    ztrack:SetHeight(4)
+    local zthumb = zs:CreateTexture(nil, "OVERLAY")
+    zthumb:SetTexture("Interface\\Buttons\\WHITE8x8")
+    zthumb:SetVertexColor(1, 1, 1, 1)
+    zthumb:SetSize(9, 14)
+    zs:SetThumbTexture(zthumb)
+    local zfill = UI.Tex(zs, "ARTWORK", C.accent)
+    zfill:SetPoint("LEFT", ztrack, "LEFT")
+    zfill:SetPoint("RIGHT", zthumb, "CENTER")
+    zfill:SetHeight(4)
+    local zlabel = UI.Text(zoom, "Scale 100%", 11, C.dim)
+    zlabel:SetPoint("LEFT", zs, "RIGHT", 8, 0)
+    local zheld, zbusy = false, false
+    local function ZoomShow(v) zlabel:SetText(("Scale %d%%"):format(v * 100 + 0.5)) end
+    zs:SetScript("OnValueChanged", function(_, v)
+        if zbusy then return end
+        ZoomShow(v)                       -- (live label only; applied on release)
+    end)
+    zs:SetScript("OnMouseDown", function(_, button) if button == "LeftButton" then zheld = true end end)
+    zs:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" then
+            zheld = false
+            O.SetScale(1)
+        elseif zheld then
+            zheld = false
+            O.SetScale(zs:GetValue())
+        end
+    end)
+    zs:SetScript("OnHide", function() zheld = false end)
+    zs:SetScript("OnEnter", function()
+        GameTooltip:SetOwner(zs, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("Window scale — drag (Ctrl+wheel also works); right-click: 100%", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    zs:SetScript("OnLeave", function() if GameTooltip:GetOwner() == zs then GameTooltip:Hide() end end)
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if zheld then return end          -- (never move the thumb under the mouse)
+        local v = win and win:GetScale() or 1
+        zbusy = true
+        zs:SetValue(v)
+        zbusy = false
+        ZoomShow(v)
+    end
+    header.title:SetPoint("RIGHT", zoom, "LEFT", -20, 0)
     local headLine = UI.Tex(head, "BORDER", C.line)
     headLine:SetPoint("BOTTOMLEFT")
     headLine:SetPoint("BOTTOMRIGHT")

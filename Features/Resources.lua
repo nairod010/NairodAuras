@@ -259,6 +259,15 @@ local function StyleBordered(f, s, w, h, b)
     f.bg:SetVertexColor(unpack(s.bgColor))
 end
 
+-- a bar's own text offsets (settings textX / textY, plain numbers; missing = 0)
+local function TextOffset(c)
+    local x = type(c) == "table" and c.textX
+    local y = type(c) == "table" and c.textY
+    if type(x) ~= "number" or x ~= x then x = 0 end
+    if type(y) ~= "number" or y ~= y then y = 0 end
+    return x, y
+end
+
 local function SetFont(fs, s, size)
     local path = NS.Media.Fetch("font", s.font)
     local outline = s.outline ~= "" and s.outline or nil
@@ -2192,7 +2201,8 @@ function R.Layout()
     SetFont(P.text, s, s.fontSize)
     P.text:ClearAllPoints()
     local tp = s.power.textPos or "CENTER"
-    P.text:SetPoint(tp, P.bar.sb, tp, tp == "LEFT" and 4 or (tp == "RIGHT" and -4 or 0), 0)
+    local tdx, tdy = TextOffset(s.power)
+    P.text:SetPoint(tp, P.bar.sb, tp, (tp == "LEFT" and 4 or (tp == "RIGHT" and -4 or 0)) + tdx, tdy)
     P.anchor:SetShown(pOn)
 
     local F = BuildClass()
@@ -2310,14 +2320,15 @@ function R.Layout()
     SetFont(F.text, s, s.class.fontSize or s.fontSize)
     F.text:ClearAllPoints()
     local cp = s.class.textPos or "CENTER"
+    local cdx, cdy = TextOffset(s.class)
     if cp == "ABOVE" then
-        F.text:SetPoint("BOTTOM", F.anchor, "TOP", 0, 3)
+        F.text:SetPoint("BOTTOM", F.anchor, "TOP", cdx, 3 + cdy)
     elseif cp == "OUTRIGHT" then
-        F.text:SetPoint("LEFT", F.anchor, "RIGHT", 4, 0)
+        F.text:SetPoint("LEFT", F.anchor, "RIGHT", 4 + cdx, cdy)
     elseif cp == "OUTLEFT" then
-        F.text:SetPoint("RIGHT", F.anchor, "LEFT", -4, 0)
+        F.text:SetPoint("RIGHT", F.anchor, "LEFT", -4 + cdx, cdy)
     else
-        F.text:SetPoint(cp, F.anchor, cp, cp == "LEFT" and 4 or (cp == "RIGHT" and -4 or 0), 0)
+        F.text:SetPoint(cp, F.anchor, cp, (cp == "LEFT" and 4 or (cp == "RIGHT" and -4 or 0)) + cdx, cdy)
     end
     F.text:SetShown(s.class.showText == true)
     F.anchor:SetShown(cOn)
@@ -2343,7 +2354,8 @@ function R.Layout()
             SetFont(E.text, s, s.fontSize)
             E.text:ClearAllPoints()
             local ep = c.textPos or "CENTER"
-            E.text:SetPoint(ep, E.bar.sb, ep, ep == "LEFT" and 4 or (ep == "RIGHT" and -4 or 0), 0)
+            local edx, edy = TextOffset(c)
+            E.text:SetPoint(ep, E.bar.sb, ep, (ep == "LEFT" and 4 or (ep == "RIGHT" and -4 or 0)) + edx, edy)
             if key == "doomwinds" then LayoutDoom(E, c, W, H, b, px) end
             E.anchor:SetShown(show)
         elseif E then

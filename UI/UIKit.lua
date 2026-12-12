@@ -692,6 +692,7 @@ end
 
 UI.refreshers = {}
 UI.index = {}        -- { label, page, tab, form, cell }
+UI.sections = {}     -- the same, for the section titles (not searched; O.GoTo jumps to them)
 
 function UI.RefreshAll()
     for _, fn in ipairs(UI.refreshers) do fn() end
@@ -723,6 +724,16 @@ end
 function Form:Section(title)
     self:NewLine()
     self.y = self.y - 14
+    -- T-224: a section can be jumped to (the interactive preview, O.GoTo), like a setting row:
+    -- a cell at the section's place with a flash. Not in UI.index, so the search ignores it.
+    local cell = CreateFrame("Frame", nil, self.parent)
+    cell:SetPoint("TOPLEFT", 0, self.y + 4)
+    cell:SetSize(self.width, 24)
+    cell.flash = UI.Tex(cell, "BORDER", C.accentSoft)
+    cell.flash:SetAllPoints()
+    cell.flash:Hide()
+    cell.y = self.y
+    UI.sections[#UI.sections + 1] = { label = title, page = self.page, tab = self.tab, form = self, cell = cell }
     local tick = UI.Tex(self.parent, "ARTWORK", C.accent)
     tick:SetSize(3, 11)
     tick:SetPoint("TOPLEFT", 2, self.y - 1)
