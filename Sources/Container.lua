@@ -32,6 +32,86 @@ K.rowFrames = {}    -- gid -> { helper = frame, clone = { unit = measuring box }
 K.rowFailed = {}    -- gid -> why the game refused (the group keeps one row per kind)
 K.lastLists = nil   -- the lists of the last K.Apply (to plan again after a style change)
 
+----------------------------------------------------------------------------
+-- "Debuffs on me" by kind (T-178)
+-- A group shows whatever debuffs are on you that match the kinds it asks for,
+-- chosen by the game's own category filters (no spell ID, so it works in combat
+-- too). Saved on the group: g.selfDebuffs = { boss = bool, dispel = bool,
+-- mine = bool, max = 1..K.SELF_MAX } (nil: off). One aura group per kind, each
+-- told what the earlier kinds already take, so a debuff never shows twice.
+-- Only fixed lists and booleans are involved: nothing is read from an aura.
+----------------------------------------------------------------------------
+K.SELF_KINDS = {
+    { key = "boss",   label = "Boss debuffs",        tip = "Debuffs a boss or encounter puts on you." },
+    { key = "dispel", label = "Dispellable debuffs", tip = "Magic, Curse, Poison and Disease debuffs." },
+    { key = "mine",   label = "My own debuffs",      tip = "Debuffs you or your pet put on yourself." },
+}
+K.SELF_MAX = 12
+K.SELF_DEFAULT_MAX = 6
+local DISPEL = { Magic = true, Curse = true, Poison = true, Disease = true }
+local kindCfgs = {}    -- gid .. kind -> the stand-in bar config of one kind's aura group
+
+-- The group's saved kinds, normalised: { boss, dispel, mine, max } or nil when none is on.
+function K.GetSelfDebuffs(gid)
+    local g = NS.db and NS.db.groups and NS.db.groups[gid]
+    local t = type(g) == "table" and g.selfDebuffs
+    if type(t) ~= "table" then return nil end
+    if not (t.boss == true or t.dispel == true or t.mine == true) then return nil end
+    local max = tonumber(t.max) or K.SELF_DEFAULT_MAX
+    return { boss = t.boss == true, dispel = t.dispel == true, mine = t.mine == true,
+        max = math.max(1, math.min(K.SELF_MAX, math.floor(max))) }
+end
+
+-- Turn the kinds of a group on or off (t = nil or no kind on: off) and rebuild.
+-- Settings only; the containers follow out of combat (K.Apply waits in combat).
+function K.SetSelfDebuffs(gid, t)
+    local g = NS.db and NS.db.groups and NS.db.groups[gid]
+    if type(g) ~= "table" then return false end
+    if type(t) == "table" and (t.boss or t.dispel or t.mine) then
+        g.selfDebuffs = { boss = t.boss == true, dispel = t.dispel == true, mine = t.mine == true,
+            max = math.max(1, math.min(K.SELF_MAX, math.floor(tonumber(t.max) or K.SELF_DEFAULT_MAX))) }
+    else
+        g.selfDebuffs = nil
+    end
+    if NS.Display and NS.Display.Rebuild then NS.Display.Rebuild() end
+    return true
+end
+
+-- lists with the kind groups of every live icon / bar group added to its player
+-- container. A new table each time (a kind group already in the old one is
+-- dropped first), so it can be called again on its own result.
+local function WithKindGroups(lists)
+    local out = {}
+    for gid, units in pairs(lists) do
+        local keep = {}
+        for _, cfg in ipairs(units.player or {}) do
+            if not cfg.kindGroup then keep[#keep + 1] = cfg end
+        end
+        out[gid] = { player = keep, target = units.target or {} }
+    end
+    local groups = NS.db and NS.db.groups
+    if type(groups) ~= "table" then return out end
+    for gid, g in pairs(groups) do
+        local t = type(g) == "table" and NS.IsLiveGroup(gid) and K.GetSelfDebuffs(gid)
+        if t and NS.StyleOf(gid).display ~= "resources" then
+            local u = out[gid] or { player = {}, target = {} }
+            out[gid] = u
+            for _, kind in ipairs(K.SELF_KINDS) do
+                if t[kind.key] then
+                    local id = gid .. kind.key
+                    local cfg = kindCfgs[id] or {}
+                    kindCfgs[id] = cfg
+                    cfg.name, cfg.source, cfg.enabled = "Debuffs on me", "selfdebuff", true
+                    cfg.group, cfg.kindGroup, cfg.max = gid, kind.key, t.max
+                    cfg.kinds = { boss = t.boss, dispel = t.dispel, mine = t.mine }
+                    u.player[#u.player + 1] = cfg
+                end
+            end
+        end
+    end
+    return out
+end
+
 -- "group" means two things here: our bar groups (gid) and the container's
 -- aura groups (one per bar, keyed by Key).
 local function Key(gid, unit, i) return "mab_" .. gid .. "_" .. unit .. "_" .. i end
@@ -721,7 +801,7 @@ end
 -- spell): the one name they all share; if two IDs have different names the game's
 -- name stays (nil). Second result true while a name can't be found yet.
 local function KnownName(cfg)
-    if not cfg then return nil end
+    if not cfg or cfg.kindGroup then return nil end   -- a kind group shows whatever the game gives
     local ids = cfg.spellIDs
     if type(ids) ~= "table" or #ids == 0 then ids = { cfg.spellID } end
     for _, id in ipairs(ids) do
@@ -965,8 +1045,30 @@ local function GroupOptions(gid, unit, i, cfg)
     for _, id in ipairs(cfg.spellIDs or { cfg.spellID }) do ids[id] = true end
     local key = Key(gid, unit, i)
     local filters = { includeSpellIDs = ids }
-    -- your own only: the PLAYER filter string, and the aura's own flag on top
-    if cfg.mineOnly ~= false then filters.isFromPlayerOrPlayerPet = true end
+    local count = 1
+    if cfg.kindGroup then
+        -- debuffs on you by kind: category filters only (no spell ID), and each
+        -- kind leaves out what an earlier kind of the same group takes
+        local k, kinds = cfg.kindGroup, cfg.kinds or {}
+        filters = {}
+        count = cfg.max or K.SELF_DEFAULT_MAX
+        if k == "boss" then
+            filters.isBossAura = true
+        elseif k == "dispel" then
+            filters.includeDispelTypes = DISPEL
+            if kinds.boss then filters.isBossAura = false end
+        else
+            filters.isFromPlayerOrPlayerPet = true
+            if kinds.boss then filters.isBossAura = false end
+            if kinds.dispel then filters.excludeDispelTypes = DISPEL end
+        end
+    elseif cfg.source == "selfdebuff" then
+        -- a chosen debuff on you, whoever cast it ("Only mine" is off unless set)
+        if cfg.mineOnly == true then filters.isFromPlayerOrPlayerPet = true end
+    elseif cfg.mineOnly ~= false then
+        -- your own only: the PLAYER filter string, and the aura's own flag on top
+        filters.isFromPlayerOrPlayerPet = true
+    end
     local layout
     if s.display == "icons" then
         -- icons flow along a row and wrap (the row length is set on the container).
@@ -1021,7 +1123,7 @@ local function GroupOptions(gid, unit, i, cfg)
         }
     end
     return {
-        maxFrameCount = 1,
+        maxFrameCount = count,
         candidateFilters = filters,
         initializeFrame = function(button) Build(button, key, gid) end,
         layout = layout,
@@ -1082,6 +1184,10 @@ local function ApplyFlow(f, s, gid, unit)
 end
 
 local function Filter(unit, cfg)
+    if cfg.source == "selfdebuff" then
+        -- harmful auras on you, from anyone (the aura group has its own filter string)
+        return cfg.mineOnly == true and "HARMFUL|PLAYER" or "HARMFUL"
+    end
     local f = K.FILTER[unit]
     if cfg.mineOnly ~= false then f = f .. "|PLAYER" end
     return f
@@ -1210,6 +1316,13 @@ local function MakePlan(gid, units)
     local per = math.max(1, s.perRow or 8)
     local nP, nT, nOwn = #(units.player or {}), #(units.target or {}), OwnLoaded(gid)
     if nP + nT == 0 then return nil end
+    for _, cfg in ipairs(units.player or {}) do
+        -- a kind group holds up to K.SELF_MAX icons, not one: the row maths can't count them
+        if cfg.kindGroup then
+            K.rowInfo[gid] = ("%s: one row per kind (debuffs on me by kind)"):format(GroupName(gid))
+            return nil
+        end
+    end
     local function Info(text)
         K.rowInfo[gid] = ("%s: %s | own %d, player %d, target %d"):format(GroupName(gid), text, nOwn, nP, nT)
     end
@@ -1430,6 +1543,7 @@ function K.Apply(lists)
         return true
     end
     K.pending = false
+    lists = WithKindGroups(lists)
     K.lastLists = lists
     -- make the containers that are newly wanted
     for gid, units in pairs(lists) do
@@ -1772,6 +1886,25 @@ function K.Describe()
     out[#out + 1] = ("  name pass: scheduled=%s, ran=%d, retries=%d, late=%s"):format(
         tostring(K.relayoutScheduled == true), K.relayoutRan or 0, K.relayoutRetries or 0, tostring(K.relayoutLate == true))
     for _, line in ipairs(K.DescribeRows()) do out[#out + 1] = line end
+    -- "Debuffs on me": the kinds each group asks for, and which chosen debuffs the game shows in combat
+    for gid in pairs(NS.db and NS.db.groups or {}) do
+        local t = K.GetSelfDebuffs(gid)
+        if t then
+            out[#out + 1] = ("  debuffs on me by kind, %s: boss %s, dispellable %s, mine %s, up to %d"):format(
+                GroupName(gid), tostring(t.boss), tostring(t.dispel), tostring(t.mine), t.max)
+        end
+    end
+    for _, cfg in ipairs(NS.BarList and NS.BarList() or {}) do
+        if cfg.source == "selfdebuff" then
+            local ids = cfg.spellIDs or { cfg.spellID }
+            local parts = {}
+            for _, id in ipairs(ids) do
+                local v = NS.Auras and NS.Auras.VisibleInCombat(id)
+                parts[#parts + 1] = tostring(id) .. (v == true and " in combat" or (v == false and " out of combat only" or " ?"))
+            end
+            out[#out + 1] = ("  debuff on me %s: %s"):format(tostring(cfg.name), table.concat(parts, ", "))
+        end
+    end
     for _, box in ipairs(EachBox()) do
         local shown = 0
         local live, idle = {}, {}      -- name lines of bars showing now / of the rest
@@ -1845,7 +1978,10 @@ end
 K.ovl = {}                 -- unit -> { frame, made = {kind=n}, frames = {kind={...}}, parts = {key=p}, entries = {kind={...}} }
 K.ovlPending = false
 K.OVL_FILTER = { player = "HELPFUL", target = "HARMFUL" }
-K.KINDS = { "stacks", "full", "glow", "pip" }
+K.KINDS = { "stacks", "full", "glow", "pip", "buffswipe" }
+-- Blizzard's pale gold for an item's aura (ITEM_AURA_COLOR), the buff-up swipe and border
+K.BUFF_SWIPE_COLOR = { 1, 0.95, 0.57, 0.7 }
+K.BUFF_BORDER_COLOR = { 1, 0.95, 0.57, 1 }
 
 local function OverlayBox(unit)
     local box = K.ovl[unit]
@@ -1925,6 +2061,30 @@ function INIT.glow(button, box, key, e)
     end
     box.parts[key] = p
     FirstStyle("glow", button, box, key, e)
+end
+
+-- The buff-up swipe of a cooldown icon (T-178): while the spell's buff is on you,
+-- a pale gold swipe runs over the icon above our own cooldown swipe, with a gold
+-- border and the icon in full colour. All of it is children of the slot's button:
+-- the game shows and hides the button with the aura and drives the Cooldown from
+-- the aura's duration (SetDurationCooldown), so no aura is read and presence is
+-- never tested in Lua.
+function INIT.buffswipe(button, box, key, e)
+    local p = { key = key }
+    if button.EnableMouse then button:EnableMouse(false) end
+    p.icon = button:CreateTexture(nil, "ARTWORK")
+    p.icon:SetAllPoints()
+    p.cd = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
+    p.cd:SetAllPoints()
+    p.cd:SetDrawEdge(false)
+    p.cd:SetDrawBling(false)
+    p.cd:SetHideCountdownNumbers(true)
+    p.border = NS.Outline(button)
+    p.border:SetAllPoints()
+    p.border:SetFrameLevel(button:GetFrameLevel() + 3)
+    button:SetDurationCooldown(p.cd)
+    box.parts[key] = p
+    FirstStyle("buffswipe", button, box, key, e)
 end
 
 -- One segment of a resource bar (a buff's stacks shown as segments). Each
@@ -2009,6 +2169,34 @@ function STYLE.glow(button, p, e)
     K.ApplyLook(p.effect, "glow", w, h, nil, e.cfg)
     -- runs re-measured: restart them (out of combat, the only time we style)
     for _, ag in ipairs(p.effect.anims) do pcall(ag.Restart, ag) end
+end
+
+-- laid over the cooldown icon, above our own swipe (+1) and below its text (+3)
+function STYLE.buffswipe(button, p, e)
+    local o = e.bar
+    local s = NS.StyleOf(o.gid)
+    local region = (s.display == "icons" and o.icon) or (s.showIcon and o.icon) or nil
+    if not region then return end
+    button:ClearAllPoints()
+    button:SetAllPoints(region)
+    button:SetFrameStrata(o.f:GetFrameStrata())
+    button:SetFrameLevel(o.f:GetFrameLevel() + 2)
+    -- the icon in full colour: our icon's own picture (a plain texture of ours), never grey
+    local okT, tex = pcall(o.icon.GetTexture, o.icon)
+    if okT and tex ~= nil and not (issecretvalue and issecretvalue(tex)) then
+        p.icon:SetTexture(tex)
+        local okC, a, b, c, d, e2, f2, g, h = pcall(o.icon.GetTexCoord, o.icon)
+        if okC and a then p.icon:SetTexCoord(a, b, c, d, e2, f2, g, h) end
+    end
+    p.icon:SetDesaturated(false)
+    p.icon:SetVertexColor(1, 1, 1, 1)
+    -- Blizzard's own Cooldown Manager buff swipe: the aura's duration, not reversed
+    p.cd:SetSwipeColor(unpack(K.BUFF_SWIPE_COLOR))
+    p.cd:SetDrawSwipe(true)
+    p.cd:SetDrawEdge(false)
+    pcall(p.cd.SetReverse, p.cd, false)
+    p.border:SetThickness(1)
+    p.border:SetVertexColor(unpack(K.BUFF_BORDER_COLOR))
 end
 
 function STYLE.pip(button, p, e)

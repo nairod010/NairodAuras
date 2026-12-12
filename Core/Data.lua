@@ -164,7 +164,7 @@ end
 
 -- A new group for an aura that has none to go to, named after what it
 -- tracks. No rebuild here: it's called while lists are being read.
-local AUTO_NAME = { target = "Debuffs", player = "Buffs", cooldown = "Cooldowns", item = "Items", totem = "Summons" }
+local AUTO_NAME = { target = "Debuffs", player = "Buffs", cooldown = "Cooldowns", item = "Items", totem = "Summons", selfdebuff = "Debuffs on me" }
 local function AutoGroup(cfg, tag)
     local order = NS.GroupIDs(tag)
     local name = AUTO_NAME[cfg and cfg.source] or "Auras"
@@ -402,9 +402,10 @@ function NS.IsAuraGroup(gid)
     local ok, spec = pcall(NS.SpecData, NS.SpecKey())
     if not (ok and type(spec) == "table" and type(spec.bars) == "table") then return false end
     for _, b in ipairs(spec.bars) do
-        if b.group == gid and (b.source == "player" or b.source == "target") then return true end
+        if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "selfdebuff") then return true end
     end
-    return false
+    -- a group showing debuffs on you by kind (NS.Container.SetSelfDebuffs) is one too
+    return type(g.selfDebuffs) == "table"
 end
 
 -- where the icon group's stack count goes: the Text tab's entry, but for a group that is
@@ -701,9 +702,10 @@ end
 --   "cooldown" the spell's cooldown: fills up while recovering, full = ready
 --   "totem"  a summon the game counts as a totem (Demonic Tyrant, Dreadstalkers)
 --   "item"   an item's cooldown and count, or an equipment slot (trinkets)
+--   "selfdebuff" a chosen debuff on you, whoever cast it (T-178)
 -- (T-174: the old source "cdm", a copy of the Cooldown Manager's own Tracked Bar,
 -- is gone: NS.FixCdmBar turns such a bar in old data and imports into one of these)
-NS.SOURCES = { "target", "player", "cooldown", "totem", "item" }
+NS.SOURCES = { "target", "player", "cooldown", "totem", "item", "selfdebuff" }
 
 local function ClassData(tag)
     local d = db()
@@ -817,7 +819,7 @@ function NS.AddBar(entry, kind, group, tag, opts)
         return
     end
     local source
-    if opts and (opts.source == "player" or opts.source == "target" or (opts.source == "cooldown" and opts.charges)) then
+    if opts and (opts.source == "player" or opts.source == "target" or opts.source == "selfdebuff" or (opts.source == "cooldown" and opts.charges)) then
         source = opts.source
     elseif kind == "item" or entry.itemID or entry.slot then
         source = "item"
@@ -846,7 +848,8 @@ function NS.AddBar(entry, kind, group, tag, opts)
         charges = opts and opts.charges or nil,
         catID = entry.catID, equipSlot = entry.equipSlot, groupBuff = entry.groupBuff,
         -- a group buff is cast by anyone in the group: no "mine only" filter
-        source = source, mineOnly = not entry.groupBuff,
+        -- a debuff on you comes from anyone: "Only mine" off
+        source = source, mineOnly = (source ~= "selfdebuff") and not entry.groupBuff,
         -- your target debuffs flag their refresh window by default
         pandemic = source == "target",
         -- nil with no group in the spec: NS.GroupOf makes one for it

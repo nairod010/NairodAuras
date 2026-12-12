@@ -577,6 +577,48 @@ function C.FromSpell(spellID)
     }
 end
 
+-- The spell IDs of the buff a cooldown's spell leaves on you (T-178: the spells for the
+-- buff-up swipe, cfg.buffSwipe.ids). From a cooldown entry (a table, or its
+-- cooldown ID): the Manager's linkedSpellIDs first, then the entry's own spells;
+-- from a bare spell ID: that ID. Plain numbers, no duplicates, {} when nothing is known.
+function C.LinkedAuraIDs(entry)
+    local out, seen = {}, {}
+    local function Take(v)
+        v = PlainNumber(v)
+        if v and v > 0 and not seen[v] then
+            seen[v] = true
+            out[#out + 1] = v
+        end
+    end
+    if type(entry) == "number" then
+        -- a cooldown ID, if the Manager knows it; else a spell ID
+        local CV = C_CooldownViewer
+        local ok, info = false, nil
+        if CV and CV.GetCooldownViewerCooldownInfo then ok, info = pcall(CV.GetCooldownViewerCooldownInfo, entry) end
+        if ok and type(info) == "table" and Readable(info) then
+            local linked = info.linkedSpellIDs
+            if type(linked) == "table" and Readable(linked) then
+                for _, v in ipairs(linked) do Take(v) end
+            end
+            Take(info.overrideTooltipSpellID)
+            Take(info.overrideSpellID)
+            Take(info.spellID)
+        else
+            Take(entry)
+        end
+        return out
+    end
+    if type(entry) ~= "table" then return out end
+    if type(entry.id) == "number" then
+        local linked = C.LinkedAuraIDs(entry.id)
+        for _, v in ipairs(linked) do Take(v) end
+    end
+    for _, v in ipairs(entry.spellIDs or {}) do Take(v) end
+    Take(entry.spellID)
+    Take(entry.castID)
+    return out
+end
+
 -- /mab debug: the plain flags the game gives a Cooldown Manager entry, so we can
 -- see whether hasAura can be trusted. Out of combat only; secret values print
 -- as "secret"; nothing is compared.

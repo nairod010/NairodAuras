@@ -27,19 +27,45 @@ function A.Clear()
     wipe(A.state)
 end
 
+-- Whether the Blizzard aura container can show this spell's debuff on you in
+-- combat (only spells the game never hides). true / false, nil = can't tell.
+function A.VisibleInCombat(spellID)
+    local f = C_Secrets and C_Secrets.GetSpellAuraSecrecy
+    local never = (Enum and Enum.SecrecyLevel and Enum.SecrecyLevel.NeverSecret) or 0   -- 0 = never secret
+    if not f or type(spellID) ~= "number" then return nil end
+    local ok, level = pcall(f, spellID)
+    if not ok or issecret(level) then return nil end
+    return level == never
+end
+
 function A.Add(bar)
-    local list = A.bars[bar.cfg.source]
+    local source = bar.cfg.source
+    if source == "selfdebuff" then source = "player" end
+    local list = A.bars[source]
     if list then list[#list + 1] = bar end
 end
 
 -- Whether a readable aura belongs to the side and caster this bar wants.
+-- "selfdebuff" bars watch harmful auras on you, whoever cast them ("Only mine"
+-- is off unless set to true); every other player bar wants your helpful auras.
+local function OnlyMine(cfg)
+    if cfg.source == "selfdebuff" then return cfg.mineOnly == true end
+    return cfg.mineOnly ~= false
+end
+
 local function Accept(aura, unit, cfg)
     local harmful = aura.isHarmful
     if Readable(harmful) and harmful ~= nil then
         if unit == "target" and harmful == false then return false end
-        if unit == "player" and harmful == true then return false end
+        if unit == "player" then
+            if cfg.source == "selfdebuff" then
+                if harmful == false then return false end
+            elseif harmful == true then
+                return false
+            end
+        end
     end
-    if cfg.mineOnly ~= false then
+    if OnlyMine(cfg) then
         local mine = aura.isFromPlayerOrPlayerPet
         if Readable(mine) and mine ~= nil then return mine == true end
         local src = aura.sourceUnit
@@ -120,8 +146,9 @@ function A.ScanOwn(unit, cfg)
     local want = {}
     for _, id in ipairs(cfg.spellIDs or {}) do want[id] = true end
     local names = NamesOf(cfg)
-    local filter = (unit == "player" and "HELPFUL" or "HARMFUL")
-    if cfg.mineOnly ~= false then filter = filter .. "|PLAYER" end
+    local harmful = unit ~= "player" or cfg.source == "selfdebuff"
+    local filter = harmful and "HARMFUL" or "HELPFUL"
+    if OnlyMine(cfg) then filter = filter .. "|PLAYER" end
     for i = 1, 255 do
         local ok, aura = pcall(byIndex, unit, i, filter)
         if not ok or issecret(aura) then return nil end
