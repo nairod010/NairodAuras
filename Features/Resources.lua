@@ -666,7 +666,8 @@ end
 
 -- hands the entries to the container when they changed (a signature of the plain parts)
 local function PublishTints()
-    local parts, flat = {}, {}
+    -- the texture is part of the signature: the tint bars take it when the slots are styled
+    local parts, flat = { "tex:" .. tostring(NS.db and NS.db.resources and NS.db.resources.texture) }, {}
     for _, key in ipairs({ "power", "mana", "class", "classpt" }) do
         for _, e in ipairs(tintEntries[key] or {}) do
             local c = e.color
@@ -1164,7 +1165,9 @@ local function LayoutPoints(F, s, pt, n, mod, W, bpx, px)
     local sig = table.concat(parts, "|")
     local rebuild = F.ptSig ~= sig
     F.ptSig = sig
-    local tex = NS.Media.Fetch("statusbar", s.texture)
+    -- the base fill's own texture (R.Layout styles it from the ROOT settings: `s` here is the
+    -- class table, which has none, so it must not be read from it); fetched on every layout
+    local tex = NS.Media.Fetch("statusbar", DB().texture)
     local lookKey = F.look == "bar" and "bar" or "seg"
     for i = 1, n do
         local region = PointRegion(F, i)
@@ -1201,9 +1204,11 @@ local function LayoutPoints(F, s, pt, n, mod, W, bpx, px)
                 if not t then
                     local owner = (F.look == "bar") and F.one.sb or region
                     t = owner:CreateTexture(nil, "BACKGROUND", nil, 1)
-                    t:SetTexture(WHITE)
                     P.unders[lookKey] = t
                 end
+                -- the bar's texture over the whole point, as a full fill would show it
+                t:SetTexture(tex)
+                t:SetTexCoord(0, 1, 0, 1)
                 t:ClearAllPoints()
                 t:SetAllPoints(region)
                 t:Show()
