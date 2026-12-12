@@ -3,11 +3,11 @@
 -- keeps the numbers for the Dominion of Argus bar (Resources.lua). Counting only,
 -- no frames. Same shape as DoomWinds.lua.
 --
--- The rule (12.1.7 and 12.2 the same; not yet checked in the game, so every
--- number is in CFG below): Summon Demonic Tyrant opens a portal for 15 s, +5 s per
--- point of talent 1276190 (0 to 2). While it is open every 2nd cast of Hand of
--- Gul'dan or Ruination brings one demon for 10 s, +4 s with talent 1276222. The
--- last cast of an odd number is lost with the portal.
+-- The rule (12.1.7 and 12.2 the same; checked in the game on 12.2, and every
+-- number is still in CFG below, so it can be tuned): Summon Demonic Tyrant opens
+-- a portal for 15 s, +5 s per point of talent 1276190 (0 to 2). While it is open
+-- every 2nd cast of Hand of Gul'dan or Ruination brings one demon for 10 s, +4 s
+-- with talent 1276222. The last cast of an odd number is lost with the portal.
 --
 -- What is read, and why it is safe:
 --   UNIT_SPELLCAST_SUCCEEDED (player): the spell ID of our own casts is plain; it

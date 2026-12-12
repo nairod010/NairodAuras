@@ -877,6 +877,47 @@ local function Effects(o)
     end
 end
 
+-- T-261: the gold swipe's sample on an icon (cfg.buffSwipe, icon groups only): a preview-only
+-- overlay over the icon, made once per preview bar. It is what Container.lua's STYLE.buffswipe
+-- lays over the live icon: the icon in full colour, a pale gold swipe (not reversed) and, for a
+-- player buff, a 1px gold border. No mouse; only sample numbers; hidden by Panel:StepGold when
+-- the group is not icons or the entry has no gold swipe.
+local function GoldOverlay(o)
+    if o.pvGold then return o.pvGold end
+    local K = NS.Containers
+    if not (K and K.BUFF_SWIPE_COLOR and K.BUFF_BORDER_COLOR and o.icon) then return nil end
+    local g = CreateFrame("Frame", nil, o.f)
+    g:EnableMouse(false)
+    g:SetAllPoints(o.icon)
+    g:SetFrameLevel(o.f:GetFrameLevel() + 5)
+    g.icon = g:CreateTexture(nil, "ARTWORK")
+    g.icon:SetAllPoints()
+    g.cd = CreateFrame("Cooldown", nil, g, "CooldownFrameTemplate")
+    g.cd:SetAllPoints()
+    g.cd:EnableMouse(false)
+    g.cd:SetHideCountdownNumbers(true)
+    g.cd:SetDrawBling(false)
+    g.cd:SetDrawEdge(false)
+    g.cd:SetDrawSwipe(true)
+    g.cd:SetReverse(false)
+    g.cd:SetSwipeColor(unpack(K.BUFF_SWIPE_COLOR))
+    local c = K.BUFF_BORDER_COLOR
+    g.edges = {}
+    for k = 1, 4 do
+        local t = g:CreateTexture(nil, "OVERLAY")
+        t:SetColorTexture(c[1], c[2], c[3], c[4] or 1)
+        g.edges[k] = t
+    end
+    local px = (NS.PixelSize and NS.PixelSize(o.f)) or 1
+    g.edges[1]:SetPoint("TOPLEFT"); g.edges[1]:SetPoint("TOPRIGHT"); g.edges[1]:SetHeight(px)
+    g.edges[2]:SetPoint("BOTTOMLEFT"); g.edges[2]:SetPoint("BOTTOMRIGHT"); g.edges[2]:SetHeight(px)
+    g.edges[3]:SetPoint("TOPLEFT"); g.edges[3]:SetPoint("BOTTOMLEFT"); g.edges[3]:SetWidth(px)
+    g.edges[4]:SetPoint("TOPRIGHT"); g.edges[4]:SetPoint("BOTTOMRIGHT"); g.edges[4]:SetWidth(px)
+    g:Hide()
+    o.pvGold = g
+    return g
+end
+
 -- Draw group `gid` of spec `tag`; `selected`: the cfg to outline (or nil);
 -- display: "bars" | "icons" to draw the group that way whatever it is set to
 -- single (T-226): draw only `selected`, centred and larger (the aura page); the sample effects run
@@ -926,8 +967,16 @@ function Panel:Show(gid, tag, selected, display, single)
             self.bars[i] = o
         end
         o.styleOverride = self.style
+        -- T-261: what Bars.lua sets from cfg.buffSwipe when it builds a live icon (BindPreview doesn't):
+        -- the debuff-only spell is grey (staticGrey) and, replacing, has no cooldown of its own. Icons
+        -- only: a bar group has no gold overlay over its icon to carry the colour.
+        local bsw = (self.style or s).display == "icons" and cfg.source == "cooldown"
+            and type(cfg.buffSwipe) == "table" and cfg.buffSwipe.unit == "target" and cfg.buffSwipe or nil
+        o.hideOwnCooldown = (bsw and bsw.replace == true) or nil
+        o.staticGrey = (bsw and (bsw.grey == true or bsw.replace == true)) or nil
         o:BindPreview(cfg, gid)
-        o.pvCycle, o.pvState = nil, nil
+        o.pvCycle, o.pvState, o.pvGoldKey = nil, nil, nil
+        if o.pvGold then o.pvGold:Hide(); o.pvGold.cycle = nil end
         Effects(o)
         if o.pvPan then
             local w, h = K.GroupSize(gid)
@@ -947,6 +996,7 @@ function Panel:Show(gid, tag, selected, display, single)
         local o = self.bars[i]
         o.f:Hide()
         if o.pvPan then o.pvPan.root:Hide(); o.pvGlow.root:Hide() end
+        if o.pvGold then o.pvGold:Hide() end
     end
     self.empty:SetShown(#list == 0)
     self:Layout()
@@ -1069,7 +1119,67 @@ function Panel:Tick(dt)
     end
 end
 
+-- T-261: the sample cycle of an icon with a gold swipe (14 s): 6 s gold (the buff / debuff is up:
+-- the full-colour icon, the pale swipe running, a gold border for a player buff, the group's
+-- pandemic look in the last 30 %), then the normal look: the spell's own 6 s cooldown and 2 s ready
+-- (with "replace" no cooldown of its own), grey meanwhile if the debuff-only spell is set grey.
+-- Returns true when it drew the entry (the generic sample is skipped).
+function Panel:StepGold(o, i, cfg, now)
+    local bs = cfg.source == "cooldown" and type(cfg.buffSwipe) == "table" and cfg.buffSwipe or nil
+    local g = o.pvGold
+    if not (bs and (self.style or NS.StyleOf(self.gid)).display == "icons") then
+        if g and g:IsShown() then g:Hide(); g.cycle = nil end
+        return false
+    end
+    g = g or GoldOverlay(o)
+    if not g then return false end
+    local PERIOD, GOLD, CD = 14, 6, 6
+    local clock = now + i * 1.7
+    local t = clock % PERIOD
+    local cycle = math.floor(clock / PERIOD)
+    local gold = t < GOLD
+    -- the underlying icon (what shows when the overlay is away)
+    local phase = gold and 0 or (t < GOLD + CD and 1 or 2)
+    local key = cycle * 3 + phase
+    if o.pvGoldKey ~= key then
+        o.pvGoldKey = key
+        if phase == 1 and not (bs.replace == true and bs.unit == "target") then
+            o:FeedCooldown(nil, now - (t - GOLD), CD)
+        else
+            o:FeedReady()
+        end
+    end
+    if gold then
+        if g.cycle ~= cycle or not g:IsShown() then
+            g.cycle = cycle
+            local okT, tex = pcall(o.icon.GetTexture, o.icon)
+            if okT and tex ~= nil then g.icon:SetTexture(tex) end
+            local okC, a, b, c, d, e2, f2, h, k = pcall(o.icon.GetTexCoord, o.icon)
+            if okC and a then g.icon:SetTexCoord(a, b, c, d, e2, f2, h, k) end
+            g.icon:SetDesaturated(false)
+            g.icon:SetVertexColor(1, 1, 1, 1)
+            g.cd:SetCooldown(now - t, GOLD)
+            -- a target debuff keeps the icon's own border; the gold one is for a player buff
+            for _, e in ipairs(g.edges) do e:SetShown(bs.unit ~= "target") end
+        end
+        g:Show()
+    else
+        g:Hide()
+        g.cycle = nil
+    end
+    if WantsStacks(cfg) then
+        o.stk:SetAlpha(1)
+        o.stk:SetText(gold and "3" or "")
+    end
+    if o.pvPan then
+        o.pvPan.root:SetShown(gold and bs.pandemic == true and (GOLD - t) < GOLD * 0.3)
+        o.pvGlow.root:SetShown(cfg.glowAura ~= nil and t > GOLD * 0.2 and t < GOLD * 0.8)
+    end
+    return true
+end
+
 function Panel:Step(o, i, cfg, now)
+    if self:StepGold(o, i, cfg, now) then return end
     do
         local len = 6 + (i % 4) * 2
         local span = len + 2
@@ -1137,6 +1247,8 @@ local BAR_BLUE = { 0.30, 0.65, 1.00 }       -- a look never sets power colours: 
 local BAR_FILL = 0.7                        -- how full the sample resource bar is
 local SOULS_COLOR = { 0.64, 0.19, 0.79 }    -- the Soul Fragments bar's colour when the entry has none
 local SOULS_VALUE, SOULS_MAX = 32, 50       -- its sample: 32 of 50 (scaled to the entry's maximum)
+local SALVO_COLOR = { 0.85, 0.45, 1.00 }   -- the Arcane Salvo bar's colour when the entry has none
+local SALVO_VALUE = 12                     -- its sample: 12 of Resources.SalvoMax() (T-255)
 -- the sample slots in order. row: buffs | main | util. len: the sample's length
 -- in seconds (the timer counts it down, then 2 s of "ready" / gap), off: a
 -- head start so the icons don't move together; ready: always ready, no timer.
@@ -1586,6 +1698,19 @@ local function SoulsVal(res, key, default)
     return v
 end
 
+-- The Arcane Salvo settings a sample follows (as SoulsCfg)
+local function SalvoCfg(res)
+    local t = NS.db and NS.db.resources and NS.db.resources.salvo
+    if type(t) == "table" then return t end
+    local d = res and res.salvo
+    return type(d) == "table" and d or {}
+end
+local function SalvoVal(res, key, default)
+    local v = SalvoCfg(res)[key]
+    if v == nil then return default end
+    return v
+end
+
 -- The Dominion of Argus settings a sample follows: the player's own (NS.db.resources.dominion:
 -- a look carries none of them), else what the look's values give (the defaults)
 local function DominionCfg(res)
@@ -1745,7 +1870,7 @@ local function Plan(o, S, f)
     -- then the stacks (one bar of segments each), Stagger, extra mana; one row each
     P.xrows = {}
     do
-        local xt, xs, xstag, xmana, xdoom, xdom, xsouls = {}, {}, nil, nil, nil, nil, nil
+        local xt, xs, xstag, xmana, xdoom, xdom, xsouls, xsalvo = {}, {}, nil, nil, nil, nil, nil, nil
         for _, e in ipairs(type(o.extras) == "table" and o.extras or {}) do
             -- (Dominion of Argus: kind "points" but not the class resource: an extra bar by its id)
             if e.kind == "points" and e.id == "dominion" then xdom = e
@@ -1754,7 +1879,8 @@ local function Plan(o, S, f)
             elseif e.kind == "bar" and e.id == "doomwinds" then xdoom = e
             elseif e.kind == "bar" and e.id == "stagger" then xstag = e
             elseif e.kind == "bar" and e.id == "mana" then xmana = e
-            elseif e.kind == "bar" and e.id == "souls" then xsouls = e end
+            elseif e.kind == "bar" and e.id == "souls" then xsouls = e
+            elseif e.kind == "bar" and e.id == "salvo" then xsalvo = e end
         end
         local function XRow(kind, e, h, geo)
             P.xrows[#P.xrows + 1] = { kind = kind, e = e, y = y, h = h, geo = geo }
@@ -1796,6 +1922,8 @@ local function Plan(o, S, f)
         if xmana then XRow("bar", xmana, Height(res, Dim(res, "mana.height", "mana", "height", 10), 10)) end
         -- (Soul Fragments: right above the power bar, below the other extra bars: Resources.lua's order)
         if xsouls then XRow("bar", xsouls, Height(res, SoulsVal(res, "height", 12), 12)) end
+        -- (Arcane Salvo: the same place, right above the class resource: Resources.lua's order)
+        if xsalvo then XRow("bar", xsalvo, Height(res, SalvoVal(res, "height", 12), 12)) end
     end
     if P.cls then Row("rClass", P.cls.H) end
     if on.power then Row("rPower", P.powerH) end
@@ -2379,6 +2507,29 @@ function Lay:Set(o)
                 local R_ = NS.Resources
                 if R_ and R_.SoulsText then
                     local okT, t = pcall(R_.SoulsText, SoulsCfg(res), value, max, true)
+                    if okT and type(t) == "string" then text = t end
+                end
+                bf.num:SetText(text)
+            elseif e.id == "salvo" then
+                if bf.dwMarks then HideDoom(bf) end
+                -- Arcane Salvo: 12 of the player's maximum (plain sample numbers), text from Resources.SalvoText
+                local col = e.color or SALVO_COLOR
+                local R_ = NS.Resources
+                local max = 30
+                if R_ and R_.SalvoMax then
+                    local okM, m = pcall(R_.SalvoMax)
+                    if okM and type(m) == "number" and m >= 1 then max = math.floor(m) end
+                end
+                local value = math.min(SALVO_VALUE, max)
+                style.color, style.fill = { col[1], col[2], col[3], 1 }, value / max
+                StyleBar(bf, P.barW, r.h, px, style)
+                bf.innerW, bf.slot = nil, nil
+                bf.left:SetText("")
+                bf.right:SetText("")
+                SetFont(bf.num, res.font, res.fontSize or 12, res.outline)
+                local text = value .. " / " .. max
+                if R_ and R_.SalvoText then
+                    local okT, t = pcall(R_.SalvoText, SalvoCfg(res), value, max)
                     if okT and type(t) == "string" then text = t end
                 end
                 bf.num:SetText(text)

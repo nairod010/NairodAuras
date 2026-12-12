@@ -336,6 +336,11 @@ function NS.Debug()
         local ok, err = pcall(RS.SoulsDebug, NS.Print)
         if not ok then NS.Error("Soul Fragments debug", err) end
     end
+    -- the Arcane Salvo slot, its cached maximum and whether the game answers it now (T-252)
+    if RS and RS.SalvoDebug then
+        local ok, err = pcall(RS.SalvoDebug, NS.Print)
+        if not ok then NS.Error("Arcane Salvo debug", err) end
+    end
     -- the per-point colours of the class resource (T-210)
     if RS and RS.PointsDebug then
         local ok, err = pcall(RS.PointsDebug, NS.Print)

@@ -1232,6 +1232,12 @@ local function BuildAuraPage()
         return UI.Toggle(cell, function() local c = Sel(); return c and c.showMissing end,
             function(v) local c = Sel(); if c then c.showMissing = v or nil; NS.Display.Rebuild() end end)
     end, MissingAllowed)
+    -- T-261: the selected aura's group shows icons (the gold swipe's pandemic is for icons only;
+    -- rows are checked on every refresh, so they follow a change of the group's display)
+    local function InIconGroup()
+        local c = Sel()
+        return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "icons"
+    end
     f:Row("Pandemic effect", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.pandemic end,
             function(v) local c = Sel(); if c then c.pandemic = v; Restyle() end end)
@@ -1241,7 +1247,7 @@ local function BuildAuraPage()
         local c = Sel()
         if c == nil then return false end
         if AuraSource() then return c.pandemic == true end
-        return c.buffSwipe ~= nil and c.buffSwipe.unit == "target" and c.buffSwipe.pandemic == true
+        return c.buffSwipe ~= nil and c.buffSwipe.unit == "target" and c.buffSwipe.pandemic == true and InIconGroup()
     end)
 
     f:Section("Stacks of another aura")
@@ -1374,13 +1380,18 @@ local function BuildAuraPage()
     end, function() return SwipeOn() and OnTarget() end)
     f:Note(function() return "The debuff's remaining time on the icon while it is up." end, 20)
     -- opt-in: bs.pandemic = true (Container.lua plays the Pandemic tab's look); nil = off
-    f:Row("Show the refresh window (pandemic)", function(cell)
+    -- T-261: icons only: the row and its note are hidden (the saved bs.pandemic stays) for a bar group
+    local _, pandCell = f:Row("Show the refresh window (pandemic)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.pandemic == true end,
             function(v) SetSwipeField("pandemic", v or nil) end)
     end, function() return SwipeOn() and OnTarget() end)
     f:Note(function()
+        if not InIconGroup() then return "" end
         return "Plays your pandemic look during the last part of the debuff, when recasting adds the remaining time. The look is the one set on the Pandemic tab; \"Own pandemic look\" under While missing changes it for this icon only."
     end, 44)
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if pandCell:GetParent():IsVisible() then pandCell:SetShown(InIconGroup()) end
+    end
     f:Row("Replace the spell's cooldown with the debuff", function(cell)
         return UI.Toggle(cell, function() return Replacing() end, function(v) SetSwipeField("replace", v or nil) end)
     end, function()
@@ -1505,7 +1516,7 @@ local function BuildAuraPage()
     end, 34)
     OwnLookRows(f, "glow", "Glow", GlowOn)
     f:Row("The group's glow look", function(cell)
-        return UI.Button(cell, "Procs tab", 110, 22, function()
+        return UI.Button(cell, "Open Procs tab", 130, 22, function()
             local c = Sel()
             if c then O.group = NS.GroupOf(c, Spec()) end
             O.editAll = false
@@ -2333,17 +2344,31 @@ local function ProcsTab(f, kind)
     GroupLookRows(f, kind, "glowLook", "Glow")
     f:Section("Auras that glow")
     f:Note(function()
-        local names, total = {}, 0
+        -- (T-264) the auras that glow on a trigger and those that glow only when their spell is swapped, apart
+        local names, swaps, total = {}, {}, 0
         EachEditedAura(function(cfg)
             total = total + 1
             local g = cfg.glowAura
-            if g and g.ids and #g.ids > 0 then names[#names + 1] = AuraName(cfg) end
+            if g and g.ids and #g.ids > 0 then
+                local list = g.swapOnly == true and swaps or names
+                list[#list + 1] = AuraName(cfg)
+            end
         end)
-        if #names == 0 then
+        if #names == 0 and #swaps == 0 then
             return "None of the auras here glow yet. Give one a trigger on its page (Stacks & effects > glow while ... is up), or pick one:"
         end
-        return ("%d of %d glow on a trigger: %s. Pick one to edit:"):format(#names, total, table.concat(names, ", "))
-    end, 30)
+        local parts = {}
+        if #names > 0 then
+            parts[#parts + 1] = ("%d of %d %s on a trigger: %s."):format(#names, total, #names == 1 and "glows" or "glow",
+                table.concat(names, ", "))
+        end
+        if #swaps > 0 then
+            parts[#parts + 1] = ("%s %s only when swapped: %s."):format(
+                #names > 0 and tostring(#swaps) or ("%d of %d"):format(#swaps, total),
+                #swaps == 1 and "glows" or "glow", table.concat(swaps, ", "))
+        end
+        return table.concat(parts, " ") .. " Pick one to edit:"
+    end, 44)
     f:Row("Edit an aura's trigger", function(cell)
         return UI.MenuButton(cell, 240, "Pick an aura...", function(root)
             local any = false
@@ -2904,7 +2929,7 @@ local function BuildResourceSample(fr, W, edit)
         local it = items[i]
         if not it then
             it = { label = UI.Text(pbox, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {},
-                sliceFill = {}, sliceBG = {}, hits = {} }
+                sliceFill = {}, sliceBG = {}, hits = {}, ex = {} }
             it.box = CreateFrame("Frame", nil, fr)
             it.lineHost = CreateFrame("Frame", nil, it.box)
             it.lineHost:SetAllPoints()
@@ -2924,7 +2949,17 @@ local function BuildResourceSample(fr, W, edit)
     -- covered only where the text is.
     ------------------------------------------------------------------------
     local TXT_PX2 = 25
-    local txt = {}                      -- press / drag state; txt.at: the last slider refresh
+    -- T-253: the page's block of each extra bar (its Form:Section title, ExtraBlock below); mana and
+    -- Stagger have no block on this page
+    local EXTRA_SEC = { souls = "Soul Fragments", salvo = "Arcane Salvo", doomwinds = "Doom Winds", dominion = "Dominion of Argus" }
+    local function GoExtra(key)
+        local title = EXTRA_SEC[key]
+        if not title then return end
+        for _, e in ipairs(UI.sections) do
+            if e.page == "power" and e.label == title then UI.Reveal(e) return end
+        end
+    end
+    local txt = {}                     -- press / drag state; txt.at: the last slider refresh
     local watcher = CreateFrame("Frame")    -- its OnUpdate only runs while a button is held
     local function TextWrite(cfg, x, y, pos, done)
         cfg.textX, cfg.textY = x, y
@@ -2976,7 +3011,7 @@ local function BuildResourceSample(fr, W, edit)
             TextWrite(d.cfg, d.ox, d.oy, d.opos, true)
             return
         end
-        if IsShiftKeyDown() then
+        if IsShiftKeyDown() and d.spots then
             local value = Nearest(d)
             if value then
                 TextWrite(d.cfg, 0, 0, value, true)
@@ -3045,7 +3080,7 @@ local function BuildResourceSample(fr, W, edit)
             TextWrite(d.cfg, nx, ny, nil, false)
         end
         local tip
-        if IsShiftKeyDown() then
+        if IsShiftKeyDown() and d.spots then
             local value, label, sx, sy = Nearest(d)
             if value then
                 if not txt.dot then
@@ -3108,7 +3143,7 @@ local function BuildResourceSample(fr, W, edit)
                 if not (p and p.hit == frame and frame:IsMouseOver()) then return end
                 -- a click: to the bar's text row of this page, flashed
                 local want = frame.key == "class" and "Count position" or (frame.key == "power" and "Text position")
-                if not want then return end
+                if not want then GoExtra(frame.key) return end
                 for _, e in ipairs(UI.index) do
                     if e.page == "power" and e.label == want then UI.Reveal(e) return end
                 end
@@ -3121,6 +3156,55 @@ local function BuildResourceSample(fr, W, edit)
         h:SetPoint("TOPLEFT", fs, "TOPLEFT", -4, 3)
         h:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 4, -3)
         h:SetShown(fs:IsShown() and (fs:GetText() or "") ~= "")
+    end
+    -- T-253: the extra bars (souls, stagger, Doom Winds, Dominion) come from Resources.NewExtraSample.
+    -- HideExtras: none of them over an item (it shows another bar, or nothing)
+    local function HideExtras(it)
+        for _, o in pairs(it.ex) do o.anchor:Hide() end
+        local h = it.xhit
+        if h then
+            h:Hide()
+            if h.hov then h.hov:Hide() end
+            if GameTooltip:IsShown() and GameTooltip:GetOwner() == h then GameTooltip:Hide() end
+        end
+    end
+    -- the frame over a whole extra bar: hover outline, click to its block of the page (below the
+    -- text's own frame, so a drag on the text wins)
+    local function ExtraHit(it, key, name, anchor)
+        local h = it.xhit
+        if not h then
+            h = CreateFrame("Frame", nil, fr)
+            h:EnableMouse(true)
+            h:SetScript("OnEnter", function(frame)
+                if txt.drag then return end
+                if not frame.hov then
+                    local hv = CreateFrame("Frame", nil, frame)
+                    hv:EnableMouse(false)
+                    UI.Tex(hv, "BACKGROUND", C.accentSoft):SetAllPoints()
+                    UI.Outline(hv, C.accent)
+                    hv:SetPoint("TOPLEFT", -1, 1)
+                    hv:SetPoint("BOTTOMRIGHT", 1, -1)
+                    frame.hov = hv
+                end
+                frame.hov:Show()
+                GameTooltip:SetOwner(frame, "ANCHOR_TOP")
+                GameTooltip:SetText(frame.name .. (EXTRA_SEC[frame.key] and " — click for its settings" or ""), 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            h:SetScript("OnLeave", function(frame)
+                if frame.hov then frame.hov:Hide() end
+                if GameTooltip:GetOwner() == frame then GameTooltip:Hide() end
+            end)
+            h:SetScript("OnMouseUp", function(frame, button)
+                if button == "LeftButton" and frame:IsMouseOver() then GoExtra(frame.key) end
+            end)
+            it.xhit = h
+        end
+        h.key, h.name = key, name
+        h:SetFrameLevel(fr:GetFrameLevel() + 60)
+        h:ClearAllPoints()
+        h:SetAllPoints(anchor)
+        h:Show()
     end
     fr:HookScript("OnHide", function()
         if txt.drag then EndText(false) else txt.press = nil; watcher:SetScript("OnUpdate", nil) end
@@ -3226,23 +3310,46 @@ local function BuildResourceSample(fr, W, edit)
             if it.sliceFill[i] then it.sliceFill[i]:Hide() end
         end
     end
+    local EXTRA_NAME = { souls = "Soul Fragments", salvo = "Arcane Salvo", stagger = "Stagger", doomwinds = "Doom Winds", dominion = "Dominion of Argus" }
+    local noneNote = UI.Text(pbox, "No resource bar is on for this spec", 12, C.dim)
+    noneNote:SetPoint("CENTER", pbox, "CENTER", 0, 0)
+    noneNote:Hide()
     local stage = "controls"     -- which part ran last, for the error text
     local function Update()
         local s = RR()
         local frac = (S.pct or 0) / 100
+        -- T-253: the bars the real stack shows for this spec (Resources.IsOn, the power bar too), in
+        -- Resources.ORDER (bottom to top); the sample lists them top first
+        local function IsOn(key)
+            if not (R_ and R_.IsOn) then return key == "power" end
+            local ok, v = pcall(R_.IsOn, key)
+            return ok and v == true
+        end
+        local order = (R_ and R_.ORDER) or { "power", "class", "souls", "mana", "stagger", "doomwinds", "dominion" }
         local specs = {}
-        local pt, token = UnitPowerType("player")
-        token = token or "MANA"
-        specs[#specs + 1] = { key = "power", name = "Power bar", cfg = s.power, pt = pt, token = token }
-        if R_ and R_.HasExtraMana and R_.HasExtraMana() then
-            specs[#specs + 1] = { key = "mana", name = "Extra mana bar", cfg = s.mana, pt = 0, token = "MANA" }
+        local fixedH = 0        -- height the fit cannot scale (the Dominion portal strip)
+        for _, key in ipairs(order) do
+            if IsOn(key) then
+                local sp
+                if key == "power" then
+                    local pt, token = UnitPowerType("player")
+                    sp = { key = "power", name = "Power bar", cfg = s.power, pt = pt, token = token or "MANA" }
+                elseif key == "mana" then
+                    sp = { key = "mana", name = "Extra mana bar", cfg = s.mana, pt = 0, token = "MANA" }
+                elseif key == "class" then
+                    local cn, cRGB
+                    if R_ and R_.ClassSample then
+                        local ok, n, rgb = pcall(R_.ClassSample)
+                        if ok and n then cn, cRGB = n, rgb end
+                    end
+                    if cn then sp = { key = "class", name = "Class resource", cfg = s.class, class = true, n = cn, rgb = cRGB } end
+                elseif R_ and R_.NewExtraSample and s[key] then
+                    sp = { key = key, name = EXTRA_NAME[key] or key, cfg = s[key], extra = true }
+                end
+                if sp and sp.cfg then table.insert(specs, 1, sp) end
+            end
         end
-        local cn, cRGB
-        if R_ and R_.ClassSample then
-            local ok, n, rgb = pcall(R_.ClassSample)
-            if ok and n then cn, cRGB = n, rgb end
-        end
-        if cn then specs[#specs + 1] = { key = "class", name = "Class resource", cfg = s.class, class = true, n = cn, rgb = cRGB } end
+        noneNote:SetShown(#specs == 0)
 
         -- sizes: the player's own, scaled down to fit the PREVIEW box (width and total height). Each
         -- label + bar is 16 + h + 8 tall; the stack is centred in the box under its PREVIEW label.
@@ -3250,16 +3357,31 @@ local function BuildResourceSample(fr, W, edit)
         for _, sp in ipairs(specs) do
             maxW = math.max(maxW, sp.cfg.width or 240)
             sumH = sumH + (sp.cfg.height or 10)
+            if sp.key == "dominion" and sp.cfg.display ~= "timer" then fixedH = fixedH + (sp.cfg.timerHeight or 4) end
         end
         local kw = math.min(1, (BOX_W - 24) / maxW)
-        local kh = math.min(1, math.max(0.05, (BOX_H - 18 - 8 - (24 * #specs - 8)) / math.max(1, sumH)))
+        local kh = math.min(1, math.max(0.05, (BOX_H - 18 - 8 - (24 * #specs - 8) - fixedH) / math.max(1, sumH)))
         local k = math.min(kw, kh)
         local bpx = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) or 0
         local stack = -8
-        for _, sp in ipairs(specs) do
+        for i, sp in ipairs(specs) do
+            local it = Item(i)
             sp.w = math.max(20, math.floor((sp.cfg.width or 240) * kw))
             sp.h = math.max(2 * bpx + 2, math.floor((sp.cfg.height or 10) * k + 0.5))
-            stack = stack + 16 + sp.h + 8
+            if sp.extra then
+                stage = sp.name
+                local o = it.ex[sp.key]
+                if not o then
+                    o = R_.NewExtraSample(sp.key, fr)
+                    it.ex[sp.key] = o
+                end
+                -- (the object is laid out at its scaled size here; what it draws tells the stack its height)
+                if o then
+                    local dw, dh = R_.StyleExtraSample(o, sp.key, sp.w, sp.h)
+                    sp.o, sp.dw, sp.dh = o, tonumber(dw), tonumber(dh)
+                end
+            end
+            stack = stack + 16 + (sp.dh or sp.h) + 8
         end
         local y = -(18 + math.max(0, math.floor((BOX_H - 18 - 6 - stack) / 2)))
         for i, sp in ipairs(specs) do
@@ -3267,7 +3389,8 @@ local function BuildResourceSample(fr, W, edit)
             local it = Item(i)
             local cfg = sp.cfg
             local w, h = sp.w, sp.h
-            local x = math.max(0, math.floor((BOX_W - w) / 2))      -- centred; the label stands on the bar's left edge
+            local x = math.max(0, math.floor((BOX_W - (sp.dw or w)) / 2))      -- centred; the label stands on the bar's left edge
+            if not sp.extra then HideExtras(it) end
             it.label:ClearAllPoints()
             it.label:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
             it.label:SetText(sp.name)
@@ -3275,7 +3398,30 @@ local function BuildResourceSample(fr, W, edit)
             y = y - 16
             local innerW = w - 2 * bpx
             local fontSize = math.max(8, math.min(s.fontSize or 12, h))
-            if not sp.class then
+            if sp.extra then
+                -- an extra bar: Resources draws it, the sample places it (centred) and fills it
+                it.bar.frame:Hide()
+                it.box:Hide()
+                HideHits(it)
+                if it.textHit then it.textHit:Hide() end
+                for key, o in pairs(it.ex) do o.anchor:SetShown(key == sp.key and sp.o ~= nil) end
+                local o = sp.o
+                if o then
+                    o.anchor:ClearAllPoints()
+                    o.anchor:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
+                    R_.PaintExtraSample(o, sp.key, frac)
+                    ExtraHit(it, sp.key, sp.name, o.anchor)
+                    -- the text: the bar's own, or Doom Winds' left number (the right one follows the same offsets);
+                    -- only Soul Fragments and Stagger have a position list to snap to
+                    -- (Doom Winds draws its numbers in left / right: its o.text stays empty)
+                    local fs = (sp.key == "doomwinds" and o.left) or o.text or o.left
+                    if fs then
+                        TextHit(it, sp.key, fs, o.bar or o.anchor, (sp.key == "souls" or sp.key == "salvo" or sp.key == "stagger") and ResPowerPos or nil)
+                    end
+                else
+                    HideExtras(it)
+                end
+            elseif not sp.class then
                 local mx = PlainMax(sp.pt)
                 local v = frac * mx
                 local base = cfg.color or { 0.3, 0.65, 1, 1 }
@@ -3409,9 +3555,10 @@ local function BuildResourceSample(fr, W, edit)
                     cfg.showText and tostring(math.floor(pts + 0.0001)) or "", cfg.textPos, it.box, cfg.textX, cfg.textY)
                 TextHit(it, "class", it.boxText, it.box, ResClassPos)
             end
-            y = y - h - 8
+            y = y - (sp.dh or h) - 8
         end
         for i = #specs + 1, #items do
+            HideExtras(items[i])
             HideHits(items[i])
             if items[i].textHit then items[i].textHit:Hide() end
             items[i].label:Hide()
@@ -3628,6 +3775,9 @@ local function BuildPowerPage()
         g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
         g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
         g:Row("Color when due", Swatch(Get("colorDue"), Set("colorDue"), true), On)
+        -- T-253: the numbers' nudge (also dragged in the sample at the top)
+        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On)
+        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On)
         g:Note(function()
             return "On 12.2 the percentage is an estimate from a measured sample (Blizzard hasn't published the rule). A \"?\" means the count isn't certain yet."
         end, 30)
@@ -3654,6 +3804,9 @@ local function BuildPowerPage()
         g:Row("Gap between segments", Slider(0, 12, 1, Get("gap"), Set("gap")), Demons)
         g:Row("Portal timer height", Slider(2, 20, 1, Get("timerHeight"), SetTall("timerHeight")), Demons)
         g:Row("Color", Swatch(Get("color"), Set("color"), true), Demons)
+        -- T-253: the number's nudge (also dragged in the sample at the top)
+        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On)
+        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On)
         g:Row("Portal timer color", Swatch(Get("colorTimer"), Set("colorTimer"), true), On)
         g:Note(function()
             return "Summoned = all the demons that came since your last Tyrant, active = those still out. \"Portal timer only\" shows one bar: the portal's seconds on the left, the demons summoned on the right."
@@ -3672,11 +3825,37 @@ local function BuildPowerPage()
         g:Row("Text", Drop(function()
             return { { "Current / needed", "full" }, { "Current", "value" }, { "None", "none" } }
         end, function() return Get("text")() or "full" end, Set("text"), 180), On)
+        -- T-253: the text's nudge (also dragged in the sample at the top)
+        local function HasText() return On() and (Get("text")() or "full") ~= "none" end
+        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), HasText)
+        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), HasText)
         g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
         g:Row("Color when ready", Swatch(Get("colorReady"), Set("colorReady"), true), On)
         g:Row("Color for Collapsing Star", Swatch(Get("colorStar"), Set("colorStar"), true), On)
         g:Note(function()
             return "The bar fills until Void Metamorphosis can be used. During Metamorphosis it shows the souls towards Collapsing Star."
+        end, 30)
+    end)
+
+    -- Arcane Salvo (Arcane Mage): one smooth bar right above the class resource (T-255)
+    ExtraBlock("salvo", "Arcane Salvo", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasSalvo ~= nil and R_.HasSalvo() == true
+    end, function(g, Get, Set, On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), QueuedSet(Set, "height")), On)
+        g:Row("Text", Drop(function()
+            return { { "Current / maximum", "full" }, { "Current", "value" }, { "None", "none" } }
+        end, function() return Get("text")() or "full" end, Set("text"), 180), On)
+        local function HasText() return On() and (Get("text")() or "full") ~= "none" end
+        g:Row("Text position", Drop(ResPowerPos, function() return Get("textPos")() or "CENTER" end, Set("textPos"), 180), HasText)
+        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), HasText)
+        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), HasText)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Note(function()
+            local R_ = NS.Resources
+            local mx = R_ and R_.SalvoMax and R_.SalvoMax() or 30
+            return ("Fills with Arcane Salvo's stacks up to your maximum (read out of combat: %s)."):format(tostring(mx))
         end, 30)
     end)
 
@@ -5829,3 +6008,17 @@ function O.Open(page)
     O.page = page or O.page
     if win:IsShown() then O.ShowPage(O.page) else win:Show() end
 end
+
+-- T-258: the window closes when combat starts and opens again when it ends (Core's
+-- PLAYER_REGEN_ENABLED path opens NS.openAfterCombat on O.page, which, with the group and tabs,
+-- stays in O while the window is hidden). Hiding runs the OnHide hooks that put every drag back
+-- (previews, text drags, scale slider) and closes the menus, pickers, dialogs and tooltips
+-- that belong to the window. Only our own plain frames are touched.
+local combatWatch = CreateFrame("Frame")
+combatWatch:RegisterEvent("PLAYER_REGEN_DISABLED")
+combatWatch:SetScript("OnEvent", function()
+    if win and win:IsShown() then
+        NS.openAfterCombat = true
+        win:Hide()
+    end
+end)
