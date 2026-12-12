@@ -2074,6 +2074,33 @@ function INIT.glow(button, box, key, e)
     FirstStyle("glow", button, box, key, e)
 end
 
+function K.IsSecret(v) return issecretvalue ~= nil and issecretvalue(v) end
+
+-- Our icon texture -> the slot's picture of it. One hook per icon texture; the target is
+-- swapped in the table (a bar object is reused for another bar: the newest slot wins).
+-- The texture value is only handed on, so a secret one is fine; a refused call (the slot
+-- locked in combat) is dropped, and the next out-of-combat restyle copies it again.
+K.iconMirror = setmetatable({}, { __mode = "k" })
+local iconHooked = setmetatable({}, { __mode = "k" })
+K.mirrorOf = setmetatable({}, { __mode = "k" })     -- slot picture -> the icon it follows
+-- one source per slot picture: a slot that now follows another icon lets the old one go
+function K.UnmirrorIcon(dst)
+    local old = K.mirrorOf[dst]
+    if old and K.iconMirror[old] == dst then K.iconMirror[old] = nil end
+    K.mirrorOf[dst] = nil
+end
+function K.MirrorIcon(src, dst)
+    if K.mirrorOf[dst] ~= src then K.UnmirrorIcon(dst) end
+    K.mirrorOf[dst] = src
+    K.iconMirror[src] = dst
+    if iconHooked[src] then return end
+    local ok = pcall(hooksecurefunc, src, "SetTexture", function(self, tex)
+        local m = K.iconMirror[self]
+        if m then pcall(m.SetTexture, m, tex) end
+    end)
+    if ok then iconHooked[src] = true end
+end
+
 -- The buff-up swipe of a cooldown icon (T-178): while the spell's buff is on you,
 -- a pale gold swipe runs over the icon above our own cooldown swipe, with a gold
 -- border and the icon in full colour. All of it is children of the slot's button:
@@ -2204,12 +2231,14 @@ function STYLE.buffswipe(button, p, e)
     -- icon copy also covers our own charge or stack count meanwhile (accepted)
     button:SetFrameLevel(o.f:GetFrameLevel() + 5)
     -- the icon in full colour: our icon's own picture (a plain texture of ours), never grey
+    -- (T-194) A frozen copy went stale when the spell's picture changed (Wither for Corruption):
+    -- the picture is copied now (a secret texture is handed on, never compared or skipped), and
+    -- the slot follows every later SetTexture of our icon, in combat too.
     local okT, tex = pcall(o.icon.GetTexture, o.icon)
-    if okT and tex ~= nil and not (issecretvalue and issecretvalue(tex)) then
-        p.icon:SetTexture(tex)
-        local okC, a, b, c, d, e2, f2, g, h = pcall(o.icon.GetTexCoord, o.icon)
-        if okC and a then p.icon:SetTexCoord(a, b, c, d, e2, f2, g, h) end
-    end
+    if okT and (K.IsSecret(tex) or tex ~= nil) then pcall(p.icon.SetTexture, p.icon, tex) end
+    local okC, a, b, c, d, e2, f2, g, h = pcall(o.icon.GetTexCoord, o.icon)
+    if okC and a and not K.IsSecret(a) then p.icon:SetTexCoord(a, b, c, d, e2, f2, g, h) end
+    K.MirrorIcon(o.icon, p.icon)
     p.icon:SetDesaturated(false)
     p.icon:SetVertexColor(1, 1, 1, 1)
     -- Blizzard's own Cooldown Manager buff swipe: the aura's duration, not reversed
@@ -2361,6 +2390,11 @@ local function DisableSlots(box, kind, from)
     for i = from, box.made[kind] do
         local key = OverlayKey(kind, box.unit, i)
         if kind == "full" then K.cfgOf[key] = nil end
+        if kind == "buffswipe" then
+            -- a slot that is off follows no icon any more
+            local p = box.parts[key]
+            if p and p.icon then K.UnmirrorIcon(p.icon) end
+        end
         pcall(box.frame.SetAuraSlotEnabled, box.frame, key, false)
     end
 end
