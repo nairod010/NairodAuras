@@ -3054,6 +3054,9 @@ local function BuildGeneralPage()
             end
         end)
     end, function() return NS.Welcome ~= nil end)
+    f:Row("Show minimap button", Toggle(function() return not NS.acct.minimap.hide end, function(v)
+        if NS.Launcher then NS.Launcher.SetShown(v) end
+    end), function() return NS.Launcher ~= nil end)
     f:Row("Window scale", Slider(0.6, 1.4, 0.05, function() return NS.acct.optScale or 1 end, function(v)
         NS.acct.optScale = v
         win:SetScale(v)

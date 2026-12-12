@@ -38,5 +38,6 @@ UI\Layouts.lua
 UI\Options.lua
 UI\Welcome.lua
 UI\Profiles.lua
+UI\Launcher.lua
 # Debug
 Debug\Probe.lua

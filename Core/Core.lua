@@ -247,7 +247,7 @@ end
 -- no longer used and is cleared at load; it stays in this list so that an old
 -- save without a profiles table does not move it into the profile. Whether the
 -- welcome window is due now comes from the profile: NS.WelcomeDue, below.
-local ACCOUNT_KEYS = { optScale = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
+local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
     welcome = true }
 
 local function CharKey()
@@ -325,6 +325,10 @@ local function LoadStore()
     end
     root.welcome = nil                          -- the old account flag (see ACCOUNT_KEYS)
     root.chars = root.chars or {}
+    -- the minimap button (UI/Launcher.lua): account-wide, not per profile
+    if type(root.minimap) ~= "table" then root.minimap = {} end
+    if type(root.minimap.angle) ~= "number" then root.minimap.angle = 225 end
+    root.minimap.hide = root.minimap.hide == true
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
     for _, prof in pairs(root.profiles) do
@@ -820,6 +824,12 @@ SlashCmdList.MYAURABARS = function(msg)
         NS.Display.SetLocked(true)
     elseif msg == "unlock" then
         NS.Display.SetLocked(false)
+    elseif msg == "minimap" then
+        -- show / hide the minimap button (UI/Launcher.lua)
+        if NS.Launcher and NS.Launcher.SetShown then
+            NS.Launcher.SetShown(NS.acct.minimap.hide)
+            NS.Print("minimap button " .. (NS.acct.minimap.hide and "hidden." or "shown."))
+        end
     elseif msg == "debug" then
         NS.Debug()
     elseif msg == "probe" then
