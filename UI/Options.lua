@@ -2711,6 +2711,12 @@ local function ResClassKey()
     end
     return nil
 end
+-- T-240: the text position lists of the Resources page (a bar's dropdown and the sample's Shift snap)
+local function ResPowerPos() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end
+local function ResClassPos()
+    return { { "Center", "CENTER" }, { "Left", "LEFT" }, { "Right", "RIGHT" }, { "Above", "ABOVE" },
+        { "Left of the bar", "OUTLEFT" }, { "Right of the bar", "OUTRIGHT" } }
+end
 local function BuildResourceSample(fr, W, edit)
     local R_ = NS.Resources
     local WHITE = "Interface\\Buttons\\WHITE8x8"
@@ -2747,17 +2753,19 @@ local function BuildResourceSample(fr, W, edit)
         b.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
         b.sb:SetMinMaxValues(0, 1)
     end
-    local function SetText(fs, s, size, text, pos, anchor)
+    -- dx, dy: the bar's text X / Y offset (T-239: cfg.textX / textY)
+    local function SetText(fs, s, size, text, pos, anchor, dx, dy)
         local path = NS.Media.Fetch("font", s.font)
         local outline = s.outline ~= "" and s.outline or nil
         if not fs:SetFont(path, size, outline) then fs:SetFont(STANDARD_TEXT_FONT, size, outline) end
         fs:SetText(text or "")
         fs:ClearAllPoints()
         pos = pos or "CENTER"
-        if pos == "ABOVE" then fs:SetPoint("BOTTOM", anchor, "TOP", 0, 3)
-        elseif pos == "OUTRIGHT" then fs:SetPoint("LEFT", anchor, "RIGHT", 4, 0)
-        elseif pos == "OUTLEFT" then fs:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
-        else fs:SetPoint(pos, anchor, pos, pos == "LEFT" and 4 or (pos == "RIGHT" and -4 or 0), 0) end
+        dx, dy = tonumber(dx) or 0, tonumber(dy) or 0
+        if pos == "ABOVE" then fs:SetPoint("BOTTOM", anchor, "TOP", dx, 3 + dy)
+        elseif pos == "OUTRIGHT" then fs:SetPoint("LEFT", anchor, "RIGHT", 4 + dx, dy)
+        elseif pos == "OUTLEFT" then fs:SetPoint("RIGHT", anchor, "LEFT", -4 + dx, dy)
+        else fs:SetPoint(pos, anchor, pos, (pos == "LEFT" and 4 or (pos == "RIGHT" and -4 or 0)) + dx, dy) end
         fs:SetShown(text ~= nil and text ~= "")
     end
     -- vertical marks (lines, dividers) on `host`, from its left, over `h`; list = { { x, w, color } }
@@ -2903,6 +2911,217 @@ local function BuildResourceSample(fr, W, edit)
         end
         return it
     end
+
+    ------------------------------------------------------------------------
+    -- T-240: drag a bar's text in the sample to move it. Its textX / textY (-60..60) change live,
+    -- through the same relayout as the Text X / Y sliders (which follow, about 20 times a second);
+    -- Shift at release snaps textPos to the nearest of the bar's position list (X / Y back to 0);
+    -- Esc (out of combat) puts back what it was; a click without movement scrolls to the bar's text
+    -- row and flashes it. The text's own frame sits above the point hit frames, so the points are
+    -- covered only where the text is.
+    ------------------------------------------------------------------------
+    local TXT_PX2 = 25
+    local txt = {}                      -- press / drag state; txt.at: the last slider refresh
+    local watcher = CreateFrame("Frame")    -- its OnUpdate only runs while a button is held
+    local function TextWrite(cfg, x, y, pos, done)
+        cfg.textX, cfg.textY = x, y
+        if pos then cfg.textPos = pos end
+        if NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
+        if NS.Unlock and NS.Unlock.QueueSync then pcall(NS.Unlock.QueueSync) end
+        local now = GetTime()
+        if done or now - (txt.at or 0) >= 0.05 then
+            txt.at = now
+            UI.RefreshAll()
+        end
+    end
+    -- where a spot of the list puts the text's centre (the bar's own frame units)
+    local function SpotXY(value, region, fs)
+        local l, r, b, t = region:GetLeft(), region:GetRight(), region:GetBottom(), region:GetTop()
+        if not (l and r and b and t) then return end
+        local w, h = math.max(6, fs:GetStringWidth() or 0), math.max(6, fs:GetStringHeight() or 0)
+        local cx, cy = (l + r) / 2, (b + t) / 2
+        if value == "LEFT" then return l + 4 + w / 2, cy
+        elseif value == "RIGHT" then return r - 4 - w / 2, cy
+        elseif value == "ABOVE" then return cx, t + 3 + h / 2
+        elseif value == "OUTLEFT" then return l - 4 - w / 2, cy
+        elseif value == "OUTRIGHT" then return r + 4 + w / 2, cy end
+        return cx, cy
+    end
+    local function Nearest(d)
+        local es = d.hit:GetEffectiveScale()
+        local cx, cy = GetCursorPosition()
+        cx, cy = cx / es, cy / es
+        local best, bd, bl, bx, by
+        for _, e in ipairs(d.spots()) do
+            local x, y = SpotXY(e[2], d.region, d.fs)
+            if x then
+                local dist = (x - cx) ^ 2 + (y - cy) ^ 2
+                if not bd or dist < bd then best, bd, bl, bx, by = e[2], dist, e[1], x, y end
+            end
+        end
+        return best, bl, bx, by
+    end
+    local function EndText(drop)
+        local d = txt.drag
+        txt.drag, txt.press = nil, nil
+        watcher:SetScript("OnUpdate", nil)
+        if txt.dot then txt.dot:Hide() end
+        if txt.keys and not InCombatLockdown() then txt.keys:EnableKeyboard(false) end
+        if not d then return end
+        if GameTooltip:IsShown() and GameTooltip:GetOwner() == d.hit then GameTooltip:Hide() end
+        if not drop then
+            TextWrite(d.cfg, d.ox, d.oy, d.opos, true)
+            return
+        end
+        if IsShiftKeyDown() then
+            local value = Nearest(d)
+            if value then
+                TextWrite(d.cfg, 0, 0, value, true)
+                return
+            end
+        end
+        TextWrite(d.cfg, d.x, d.y, nil, true)
+    end
+    local function StartText(p, x, y)
+        local h = p.hit
+        local cfg = RR()[h.key]
+        if not cfg then return end
+        local ox, oy = tonumber(cfg.textX) or 0, tonumber(cfg.textY) or 0
+        txt.drag = { hit = h, cfg = cfg, fs = h.fs, region = h.region, spots = h.spots, cx = p.x, cy = p.y,
+            ox = ox, oy = oy, x = ox, y = oy, opos = cfg.textPos }
+        if not txt.keys then
+            local k = CreateFrame("Frame", nil, fr)
+            -- (SetPropagateKeyboardInput is restricted in combat: Esc-to-cancel is out of combat only)
+            k:SetScript("OnKeyDown", function(frame, key)
+                if InCombatLockdown() then return end
+                if not txt.drag then
+                    frame:EnableKeyboard(false)
+                    frame:SetPropagateKeyboardInput(true)
+                    return
+                end
+                if key == "ESCAPE" then
+                    frame:SetPropagateKeyboardInput(false)
+                    EndText(false)
+                else
+                    frame:SetPropagateKeyboardInput(true)
+                end
+            end)
+            txt.keys = k
+        end
+        if not InCombatLockdown() then
+            txt.keys:EnableKeyboard(true)
+            txt.keys:SetPropagateKeyboardInput(true)
+        end
+        if GameTooltip:GetOwner() == h then GameTooltip:Hide() end
+    end
+    local function TextTick()
+        local p = txt.press
+        if not p then
+            if not txt.drag then watcher:SetScript("OnUpdate", nil) end
+            return
+        end
+        if not IsMouseButtonDown("LeftButton") then
+            -- (no drag: the release script handles the click)
+            if txt.drag then EndText(false) else watcher:SetScript("OnUpdate", nil) end
+            return
+        end
+        local x, y = GetCursorPosition()
+        if not txt.drag then
+            local dx, dy = x - p.x, y - p.y
+            if dx * dx + dy * dy <= TXT_PX2 then return end
+            StartText(p, x, y)
+            if not txt.drag then return end
+        end
+        local d = txt.drag
+        local es = d.hit:GetEffectiveScale()
+        if not (es and es > 0) then return end
+        local nx = math.max(-60, math.min(60, math.floor(d.ox + (x - d.cx) / es + 0.5)))
+        local ny = math.max(-60, math.min(60, math.floor(d.oy + (y - d.cy) / es + 0.5)))
+        if nx ~= d.x or ny ~= d.y then
+            d.x, d.y = nx, ny
+            TextWrite(d.cfg, nx, ny, nil, false)
+        end
+        local tip
+        if IsShiftKeyDown() then
+            local value, label, sx, sy = Nearest(d)
+            if value then
+                if not txt.dot then
+                    local dot = CreateFrame("Frame", nil, fr)
+                    dot:SetSize(9, 9)
+                    dot:EnableMouse(false)
+                    UI.Tex(dot, "OVERLAY", C.accent):SetAllPoints()
+                    txt.dot = dot
+                end
+                local dot, region = txt.dot, d.region
+                dot:SetFrameLevel(fr:GetFrameLevel() + 120)
+                dot:ClearAllPoints()
+                dot:SetPoint("CENTER", region, "BOTTOMLEFT", sx - region:GetLeft(), sy - region:GetBottom())
+                dot:Show()
+                tip = "Snap: " .. tostring(label)
+            end
+        end
+        if not tip then
+            if txt.dot then txt.dot:Hide() end
+            tip = ("X %d, Y %d"):format(d.x, d.y)
+        end
+        if d.tip ~= tip then
+            d.tip = tip
+            GameTooltip:SetOwner(d.hit, "ANCHOR_TOP")
+            GameTooltip:SetText(tip, 1, 1, 1)
+            GameTooltip:Show()
+        end
+    end
+    -- the frame over an item's text (made once per item, re-aimed at the text on every pass)
+    local function TextHit(it, key, fs, region, spots)
+        local h = it.textHit
+        if not h then
+            h = CreateFrame("Frame", nil, fr)
+            h:EnableMouse(true)
+            h:SetScript("OnEnter", function(frame)
+                if txt.drag then return end
+                GameTooltip:SetOwner(frame, "ANCHOR_TOP")
+                GameTooltip:SetText("Text — drag to move (Shift: snap)", 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            h:SetScript("OnLeave", function(frame)
+                if not txt.drag and GameTooltip:GetOwner() == frame then GameTooltip:Hide() end
+            end)
+            h:SetScript("OnMouseDown", function(frame, button)
+                if button ~= "LeftButton" then return end
+                local x, y = GetCursorPosition()
+                txt.press = { hit = frame, x = x, y = y }
+                watcher:SetScript("OnUpdate", TextTick)
+            end)
+            h:SetScript("OnMouseUp", function(frame, button)
+                if button ~= "LeftButton" then return end
+                if txt.drag then
+                    txt.press = nil
+                    EndText(true)
+                    return
+                end
+                local p = txt.press
+                txt.press = nil
+                watcher:SetScript("OnUpdate", nil)
+                if not (p and p.hit == frame and frame:IsMouseOver()) then return end
+                -- a click: to the bar's text row of this page, flashed
+                local want = frame.key == "class" and "Count position" or (frame.key == "power" and "Text position")
+                if not want then return end
+                for _, e in ipairs(UI.index) do
+                    if e.page == "power" and e.label == want then UI.Reveal(e) return end
+                end
+            end)
+            it.textHit = h
+        end
+        h.key, h.fs, h.region, h.spots = key, fs, region, spots
+        h:SetFrameLevel(fr:GetFrameLevel() + 80)
+        h:ClearAllPoints()
+        h:SetPoint("TOPLEFT", fs, "TOPLEFT", -4, 3)
+        h:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 4, -3)
+        h:SetShown(fs:IsShown() and (fs:GetText() or "") ~= "")
+    end
+    fr:HookScript("OnHide", function()
+        if txt.drag then EndText(false) else txt.press = nil; watcher:SetScript("OnUpdate", nil) end
+    end)
 
     -- the colour of a sample: a buff beats an amount step beats the normal colour
     local function Colour(key, cfg, base, x, plainMax, mod)
@@ -3076,7 +3295,8 @@ local function BuildResourceSample(fr, W, edit)
                 b.frame:Show()
                 b.sb:SetValue(frac)
                 b.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
-                SetText(b.text, s, fontSize, PowerText(cfg, sp.token, v, mx, frac), cfg.textPos, b.sb)
+                SetText(b.text, s, fontSize, PowerText(cfg, sp.token, v, mx, frac), cfg.textPos, b.sb, cfg.textX, cfg.textY)
+                TextHit(it, sp.key, b.text, b.sb, ResPowerPos)
                 Marks(it.plines, b.over, Lines(cfg, mx, 1, innerW, frac), h - 2 * bpx)
                 it.boxText:SetText("")
             else
@@ -3088,10 +3308,11 @@ local function BuildResourceSample(fr, W, edit)
                     if ok and type(mm) == "number" and mm >= 1 then mod = mm end
                     if ok and type(nn) == "number" then n = nn end
                 end
-                local x = frac * n * mod
-                if mod == 1 then x = math.floor(x + 0.0001) end
-                local pts = x / mod
-                local col = Colour("class", cfg, sp.rgb and { sp.rgb[1], sp.rgb[2], sp.rgb[3], 1 } or { 1, 0.82, 0.2, 1 }, x, n, mod)
+                -- (amt: the sample amount in points. Not `x`: that is the bar's centred left offset)
+                local amt = frac * n * mod
+                if mod == 1 then amt = math.floor(amt + 0.0001) end
+                local pts = amt / mod
+                local col = Colour("class", cfg, sp.rgb and { sp.rgb[1], sp.rgb[2], sp.rgb[3], 1 } or { 1, 0.82, 0.2, 1 }, amt, n, mod)
                 local look = (R_ and R_.ClassLook and R_.ClassLook()) or "segments"
                 -- per-point colours (T-211): { [i] = { fill, bg } } from Resources.PointColours; while
                 -- "Buff up" is on the buffs of the class rules count as up
@@ -3105,7 +3326,7 @@ local function BuildResourceSample(fr, W, edit)
                             if r.buff and not r.off then up[#up + 1] = r.buff; up[r.buff] = true end
                         end
                     end
-                    local okP, res = pcall(R_.PointColours, cfg, n, mod, x, up)
+                    local okP, res = pcall(R_.PointColours, cfg, n, mod, amt, up)
                     if okP and type(res) == "table" then pcs = res end
                 end
                 local function PC(i)
@@ -3182,12 +3403,14 @@ local function BuildResourceSample(fr, W, edit)
                 end
                 Marks(it.lines, it.lineHost, Lines(cfg, n, mod, lw, pts / n), lh, lx, ly)
                 SetText(it.boxText, s, math.max(8, math.min(cfg.fontSize or s.fontSize or 12, h + 6)),
-                    cfg.showText and tostring(math.floor(pts + 0.0001)) or "", cfg.textPos, it.box)
+                    cfg.showText and tostring(math.floor(pts + 0.0001)) or "", cfg.textPos, it.box, cfg.textX, cfg.textY)
+                TextHit(it, "class", it.boxText, it.box, ResClassPos)
             end
             y = y - h - 8
         end
         for i = #specs + 1, #items do
             HideHits(items[i])
+            if items[i].textHit then items[i].textHit:Hide() end
             items[i].label:Hide()
             items[i].bar.frame:Hide()
             items[i].box:Hide()
@@ -3249,8 +3472,11 @@ local function BuildPowerPage()
         return { { "Auto (mana in %, others as a number)", "auto" }, { "Number", "value" }, { "Percent", "percent" },
             { "Number and percent", "both" }, { "None", "none" } }
     end, Get("power", "text"), Set("power", "text"), 240), PowerOn)
-    f:Row("Text position", Drop(function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end,
-        Get("power", "textPos"), Set("power", "textPos")), function() return PowerOn() and R().power.text ~= "none" end)
+    local function PowerText() return PowerOn() and R().power.text ~= "none" end
+    f:Row("Text position", Drop(ResPowerPos, Get("power", "textPos"), Set("power", "textPos")), PowerText)
+    -- T-239 / T-240: the text's own nudge (also dragged in the sample)
+    f:Row("Text X offset", Slider(-60, 60, 1, function() return R().power.textX or 0 end, Set("power", "textX")), PowerText)
+    f:Row("Text Y offset", Slider(-60, 60, 1, function() return R().power.textY or 0 end, Set("power", "textY")), PowerText)
     f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
     f:Row("Color", Swatch(Get("power", "color"), Set("power", "color"), true), function() return PowerOn() and not R().power.colorByType end)
 
@@ -3281,10 +3507,10 @@ local function BuildPowerPage()
         function() return ClassOn() and not OneBar() end)
     f:Row("Show the count", Toggle(function() return R().class.showText == true end, Set("class", "showText")), ClassOn)
     local function ClassText() return ClassOn() and R().class.showText == true end
-    f:Row("Count position", Drop(function()
-        return { { "Center", "CENTER" }, { "Left", "LEFT" }, { "Right", "RIGHT" }, { "Above", "ABOVE" },
-            { "Left of the bar", "OUTLEFT" }, { "Right of the bar", "OUTRIGHT" } }
-    end, function() return R().class.textPos or "CENTER" end, Set("class", "textPos"), 180), ClassText)
+    f:Row("Count position", Drop(ResClassPos,
+        function() return R().class.textPos or "CENTER" end, Set("class", "textPos"), 180), ClassText)
+    f:Row("Count X offset", Slider(-60, 60, 1, function() return R().class.textX or 0 end, Set("class", "textX")), ClassText)
+    f:Row("Count Y offset", Slider(-60, 60, 1, function() return R().class.textY or 0 end, Set("class", "textY")), ClassText)
     f:Row("Count size", Slider(6, 32, 1, function() return R().class.fontSize or R().fontSize end, Set("class", "fontSize")), ClassText)
     f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn)
     f:Row("Color", Swatch(Get("class", "color"), Set("class", "color"), true), function() return ClassOn() and not R().class.colorByType end)

@@ -125,11 +125,12 @@ NS.DEFAULTS = {
         font = "Fira Sans",
         fontSize = 12,
         outline = "OUTLINE",
-        power = { enabled = true, width = 240, height = 14, text = "auto", textPos = "CENTER",
+        -- T-239: textX / textY nudge a bar's text from its textPos spot (power, class, mana, souls, stagger)
+        power = { enabled = true, width = 240, height = 14, text = "auto", textPos = "CENTER", textX = 0, textY = 0,
             colorByType = true, color = { 0.30, 0.65, 1.00, 1 }, pos = { point = "CENTER", x = 0, y = -210 } },
         -- T-200: look "segments" (one cell per point, the default) or "bar" (one bar with
         -- divider lines between the points; a Death Knight's runes always use segments)
-        class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER",
+        class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER", textX = 0, textY = 0,
             look = "segments", dividerWidth = 1, dividerColor = { 0, 0, 0, 1 },
             colorByType = true, color = { 1.00, 0.82, 0.20, 1 }, pos = { point = "CENTER", x = 0, y = -192 } },
         -- T-200: three lists on `power`, `mana` and `class`. Their default is nil on purpose (nil
@@ -159,15 +160,15 @@ NS.DEFAULTS = {
         -- text: "full" ("32 / 50"), "value" ("32") or "none"; colorReady at the maximum
         -- (Void Metamorphosis can be used / Collapsing Star can be cast), colorStar
         -- while in Void Metamorphosis
-        souls = { enabled = true, width = 240, height = 12, text = "full", textPos = "CENTER",
+        souls = { enabled = true, width = 240, height = 12, text = "full", textPos = "CENTER", textX = 0, textY = 0,
             color = { 0.45, 0.35, 0.95, 1 }, colorReady = { 0.80, 0.60, 1.00, 1 },
             colorStar = { 0.30, 0.70, 1.00, 1 } },
         -- extra bars, off for everyone (Resources.lua). No default pos: nil = the
         -- automatic place, 1 pixel above the bar under it (a default table would
         -- merge into a plain place saved later)
-        mana = { enabled = false, width = 240, height = 10, text = "auto", textPos = "CENTER",
+        mana = { enabled = false, width = 240, height = 10, text = "auto", textPos = "CENTER", textX = 0, textY = 0,
             colorByType = true, color = { 0.18, 0.47, 1.00, 1 } },
-        stagger = { enabled = false, width = 240, height = 10, text = "value", textPos = "CENTER",
+        stagger = { enabled = false, width = 240, height = 10, text = "value", textPos = "CENTER", textX = 0, textY = 0,
             -- the colour of the stagger level: color below 30% of the player's health,
             -- colorMid from 30%, colorHigh from 60% (Blizzard's limits)
             color = { 0.52, 1.00, 0.52, 1 }, colorMid = { 1.00, 0.84, 0.25, 1 },
