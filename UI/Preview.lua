@@ -41,8 +41,167 @@ function PV.New(parent)
     self.hl = CreateFrame("Frame", nil, self.content)
     UI.Outline(self.hl, C.accent)
     self.hl:Hide()
+    self.index = {}        -- list position -> the aura's place in NS.BarList(tag)
+    -- T-224: the interactive layer. The group's edge sits under every item (a few pixels wider);
+    -- the hover mark is one frame moved to the piece under the mouse; the pieces of each item
+    -- (PV:MakeHits) are mouse frames above it. onPick(piece, cfg, index) is set by the owner of the
+    -- panel (Options.lua): the panel knows no page.
+    self.edge = CreateFrame("Frame", nil, self.content)
+    self.edge:SetFrameLevel(self.content:GetFrameLevel())
+    self.edge:SetPoint("TOPLEFT", self.content, "TOPLEFT", -6, 6)
+    self.edge:SetPoint("BOTTOMRIGHT", self.content, "BOTTOMRIGHT", 6, -6)
+    self.edge:EnableMouse(true)
+    self.edge.piece = "edge"
+    self:WireHit(self.edge)
+    self.hover = CreateFrame("Frame", nil, self.content)
+    UI.Tex(self.hover, "BACKGROUND", C.accentSoft):SetAllPoints()
+    UI.Outline(self.hover, C.accent)
+    self.hover:Hide()
+    f:HookScript("OnHide", function() self:Unhover() self.press = nil end)
     f:SetScript("OnUpdate", function(_, dt) self:Tick(dt) end)
     return self
+end
+
+----------------------------------------------------------------------------
+-- T-224: the hit layer (hover and click on the pieces of the preview)
+-- Pieces, top to bottom: stacks, time, name, border, fill, body (the whole item), then
+-- the group's edge. Text pieces are frames anchored to their FontString (they follow it by
+-- themselves); only their visibility is looked at on the sample tick. Later tasks
+-- (right-click menu, drag, resource points) extend WireHit / Panel:Pick.
+----------------------------------------------------------------------------
+local HIT_LEVEL = { body = 31, fill = 32, border = 33, name = 34, time = 35, stacks = 36 }
+local TIPS = {
+    time = "Font — Text tab", name = "Font — Text tab", stacks = "Stacks — Text tab",
+    border = "Border — Appearance", fill = "Bar texture — Appearance", edge = "Group layout — Layout",
+}
+local TEXT_PAD_X, TEXT_PAD_Y, EDGE_T = 5, 3, 3
+local DRAG_PX2 = 25     -- a press that moves more than 5 screen pixels is a drag, not a click
+
+-- hover / click scripts of a hit frame (h.piece set; h.bar the preview Bar, nil for the edge)
+function Panel:WireHit(h)
+    h:SetScript("OnEnter", function(frame) self:Hover(frame) end)
+    h:SetScript("OnLeave", function(frame) self:Unhover(frame) end)
+    h:SetScript("OnMouseDown", function(frame, button)
+        if button == "LeftButton" then
+            local x, y = GetCursorPosition()
+            self.press = { hit = frame, x = x, y = y }
+        end
+    end)
+    h:SetScript("OnMouseUp", function(frame, button)
+        local p = self.press
+        self.press = nil
+        if button ~= "LeftButton" or not p or p.hit ~= frame then return end
+        local x, y = GetCursorPosition()
+        local dx, dy = x - p.x, y - p.y
+        if dx * dx + dy * dy > DRAG_PX2 then return end
+        self:Pick(frame)
+    end)
+end
+
+-- the pieces of one preview item, made once
+function Panel:MakeHits(o)
+    local H = {}
+    local function Mk(piece, key)
+        local h = CreateFrame("Frame", nil, o.f)
+        h:EnableMouse(true)
+        h:SetFrameLevel(o.f:GetFrameLevel() + HIT_LEVEL[piece])
+        h.piece, h.bar = piece, o
+        self:WireHit(h)
+        H[key] = h
+    end
+    for _, key in ipairs({ "body", "fill", "name", "time", "stacks" }) do Mk(key, key) end
+    for _, key in ipairs({ "bt", "bb", "bl", "br" }) do Mk("border", key) end
+    o.pvHits = H
+end
+
+-- the pieces' places for the group's current look (display), after every layout
+function Panel:FitHits(o, s)
+    local H = o.pvHits
+    if not H then return end
+    H.body:ClearAllPoints()
+    H.body:SetAllPoints(o.f)
+    -- the ring at the edge of the item
+    H.bt:ClearAllPoints(); H.bt:SetPoint("TOPLEFT", o.f, "TOPLEFT"); H.bt:SetPoint("TOPRIGHT", o.f, "TOPRIGHT"); H.bt:SetHeight(EDGE_T)
+    H.bb:ClearAllPoints(); H.bb:SetPoint("BOTTOMLEFT", o.f, "BOTTOMLEFT"); H.bb:SetPoint("BOTTOMRIGHT", o.f, "BOTTOMRIGHT"); H.bb:SetHeight(EDGE_T)
+    H.bl:ClearAllPoints(); H.bl:SetPoint("TOPLEFT", o.f, "TOPLEFT", 0, -EDGE_T); H.bl:SetPoint("BOTTOMLEFT", o.f, "BOTTOMLEFT", 0, EDGE_T); H.bl:SetWidth(EDGE_T)
+    H.br:ClearAllPoints(); H.br:SetPoint("TOPRIGHT", o.f, "TOPRIGHT", 0, -EDGE_T); H.br:SetPoint("BOTTOMRIGHT", o.f, "BOTTOMRIGHT", 0, EDGE_T); H.br:SetWidth(EDGE_T)
+    -- a bar's fill area (its own icon stays the body's)
+    H.fill:ClearAllPoints()
+    H.fill:SetAllPoints(o.fill)
+    H.fill.on = nil
+    -- text boxes follow their FontStrings
+    for key, fs in pairs({ name = o.name, time = o.time, stacks = o.stk }) do
+        local h = H[key]
+        h:ClearAllPoints()
+        h:SetPoint("TOPLEFT", fs, "TOPLEFT", -TEXT_PAD_X, TEXT_PAD_Y)
+        h:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", TEXT_PAD_X, -TEXT_PAD_Y)
+        h.on = nil
+    end
+    self:SyncHits(o, s)
+end
+
+-- which pieces exist right now: a text only while it shows something, the fill only for a bar.
+-- Called on every sample tick: no tables, SetShown only when the answer changes.
+function Panel:SyncHits(o, s)
+    local H = o.pvHits
+    if not H then return end
+    s = s or self.style or NS.StyleOf(self.gid)
+    local function Set(h, on)
+        if h.on ~= on then
+            h.on = on
+            h:SetShown(on)
+            if not on and self.hoverHit == h then self:Unhover(h) end
+        end
+    end
+    Set(H.fill, s.display ~= "icons" and o.fill:IsShown() == true)
+    Set(H.name, o.name:IsShown() and o.name:GetAlpha() > 0 and (o.name:GetText() or "") ~= "")
+    Set(H.time, o.time:IsShown() and o.time:GetAlpha() > 0 and (o.time:GetText() or "") ~= "")
+    Set(H.stacks, o.stk:IsShown() and o.stk:GetAlpha() > 0 and (o.stk:GetText() or "") ~= "")
+end
+
+-- the soft outline around the piece under the mouse, and its one-line tooltip
+function Panel:Hover(h)
+    local o, piece = h.bar, h.piece
+    local anchor = h
+    if o and (piece == "border" or piece == "body") then anchor = o.f
+    elseif o and piece == "fill" then anchor = o.fill end
+    self.hoverHit = h
+    local hv = self.hover
+    hv:ClearAllPoints()
+    hv:SetPoint("TOPLEFT", anchor, "TOPLEFT", -1, 1)
+    hv:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMRIGHT", 1, -1)
+    hv:SetFrameLevel((o and o.f:GetFrameLevel() or self.content:GetFrameLevel()) + 40)
+    hv:Show()
+    local tip = TIPS[piece]
+    if piece == "body" and o then
+        local cfg = self.list[o.pvIndex or 0]
+        tip = "Aura: " .. ((cfg and ((cfg.label and cfg.label ~= "" and cfg.label) or cfg.name)) or "?")
+    end
+    if tip then
+        GameTooltip:SetOwner(h, "ANCHOR_TOP")
+        GameTooltip:SetText(tip, 1, 1, 1)
+        GameTooltip:Show()
+    end
+end
+
+-- h: the frame left (nil: whatever is hovered, a panel hiding or a piece disappearing)
+function Panel:Unhover(h)
+    if h and self.hoverHit and self.hoverHit ~= h then return end
+    self.hoverHit = nil
+    self.hover:Hide()
+    if GameTooltip:IsShown() then
+        local owner = GameTooltip:GetOwner()
+        if h == nil or owner == h then GameTooltip:Hide() end
+    end
+end
+
+-- a click without movement on a piece: hand it to the owner
+function Panel:Pick(h)
+    if not self.onPick then return end
+    local o = h.bar
+    local i = o and o.pvIndex
+    local ok, err = pcall(self.onPick, h.piece, i and self.list[i] or nil, i and self.index[i] or nil)
+    if not ok and NS.Error then NS.Error("preview", err) end
 end
 
 -- the sample's kind of motion
@@ -84,8 +243,13 @@ function Panel:Show(gid, tag, selected, display)
         self.style = nil
     end
     local list = {}
-    for _, cfg in ipairs(NS.BarList(tag)) do
-        if NS.GroupOf(cfg, tag) == gid then list[#list + 1] = cfg end
+    local index = self.index
+    for k = #index, 1, -1 do index[k] = nil end
+    for at, cfg in ipairs(NS.BarList(tag)) do
+        if NS.GroupOf(cfg, tag) == gid then
+            list[#list + 1] = cfg
+            index[#list] = at         -- the place in the spec's list (a click on the aura goes there)
+        end
     end
     self.list = list
     local s = NS.StyleOf(gid)
@@ -159,6 +323,14 @@ function Panel:Layout()
         end
     end
     self.content:SetSize(math.max(1, cw), math.max(1, ch))
+    -- T-224: the pieces of every item and the group's edge follow this layout
+    self.edge:SetShown(n > 0)
+    for i = 1, n do
+        local o = self.bars[i]
+        o.pvIndex = i
+        if not o.pvHits then self:MakeHits(o) end
+        self:FitHits(o, s)
+    end
     -- fit the panel
     local pw, ph = self.frame:GetWidth() - 24, self.frame:GetHeight() - 28
     local scale = 1
@@ -186,7 +358,10 @@ function Panel:Tick(dt)
     local now = GetTime()
     for i, cfg in ipairs(self.list) do
         local o = self.bars[i]
-        if o then self:Step(o, i, cfg, now) end
+        if o then
+            self:Step(o, i, cfg, now)
+            self:SyncHits(o)      -- (the time and the count change with the sample timer)
+        end
     end
 end
 

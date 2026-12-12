@@ -291,6 +291,63 @@ function O.SelectAura(index)
     O.ShowPage("aura")
 end
 
+-- T-224: go to a page, a tab of it and a section title or a setting's label, as a search hit does:
+-- set the tab, show the page (built if need be), then scroll to the target and flash it.
+-- page: "bars" | "icons" | "resources" (a group page of the current group's kind: ResolvePage
+-- takes care of it) | "aura" | ...; tab: the tab id or nil; target: a section title or a row
+-- label or nil. A target that isn't found just leaves the tab shown. The interactive preview
+-- (Preview.lua, through O.PreviewPick) and anything that jumps to a setting use it.
+function O.GoTo(page, tab, target)
+    if page == "bars" or page == "icons" then
+        O.groupTab = tab or O.groupTab
+    elseif page == "resources" then
+        O.resTab = tab or O.resTab
+    elseif page == "castbars" then
+        O.castTab = tab or O.castTab
+    elseif page == "aura" then
+        O.auraTab = tab or O.auraTab
+    end
+    O.ShowPage(page)
+    if not target then return end
+    local shown = ResolvePage(page)
+    local function Find(list)
+        for _, e in ipairs(list) do
+            if e.label == target and e.page == shown and (tab == nil or e.tab == tab) then return e end
+        end
+    end
+    local entry = Find(UI.sections) or Find(UI.index)
+    if entry then UI.Reveal(entry) end
+end
+
+-- T-224: where each piece of the preview leads. Section titles are those of the group pages
+-- (BuildDisplayPage, BuildResourceGroupPage). kind: "bars" | "icons" | "resources".
+local PICK = {
+    bars = { time = { "text", "Font" }, name = { "text", "Font" }, stacks = { "text", "Stacks" },
+        border = { "appearance", "Border" }, fill = { "appearance", "Bar texture" }, edge = { "layout", "Group" } },
+    icons = { time = { "text", "Font" }, name = { "text", "Font" }, stacks = { "text", "Stacks" },
+        border = { "appearance", "Border" }, fill = { "appearance", "Border" }, edge = { "layout", "Group" } },
+    resources = { time = { "text", "Font" }, name = { "text", "Name" }, stacks = { "text", "Stack count" },
+        border = { "appearance", "Border" }, fill = { "appearance", "Textures" }, edge = { "layout", "Group" } },
+}
+-- a piece of a preview was clicked: piece = "body" | "time" | "name" | "stacks" | "border" | "fill" | "edge",
+-- gid the previewed group, cfg the aura (nil for the group's edge), index its place in NS.BarList(Spec()).
+function O.PreviewPick(piece, gid, cfg, index)
+    if piece == "body" then
+        if cfg and index then
+            if O.page == "aura" and O.selected == index then return end    -- already on it
+            O.SelectAura(index)
+        end
+        return
+    end
+    if not (gid and NS.HasGroup(gid, Spec())) then return end
+    local kind = KindOf(gid) or "bars"
+    local map = PICK[kind] and PICK[kind][piece]
+    if not map then return end
+    O.group = gid
+    O.editAll = false
+    O.GoTo(kind, map[1], map[2])
+end
+
 ----------------------------------------------------------------------------
 -- The sidebar tree: a row per group, per type under it, per aura.
 -- Drag an aura onto another (before / after: it joins that aura's group) or
@@ -587,6 +644,8 @@ end
 local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     local p = NewPage(id, title, subtitle)
     local preview = NS.Preview.New(p)
+    -- T-224: a click on a piece of the preview goes to its setting (the panel knows no page)
+    preview.onPick = function(piece, cfg, index) O.PreviewPick(piece, preview.gid, cfg, index) end
     preview.frame:SetPoint("TOPLEFT", 20, -12 - (topPad or 0))
     preview.frame:SetPoint("TOPRIGHT", -20, -12 - (topPad or 0))
     preview.frame:SetHeight(PREVIEW_H)
