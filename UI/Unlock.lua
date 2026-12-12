@@ -1485,39 +1485,107 @@ function U.Refresh()
 end
 
 ----------------------------------------------------------------------------
--- (T-170) Anchor lines: for the selected mover (which a drag or a nudge selects
--- first), a line from its anchor point to the point of what it hangs from, and
--- dimmer ones from the movers that hang from it. Blizzard line textures
--- (Frame:CreateLine, SetStartPoint / SetEndPoint, SetThickness), anchored to the
--- mover frames themselves, so they follow a drag without being redrawn: they are
--- only set up again when the relations change. One level of followers.
--- Decision: no line to the screen (a group anchored to the screen has no line:
--- the panel says "Anchored to: Screen"); a long line across the screen to its
--- centre would hide more than it shows.
+-- (T-170, T-171) Anchor lines: for the selected mover (which a drag or a nudge
+-- selects first), a link from its anchor point to the point of what it hangs from,
+-- and fainter ones from the movers that hang from it (one level of followers).
+-- Decision: no link to the screen (a group anchored to the screen has none: the
+-- panel says "Anchored to: Screen"); a long line across the screen to its centre
+-- would hide more than it shows.
+--
+-- A link is drawn as thin right-angle segments (plain textures, 1 physical pixel
+-- thick, on whole pixels, so they are crisp; a diagonal is aliased in WoW). The
+-- route, from the start point S (the mover's own) to the end point E:
+--   * S and E within 1 px of each other across: one straight segment (vertical when
+--     their x agree, else horizontal when their y agree);
+--   * TOP / BOTTOM points leave and enter vertically, LEFT / RIGHT points
+--     horizontally; CENTER and the corner points count as vertical (V) with no
+--     preferred side;
+--   * V to V: vertical, across at the middle height, vertical (3 segments);
+--     H to H: the same turned over; V to H: down / up first, then across (2
+--     segments); H to V: across first, then up / down (2 segments);
+--   * a point with a side (TOP leaves upward ...) that the middle would put on the
+--     wrong side of it gets a 4 px stub that way first, so the link never runs
+--     back through its own bar.
+-- Corners sit on whole pixels and no pixel is drawn twice (alpha would add up).
+-- The ends get a small square (3 px, 2 px for the fainter links), centred on the
+-- anchor point. The corners need coordinates, so a link is worked out again from
+-- the mover frames at every refresh (a drag refreshes every frame it moves; a
+-- nudge, a typed number, Undo, Reset and Center call U.Refresh); nothing runs
+-- while nothing moves, and nothing at all while paused.
 ----------------------------------------------------------------------------
 
-local lineHolder, linePool, linkSig = nil, {}, nil
+local lineHolder, linePool = nil, {}
 local OPPOSITE = { TOP = "BOTTOM", BOTTOM = "TOP", LEFT = "RIGHT", RIGHT = "LEFT" }
 
-local function LineAt(i)
-    local e = linePool[i]
-    if e then return e end
+local function Holder()
     if not lineHolder then
         lineHolder = CreateFrame("Frame", nil, overlay.top)
         lineHolder:SetAllPoints(UIParent)
         lineHolder:SetFrameLevel(overlay.top:GetFrameLevel() + 40)
     end
-    e = { line = lineHolder:CreateLine(nil, "OVERLAY"), a = lineHolder:CreateTexture(nil, "OVERLAY"),
-        b = lineHolder:CreateTexture(nil, "OVERLAY") }
+    return lineHolder
+end
+
+-- one pooled link: up to 3 segments and the two end squares (all plain textures)
+local function LineAt(i)
+    local e = linePool[i]
+    if e then return e end
+    local h = Holder()
+    e = { segs = { h:CreateTexture(nil, "OVERLAY"), h:CreateTexture(nil, "OVERLAY"), h:CreateTexture(nil, "OVERLAY") },
+        a = h:CreateTexture(nil, "OVERLAY", nil, 2), b = h:CreateTexture(nil, "OVERLAY", nil, 2) }
     linePool[i] = e
     return e
 end
 
+local function HideLink(e)
+    for _, t in ipairs(e.segs) do t:Hide() end
+    e.a:Hide(); e.b:Hide()
+end
+
 HideLinks = function()
-    linkSig = nil
-    for _, e in ipairs(linePool) do
-        e.line:Hide(); e.a:Hide(); e.b:Hide()
+    for _, e in ipairs(linePool) do HideLink(e) end
+end
+
+-- ROUTE-BEGIN (pure: whole pixels in, corner points out)
+local STUB = 4
+local function Leave(point)
+    if point == "TOP" then return "V", 1 end
+    if point == "BOTTOM" then return "V", -1 end
+    if point == "LEFT" then return "H", -1 end
+    if point == "RIGHT" then return "H", 1 end
+    return "V", 0
+end
+local function Sign(v) return v > 0 and 1 or (v < 0 and -1 or 0) end
+local function Route(x1, y1, p1, x2, y2, p2)
+    if math.abs(x2 - x1) <= 1 then return { { x1, y1 }, { x1, y2 } } end
+    if math.abs(y2 - y1) <= 1 then return { { x1, y1 }, { x2, y1 } } end
+    local k1, d1 = Leave(p1)
+    local k2, d2 = Leave(p2)
+    if k1 == "V" and k2 == "V" then
+        local mid = math.floor((y1 + y2) / 2 + 0.5)
+        if d1 ~= 0 and Sign(mid - y1) == -d1 then mid = y1 + d1 * STUB end
+        if d2 ~= 0 and Sign(mid - y2) == -d2 then mid = y2 + d2 * STUB end
+        return { { x1, y1 }, { x1, mid }, { x2, mid }, { x2, y2 } }
+    elseif k1 == "H" and k2 == "H" then
+        local mid = math.floor((x1 + x2) / 2 + 0.5)
+        if d1 ~= 0 and Sign(mid - x1) == -d1 then mid = x1 + d1 * STUB end
+        if d2 ~= 0 and Sign(mid - x2) == -d2 then mid = x2 + d2 * STUB end
+        return { { x1, y1 }, { mid, y1 }, { mid, y2 }, { x2, y2 } }
+    elseif k1 == "V" then
+        return { { x1, y1 }, { x1, y2 }, { x2, y2 } }
     end
+    return { { x1, y1 }, { x2, y1 }, { x2, y2 } }
+end
+U.LinkRoute = Route
+-- ROUTE-END
+
+-- a block of whole pixels: left / bottom / width / height in pixels, px = UI units per pixel
+local function PlaceBlock(t, px, left, bottom, w, h, c, a)
+    t:ClearAllPoints()
+    t:SetPoint("BOTTOMLEFT", lineHolder, "BOTTOMLEFT", left * px, bottom * px)
+    t:SetSize(w * px, h * px)
+    t:SetColorTexture(c[1], c[2], c[3], a)
+    t:Show()
 end
 
 -- what the selected mover is joined to: { from, fp, to, tp, dim } (frames, points)
@@ -1569,35 +1637,46 @@ UpdateLinks = function()
         return
     end
     local list = LinkList(U.selected)
-    local parts = {}
-    for i, l in ipairs(list) do
-        parts[i] = tostring(l.from) .. l.fp .. tostring(l.to) .. l.tp .. (l.dim and "d" or "")
-    end
-    local sig = table.concat(parts, "|")
-    if sig == linkSig then return end
-    linkSig = sig
     local c = C.accent
-    for i, l in ipairs(list) do
-        local e = LineAt(i)
-        local a, size = l.dim and 0.35 or 0.85, l.dim and 4 or 6
-        e.line:SetColorTexture(c[1], c[2], c[3], a)
-        e.line:SetThickness(l.dim and 1 or 2)
-        e.line:SetStartPoint(l.fp, l.from, 0, 0)
-        e.line:SetEndPoint(l.tp, l.to, 0, 0)
-        e.line:Show()
-        for _, d in ipairs({ { e.a, l.from, l.fp }, { e.b, l.to, l.tp } }) do
-            local t = d[1]
-            t:ClearAllPoints()
-            t:SetColorTexture(c[1], c[2], c[3], math.min(1, a + 0.15))
-            t:SetSize(size, size)
-            t:SetPoint("CENTER", d[2], d[3], 0, 0)
-            t:Show()
+    local px = NS.PixelSize(Holder())
+    if not px or px <= 0 then px = 1 end
+    local n = 0
+    for _, l in ipairs(list) do
+        local fx, fy = PointXY(l.from, l.fp)
+        local tx, ty = PointXY(l.to, l.tp)
+        if fx and tx then
+            -- whole pixels; the screen's bottom-left is pixel 0, 0
+            local x1, y1 = math.floor(fx / px + 0.5), math.floor(fy / px + 0.5)
+            local x2, y2 = math.floor(tx / px + 0.5), math.floor(ty / px + 0.5)
+            local poly = Route(x1, y1, l.fp, x2, y2, l.tp)
+            n = n + 1
+            local e = LineAt(n)
+            local a = l.dim and 0.4 or 0.9
+            for k = 1, 3 do
+                local t = e.segs[k]
+                local p, q = poly[k], poly[k + 1]
+                if p and q then
+                    local ax, ay = p[1], p[2]
+                    if k > 1 then                 -- its first pixel is the last one of the segment before
+                        ax, ay = ax + Sign(q[1] - ax), ay + Sign(q[2] - ay)
+                    end
+                    if k > 1 and ax == q[1] and ay == q[2] and p[1] == q[1] and p[2] == q[2] then
+                        t:Hide()                  -- no length at all
+                    else
+                        PlaceBlock(t, px, math.min(ax, q[1]), math.min(ay, q[2]),
+                            math.abs(q[1] - ax) + 1, math.abs(q[2] - ay) + 1, c, a)
+                    end
+                else
+                    t:Hide()
+                end
+            end
+            -- the end squares, centred on the anchor points (3 px; 2 px for the fainter links)
+            local size = l.dim and 2 or 3
+            PlaceBlock(e.a, px, x1 - 1, y1 - 1, size, size, c, math.min(1, a + 0.1))
+            PlaceBlock(e.b, px, x2 - 1, y2 - 1, size, size, c, math.min(1, a + 0.1))
         end
     end
-    for i = #list + 1, #linePool do
-        local e = linePool[i]
-        e.line:Hide(); e.a:Hide(); e.b:Hide()
-    end
+    for i = n + 1, #linePool do HideLink(linePool[i]) end
 end
 
 ----------------------------------------------------------------------------
