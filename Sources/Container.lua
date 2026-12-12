@@ -2217,8 +2217,17 @@ function STYLE.buffswipe(button, p, e)
     p.cd:SetDrawSwipe(true)
     p.cd:SetDrawEdge(false)
     pcall(p.cd.SetReverse, p.cd, false)
-    p.border:SetThickness(1)
-    p.border:SetVertexColor(unpack(K.BUFF_BORDER_COLOR))
+    -- A target debuff keeps the icon's normal border: the slot covers only the icon's inner
+    -- area (region = o.icon, inset by the border, Bars.lua StyleIcon :503), so our own border
+    -- stays visible around it, whatever its colour, size (0 = none) or snapping. The gold
+    -- border is for player buffs only.
+    if e.unit == "target" then
+        p.border:Hide()
+    else
+        p.border:Show()
+        p.border:SetThickness(1)
+        p.border:SetVertexColor(unpack(K.BUFF_BORDER_COLOR))
+    end
     -- the time text, in the group's own icon time style (Bars.lua StyleIcon): font, size,
     -- outline and the text layout's time place. Faded, not hidden (the game drives the text).
     local fmt = s.timeFormat or "dec1"
