@@ -5983,3 +5983,17 @@ function O.Open(page)
     O.page = page or O.page
     if win:IsShown() then O.ShowPage(O.page) else win:Show() end
 end
+
+-- T-258: the window closes when combat starts and opens again when it ends (Core's
+-- PLAYER_REGEN_ENABLED path opens NS.openAfterCombat on O.page, which, with the group and tabs,
+-- stays in O while the window is hidden). Hiding runs the OnHide hooks that put every drag back
+-- (previews, text drags, scale slider) and closes the menus, pickers, dialogs and tooltips
+-- that belong to the window. Only our own plain frames are touched.
+local combatWatch = CreateFrame("Frame")
+combatWatch:RegisterEvent("PLAYER_REGEN_DISABLED")
+combatWatch:SetScript("OnEvent", function()
+    if win and win:IsShown() then
+        NS.openAfterCombat = true
+        win:Hide()
+    end
+end)

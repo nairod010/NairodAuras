@@ -850,7 +850,8 @@ ev:SetScript("OnEvent", function(self, event, arg1)
             -- the options first; a welcome window asked for meanwhile waits for
             -- the next chance (never both at once)
             NS.openAfterCombat = nil
-            NS.Options.Open()
+            -- (not over the welcome window, opened meanwhile: never both at once)
+            if not (NS.Welcome and NS.Welcome.IsShown and NS.Welcome.IsShown()) then NS.Options.Open() end
         else
             NS.MaybeOpenWelcome()
         end
@@ -933,8 +934,14 @@ SlashCmdList.MYAURABARS = function(msg)
     else
         -- the options window doesn't open in combat; it opens when combat ends
         if InCombatLockdown() and not NS.Options.IsShown() then
-            NS.openAfterCombat = true
-            NS.Print("the options open when combat ends.")
+            if NS.openAfterCombat then
+                -- a second press while it is pending cancels it (T-258)
+                NS.openAfterCombat = nil
+                NS.Print("the options won't reopen after combat.")
+            else
+                NS.openAfterCombat = true
+                NS.Print("the options open when combat ends.")
+            end
         else
             NS.Options.Toggle()
         end
