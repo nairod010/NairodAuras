@@ -696,6 +696,13 @@ local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     -- (the menu's owner is the unscaled preview frame, not the hit piece: the menu takes its owner's
     -- scale, and a piece sits in the content scaled to fit the preview)
     -- T-233: a text dragged in the preview moves the shared Text layout (X / Y; Shift: the anchor)
+    -- T-234: the dashed "+" slot opens Add aura with this group picked (the page focuses its search
+    -- box when it shows)
+    preview.onAdd = function(gid)
+        if not (gid and NS.HasGroup(gid, Spec())) then return end
+        O.group, O.editAll = gid, false
+        O.ShowPage("add")
+    end
     preview.onTextMove = function(kind, key, x, y, pos, done) O.PreviewTextMove(kind, key, x, y, pos, done) end
     preview.textSpots = function(kind) return O.TextSpots(kind) end
     preview.onMenu = function(_, cfg, index) O.PreviewMenu(preview.frame, preview.gid, cfg, index) end

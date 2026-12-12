@@ -68,8 +68,10 @@ function PV.New(parent)
     self.toggle:SetPoint("TOPRIGHT", -6, -5)
     self.toggle:SetFrameLevel(f:GetFrameLevel() + 150)
     self.toggle:Hide()
+    self:MakePlus()
     f:HookScript("OnHide", function()
         self:Unhover()
+        self:PlusLeave()
         self.press = nil
         if self.drag then self:EndDrag(false) else self:Unwatch() end
     end)
@@ -126,6 +128,117 @@ function Panel:WireHit(h)
         if dx * dx + dy * dy > DRAG_PX2 then return end
         self:Pick(frame)
     end)
+end
+
+----------------------------------------------------------------------------
+-- T-234: the dashed "+" slot after the last item. It is not an item (not in self.list / self.bars:
+-- no reorder source or target, no text pieces, right-click does nothing); a click without a drag
+-- hands the group to the owner: onAdd(gid) (Options opens Add aura with that group picked).
+-- Only the preview draws it, never the live bars; the aura-alone view hides it.
+----------------------------------------------------------------------------
+local DASH, DASH_GAP = 4, 3
+
+function Panel:MakePlus()
+    local UI, C = NS.UI, NS.UI.C
+    local p = CreateFrame("Frame", nil, self.content)
+    p:SetFrameLevel(self.content:GetFrameLevel() + 2)
+    p:EnableMouse(true)
+    p.dashes = {}
+    p.glyph = UI.Text(p, "+", 20, C.dim, "CENTER")
+    p.glyph:SetPoint("CENTER")
+    p:SetScript("OnEnter", function() self:PlusEnter() end)
+    p:SetScript("OnLeave", function() self:PlusLeave() end)
+    p:SetScript("OnMouseDown", function(_, button) p.down = button == "LeftButton" end)
+    p:SetScript("OnMouseUp", function(frame, button)
+        local was = p.down
+        p.down = false
+        if button ~= "LeftButton" or not was or not frame:IsMouseOver() or not self.onAdd then return end
+        local ok, err = pcall(self.onAdd, self.gid)
+        if not ok and NS.Error then NS.Error("preview", err) end
+    end)
+    p:Hide()
+    self.plus = p
+end
+
+-- dashes along the four sides of a w x h frame (made as needed, never more than the size asks)
+local function Dash(p, k)
+    local t = p.dashes[k]
+    if not t then
+        t = p:CreateTexture(nil, "BORDER")
+        t:SetTexture("Interface\\Buttons\\WHITE8x8")
+        p.dashes[k] = t
+    end
+    return t
+end
+
+function Panel:PaintPlus()
+    local p = self.plus
+    local C = NS.UI.C
+    local col = p.hot and C.accent or C.dim
+    for _, t in ipairs(p.dashes) do t:SetVertexColor(col[1], col[2], col[3], col[4] or 1) end
+    p.glyph:SetTextColor(col[1], col[2], col[3], col[4] or 1)
+end
+
+-- x, y: the slot's top-left in the content (y down, as the items); falsy x hides it
+function Panel:PlacePlus(x, y, w, h)
+    local p = self.plus
+    if not x then
+        p:Hide()
+        self:PlusLeave()
+        return
+    end
+    w, h = math.max(8, w or 8), math.max(8, h or 8)
+    p:ClearAllPoints()
+    p:SetPoint("TOPLEFT", self.content, "TOPLEFT", x, -y)
+    p:SetSize(w, h)
+    if p.w ~= w or p.h ~= h then
+        p.w, p.h = w, h
+        local k = 0
+        local function Seg(px, py, sw, sh)
+            k = k + 1
+            local t = Dash(p, k)
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", p, "TOPLEFT", px, -py)
+            t:SetSize(sw, sh)
+            t:Show()
+        end
+        local x0 = 0
+        while x0 < w do
+            local len = math.min(DASH, w - x0)
+            Seg(x0, 0, len, 1)
+            Seg(x0, h - 1, len, 1)
+            x0 = x0 + DASH + DASH_GAP
+        end
+        local y0 = DASH + DASH_GAP
+        while y0 < h - 1 do
+            local len = math.min(DASH, h - 1 - y0)
+            Seg(0, y0, 1, len)
+            Seg(w - 1, y0, 1, len)
+            y0 = y0 + DASH + DASH_GAP
+        end
+        for j = k + 1, #p.dashes do p.dashes[j]:Hide() end
+        NS.UI.SetFont(p.glyph, math.max(10, math.min(28, math.floor(math.min(w, h) * 0.6))))
+    end
+    self:PaintPlus()
+    p:Show()
+end
+
+function Panel:PlusEnter()
+    local p = self.plus
+    if self.drag then return end
+    p.hot = true
+    self:PaintPlus()
+    GameTooltip:SetOwner(p, "ANCHOR_TOP")
+    GameTooltip:SetText("Add an aura to this group", 1, 1, 1)
+    GameTooltip:Show()
+end
+
+function Panel:PlusLeave()
+    local p = self.plus
+    if not p then return end
+    p.hot = false
+    self:PaintPlus()
+    if GameTooltip:IsShown() and GameTooltip:GetOwner() == p then GameTooltip:Hide() end
 end
 
 -- the pieces of one preview item, made once
@@ -709,28 +822,43 @@ function Panel:Layout()
     local s = self.style or NS.StyleOf(self.gid)
     local n = #self.list
     local cw, ch = 1, 1
-    if n > 0 then
+    -- T-234: the "+" slot is the item after the last one (not in the aura-alone view)
+    local plus = self.onAdd ~= nil and not self.single and self.gid ~= nil
+    local total = n + (plus and 1 or 0)
+    local px, py, pw0, ph0
+    if total > 0 then
         if s.display == "icons" then
-            local L = NS.IconLayout(s, n, self.gid)
+            local L = NS.IconLayout(s, total, self.gid)
             cw, ch = L.W, L.H
             for i = 1, n do
                 local o = self.bars[i]
-                local x, y = NS.IconTopLeft(s, L, i - 1, n)
+                local x, y = NS.IconTopLeft(s, L, i - 1, total)
                 o.f:ClearAllPoints()
                 o.f:SetPoint("TOPLEFT", self.content, "TOPLEFT", x, -y)
+            end
+            if plus then
+                px, py = NS.IconTopLeft(s, L, n, total)
+                pw0, ph0 = L.iw, L.ih
             end
         else
             local W, H, gap = NS.BarMetrics(s, self.content)
             local step = H + gap
-            cw, ch = W, n * step - gap
+            cw, ch = W, total * step - gap
             for i = 1, n do
                 local o = self.bars[i]
-                local slot = (s.grow == "UP") and (n - i) or (i - 1)
+                local slot = (s.grow == "UP") and (total - i) or (i - 1)
                 o.f:ClearAllPoints()
                 o.f:SetPoint("TOPLEFT", self.content, "TOPLEFT", 0, -slot * step)
             end
+            if plus then
+                px, py = 0, ((s.grow == "UP") and 0 or n) * step
+                pw0, ph0 = W, H
+            end
         end
     end
+    self:PlacePlus(plus and px, py, pw0, ph0)
+    self.empty:ClearAllPoints()
+    if plus then self.empty:SetPoint("TOP", self.frame, "TOP", 0, -24) else self.empty:SetPoint("CENTER") end
     self.content:SetSize(math.max(1, cw), math.max(1, ch))
     -- T-224: the pieces of every item and the group's edge follow this layout
     self.edge:SetShown(n > 0)
