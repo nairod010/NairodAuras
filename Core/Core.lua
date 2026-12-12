@@ -353,10 +353,14 @@ function NS.ProfileName() return NS.acct.chars[NS.charKey] end
 -- not closed the guide for this empty profile (db.guideClosed, set by the
 -- guide's X, Skip, Finish and Open options while the profile is still empty:
 -- per profile, so the next new profile gets the guide again). How many profiles
--- exist does not matter (T-162). It opens by itself at login, /reload and after
--- a loading screen, once per session, and again after making or switching to a
--- profile, resetting it or deleting a profile (NS.GuideMayBeDue), once the options
--- window is really closed. /mab welcome and the General page open it by hand.
+-- exist does not matter (T-162). By itself (T-163) it does not open the guide but
+-- offers it: the small "Set up this spec?" prompt (UI/Welcome.lua W.OfferGuide;
+-- "Set it up" opens the guide, "Not now" hides the prompt for this session only,
+-- "Don't ask again" closes it for this profile for good). That happens at login,
+-- /reload and after a loading screen, once per session, and again after making or
+-- switching to a profile, resetting it or deleting a profile (NS.GuideMayBeDue),
+-- once the options window is really closed. /mab welcome and the General page open
+-- the guide itself, by hand.
 --
 -- When it opens by itself (T-88): never before the world is really there
 -- (NS.worldReady: PLAYER_ENTERING_WORLD and the end of the loading screen,
@@ -364,13 +368,16 @@ function NS.ProfileName() return NS.acct.chars[NS.charKey] end
 -- PLAYER_ENTERING_WORLD, so a guide opened earlier is gone at once). While it
 -- is due and has not been shown, NS.GuideWatch checks about once a second
 -- (a C_Timer chain, no OnUpdate) and NS.MaybeOpenWelcome opens it as soon as
--- nothing is in the way. "Tried" is set only when it was really shown (in
--- W.Open); a failed opening is recorded and tried again, at most 3 times. If
--- the game (not the player's Esc) closes it, it comes back, at most 3 times;
+-- nothing is in the way. "Tried" is set only when the prompt (or a guide that was
+-- asked for) was really shown (in W.OfferGuide / W.Open); a prompt that something
+-- hides unanswered (options, a game window, a fight, a loading screen) clears it
+-- again, so the watch offers it once more. A failed showing is recorded and
+-- tried again, at most 3 times. If the game (not the player's Esc) closes a guide
+-- that opened by itself, it comes back, at most 3 times;
 -- the game also closes it when the player opens a Blizzard window (game menu,
 -- Edit Mode), so the automatic opening waits while one is open.
 local MAX_TRIES = 3
-local guide = { opened = 0, failed = 0, returns = 0 }
+local guide = { opened = 0, offered = 0, failed = 0, returns = 0 }
 NS.guideState = guide                           -- blocked / closed: set here and in Welcome.lua
 
 -- Has this profile no aura? Reads the tables as they are: NS.SpecData,
@@ -515,8 +522,14 @@ function NS.MaybeOpenWelcome()
         if GameWindowOpen() then guide.blocked = "a game window is open" return end
     end
     NS.welcomeRequested = nil
-    local ok, err = pcall(W.Open)
-    if ok and W.IsActive and W.IsActive() then
+    -- By itself (T-163) it is the small "Set up this spec?" prompt (UI/Welcome.lua W.OfferGuide:
+    -- "Set it up" opens the guide); /mab welcome and the General page (asked) open the guide.
+    local offer = not asked and type(W.OfferGuide) == "function"
+    local ok, err = pcall(offer and W.OfferGuide or W.Open)
+    if offer and ok and err == true then
+        guide.offered = guide.offered + 1       -- (the prompt is up; the guide, when it is asked for, is not "opened by itself")
+        guide.blocked = nil
+    elseif not offer and ok and W.IsActive and W.IsActive() then
         NS.guideAuto = not asked                 -- (W.Open clears it first): did it open by itself?
         if not asked then guide.opened = guide.opened + 1 end
     else
@@ -526,7 +539,7 @@ function NS.MaybeOpenWelcome()
         if ok then err = "the window did not show" end
         guide.blocked = "error"
         NS.Error("welcome", err)
-        if W.OpenFailed then pcall(W.OpenFailed) end
+        if W.OpenFailed and not offer then pcall(W.OpenFailed) end
     end
 end
 
@@ -545,9 +558,11 @@ end
 
 -- one line for /mab debug
 function NS.GuideDebugLine()
-    return ("welcome guide: %s | world ready: %s | opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
+    return ("welcome guide: %s | world ready: %s | prompt shown by itself: %d (showing now: %s), guide opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
         NS.WelcomeWhyNot() and ("not due (" .. NS.WelcomeWhyNot() .. ")") or "due",
-        tostring(NS.worldReady == true), guide.opened, guide.returns, guide.failed,
+        tostring(NS.worldReady == true), guide.offered,
+        tostring(NS.Welcome ~= nil and NS.Welcome.OfferShown ~= nil and NS.Welcome.OfferShown() == true),
+        guide.opened, guide.returns, guide.failed,
         guide.blocked or "nothing", guide.closed or "not closed yet")
 end
 
