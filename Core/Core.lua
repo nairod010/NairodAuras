@@ -26,7 +26,7 @@ end
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 8,
+    version = 9,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
@@ -62,7 +62,7 @@ NS.DEFAULTS = {
         outline = "OUTLINE",    -- "" | "OUTLINE" | "THICKOUTLINE"
         showName = true,
         showTime = true,
-        timeFormat = "dec1",    -- "dec1" | "dec0" | "blizzard"
+        timeFormat = "dec1",    -- "dec1" | "dec0" ("blizzard" in old saves reads as "dec0")
         showStacks = true,
         stackSize = 13,
 
@@ -291,6 +291,16 @@ local function Prepare(p)
             tl.stacks = NS.CopyTable(NS.DEFAULTS.textLayout.icons.stacks)
         end
         p.version = 8
+    end
+    -- T-174 (version 9): the source "cdm" (a copy of the Cooldown Manager's Tracked Bar)
+    -- is gone: every bar of the profile with that source or none becomes a totem,
+    -- target or player bar (NS.FixCdmBar through NS.RepairCdmBars). Like NS.FixSummons it
+    -- needs Data.lua and the Catalog (the game's own harmful / summon answers); Prepare
+    -- runs at ADDON_LOADED, when every file is loaded, but if they were not, the version
+    -- stays below 9 and the next Prepare tries again. Data only, no frames.
+    if (p.version or 0) < 9 and NS.RepairCdmBars and NS.Catalog then
+        NS.RepairCdmBars(p)
+        p.version = 9
     end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
@@ -794,17 +804,15 @@ ev:SetScript("OnEvent", function(self, event, arg1)
             NS.MaybeOpenWelcome()
         end
         NS.Catalog.Dirty()
-        NS.Mirror.Sync()
+        NS.Mirror.ApplyHide()
         NS.Auras.UpdateAll()
         return
     end
-    -- the viewer may have rebuilt its items, or the spec's list changed
+    -- the Tracked Bars list may have changed, or the spec's
     NS.Catalog.Dirty()
     -- (or the bars still wait for the game to report the spec)
     if event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD" or not NS.Display.built then
         NS.Display.Rebuild()
-    else
-        NS.Mirror.Sync()
     end
     NS.Mirror.ApplyHide()
     if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
@@ -876,7 +884,7 @@ end
 function NS.Debug()
     local P = NS.Print
     local v = _G[NS.Mirror.VIEWER]
-    P("Tracked Bars viewer:", v and "found" or "MISSING", "| items watched:", NS.Mirror.Count())
+    P("Tracked Bars viewer:", v and "found" or "MISSING", "| hidden by us:", tostring(NS.Mirror.hidden == true))
     local lists, why = NS.Catalog.Lists()
     P("catalog: bars", #lists.bars, "buffs", #lists.buffs, why and ("(" .. why .. ")") or "")
     local target = UnitExists("target") and (UnitName("target") or "?") or "none"
@@ -899,8 +907,6 @@ function NS.Debug()
             extra = ("cooldown of %s (checks %s): %s%s via %s, text: %s"):format(tostring(NS.Cooldowns.SpellOf(b)),
                 table.concat(NS.Cooldowns.Candidates(b), ","), tostring(NS.Cooldowns.state[o]),
                 o.cdSpell and (" on " .. o.cdSpell) or "", tostring(o.cdPath or "-"), tostring(o.textPath or "-"))
-        elseif b.source == "cdm" then
-            extra = "item=" .. tostring(b.id and NS.Mirror.HasItem(b.id))
         else
             local ids = {}
             for i, id in ipairs(b.spellIDs or {}) do

@@ -164,7 +164,7 @@ end
 
 -- A new group for an aura that has none to go to, named after what it
 -- tracks. No rebuild here: it's called while lists are being read.
-local AUTO_NAME = { target = "Debuffs", player = "Buffs", cooldown = "Cooldowns", item = "Items", totem = "Summons", cdm = "Bars" }
+local AUTO_NAME = { target = "Debuffs", player = "Buffs", cooldown = "Cooldowns", item = "Items", totem = "Summons" }
 local function AutoGroup(cfg, tag)
     local order = NS.GroupIDs(tag)
     local name = AUTO_NAME[cfg and cfg.source] or "Auras"
@@ -312,12 +312,12 @@ end
 --   "dec1"  12.3          "dec0"  12 (plain digits, 90 stays 90)
 --   "mmss"  12, then 1:30 and 1:02:03 above a minute / an hour
 --   "mmss1" like mmss with one decimal under 10 seconds (4.2)
---   "blizzard"  the game's own text (12 s, 2 m), for copied / aura bars
+--   "blizzard"  (removed with the copied bars: an old save reads as "dec0")
 -- NS.TimeFormatter(fmt): the game's rule formatter for a format (or nil);
 -- the aura container formats its own timers with it, also in combat.
 local fmtCache = {}
 function NS.TimeFormatter(fmt)
-    if fmt == "blizzard" then return nil end
+    if fmt == "blizzard" then fmt = "dec0" end
     if fmtCache[fmt] ~= nil then return fmtCache[fmt] or nil end
     local SU = C_StringUtil
     local R = Enum.NumericRuleFormatRounding
@@ -402,7 +402,7 @@ function NS.IsAuraGroup(gid)
     local ok, spec = pcall(NS.SpecData, NS.SpecKey())
     if not (ok and type(spec) == "table" and type(spec.bars) == "table") then return false end
     for _, b in ipairs(spec.bars) do
-        if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "cdm") then return true end
+        if b.group == gid and (b.source == "player" or b.source == "target") then return true end
     end
     return false
 end
@@ -696,13 +696,14 @@ end
 ----------------------------------------------------------------------------
 
 -- Where a bar gets its aura from:
---   "cdm"    copy the Cooldown Manager's own Tracked Bar (needs id)
 --   "target" your debuff on your target
 --   "player" your buff on yourself
 --   "cooldown" the spell's cooldown: fills up while recovering, full = ready
 --   "totem"  a summon the game counts as a totem (Demonic Tyrant, Dreadstalkers)
 --   "item"   an item's cooldown and count, or an equipment slot (trinkets)
-NS.SOURCES = { "cdm", "target", "player", "cooldown", "totem", "item" }
+-- (T-174: the old source "cdm", a copy of the Cooldown Manager's own Tracked Bar,
+-- is gone: NS.FixCdmBar turns such a bar in old data and imports into one of these)
+NS.SOURCES = { "target", "player", "cooldown", "totem", "item" }
 
 local function ClassData(tag)
     local d = db()
@@ -744,23 +745,11 @@ end
 local function Upgrade(b)
     if not b.spellIDs then b.spellIDs = { b.spellID } end
     if b.mineOnly == nil then b.mineOnly = true end
-    if not b.source then b.source = "cdm" end
-    -- 0.2: a debuff copied from the (broken) Cooldown Manager reads the target
-    if not b.checked02 then
-        b.checked02 = true
-        if b.source == "cdm" and NS.Catalog then
-            for _, id in ipairs(b.spellIDs) do
-                -- the game counts summons as harmful: they get the totem source
-                if NS.Catalog.IsSummon and NS.Catalog.IsSummon(id) then
-                    b.source = "totem"
-                    b.pandemic = false
-                    break
-                elseif NS.Catalog.IsHarmful(id) then
-                    b.source = "target"
-                    break
-                end
-            end
-        end
+    -- a bar with no source (an old save or import) or the removed source "cdm" gets
+    -- the one rule: totem for a summon, target for a debuff, else player
+    if b.source == nil or b.source == "cdm" then
+        NS.FixCdmBar(b)
+        if b.source == nil or b.source == "cdm" then b.source = "player" end   -- (no Catalog yet)
     end
     -- 0.7: target debuffs flag their refresh window unless switched off
     if b.pandemic == nil then b.pandemic = b.source == "target" end
@@ -809,14 +798,13 @@ function NS.HasBar(entry, tag, group)
     return false
 end
 
--- entry: a NS.Catalog entry. kind: the Catalog list it came from ("bars"
--- can copy the Cooldown Manager's own bar; Essential / Utility make cooldown
--- bars), or nil for a bare spell ID. group: where it goes (default: first).
+-- entry: a NS.Catalog entry. kind: the Catalog list it came from ("bars" and
+-- "buffs" make aura bars; Essential / Utility make cooldown bars), or nil for a
+-- bare spell ID. group: where it goes (default: first).
 -- opts (optional, nothing changes without it):
 --   again  true: refuse only when the SAME group already has the aura (not the
 --          spec), so one aura can be an icon in one group and a resource bar in
---          another. A copy that would be a second Cooldown Manager mirror of the
---          same entry becomes a "player" bar (Mirror.Want keeps one bar per entry).
+--          another.
 --   source "player" | "target": the source the bar gets, instead of the one worked out
 --   maxRule true: the bar gets cfg.maxRule (nil by default; see NS.MaxStacks)
 function NS.AddBar(entry, kind, group, tag, opts)
@@ -842,24 +830,10 @@ function NS.AddBar(entry, kind, group, tag, opts)
         source = "totem"
     elseif entry.harmful then
         source = "target"
-    elseif kind == "bars" and entry.id then
-        -- a copy of Blizzard's bar only fills while the Cooldown Manager is on
-        -- (its viewer is hidden and stops updating otherwise): with it off the
-        -- aura container draws the bar instead. Mirror.lua loads after this file,
-        -- so it is looked up now, and "on" / "unknown" change nothing.
-        local M = NS.Mirror
-        local okS, state = false, nil
-        if M and M.CooldownManagerState then okS, state = pcall(M.CooldownManagerState) end
-        if okS and state == "off" then
-            source = "player"
-        else
-            source = "cdm"
-        end
     else
+        -- a buff on the player (also an entry of the Tracked Bars list, kind "bars")
         source = "player"
     end
-    -- a second copy of a mirrored entry (Mirror.Want keeps one bar per entry)
-    if opts and opts.again and source == "cdm" and entry.id and NS.HasBar(entry, tag) then source = "player" end
     local ids = {}
     for i, v in ipairs(entry.spellIDs or { entry.spellID }) do ids[i] = v end
     local list = NS.BarList(tag)
@@ -886,10 +860,13 @@ end
 -- One bar made before summons had their own rule: a known summon (Catalog
 -- C.SUMMONS) saved as an aura bar ("target" or "player") becomes a totem bar,
 -- which shows the summon's timer instead of looking for an aura. Raw fields, links
--- are skipped; "cooldown", "cdm" and "totem" bars stay. Also used on imported bars.
+-- are skipped; "cooldown" and "totem" bars stay. Also used on imported bars (T-174:
+-- it first runs NS.FixCdmBar, so an imported bar of the removed source "cdm" or with
+-- no source comes out as a totem, target or player bar there too).
 function NS.FixSummonBar(b)
     local C = NS.Catalog
     if not (C and C.IsSummon) or type(b) ~= "table" or rawget(b, "ref") then return end
+    NS.FixCdmBar(b)
     local src = rawget(b, "source")
     if (src == "target" or src == "player")
         and (C.IsSummon(rawget(b, "spellID")) or C.IsSummon(rawget(b, "castID"))) then
@@ -898,22 +875,72 @@ function NS.FixSummonBar(b)
     end
 end
 
--- One-time repair (Core.lua Prepare, flag summonsFixed83) of a profile's bars.
--- Every spec's list and every class's shared bars of this profile are looked at
--- directly (no spec or class entry is made; the shared bar a link points to is
--- the one changed).
-function NS.RepairSummonBars(p)
+-- T-174: the source "cdm" (a copy of the Cooldown Manager's own Tracked Bar) is
+-- gone. One raw bar (links are skipped; the shared bar a link points to is fixed
+-- by itself) with no source or the source "cdm" gets the source its spell fits:
+--   "totem" (pandemic off) when any spell ID or cast ID is a known summon (Catalog
+--           C.SUMMONS; the game calls a summon harmful, but it leaves no debuff),
+--   else "target" when the game says any of its spell IDs is harmful (pandemic on
+--           unless the bar already says otherwise),
+--   else "player".
+-- b.id stays (SameBar uses it). Data only, safe in combat. Without the Catalog
+-- nothing is changed and false is returned (Upgrade then falls back to "player",
+-- Core.lua Prepare waits). true when the bar was changed.
+function NS.FixCdmBar(b)
+    local C = NS.Catalog
+    if type(b) ~= "table" or rawget(b, "ref") then return false end
+    local src = rawget(b, "source")
+    if src ~= nil and src ~= "cdm" then return false end
+    if not (C and C.IsSummon and C.IsHarmful) then return false end
+    local ids = rawget(b, "spellIDs")
+    local list = {}
+    if type(ids) == "table" then for _, id in ipairs(ids) do list[#list + 1] = id end end
+    local sid, cid = rawget(b, "spellID"), rawget(b, "castID")
+    if #list == 0 and sid ~= nil then list[1] = sid end
+    local summon = C.IsSummon(sid) or C.IsSummon(cid)
+    local harmful = false
+    for _, id in ipairs(list) do
+        if C.IsSummon(id) then summon = true end
+        if C.IsHarmful(id) then harmful = true end
+    end
+    if summon then
+        rawset(b, "source", "totem")
+        rawset(b, "pandemic", false)
+    elseif harmful then
+        rawset(b, "source", "target")
+        if rawget(b, "pandemic") == nil then rawset(b, "pandemic", true) end
+    else
+        rawset(b, "source", "player")
+    end
+    return true
+end
+
+-- Runs fn on every raw bar of a profile: every spec's list and every class's
+-- shared bars are looked at directly (no spec or class entry is made; the shared
+-- bar a link points to is the one changed).
+local function EachRawBar(p, fn)
     if type(p) ~= "table" then return end
-    local function Fix(list)
+    local function Each(list)
         if type(list) ~= "table" then return end
-        for _, b in ipairs(list) do NS.FixSummonBar(b) end
+        for _, b in ipairs(list) do fn(b) end
     end
     if type(p.specs) == "table" then
-        for _, spec in pairs(p.specs) do Fix(type(spec) == "table" and spec.bars) end
+        for _, spec in pairs(p.specs) do Each(type(spec) == "table" and spec.bars) end
     end
     if type(p.classes) == "table" then
-        for _, cls in pairs(p.classes) do Fix(type(cls) == "table" and cls.bars) end
+        for _, cls in pairs(p.classes) do Each(type(cls) == "table" and cls.bars) end
     end
+end
+
+-- One-time repair (Core.lua Prepare, flag summonsFixed83) of a profile's bars.
+function NS.RepairSummonBars(p)
+    EachRawBar(p, NS.FixSummonBar)
+end
+
+-- One-time migration (Core.lua Prepare, version 9) of a profile's bars: the removed
+-- source "cdm" and a missing source become totem, target or player (NS.FixCdmBar).
+function NS.RepairCdmBars(p)
+    EachRawBar(p, NS.FixCdmBar)
 end
 
 -- every spec of the class, with its list (resolved)

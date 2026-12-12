@@ -209,16 +209,6 @@ local function FindHint()
         Label("ENABLE_COOLDOWN_VIEWER", "Enable Cooldown Manager"))
 end
 
--- how many of your bars copy Blizzard's own bars (they stop when it is off)
-local function CopiesInUse()
-    local M = NS.Mirror
-    if M and M.CopiesInUse then
-        local ok, n = pcall(M.CopiesInUse)
-        if ok and type(n) == "number" then return n end
-    end
-    return 0
-end
-
 local function CooldownManagerState()
     local M = NS.Mirror
     if M and M.CooldownManagerState then
@@ -292,10 +282,6 @@ local function CdmInfo()
     local st, reason = CooldownManagerState()
     if st == "on" then
         local sub = "You would see its icons next to yours."
-        local n = CopiesInUse()
-        if n > 0 then
-            sub = sub .. (" %d of your bars copy Blizzard's bars and stop filling when it is off."):format(n)
-        end
         if state.offFailed then sub = FindHint() end
         return { title = "It is on", sub = sub, off = true }
     elseif st == "off" then

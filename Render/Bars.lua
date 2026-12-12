@@ -38,12 +38,10 @@ local function TimeFmt(s)
     return "dec0"
 end
 
--- our own formatting, as opposed to copying the Cooldown Manager's text
--- "As the Cooldown Manager shows it" copies Blizzard's own text, which only
--- bars copying the Cooldown Manager have; every other bar formats its own
--- (1.2 style when that option is picked).
-local function OwnTimeText(s, o)
-    return s.timeFormat ~= "blizzard" or not (o and o.cfg and o.cfg.source == "cdm")
+-- every bar formats its own time text now (the copied Cooldown Manager bars,
+-- which used the game's own text, are gone); kept as a function for its callers
+local function OwnTimeText()
+    return true
 end
 
 local function ShowFull(fill)
@@ -503,7 +501,7 @@ function Bar:StyleIcon(s)
     self.cd:SetAllPoints(self.icon)
     self.cd:SetAlpha(1)
     pcall(self.cd.SetDrawSwipe, self.cd, s.iconSwipe ~= false)
-    local aura = cfg and (cfg.source == "player" or cfg.source == "cdm" or cfg.source == "target")
+    local aura = cfg and (cfg.source == "player" or cfg.source == "target")
     pcall(self.cd.SetReverse, self.cd, (aura and s.buffSwipeReverse ~= false) and true or false)
 
     local fsz, ssz = NS.FontSize(s, "icons"), NS.StackSize(s, "icons")
@@ -1243,7 +1241,7 @@ D.GREY_IF = {
     { "noTarget", "No enemy target" },
     { "noCombat", "Out of combat" },
 }
-local OWN_DRAWN = { cooldown = true, item = true, totem = true, cdm = true }
+local OWN_DRAWN = { cooldown = true, item = true, totem = true }
 function D.CanGrey(cfg) return cfg ~= nil and OWN_DRAWN[cfg.source] == true end
 
 local function Plain(v) if issecret(v) then return nil end return v end
@@ -1336,7 +1334,6 @@ local function RebuildBody()
         D.pool[#D.pool + 1] = o
     end
     wipe(D.objs)
-    NS.Mirror.Clear()
     NS.Auras.Clear()
     NS.Cooldowns.Clear()
     NS.Totems.Clear()
@@ -1367,9 +1364,7 @@ local function RebuildBody()
             -- spell's segments by Cooldowns.lua
             if o.charges then NS.Cooldowns.Add(o) end
         elseif o.loaded then
-            if cfg.source == "cdm" then
-                if cfg.id then NS.Mirror.Want(cfg.id, o) end
-            elseif cfg.source == "cooldown" then
+            if cfg.source == "cooldown" then
                 NS.Cooldowns.Add(o)
             elseif cfg.source == "totem" then
                 NS.Totems.Add(o)
@@ -1436,7 +1431,7 @@ local function RebuildBody()
         NS.Containers.ApplyOverlays(overlays)
     end
     Mark("overlays")
-    NS.Mirror.Sync()
+    NS.Mirror.ApplyHide()
     NS.Auras.UpdateAll()
     NS.Cooldowns.UpdateAll()
     NS.Totems.Sync()

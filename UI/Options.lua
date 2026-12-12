@@ -136,14 +136,7 @@ local function MediaItems(kind)
     end
 end
 
--- A Cooldown Manager copy whose entry left the Tracked Bars has nothing to copy.
-local function Missing(cfg)
-    if cfg.source ~= "cdm" or InCombatLockdown() then return false end
-    return not (cfg.id and NS.Catalog.InTrackedBars(cfg.id))
-end
-
 local SOURCE_TEXT = {
-    cdm = "Copy the Cooldown Manager's bar",
     target = "My debuff on my target",
     player = "My buff on me",
     cooldown = "Spell cooldown",
@@ -159,7 +152,7 @@ local function TypeOf(cfg)
     if cfg.source == "totem" then return "summon" end
     if cfg.source == "target" then return "debuff" end
     if cfg.source == "player" then return "buff" end
-    -- a Cooldown Manager copy: by its spell
+    -- no source (an old save the data fix has not reached): by its spell
     return NS.Catalog.IsHarmful(cfg.spellID) and "debuff" or "buff"
 end
 
@@ -470,7 +463,6 @@ local function MakeRow(i)
         GameTooltip:AddLine(cfg.name or "?")
         GameTooltip:AddLine(SOURCE_TEXT[cfg.source] or cfg.source, 0.6, 0.8, 1)
         if NS.IsShared(cfg) then GameTooltip:AddLine("All specs: changes (and deleting it) apply to every spec.", 0.5, 0.8, 1, true) end
-        if Missing(cfg) then GameTooltip:AddLine("Not in your Tracked Bars: add it there, or pick another source.", 1, 0.3, 0.3, true) end
         GameTooltip:AddLine("Drag to reorder, or onto another group.", 0.6, 0.6, 0.6, true)
         GameTooltip:Show()
     end)
@@ -530,8 +522,7 @@ local function RefreshTree()
             r.text:SetPoint("RIGHT", r.del, "LEFT", -4, 0)
             UI.SetFont(r.text, 12)
             local name = AuraName(cfg)
-            if Missing(cfg) then name = "|cffff5555" .. name .. "|r"
-            elseif not loaded then name = "|cff808080" .. name .. "|r" end
+            if not loaded then name = "|cff808080" .. name .. "|r" end
             local tags = {}
             if NS.IsShared(cfg) then tags[#tags + 1] = "all" end
             if cfg.talent then tags[#tags + 1] = "talent" end
@@ -689,7 +680,6 @@ local function BuildAuraPage()
             if not c then return "" end
             local bits = { SOURCE_TEXT[c.source] or c.source, "in " .. GroupName(NS.GroupOf(c, Spec())) }
             if c.id then bits[#bits + 1] = "entry " .. c.id end
-            if Missing(c) then bits[#bits + 1] = "|cffff5555not in your Tracked Bars|r" end
             return table.concat(bits, "  ·  ")
         end,
         { { "general", "General" }, { "load", "Load" }, { "stacks", "Stacks & effects" }, { "look", "Look" } },
@@ -733,8 +723,7 @@ local function BuildAuraPage()
     end, HasSel)
     local function CanFollow()
         local c = Sel()
-        return c ~= nil and (c.source == "cooldown" or c.source == "totem" or c.source == "player" or c.source == "target"
-            or c.source == "cdm")
+        return c ~= nil and (c.source == "cooldown" or c.source == "totem" or c.source == "player" or c.source == "target")
     end
     f:Row("Follow the spell's current icon", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and not c.fixedIcon end,
@@ -742,10 +731,6 @@ local function BuildAuraPage()
     end, CanFollow)
     f:Note(function()
         if not CanFollow() then return "Item bars show the item's own icon." end
-        local c = Sel()
-        if c and c.source == "cdm" then
-            return "On: the icon the Cooldown Manager shows, procs and talents included. Off: always the icon picked when it was added (the timer and stacks still follow)."
-        end
         return "When a talent, proc or pet turns the spell into another one, the bar shows the new icon. Off: always the icon picked when it was added."
     end, 26)
     local function InResources()
@@ -793,7 +778,7 @@ local function BuildAuraPage()
             local c = Sel()
             local out = {}
             for _, k in ipairs(NS.SOURCES) do
-                local fits = (k ~= "cdm" or (c and c.id)) and (k ~= "item" or (c and (c.itemID or c.slot)))
+                local fits = k ~= "item" or (c and (c.itemID or c.slot))
                 if fits then out[#out + 1] = { SOURCE_TEXT[k], k } end
             end
             return out
@@ -962,7 +947,7 @@ local function BuildAuraPage()
         if not c then return "" end
         if c.charges then return "A charges bar is segments, not an icon: nothing to grey out." end
         if not NS.Display.CanGrey(c) then
-            return "Only for cooldowns, items, summons and Cooldown Manager copies: the game draws buff and debuff icons itself, and addon code can't change them in combat."
+            return "Only for cooldowns, items and summons: the game draws buff and debuff icons itself, and addon code can't change them in combat."
         end
         return "The icon turns grey while any ticked condition is true."
     end)
@@ -1839,7 +1824,6 @@ local TIME_FORMATS = function()
         { "12.3 (one decimal)", "dec1" },
         { "12, then 1:30 (m:ss above a minute)", "mmss" },
         { "4.2 under 10 s, then 12, then 1:30", "mmss1" },
-        { "12 s / 2 m (the game's own style)", "blizzard" },
     }
 end
 
@@ -3037,7 +3021,7 @@ local function BuildGeneralPage()
         end)
     end)
     f:Note(function()
-        return "Blizzard's Tracked Bars must stay shown (visibility Always in Edit Mode) for copied bars to update; hiding sets their opacity to 0."
+        return "Hiding sets Blizzard's Tracked Bars to opacity 0; they stay where they are."
     end, 30)
     f:Section("This window")
     f:Row("Welcome guide", function(cell)
