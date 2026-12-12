@@ -2639,7 +2639,7 @@ end
 -- work on> }, for the buff list. Every Resources.lua call is guarded: a missing one just
 -- leaves that feature out of the sample.
 ----------------------------------------------------------------------------
-local SAMPLE_H = 250
+local SAMPLE_H = 270
 -- T-211: the key of the class resource's point colours ("SoulShards", "ComboPoints", ... "Runes"):
 -- NS.Resources.ClassKey() once Tracker has it, else the Enum.PowerType name of the class power
 local function ResClassKey()
@@ -2777,6 +2777,17 @@ local function BuildResourceSample(fr, W, edit)
     rule:SetPoint("TOPLEFT", 0, -44)
     rule:SetPoint("TOPRIGHT", 0, -44)
 
+    -- T-236: the sample is drawn in a PREVIEW box under the controls, like the group previews
+    -- (field background, line outline, a small PREVIEW label); the bars are centred in it
+    local BOX_W, BOX_H = W - 12, SAMPLE_H - 56
+    local pbox = CreateFrame("Frame", nil, fr)
+    pbox:SetFrameLevel(fr:GetFrameLevel())
+    pbox:SetPoint("TOPLEFT", 6, -50)
+    pbox:SetSize(BOX_W, BOX_H)
+    UI.Tex(pbox, "BACKGROUND", C.field):SetAllPoints()
+    UI.Outline(pbox, C.line)
+    UI.Text(pbox, "PREVIEW", 9, C.dim):SetPoint("TOPLEFT", 8, -6)
+
     -- the sample bars: a label, then the bar
     local items = {}
     -- T-228: a point of the class resource (segments look) is clickable: it adds a "point N" colour
@@ -2834,7 +2845,7 @@ local function BuildResourceSample(fr, W, edit)
     local function Item(i)
         local it = items[i]
         if not it then
-            it = { label = UI.Text(fr, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {},
+            it = { label = UI.Text(pbox, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {},
                 sliceFill = {}, sliceBG = {}, hits = {} }
             it.box = CreateFrame("Frame", nil, fr)
             it.lineHost = CreateFrame("Frame", nil, it.box)
@@ -2964,25 +2975,32 @@ local function BuildResourceSample(fr, W, edit)
         end
         if cn then specs[#specs + 1] = { key = "class", name = "Class resource", cfg = s.class, class = true, n = cn, rgb = cRGB } end
 
-        -- sizes: the player's own, scaled down to fit the panel (width and total height)
-        local maxW, need = 1, 0
+        -- sizes: the player's own, scaled down to fit the PREVIEW box (width and total height). Each
+        -- label + bar is 16 + h + 8 tall; the stack is centred in the box under its PREVIEW label.
+        local maxW, sumH = 1, 0
         for _, sp in ipairs(specs) do
             maxW = math.max(maxW, sp.cfg.width or 240)
-            need = need + (sp.cfg.height or 10) + 22
+            sumH = sumH + (sp.cfg.height or 10)
         end
-        local kw = math.min(1, (W - 40) / maxW)
-        local kh = math.min(1, (SAMPLE_H - 66) / math.max(1, need))
+        local kw = math.min(1, (BOX_W - 24) / maxW)
+        local kh = math.min(1, math.max(0.05, (BOX_H - 18 - 8 - (24 * #specs - 8)) / math.max(1, sumH)))
         local k = math.min(kw, kh)
         local bpx = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) or 0
-        local y = -54
+        local stack = -8
+        for _, sp in ipairs(specs) do
+            sp.w = math.max(20, math.floor((sp.cfg.width or 240) * kw))
+            sp.h = math.max(2 * bpx + 2, math.floor((sp.cfg.height or 10) * k + 0.5))
+            stack = stack + 16 + sp.h + 8
+        end
+        local y = -(18 + math.max(0, math.floor((BOX_H - 18 - 6 - stack) / 2)))
         for i, sp in ipairs(specs) do
             stage = sp.name
             local it = Item(i)
             local cfg = sp.cfg
-            local w = math.max(20, math.floor((cfg.width or 240) * kw))
-            local h = math.max(2 * bpx + 2, math.floor((cfg.height or 10) * k + 0.5))
+            local w, h = sp.w, sp.h
+            local x = math.max(0, math.floor((BOX_W - w) / 2))      -- centred; the label stands on the bar's left edge
             it.label:ClearAllPoints()
-            it.label:SetPoint("TOPLEFT", 12, y)
+            it.label:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
             it.label:SetText(sp.name)
             it.label:Show()
             y = y - 16
@@ -3007,7 +3025,7 @@ local function BuildResourceSample(fr, W, edit)
                 StyleBar(b, s, w, h, bpx)
                 b.frame:SetParent(fr)
                 b.frame:ClearAllPoints()
-                b.frame:SetPoint("TOPLEFT", 12, y)
+                b.frame:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
                 b.frame:Show()
                 b.sb:SetValue(frac)
                 b.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
@@ -3052,7 +3070,7 @@ local function BuildResourceSample(fr, W, edit)
                 Marks(it.plines, it.bar.over, {}, 1)
                 it.bar.text:SetText("")
                 it.box:ClearAllPoints()
-                it.box:SetPoint("TOPLEFT", 12, y)
+                it.box:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
                 it.box:SetSize(w, h)
                 it.box:Show()
                 -- lines as Resources.lua places them: inside the border in the one-bar look, over the
