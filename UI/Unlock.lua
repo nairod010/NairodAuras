@@ -9,7 +9,13 @@
 --   anchors : a group's position is "this point of mine, on that point of
 --             that frame, plus x / y": the screen, another group, or any
 --             named frame (the Cooldown Manager's bars, unit frames...)
--- Leaves on Escape, Lock & save, or entering combat.
+--   session : a snapshot of every place when unlock mode opens, and an undo
+--             stack (one entry per drag, nudge burst, anchor change, Place,
+--             Center, Reset or width match). Undo / Ctrl+Z steps back, Cancel
+--             puts everything back and leaves, Lock & save keeps it.
+--   panel   : under the toolbar, for the selected mover: X / Y, points, anchor
+-- Leaves on Escape (keeps), Cancel (reverts), or Lock & save (keeps). Combat
+-- pauses it (movers hidden, the session and its undo kept) until the fight ends.
 local ADDON, NS = ...
 
 local U = {}
@@ -89,6 +95,259 @@ local function Settings()
     if s.dark == nil then s.dark = true end
     if s.coords == nil then s.coords = true end
     return s
+end
+
+----------------------------------------------------------------------------
+-- Session: the snapshot taken when unlock mode opens, and the undo stack.
+-- Session-only (never saved). A state is, for every group and every extra
+-- (resource bars, cast bar, GCD bar): its place (pos), the place a setup laid
+-- it at (laid) and its width match, plus the width keys a match can change.
+-- The pos / laid TABLES are kept as well as copies of their values: a drag
+-- changes a pos in place, and other code (Layouts' records) holds the tables,
+-- so a restore writes the old values back into the same tables.
+----------------------------------------------------------------------------
+
+local snap                                      -- the state when unlock mode opened
+local undoStack = {}                            -- states from before each action (newest last)
+local UNDO_MAX = 80
+local sessionDb, sessionSpec                    -- what the snapshot belongs to
+local toolbar                                   -- (built below; the undo stack's changes redraw it)
+local WIDTH_KEYS = { "width", "height", "iconWidth", "iconSize", "iconHeight" }
+
+-- (T-170) The size settings of an extra (resource bar, cast bar, GCD bar): its own
+-- table in the profile, and the range the options sliders give it
+local SIZE_RANGE = {          -- { widthMin, widthMax, heightMin, heightMax }
+    bars = { 60, 600, 6, 60 },          -- Bar groups page
+    icons = { 12, 128, 12, 128 },       -- Icon groups page (icon width / height)
+    resources = { 40, 600, 4, 60 },     -- the groups of extra resources
+    power = { 40, 800, 2, 60 },         -- Resources page (power, class and the other bars)
+    cast = { 20, 800, 2, 80 },          -- cast bar and GCD bar
+}
+local function ExtraSizeTable(id)
+    local key = type(id) == "string" and id:match("^res:(.+)$")
+    if not key or not NS.db then return nil end
+    if key == "cast" or key == "gcd" then
+        local t = NS.db.castbars and NS.db.castbars[key]
+        return type(t) == "table" and t or nil, "cast"
+    end
+    local t = NS.db.resources and NS.db.resources[key]
+    return type(t) == "table" and t or nil, "power"
+end
+-- lay an extra out again after its size changed (what the options' Re() does)
+local function ExtraLayout(id)
+    local _, kind = ExtraSizeTable(id)
+    if kind == "cast" then
+        if NS.Castbars and NS.Castbars.Layout then NS.Castbars.Layout() end
+    elseif NS.Resources and NS.Resources.Layout then
+        NS.Resources.Layout()
+    end
+end
+
+local function Copy(t)
+    if type(t) == "table" then return NS.CopyTable(t) end
+    return t
+end
+
+local function Same(a, b)
+    if type(a) ~= type(b) then return false end
+    if type(a) ~= "table" then return a == b end
+    for k, v in pairs(a) do
+        if not Same(v, b[k]) then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
+local function SessionIDs()
+    local ids = {}
+    for _, gid in ipairs(NS.GroupIDs()) do
+        if NS.Group(gid) then ids[#ids + 1] = gid end
+    end
+    for id in pairs(U.extra) do ids[#ids + 1] = id end
+    return ids
+end
+
+local function CaptureOne(id)
+    local rec = U.extra[id]
+    if rec then
+        local st = { extra = true }
+        local p = rec.pos()
+        -- a place worked out by the bar (a view with a metatable) is "automatic":
+        -- that, not its measured numbers, is what goes back
+        if p == nil then st.noPos = true
+        elseif getmetatable(p) then st.posC = { auto = true }
+        else st.posC = Copy(p) end
+        local m = rec.match and rec.match()
+        st.matchC = Copy(m)
+        local t = ExtraSizeTable(id)
+        if t then st.size = { w = t.width, h = t.height } end
+        return st
+    end
+    local g = NS.Group(id)
+    if not g then return nil end
+    local st = { g = g, pos = g.pos, posC = Copy(g.pos), laid = g.laid, laidC = Copy(g.laid), matchC = Copy(g.match), sty = {} }
+    if type(g.style) == "table" then
+        for _, k in ipairs(WIDTH_KEYS) do st.sty[k] = g.style[k] end
+    end
+    return st
+end
+
+local function Capture()
+    local map = {}
+    for _, id in ipairs(SessionIDs()) do map[id] = CaptureOne(id) end
+    return map
+end
+
+-- does the state `a` differ from `b` in anything a restore would change?
+local function Differs(a, b)
+    for id, sa in pairs(a) do
+        local sb = b[id]
+        if sb then
+            if not (Same(sa.posC, sb.posC) and Same(sa.laidC, sb.laidC) and Same(sa.matchC, sb.matchC)
+                and Same(sa.sty, sb.sty) and Same(sa.size, sb.size)) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function Fill(t, values)
+    for k in pairs(t) do t[k] = nil end
+    for k, v in pairs(values) do t[k] = Copy(v) end
+end
+
+-- Put a state back: pos, laid and match together, then draw, settle the widths
+-- and lay out again what follows (the groups below move back with it).
+local function Restore(map)
+    local styled = false
+    local resized = {}                           -- extras whose size was put back
+    for id, st in pairs(map) do
+        if st.extra then
+            local rec = U.extra[id]
+            if rec then
+                if not st.noPos then rec.setPos(Copy(st.posC)) end
+                if rec.setMatch then rec.setMatch(Copy(st.matchC)) end
+                local t = st.size and ExtraSizeTable(id)
+                if t and (t.width ~= st.size.w or t.height ~= st.size.h) then
+                    t.width, t.height = st.size.w, st.size.h      -- (T-170) a typed size goes back too
+                    resized[#resized + 1] = id
+                end
+            end
+        else
+            local g = NS.Group(id)
+            if g and g == st.g then
+                if st.pos then Fill(st.pos, st.posC); g.pos = st.pos else g.pos = nil end
+                if st.laid then Fill(st.laid, st.laidC); g.laid = st.laid else g.laid = nil end
+                g.match = Copy(st.matchC)
+                if type(g.style) == "table" then
+                    for _, k in ipairs(WIDTH_KEYS) do
+                        if g.style[k] ~= st.sty[k] then g.style[k] = st.sty[k]; styled = true end
+                    end
+                end
+            end
+        end
+    end
+    local laidOut = {}
+    for _, id in ipairs(resized) do
+        local _, kind = ExtraSizeTable(id)
+        if not laidOut[kind] then laidOut[kind] = true; ExtraLayout(id) end
+    end
+    ApplyAll()
+    if styled then
+        NS.Display.StyleAll()
+        if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
+    end
+    if (styled or #resized > 0) and NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    if U.SyncWidths then U.SyncWidths() end
+    local L = NS.Layouts
+    if L and L.StackChanged then L.StackChanged() end
+    U.Refresh()
+end
+
+local function TakeSnapshot()
+    snap = Capture()
+    sessionDb, sessionSpec = NS.db, tostring(NS.SpecKey())
+    undoStack = {}
+end
+
+-- a profile or a spec change makes the old snapshot and stack someone else's
+local function CheckSession()
+    if not U.active then return end
+    if snap == nil or sessionDb ~= NS.db or sessionSpec ~= tostring(NS.SpecKey()) then TakeSnapshot() end
+end
+
+local function Commit(before)
+    if not before then return end
+    local now = Capture()
+    if not Differs(before, now) then return end
+    undoStack[#undoStack + 1] = before
+    if #undoStack > UNDO_MAX then table.remove(undoStack, 1) end
+    if toolbar and not U.paused then toolbar.Refresh() end    -- (a pause draws nothing; Resume does)
+end
+
+-- a run of arrow presses is one entry: it closes after a short pause, or when
+-- anything else starts
+local nudge, nudgeGid, nudgeGen = nil, nil, 0
+local function FlushNudge()
+    nudgeGen = nudgeGen + 1
+    if not nudge then return end
+    local before = nudge
+    nudge = nil
+    Commit(before)
+end
+
+-- run fn as one undo entry (calls inside it are part of it)
+local tracking = 0
+local function Track(fn, ...)
+    if not U.active or tracking > 0 then return fn(...) end
+    FlushNudge()
+    CheckSession()
+    local before = Capture()
+    tracking = tracking + 1
+    local ok, a, b = pcall(fn, ...)
+    tracking = tracking - 1
+    Commit(before)
+    if not ok then error(a, 0) end
+    return a, b
+end
+
+function U.CanUndo() return #undoStack > 0 end
+
+function U.Undo()
+    if not U.active or U.paused or InCombatLockdown() then return end
+    FlushNudge()
+    CheckSession()
+    local before = table.remove(undoStack)
+    if before then Restore(before) end
+    if toolbar then toolbar.Refresh() end
+end
+
+-- everything back to how it was when unlock mode opened, and leave
+function U.Cancel()
+    if not U.active then return end
+    if InCombatLockdown() then return end
+    CheckSession()
+    nudge = nil
+    nudgeGen = nudgeGen + 1
+    if snap then Restore(snap) end
+    U.Exit()
+end
+
+-- arrow keys: one nudge entry for a whole run of presses
+function U.Nudge(gid, dx, dy)
+    if not U.active or U.paused then return end
+    CheckSession()
+    if nudge and nudgeGid ~= gid then FlushNudge() end
+    if not nudge then nudge, nudgeGid = Capture(), gid end
+    U.Move(gid, dx, dy)
+    nudgeGen = nudgeGen + 1
+    local gen = nudgeGen
+    C_Timer.After(0.6, function()
+        if gen == nudgeGen then FlushNudge() end
+    end)
 end
 
 ----------------------------------------------------------------------------
@@ -464,11 +723,115 @@ function U.Place(gid, side)
     U.Refresh()
 end
 
+-- Typed X / Y (the selected mover's panel): whole pixels, either may be nil
+function U.SetXY(gid, x, y)
+    local g = Grp(gid)
+    if not g then return end
+    g.pos = g.pos or { point = "CENTER", x = 0, y = 0 }
+    if x then g.pos.x = math.floor(x + 0.5) end
+    if y then g.pos.y = math.floor(y + 0.5) end
+    ApplyAll()
+    U.Refresh()
+end
+
+-- (T-170) The size boxes of the selected-mover panel.
+-- U.SizeInfo(gid): what can be typed for this mover, or nil (nothing sized)
+--   { kind, w, h, wMin, wMax, hMin, hMax, wLocked, square }
+--   Bar and resource groups: the style's width / height. Icon groups: the icon's
+--   width / height (iconWidth / iconHeight, or the one iconSize while the style is square:
+--   either box then sets both, as the Options page does). Extras: their own width /
+--   height setting. The ranges are the options sliders'. The width box is locked while
+--   the group matches its anchor's width (it follows the anchor).
+function U.SizeInfo(gid)
+    local rec = U.extra[gid]
+    if rec then
+        local t, rk = ExtraSizeTable(gid)
+        if not (t and type(t.width) == "number" and type(t.height) == "number") then return nil end
+        local r = SIZE_RANGE[rk]
+        return { kind = "extra", t = t, w = t.width, h = t.height, wMin = r[1], wMax = r[2], hMin = r[3], hMax = r[4],
+            wLocked = U.Matching(gid) }
+    end
+    local g = NS.Group(gid)
+    local s = g and g.style
+    if type(s) ~= "table" then return nil end
+    if s.display == "icons" then
+        local r = SIZE_RANGE.icons
+        local w, h = s.iconWidth or s.iconSize, s.iconHeight or s.iconSize
+        if type(w) ~= "number" or type(h) ~= "number" then return nil end
+        return { kind = "icons", s = s, w = w, h = h, wMin = r[1], wMax = r[2], hMin = r[3], hMax = r[4],
+            wLocked = U.Matching(gid), square = s.iconWidth == nil and s.iconHeight == nil }
+    end
+    local r = SIZE_RANGE[s.display == "resources" and "resources" or "bars"]
+    if type(s.width) ~= "number" or type(s.height) ~= "number" then return nil end
+    return { kind = "bars", s = s, w = s.width, h = s.height, wMin = r[1], wMax = r[2], hMin = r[3], hMax = r[4],
+        wLocked = U.Matching(gid) }
+end
+
+-- Set a group's width ("w") or height ("h") to a whole number, clamped to the
+-- slider's range; restyle it live (the calls the Options page makes), lay out
+-- the stack again (a taller bar or icon moves what hangs above and below it:
+-- Layouts.StackChanged) and tell the /mab window. One undo entry (Track below).
+-- Returns the number that was set, or nil.
+function U.SetSize(gid, which, v)
+    local info = U.SizeInfo(gid)
+    if not info or type(v) ~= "number" or v ~= v or InCombatLockdown() then return nil end
+    if which == "w" and info.wLocked then return nil end
+    v = math.floor(v + 0.5)
+    if which == "w" then v = math.max(info.wMin, math.min(info.wMax, v))
+    else v = math.max(info.hMin, math.min(info.hMax, v)) end
+    if info.kind == "extra" then
+        info.t[which == "w" and "width" or "height"] = v
+        ExtraLayout(gid)
+        if U.QueueSync then U.QueueSync() end
+    else
+        local s = info.s
+        if info.kind == "icons" then
+            if info.square then s.iconSize = v else s[which == "w" and "iconWidth" or "iconHeight"] = v end
+        else
+            s[which == "w" and "width" or "height"] = v
+        end
+        NS.Display.StyleAll()
+        if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
+        if U.QueueSync then U.QueueSync() end
+    end
+    ApplyAll()
+    local L = NS.Layouts
+    if L and L.StackChanged then L.StackChanged() end
+    U.Refresh()
+    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    return v
+end
+
+-- The cog's "Reset position": a group goes back where its look or layout laid
+-- it (Layouts' laid record); only a group that was never laid goes to the
+-- default place. The groups below follow (StackChanged). Out of combat only.
+function U.ResetPosition(gid)
+    local g = Grp(gid)
+    if not g or InCombatLockdown() then return end
+    local L = NS.Layouts
+    if not (L and L.ResetToLaid and L.ResetToLaid(gid)) then
+        g.pos = U.extra[gid] and U.extra[gid].defaultPos() or NS.CopyTable(NS.DEFAULTS.pos)
+    end
+    ApplyAll()
+    if L and L.StackChanged then L.StackChanged() end
+    U.Refresh()
+end
+
+-- every change of a place or a match is one undo entry
+for _, name in ipairs({ "Reanchor", "Center", "Place", "SetMatch", "SetXY", "SetSize", "ResetPosition" }) do
+    local raw = U[name]
+    U[name] = function(...) return Track(raw, ...) end
+end
+
 ----------------------------------------------------------------------------
 -- Overlay: backdrop, grid, guides
 ----------------------------------------------------------------------------
 
-local overlay, gridLines, guides, toolbar
+local overlay, gridLines, guides      -- (toolbar: declared with the session above)
+local panel                           -- the selected mover's panel (under the toolbar)
+local PanelRefresh                    -- fills it (set when the toolbar is built)
+local UpdateLinks, HideLinks          -- (T-170) the anchor lines (defined after the movers)
+function U.Typing() return false end  -- (replaced when the panel is built: an X / Y box has the keys)
 
 local function BuildOverlay()
     overlay = CreateFrame("Frame", "MyAuraBarsUnlock", UIParent)
@@ -495,7 +858,13 @@ local function BuildOverlay()
     overlay.top:SetScript("OnKeyDown", function(self, key)
         local step = IsShiftKeyDown() and 10 or 1
         local d = ({ UP = { 0, step }, DOWN = { 0, -step }, LEFT = { -step, 0 }, RIGHT = { step, 0 } })[key]
-        if key == "ESCAPE" and U.Picking() then
+        if U.paused or U.Typing() then
+            -- a box has the keys (an edit box takes them itself; this is the safety net)
+            self:SetPropagateKeyboardInput(true)
+        elseif key == "Z" and IsControlKeyDown() then
+            self:SetPropagateKeyboardInput(false)
+            U.Undo()
+        elseif key == "ESCAPE" and U.Picking() then
             self:SetPropagateKeyboardInput(false)
             U.StopPick()
         elseif key == "ESCAPE" then
@@ -503,7 +872,7 @@ local function BuildOverlay()
             U.Exit()
         elseif d and U.selected then
             self:SetPropagateKeyboardInput(false)
-            U.Move(U.selected, d[1], d[2])
+            U.Nudge(U.selected, d[1], d[2])
         else
             self:SetPropagateKeyboardInput(true)
         end
@@ -648,10 +1017,12 @@ end
 local function StartDrag(m)
     local gid = m.gid
     U.Select(gid)
+    FlushNudge()
+    CheckSession()
     local g = Grp(gid)
     local scale = UIParent:GetEffectiveScale()
     local cx, cy = GetCursorPosition()
-    m.drag = { x = cx / scale, y = cy / scale, px = g.pos.x or 0, py = g.pos.y or 0, rect = Rect(m) }
+    m.drag = { x = cx / scale, y = cy / scale, px = g.pos.x or 0, py = g.pos.y or 0, rect = Rect(m), before = Capture() }
     m:SetScript("OnUpdate", function()
         local d = m.drag
         if not d or not d.rect then return end
@@ -673,14 +1044,18 @@ end
 
 local function StopDrag(m)
     m:SetScript("OnUpdate", nil)
+    local before = m.drag and m.drag.before
     m.drag = nil
     guides[1]:Hide()
     guides[2]:Hide()
+    Commit(before)                              -- one entry per drag (none if it did not move)
     U.Refresh()
 end
 
-local function PointMenu(root, title, current, onPick)
-    local sub = root:CreateButton(title)
+-- flat: the nine points are the menu itself (the panel's buttons), not a submenu
+local function PointMenu(root, title, current, onPick, flat)
+    local sub = flat and root or root:CreateButton(title)
+    if flat then root:CreateTitle(title) end
     for _, p in ipairs(POINTS) do
         sub:CreateRadio(POINT_NAMES[p], function() return current() == p end, function() onPick(p) end, p)
     end
@@ -980,11 +1355,7 @@ local function CogMenu(owner, gid)
         GrowMenu(root, gid)
         root:CreateDivider()
         root:CreateButton("Center on screen", function() U.Center(gid) end)
-        root:CreateButton("Reset position", function()
-            Grp(gid).pos = U.extra[gid] and U.extra[gid].defaultPos() or NS.CopyTable(NS.DEFAULTS.pos)
-            ApplyAll()
-            U.Refresh()
-        end)
+        root:CreateButton("Reset position", function() U.ResetPosition(gid) end)
     end, { cursor = true })
 end
 
@@ -1067,16 +1438,27 @@ function U.RefreshMover(gid)
     m.fname:SetText(fr and fr:GetName() or "")
     m.fname:SetShown(sel)
     m.coords:SetText(("%d, %d"):format(p.x or 0, p.y or 0))
+    if sel and PanelRefresh then PanelRefresh() end
+    if sel and UpdateLinks then UpdateLinks() end
 end
 
 function U.Select(gid)
+    if U.selected ~= gid and panel then
+        -- keys go to the movers again: a box left with the focus would keep the arrows
+        panel.x.eb:ClearFocus()
+        panel.y.eb:ClearFocus()
+        panel.w.eb:ClearFocus()
+        panel.h.eb:ClearFocus()
+    end
     U.selected = gid
     for id in pairs(U.movers) do U.RefreshMover(id) end
+    if PanelRefresh then PanelRefresh() end
+    if UpdateLinks then UpdateLinks() end
 end
 
 -- movers for the groups of the spec being played
 function U.Refresh()
-    if not U.active then return end
+    if not U.active or U.paused then return end
     local live = {}
     for _, gid in ipairs(NS.GroupIDs()) do
         if NS.IsLiveGroup(gid) then
@@ -1099,6 +1481,123 @@ function U.Refresh()
     end
     if U.selected and not live[U.selected] then U.selected = nil end
     if toolbar then toolbar.Refresh() end
+    if UpdateLinks then UpdateLinks() end
+end
+
+----------------------------------------------------------------------------
+-- (T-170) Anchor lines: for the selected mover (which a drag or a nudge selects
+-- first), a line from its anchor point to the point of what it hangs from, and
+-- dimmer ones from the movers that hang from it. Blizzard line textures
+-- (Frame:CreateLine, SetStartPoint / SetEndPoint, SetThickness), anchored to the
+-- mover frames themselves, so they follow a drag without being redrawn: they are
+-- only set up again when the relations change. One level of followers.
+-- Decision: no line to the screen (a group anchored to the screen has no line:
+-- the panel says "Anchored to: Screen"); a long line across the screen to its
+-- centre would hide more than it shows.
+----------------------------------------------------------------------------
+
+local lineHolder, linePool, linkSig = nil, {}, nil
+local OPPOSITE = { TOP = "BOTTOM", BOTTOM = "TOP", LEFT = "RIGHT", RIGHT = "LEFT" }
+
+local function LineAt(i)
+    local e = linePool[i]
+    if e then return e end
+    if not lineHolder then
+        lineHolder = CreateFrame("Frame", nil, overlay.top)
+        lineHolder:SetAllPoints(UIParent)
+        lineHolder:SetFrameLevel(overlay.top:GetFrameLevel() + 40)
+    end
+    e = { line = lineHolder:CreateLine(nil, "OVERLAY"), a = lineHolder:CreateTexture(nil, "OVERLAY"),
+        b = lineHolder:CreateTexture(nil, "OVERLAY") }
+    linePool[i] = e
+    return e
+end
+
+HideLinks = function()
+    linkSig = nil
+    for _, e in ipairs(linePool) do
+        e.line:Hide(); e.a:Hide(); e.b:Hide()
+    end
+end
+
+-- what the selected mover is joined to: { from, fp, to, tp, dim } (frames, points)
+local function LinkList(gid)
+    local out = {}
+    local g, m = Grp(gid), U.movers[gid]
+    if not (g and m and m:IsShown()) then return out end
+    local p = g.pos or {}
+    local rel = p.relTo
+    if rel and rel ~= "UIParent" then
+        local target
+        local other = type(rel) == "string" and rel:match("^group:(.+)$")
+        if other then
+            local om = U.movers[EffectiveGroup(other)]
+            target = om and om:IsShown() and om or nil
+        else
+            local f = U.Resolve(rel, p, Placed(gid))
+            target = f ~= UIParent and f or nil
+        end
+        if target and target ~= m then
+            out[#out + 1] = { from = m, fp = p.point or "CENTER", to = target, tp = p.relPoint or p.point or "CENTER" }
+        end
+    end
+    -- the ones that follow it: hung from it, or laid under it by the stack (their
+    -- place is still the laid one; Layouts.lua g.laid.ref names what they hung from)
+    local key = "group:" .. gid
+    for id, om in pairs(U.movers) do
+        if id ~= gid and om:IsShown() then
+            local o = Grp(id)
+            local op = o and o.pos
+            if type(op) == "table" then
+                local l = o.laid
+                if op.relTo == key then
+                    out[#out + 1] = { from = om, fp = op.point or "CENTER", to = m, tp = op.relPoint or op.point or "CENTER", dim = true }
+                elseif not U.extra[id] and type(l) == "table" and l.ref == key and op.relTo == "UIParent"
+                    and op.x == l.x and op.y == l.y then
+                    local fp = l.point or "TOP"
+                    out[#out + 1] = { from = om, fp = fp, to = m, tp = OPPOSITE[fp] or fp, dim = true }
+                end
+            end
+        end
+    end
+    return out
+end
+
+UpdateLinks = function()
+    if not (U.active and not U.paused and overlay and U.selected) then
+        if #linePool > 0 then HideLinks() end
+        return
+    end
+    local list = LinkList(U.selected)
+    local parts = {}
+    for i, l in ipairs(list) do
+        parts[i] = tostring(l.from) .. l.fp .. tostring(l.to) .. l.tp .. (l.dim and "d" or "")
+    end
+    local sig = table.concat(parts, "|")
+    if sig == linkSig then return end
+    linkSig = sig
+    local c = C.accent
+    for i, l in ipairs(list) do
+        local e = LineAt(i)
+        local a, size = l.dim and 0.35 or 0.85, l.dim and 4 or 6
+        e.line:SetColorTexture(c[1], c[2], c[3], a)
+        e.line:SetThickness(l.dim and 1 or 2)
+        e.line:SetStartPoint(l.fp, l.from, 0, 0)
+        e.line:SetEndPoint(l.tp, l.to, 0, 0)
+        e.line:Show()
+        for _, d in ipairs({ { e.a, l.from, l.fp }, { e.b, l.to, l.tp } }) do
+            local t = d[1]
+            t:ClearAllPoints()
+            t:SetColorTexture(c[1], c[2], c[3], math.min(1, a + 0.15))
+            t:SetSize(size, size)
+            t:SetPoint("CENTER", d[2], d[3], 0, 0)
+            t:Show()
+        end
+    end
+    for i = #list + 1, #linePool do
+        local e = linePool[i]
+        e.line:Hide(); e.a:Hide(); e.b:Hide()
+    end
 end
 
 ----------------------------------------------------------------------------
@@ -1115,7 +1614,7 @@ local function BuildToolbar()
     local title = UI.Text(toolbar, "NairodCDM  ·  Unlock", 13, C.accent)
     title:SetPoint("LEFT", 14, 0)
 
-    local x = 200
+    local x = 190
     local buttons = {}
     local function Add(w, label, onClick, style)
         local b = UI.Button(toolbar, "", w, 26, function() onClick(); toolbar.Refresh() end, style)
@@ -1125,21 +1624,26 @@ local function BuildToolbar()
         return b
     end
     local s = Settings()
-    Add(80, function() return "Exit" end, function() U.Exit() end)
-    Add(110, function() return "Grid: " .. s.grid end, function()
+    -- Undo steps back one change; Cancel (the old "Exit") puts everything back
+    -- to how it was when unlock mode opened and leaves; Lock & save keeps it
+    local undoBtn = Add(64, function()
+        return #undoStack > 0 and ("Undo (" .. #undoStack .. ")") or "Undo"
+    end, function() U.Undo() end)
+    Add(70, function() return "Cancel" end, function() U.Cancel() end, "danger")
+    Add(100, function() return "Grid: " .. s.grid end, function()
         s.grid = ({ on = "dim", dim = "off", off = "on" })[s.grid] or "on"
         DrawGrid()
     end)
-    Add(80, function() return "Size " .. s.gridSize end, function()
+    Add(72, function() return "Size " .. s.gridSize end, function()
         s.gridSize = ({ [16] = 32, [32] = 64, [64] = 16 })[s.gridSize] or 32
         DrawGrid()
     end)
-    Add(90, function() return "Snap: " .. (s.snap and "on" or "off") end, function() s.snap = not s.snap end)
-    Add(110, function() return "Backdrop: " .. (s.dark and "on" or "off") end, function()
+    Add(82, function() return "Snap: " .. (s.snap and "on" or "off") end, function() s.snap = not s.snap end)
+    Add(106, function() return "Backdrop: " .. (s.dark and "on" or "off") end, function()
         s.dark = not s.dark
         DrawGrid()
     end)
-    Add(110, function() return "Coords: " .. (s.coords and "on" or "off") end, function()
+    Add(100, function() return "Coords: " .. (s.coords and "on" or "off") end, function()
         s.coords = not s.coords
         U.Refresh()
     end)
@@ -1154,13 +1658,136 @@ local function BuildToolbar()
     local hintText = UI.Text(hintBox, "", 13, C.text, "CENTER")
     hintText:SetPoint("CENTER")
     hintBox:Hide()
+
+    -- The selected mover's panel, under the toolbar: its name, X and Y (whole
+    -- pixels, Enter applies), my point, their point and what it is anchored to.
+    -- The two point buttons and the anchor button open the cog's own menus.
+    panel = CreateFrame("Frame", nil, toolbar)
+    -- (T-170) A second row: the group's width and height ("W" / "H"), whole numbers
+    -- clamped to the options sliders' ranges.
+    panel:SetSize(700, 92)
+    panel:SetPoint("TOP", toolbar, "BOTTOM", 0, -6)
+    UI.Tex(panel, "BACKGROUND", { 0.05, 0.06, 0.07, 0.95 }):SetAllPoints()
+    UI.Outline(panel, { C.accent[1], C.accent[2], C.accent[3], 0.5 })
+    panel.name = UI.Text(panel, "", 13, C.accent)
+    panel.name:SetPoint("TOPLEFT", 12, -8)
+    panel.tip = UI.Text(panel, "Enter applies a typed number  ·  arrows nudge  ·  Ctrl+Z undoes", 10, C.dim, "RIGHT")
+    panel.tip:SetPoint("TOPRIGHT", -12, -10)
+    -- key: "x" / "y" (place) or "w" / "h" (size); row: 0 = the place row, 1 = the size row
+    local function Axis(label, at, key, row)
+        local t = UI.Text(panel, label, 12, C.dim)
+        t:SetPoint("BOTTOMLEFT", at, 11 + row * 32)
+        local f = UI.Field(panel, 56, 24)
+        f:SetPoint("BOTTOMLEFT", at + 14, 8 + row * 32)
+        f.eb:SetScript("OnEnterPressed", function(e)
+            local n = tonumber(e:GetText())
+            local gid = U.selected
+            local g = gid and Grp(gid)
+            e:ClearFocus()
+            if n and g and n == n and math.abs(n) < 20000 then
+                if key == "x" or key == "y" then
+                    local cur = g.pos and g.pos[key]
+                    if n ~= math.floor((cur or 0) + 0.5) then
+                        if key == "x" then U.SetXY(gid, n, nil) else U.SetXY(gid, nil, n) end
+                    end
+                else
+                    local info = U.SizeInfo(gid)
+                    if info and n ~= math.floor((info[key] or 0) + 0.5) then U.SetSize(gid, key, n) end
+                end
+            end
+            PanelRefresh()
+        end)
+        f.eb:SetScript("OnEscapePressed", function(e) e:ClearFocus(); PanelRefresh() end)
+        f.eb:HookScript("OnEditFocusLost", function() PanelRefresh() end)
+        return f
+    end
+    panel.x = Axis("X", 12, "x", 0)
+    panel.y = Axis("Y", 96, "y", 0)
+    panel.w = Axis("W", 12, "w", 1)
+    panel.h = Axis("H", 96, "h", 1)
+    panel.sizeNote = UI.Text(panel, "", 10, C.dim)
+    panel.sizeNote:SetPoint("BOTTOMLEFT", 186, 46)
+    local function PanelButton(w, at, onClick)
+        local b = UI.Button(panel, "", w, 24, onClick)
+        b:SetPoint("BOTTOMLEFT", at, 8)
+        return b
+    end
+    panel.mine = PanelButton(138, 186, function(b)
+        local gid = U.selected
+        if not gid then return end
+        local g = Grp(gid)
+        UI.Menu(b, function(root)
+            PointMenu(root, "My point", function() return g.pos.point or "CENTER" end,
+                function(p) U.Reanchor(gid, nil, p, nil) end, true)
+        end)
+    end)
+    panel.theirs = PanelButton(152, 330, function(b)
+        local gid = U.selected
+        if not gid then return end
+        local g = Grp(gid)
+        UI.Menu(b, function(root)
+            PointMenu(root, "Their point", function() return g.pos.relPoint or g.pos.point or "CENTER" end,
+                function(p) U.Reanchor(gid, nil, nil, p) end, true)
+        end)
+    end)
+    panel.anchor = PanelButton(204, 488, function(b)
+        local gid = U.selected
+        if not gid then return end
+        UI.Menu(b, function(root) AnchorMenu(root, gid) end)
+    end)
+    panel:Hide()
+
+    function U.Typing()
+        return panel ~= nil and (panel.x.eb:HasFocus() or panel.y.eb:HasFocus()
+            or panel.w.eb:HasFocus() or panel.h.eb:HasFocus())
+    end
+
+    PanelRefresh = function()
+        local gid = U.selected
+        local g = gid and Grp(gid)
+        local show = g ~= nil and U.active == true
+        panel:SetShown(show)
+        hintBox:ClearAllPoints()
+        hintBox:SetPoint("TOP", show and panel or toolbar, "BOTTOM", 0, -6)
+        if not show then return end
+        local p = g.pos or {}
+        panel.name:SetText(g.name or "")
+        if not panel.x.eb:HasFocus() then panel.x.eb:SetText(("%d"):format(math.floor((p.x or 0) + 0.5))) end
+        if not panel.y.eb:HasFocus() then panel.y.eb:SetText(("%d"):format(math.floor((p.y or 0) + 0.5))) end
+        -- (T-170) the size boxes: nothing to type for a mover without a size; the width
+        -- is locked while it follows its anchor's width
+        local info = U.SizeInfo(gid)
+        for _, e in ipairs({ { panel.w, "w" }, { panel.h, "h" } }) do
+            local box, k = e[1], e[2]
+            local usable = info ~= nil and not (k == "w" and info.wLocked)
+            box:SetAlpha(usable and 1 or 0.4)
+            box.eb:EnableMouse(usable)
+            if not box.eb:HasFocus() then
+                box.eb:SetText(info and ("%d"):format(math.floor(info[k] + 0.5)) or "-")
+            end
+        end
+        local note = ""
+        if info then
+            if info.wLocked then note = "width follows its anchor (Match its width)"
+            elseif info.kind == "icons" then note = info.square and "icon size, width = height" or "icon width x height"
+            elseif info.kind == "extra" then note = "bar width x height"
+            else note = "bar width x height" end
+        end
+        panel.sizeNote:SetText(note)
+        panel.mine:SetLabel("My point: " .. POINT_NAMES[p.point or "CENTER"])
+        panel.theirs:SetLabel("Their point: " .. POINT_NAMES[p.relPoint or p.point or "CENTER"])
+        panel.anchor:SetLabel("Anchored to: " .. U.RelName(p.relTo))
+    end
+
     function toolbar.Refresh()
         for _, e in ipairs(buttons) do e.b:SetLabel(e.label()) end
+        undoBtn:Enable(#undoStack > 0)
         if U.hint then
             hintText:SetText(U.hint)
             hintBox:SetSize(math.ceil(hintText:GetStringWidth()) + 28, 28)
         end
         hintBox:SetShown(U.hint ~= nil)
+        PanelRefresh()
     end
 end
 
@@ -1199,13 +1826,79 @@ function U.Enter()
         NS.db.locked = true
         return
     end
+    if U.active then
+        -- already open (the session and its undo stay): only come back from a pause
+        if U.paused then U.Resume() else U.Refresh() end
+        return
+    end
     if not overlay then
         BuildOverlay()
         BuildToolbar()
     end
     U.active = true
+    U.paused = false
     NS.db.locked = false
     U.MigrateBoxes()
+    TakeSnapshot()                              -- what Cancel puts back
+    nudge = nil
+    overlay:Show()
+    overlay.top:Show()
+    DrawGrid()
+    NS.Display.UpdatePreview()
+    U.Refresh()
+end
+
+-- A small box shown while combat has paused unlock mode
+local pauseBox
+local function PauseBox()
+    if pauseBox then return pauseBox end
+    pauseBox = CreateFrame("Frame", nil, UIParent)
+    pauseBox:SetFrameStrata("FULLSCREEN_DIALOG")
+    pauseBox:SetSize(250, 28)
+    pauseBox:SetPoint("TOP", UIParent, "TOP", 0, -6)
+    UI.Tex(pauseBox, "BACKGROUND", { 0.05, 0.06, 0.07, 0.95 }):SetAllPoints()
+    UI.Outline(pauseBox, { C.accent[1], C.accent[2], C.accent[3], 0.5 })
+    local t = UI.Text(pauseBox, "NairodCDM  ·  Unlock  ·  Paused (combat)", 12, C.accent, "CENTER")
+    t:SetPoint("CENTER")
+    pauseBox:Hide()
+    return pauseBox
+end
+
+-- Combat starts: stop what is going on (a drag, a frame pick, a menu), hide the
+-- movers, grid and panel, and wait. The session stays as it is: the snapshot,
+-- the undo stack, the selection. This is not an exit: the exit hooks (the
+-- welcome guide's "Move my bars" step) are not told. No frame is placed here.
+function U.Pause()
+    if not U.active or U.paused then return end
+    U.paused = true
+    FlushNudge()
+    for _, m in pairs(U.movers) do
+        if m.drag then StopDrag(m) end
+    end
+    U.StopPick()
+    if HideLinks then HideLinks() end            -- (T-170) the anchor lines go with the movers
+    if panel then
+        panel.x.eb:ClearFocus()
+        panel.y.eb:ClearFocus()
+        panel.w.eb:ClearFocus()
+        panel.h.eb:ClearFocus()
+    end
+    if UI.menuFrame and UI.menuFrame.Close then pcall(UI.menuFrame.Close, UI.menuFrame) end
+    if overlay then
+        overlay:Hide()
+        overlay.top:Hide()
+    end
+    NS.db.locked = true                         -- the sample bars go too, as they did when it closed
+    NS.Display.UpdatePreview()
+    PauseBox():Show()
+end
+
+-- The fight is over: the movers are back, with the same session
+function U.Resume()
+    if not U.active or not U.paused or InCombatLockdown() then return end
+    U.paused = false
+    NS.db.locked = false
+    if pauseBox then pauseBox:Hide() end
     overlay:Show()
     overlay.top:Show()
     DrawGrid()
@@ -1230,8 +1923,22 @@ function U.Exit()
     local was = U.active
     U.StopPick()
     U.active = false
+    U.paused = false
     NS.db.locked = true
     U.selected = nil
+    -- the session is over: nothing to undo or cancel any more
+    snap, undoStack, nudge = nil, {}, nil
+    nudgeGen = nudgeGen + 1
+    sessionDb, sessionSpec = nil, nil
+    if pauseBox then pauseBox:Hide() end
+    if HideLinks then HideLinks() end            -- (T-170)
+    if panel then
+        panel.x.eb:ClearFocus()
+        panel.y.eb:ClearFocus()
+        panel.w.eb:ClearFocus()
+        panel.h.eb:ClearFocus()
+        panel:Hide()
+    end
     if overlay then
         overlay:Hide()
         overlay.top:Hide()
@@ -1241,21 +1948,28 @@ function U.Exit()
     for _, fn in ipairs(exitHooks) do xpcall(fn, geterrorhandler(), was == true) end
 end
 
--- combat closes it (moving frames mid-fight isn't worth the risk)
--- and width matching waits for it to end
+-- Combat pauses it (moving frames mid-fight isn't worth the risk) and the end of
+-- the fight brings it back with the same session; width matching waits for the
+-- end as well. A spec change makes the old undo stack and snapshot someone else's.
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_REGEN_DISABLED")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+pcall(ev.RegisterUnitEvent, ev, "PLAYER_SPECIALIZATION_CHANGED", "player")
 ev:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_REGEN_ENABLED" then
+    if event == "PLAYER_SPECIALIZATION_CHANGED" then
+        if U.active then
+            -- stale: CheckSession takes a new snapshot at the next change
+            undoStack, nudge, snap = {}, nil, nil
+            nudgeGen = nudgeGen + 1
+            if toolbar then toolbar.Refresh() end
+        end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if U.active and U.paused then U.Resume() end
         if syncPending then
             syncPending = false
             U.QueueSync()
         end
-        return
-    end
-    if U.active then
-        U.Exit()
-        NS.Print("unlock mode closed: combat started.")
+    elseif U.active then
+        U.Pause()
     end
 end)

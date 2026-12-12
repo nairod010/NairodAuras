@@ -2598,8 +2598,8 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         elseif resume == "settings" or resume == "unlocked" or resume == "cdm" or resume == "cdmback" then
             resume = "combat"
         end
-        -- (resume == "unlock": unlock mode closes itself on this same event and
-        -- tells us through W.AfterUnlock, whichever of us hears it first)
+        -- (resume == "unlock": unlock mode only pauses on this event: it stays active,
+        -- tells nobody, and brings its movers back at PLAYER_REGEN_ENABLED)
     elseif event == "PLAYER_REGEN_ENABLED" then
         -- unlock mode is gone but never told us (it can't happen, but never wait forever)
         if resume == "unlock" and not (NS.Unlock and NS.Unlock.active) then
