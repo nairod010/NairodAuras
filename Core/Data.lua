@@ -170,6 +170,16 @@ local function AutoGroup(cfg, tag)
     local name = AUTO_NAME[cfg and cfg.source] or "Auras"
     local id = NewGroup(name, NS.DEFAULTS.pos, NS.DEFAULTS.style)
     order[#order + 1] = id
+    -- The new group's own style (NewGroup made it a copy: NS.DEFAULTS.style itself
+    -- is never touched) gets the sizes of this screen, as a setup's groups do
+    -- (UI/Looks.lua loads after this file: looked up now). Only once the player is
+    -- in the world: before that the saved UI scale may not be on yet and the
+    -- height could be wrong; such a group keeps the plain defaults, as before.
+    -- Groups that come with a style (import, copy, undo) never pass here.
+    local looks, g = NS.Looks, db().groups[id]
+    if looks and looks.ScaleStyle and g and type(g.style) == "table" and IsLoggedIn and IsLoggedIn() then
+        looks.ScaleStyle(g.style)
+    end
     return id
 end
 
@@ -254,20 +264,22 @@ function NS.IconColumns(s) return s.iconFlow == "COLUMN" end
 -- The whole grid for n icons: W, H, the corner the group grows from
 -- ("TOPLEFT"..., "TOP" / "BOTTOM" when rows are centred, "LEFT" / "RIGHT"
 -- when columns are centred), and the steps.
-function NS.IconLayout(s, n)
+function NS.IconLayout(s, n, gid)
     local per = math.max(1, s.perRow or 8)
     local iw, ih = NS.IconDims(s)
     local gap = NS.IconGap(s)
-    local L = { per = per, iw = iw, ih = ih, gap = gap, sx = iw + gap, sy = ih + gap, col = NS.IconColumns(s) }
+    -- T-153: the stack count of an aura group sits above its icon: the lines are that much further apart
+    local gapV = gap + NS.StackRoom(s, nil, gid)
+    local L = { per = per, iw = iw, ih = ih, gap = gap, gapV = gapV, sx = iw + gap, sy = ih + gapV, col = NS.IconColumns(s) }
     n = math.max(1, n or 1)
     local inLine, lines = math.min(per, n), math.ceil(n / per)
     if L.col then
-        L.W, L.H = lines * L.sx - gap, inLine * L.sy - gap
+        L.W, L.H = lines * L.sx - gap, inLine * L.sy - gapV
         local h = s.growH == "LEFT" and "RIGHT" or "LEFT"
         local v = (s.growV == "UP" and "BOTTOM") or (s.growV == "CENTER" and "") or "TOP"
         L.corner = v .. h
     else
-        L.W, L.H = inLine * L.sx - gap, lines * L.sy - gap
+        L.W, L.H = inLine * L.sx - gap, lines * L.sy - gapV
         local v = s.growV == "UP" and "BOTTOM" or "TOP"
         local h = (s.growH == "LEFT" and "RIGHT") or (s.growH == "CENTER" and "") or "LEFT"
         L.corner = v .. h
@@ -283,7 +295,7 @@ function NS.IconTopLeft(s, L, slot, n)
     if L.col then
         local x = s.growH == "LEFT" and (L.W - L.iw - line * L.sx) or line * L.sx
         local y
-        if s.growV == "CENTER" then y = (L.H - (inLine * L.sy - L.gap)) / 2 + k * L.sy
+        if s.growV == "CENTER" then y = (L.H - (inLine * L.sy - L.gapV)) / 2 + k * L.sy
         elseif s.growV == "UP" then y = L.H - L.ih - k * L.sy
         else y = k * L.sy end
         return x, y
@@ -374,6 +386,102 @@ end
 function NS.IconGap(s)
     return math.floor((s.iconSpacing or 0) + 0.5) * NS.PixelSize(UIParent)
 end
+-- T-154: is this icon group one of auras (Buffs and the groups the player made for auras)?
+-- Its stack count may stand ABOVE the icon, with room made for it; every other icon group
+-- (Essential, Utility, cooldown / item / totem groups) draws the count inside the icon, so
+-- the 1 px gaps between groups stay. gid true: a preview's buff row (no real group).
+-- A group of the Buffs list is one whatever it holds; any other group when one of its bars of
+-- the spec played is a player / target / Cooldown Manager aura. Settings only.
+function NS.IsAuraGroup(gid)
+    if gid == true then return true end
+    if not gid then return false end
+    local g = NS.db and NS.db.groups and NS.db.groups[gid]
+    if type(g) ~= "table" then return false end
+    if g.cdmList == "buffs" then return true end
+    if g.cdmList ~= nil then return false end          -- essential, utility, bars, the extra resources
+    local ok, spec = pcall(NS.SpecData, NS.SpecKey())
+    if not (ok and type(spec) == "table" and type(spec.bars) == "table") then return false end
+    for _, b in ipairs(spec.bars) do
+        if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "cdm") then return true end
+    end
+    return false
+end
+
+-- where the icon group's stack count goes: the Text tab's entry, but for a group that is
+-- not an aura group a position ABOVE* becomes the same side inside the icon (TOP*, same
+-- nudge). Returns the entry (a position of the player's own comes back unchanged) and
+-- whether it stands above the icon.
+local INSIDE = { ABOVE = "TOP", ABOVELEFT = "TOPLEFT", ABOVERIGHT = "TOPRIGHT" }
+function NS.StackEntry(gid)
+    local tl = NS.db and NS.db.textLayout and NS.db.textLayout.icons
+    local e = tl and tl.stacks
+    if type(e) ~= "table" then e = NS.DEFAULTS.textLayout.icons.stacks end
+    local pos = type(e.pos) == "string" and e.pos or "CENTER"
+    if pos:sub(1, 5) ~= "ABOVE" then return e, false end
+    if NS.IsAuraGroup(gid) then return e, true end
+    -- (T-155: inside the icon at the top corner, X nudge only: the Y nudge of the default,
+    -- -5, lowers the count onto the border of an aura icon and would push this one into the time)
+    -- T-157 / T-158: the inside X is relative to the default: the default sits 2 in from the
+    -- corner (the place the main and Utility counts have always had), and a hand-set X moves it
+    -- by the distance it is from the default (mirrored on the left side, where the default
+    -- would be -D.x); never out of the icon. Nothing to change when the default moves.
+    local D = NS.DEFAULTS.textLayout.icons.stacks
+    local x = e.x or 0
+    if pos == "ABOVERIGHT" then
+        x = math.min(0, -2 + (x - D.x))
+    elseif pos == "ABOVELEFT" then
+        x = math.max(0, 2 + (x + D.x))
+    end
+    return { pos = INSIDE[pos] or "TOPRIGHT", x = x, y = math.max(0, e.y or 0) }, false
+end
+
+-- T-155: the sizes an icon group's time and stack count are DRAWN at (settings stay as they
+-- are), for an icon of height ih (UI units; default the style's own):
+--   an aura group whose count is ABOVE*: the count reaches down into the icon (onto its top
+--     border), so the time is drawn at 85 % of its size, and no larger than keeps one unit
+--     between the count's box (as far below the icon's top edge as the Y nudge puts it) and
+--     the centred time box (T-158), at least 8;
+--   any other icon group with an ABOVE* count (now inside the top corner): the count is
+--     capped so that its box (its size tall from the icon's top edge) ends one unit above
+--     the time box (centred, the time's size tall), at least 8;
+--   a position the player set that isn't ABOVE*: both as they are.
+-- Returns the time size and the stack size.
+function NS.IconTextSizes(s, gid, ih)
+    local fsz, ssz = NS.FontSize(s, "icons"), NS.StackSize(s, "icons")
+    local tl = NS.db and NS.db.textLayout and NS.db.textLayout.icons
+    local e = tl and tl.stacks
+    if type(e) ~= "table" or type(e.pos) ~= "string" or e.pos:sub(1, 5) ~= "ABOVE" or s.showStacks == false then
+        return fsz, ssz
+    end
+    ih = ih or select(2, NS.IconDims(s))
+    if NS.IsAuraGroup(gid) then
+        local ts = math.floor(fsz * 0.85)
+        -- (PlaceText lifts the count 2: its box ends -(y + 2) below the icon's top edge)
+        local inside = -((e.y or 0) + 2)
+        if inside > 0 then ts = math.min(ts, math.floor(ih - 2 * inside - 2)) end
+        return math.max(8, ts), ssz
+    end
+    return fsz, math.min(ssz, math.max(8, math.floor(ih / 2 - fsz / 2 - 1)))
+end
+
+-- T-153: the height the stack count takes above an aura group's icons, in UI
+-- units on whole screen pixels: the part of the count that stands above the icon plus one
+-- pixel: its height, the 2 px PlaceText lifts it and the Y nudge (T-155: a negative one,
+-- the count lowered onto the border, makes the room smaller), never below 0. 0 when the
+-- group is no icon group, no aura group (T-154), shows no stacks, or the count is not
+-- placed above the icon (ABOVE*).
+-- (display nil: a look's icon style, which has none; f: the frame whose pixel size counts;
+-- gid: the group, or true for a preview's buff row)
+function NS.StackRoom(s, f, gid)
+    if not s or (s.display ~= nil and s.display ~= "icons") or s.showStacks == false then return 0 end
+    local e, above = NS.StackEntry(gid)
+    if not above then return 0 end
+    local px = NS.PixelSize(f or UIParent)
+    -- the count's height, the 2 px PlaceText lifts it, one pixel, the nudge
+    local h = (NS.StackSize(s, "icons") or 12) + 2 + 1 + (e.y or 0)
+    if h <= 0 then return 0 end
+    return math.ceil(h / px - 0.001) * px
+end
 local TRIM = 0.07   -- the dark rim every spell icon has
 function NS.IconCoords(s, w, h)
     if not w then w, h = NS.IconDims(s) end
@@ -387,14 +495,77 @@ end
 -- setting (cfg.maxStacks), else the game's stack maximum for the spell
 -- (learned when it's readable, and kept), else 1: a single segment, full
 -- while the aura is up.
+--
+-- The learned maximum (cfg.autoMax) is kept: an unreadable or missing answer
+-- never loses it. A talent or spec change can move the maximum (a talent that
+-- adds a stack), so after one the game is asked again, once per aura, the next
+-- time it is needed out of combat, and a new plain answer above 1 replaces the
+-- old one. A maximum set by hand (cfg.maxStacks) is never touched or asked for.
+local maxEpoch, maxSeen = 1, setmetatable({}, { __mode = "k" })
+do
+    local f = CreateFrame("Frame")
+    for _, e in ipairs({ "PLAYER_TALENT_UPDATE", "ACTIVE_PLAYER_SPECIALIZATION_CHANGED", "TRAIT_CONFIG_UPDATED" }) do
+        pcall(f.RegisterEvent, f, e)
+    end
+    f:SetScript("OnEvent", function() maxEpoch = maxEpoch + 1 end)
+end
+
+-- cfg.maxRule (nil by default; set by Resources.AddChoice on a bar built from the
+-- resource list): the game's answer is wrong for this aura, so a rule of the
+-- resource list may give the number (NS.Resources.HandMax: Soul Fragments 6,
+-- Ironfur 8, Infusion of Light 2 with its talent). It is asked each time, so it
+-- follows a talent change, and it comes after a number the player set by hand
+-- (cfg.maxStacks) and before the game's answer. No rule answer = the game's answer.
+--
+-- cfg.charges (nil by default; set by Resources.AddChoice for a charge spell's resource
+-- bar, source "cooldown"): the number of segments is the spell's maxCharges
+-- (C_Spell.GetSpellCharges, never secret), always: a number set by hand is ignored,
+-- the game's number is right. The last plain answer is kept (cfg.autoMax) for a moment
+-- the game doesn't answer.
 function NS.MaxStacks(cfg)
+    if cfg.charges then
+        local id = cfg.castID or cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
+        local ids = NS.Cooldowns and NS.Cooldowns.Candidates and NS.Cooldowns.Candidates(cfg) or { id }
+        for _, sid in ipairs(ids) do
+            local ok, ch = pcall(C_Spell.GetSpellCharges, sid)
+            local m = ok and type(ch) == "table" and not (issecretvalue and issecretvalue(ch)) and ch.maxCharges
+            if type(m) == "number" and not (issecretvalue and issecretvalue(m)) and m >= 1 then
+                cfg.autoMax = m > 1 and m or nil
+                return math.max(1, math.min(20, math.floor(m)))
+            end
+        end
+        -- no charges answered: when the cooldown does answer out of combat, the spell
+        -- has one use (the extra charge's talent is gone); keep autoMax only when the
+        -- game doesn't answer at all (login, combat)
+        if not InCombatLockdown() then
+            for _, sid in ipairs(ids) do
+                local ok, info = pcall(C_Spell.GetSpellCooldown, sid)
+                if ok and type(info) == "table" and not (issecretvalue and issecretvalue(info))
+                    and type(info.isActive) == "boolean" then
+                    cfg.autoMax = nil
+                    return 1
+                end
+            end
+        end
+        return math.max(1, math.min(20, math.floor(cfg.autoMax or 2)))
+    end
     local n = tonumber(cfg.maxStacks)
+    if not (n and n > 0) and cfg.maxRule then
+        local R = NS.Resources
+        local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
+        local ok, h = pcall(function() return R and R.HandMax and R.HandMax(id) end)
+        if ok and type(h) == "number" and h > 0 then return math.max(1, math.min(20, math.floor(h))) end
+    end
     if not (n and n > 0) then
-        if not cfg.autoMax and C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
+        local fresh = maxSeen[cfg] == maxEpoch
+        if (not cfg.autoMax or (not fresh and not InCombatLockdown())) and C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
             local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
             if id then
                 local ok, m = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, id)
-                if ok and m ~= nil and not (issecretvalue and issecretvalue(m)) and m > 1 then cfg.autoMax = m end
+                if ok and m ~= nil and not (issecretvalue and issecretvalue(m)) then
+                    maxSeen[cfg] = maxEpoch
+                    if m > 1 then cfg.autoMax = m end
+                end
             end
         end
         n = cfg.autoMax or 1
@@ -579,7 +750,12 @@ local function Upgrade(b)
         b.checked02 = true
         if b.source == "cdm" and NS.Catalog then
             for _, id in ipairs(b.spellIDs) do
-                if NS.Catalog.IsHarmful(id) then
+                -- the game counts summons as harmful: they get the totem source
+                if NS.Catalog.IsSummon and NS.Catalog.IsSummon(id) then
+                    b.source = "totem"
+                    b.pandemic = false
+                    break
+                elseif NS.Catalog.IsHarmful(id) then
                     b.source = "target"
                     break
                 end
@@ -616,6 +792,8 @@ end
 
 -- The same Cooldown Manager entry, or the same lone spell, is added once.
 local function SameBar(b, entry)
+    -- a charge spell's resource bar is another bar than the spell's icon
+    if (b.charges == true) ~= (entry.charges == true) then return false end
     if entry.slot then return b.slot == entry.slot end
     if entry.itemID then return b.itemID == entry.itemID end
     if b.slot or b.itemID then return false end
@@ -623,9 +801,10 @@ local function SameBar(b, entry)
     return b.id == nil and b.spellID == entry.spellID
 end
 
-function NS.HasBar(entry, tag)
+-- group (optional): only a bar in that group counts
+function NS.HasBar(entry, tag, group)
     for _, b in ipairs(NS.BarList(tag)) do
-        if SameBar(b, entry) then return true end
+        if SameBar(b, entry) and (group == nil or NS.GroupOf(b, tag) == group) then return true end
     end
     return false
 end
@@ -633,26 +812,64 @@ end
 -- entry: a NS.Catalog entry. kind: the Catalog list it came from ("bars"
 -- can copy the Cooldown Manager's own bar; Essential / Utility make cooldown
 -- bars), or nil for a bare spell ID. group: where it goes (default: first).
-function NS.AddBar(entry, kind, group, tag)
-    if not entry or NS.HasBar(entry, tag) then return end
+-- opts (optional, nothing changes without it):
+--   again  true: refuse only when the SAME group already has the aura (not the
+--          spec), so one aura can be an icon in one group and a resource bar in
+--          another. A copy that would be a second Cooldown Manager mirror of the
+--          same entry becomes a "player" bar (Mirror.Want keeps one bar per entry).
+--   source "player" | "target": the source the bar gets, instead of the one worked out
+--   maxRule true: the bar gets cfg.maxRule (nil by default; see NS.MaxStacks)
+function NS.AddBar(entry, kind, group, tag, opts)
+    if not entry then return end
+    opts = type(opts) == "table" and opts or nil
+    local gid = (group and NS.HasGroup(group, tag)) and group or NS.FirstGroup(tag)
+    if opts and opts.again then
+        if gid and NS.HasBar(entry, tag, gid) then return end
+    elseif NS.HasBar(entry, tag) then
+        return
+    end
     local source
-    if kind == "item" or entry.itemID or entry.slot then
+    if opts and (opts.source == "player" or opts.source == "target" or (opts.source == "cooldown" and opts.charges)) then
+        source = opts.source
+    elseif kind == "item" or entry.itemID or entry.slot then
         source = "item"
     elseif kind == "essential" or kind == "utility" or entry.cooldownLike then
         source = "cooldown"
+    elseif entry.summon and (kind == "bars" or kind == "buffs" or kind == nil) then
+        -- a known summon (Catalog C.SUMMONS) fills a totem slot: the totem
+        -- source, with the Cooldown Manager on or off. Before "harmful": the game
+        -- calls a summon harmful, but it leaves no debuff on the target.
+        source = "totem"
     elseif entry.harmful then
         source = "target"
     elseif kind == "bars" and entry.id then
-        source = "cdm"
+        -- a copy of Blizzard's bar only fills while the Cooldown Manager is on
+        -- (its viewer is hidden and stops updating otherwise): with it off the
+        -- aura container draws the bar instead. Mirror.lua loads after this file,
+        -- so it is looked up now, and "on" / "unknown" change nothing.
+        local M = NS.Mirror
+        local okS, state = false, nil
+        if M and M.CooldownManagerState then okS, state = pcall(M.CooldownManagerState) end
+        if okS and state == "off" then
+            source = "player"
+        else
+            source = "cdm"
+        end
     else
         source = "player"
     end
+    -- a second copy of a mirrored entry (Mirror.Want keeps one bar per entry)
+    if opts and opts.again and source == "cdm" and entry.id and NS.HasBar(entry, tag) then source = "player" end
     local ids = {}
     for i, v in ipairs(entry.spellIDs or { entry.spellID }) do ids[i] = v end
     local list = NS.BarList(tag)
     list[#list + 1] = {
         id = entry.id, name = entry.name, spellID = entry.spellID, castID = entry.castID, spellIDs = ids, icon = entry.icon,
         itemID = entry.itemID, slot = entry.slot,
+        -- opts.maxRule: see NS.MaxStacks
+        maxRule = opts and opts.maxRule or nil,
+        -- opts.charges: a charge spell's resource bar (nil by default; see NS.MaxStacks)
+        charges = opts and opts.charges or nil,
         catID = entry.catID, equipSlot = entry.equipSlot, groupBuff = entry.groupBuff,
         -- a group buff is cast by anyone in the group: no "mine only" filter
         source = source, mineOnly = not entry.groupBuff,
@@ -664,6 +881,39 @@ function NS.AddBar(entry, kind, group, tag)
     }
     RebuildIfCurrent(tag)
     return list[#list]
+end
+
+-- One bar made before summons had their own rule: a known summon (Catalog
+-- C.SUMMONS) saved as an aura bar ("target" or "player") becomes a totem bar,
+-- which shows the summon's timer instead of looking for an aura. Raw fields, links
+-- are skipped; "cooldown", "cdm" and "totem" bars stay. Also used on imported bars.
+function NS.FixSummonBar(b)
+    local C = NS.Catalog
+    if not (C and C.IsSummon) or type(b) ~= "table" or rawget(b, "ref") then return end
+    local src = rawget(b, "source")
+    if (src == "target" or src == "player")
+        and (C.IsSummon(rawget(b, "spellID")) or C.IsSummon(rawget(b, "castID"))) then
+        rawset(b, "source", "totem")
+        rawset(b, "pandemic", false)
+    end
+end
+
+-- One-time repair (Core.lua Prepare, flag summonsFixed83) of a profile's bars.
+-- Every spec's list and every class's shared bars of this profile are looked at
+-- directly (no spec or class entry is made; the shared bar a link points to is
+-- the one changed).
+function NS.RepairSummonBars(p)
+    if type(p) ~= "table" then return end
+    local function Fix(list)
+        if type(list) ~= "table" then return end
+        for _, b in ipairs(list) do NS.FixSummonBar(b) end
+    end
+    if type(p.specs) == "table" then
+        for _, spec in pairs(p.specs) do Fix(type(spec) == "table" and spec.bars) end
+    end
+    if type(p.classes) == "table" then
+        for _, cls in pairs(p.classes) do Fix(type(cls) == "table" and cls.bars) end
+    end
 end
 
 -- every spec of the class, with its list (resolved)

@@ -63,22 +63,26 @@ local function Flag(t, key)
     return v
 end
 
--- One spell: "cooldown" (already fed to the bar) | "ready" | nil (the game
--- won't say).
-local function Check(bar, id)
+-- One spell: "cooldown" (already fed to the bar, unless `test`) | "ready" |
+-- nil (the game won't say). With test = true nothing is fed: a read-only look.
+local function Check(bar, id, test)
     local S = C_Spell
 
     -- charge spells: the next charge's recharge, and the count
     local charges = Call(S.GetSpellCharges, id)
     local maxCharges = Flag(charges, "maxCharges")
     if type(maxCharges) == "number" and maxCharges > 1 then
-        local current = charges.currentCharges
-        if issecret(current) or current ~= nil then
-            bar:FeedText("stack", true, "%d", current)
+        if not test then
+            local current = charges.currentCharges
+            if issecret(current) or current ~= nil then
+                bar:FeedText("stack", true, "%d", current)
+            end
         end
         if Flag(charges, "isActive") == true then
-            local dur = Call(S.GetSpellChargeDuration, id)
-            bar:FeedCooldown(dur, charges.cooldownStartTime, charges.cooldownDuration)
+            if not test then
+                local dur = Call(S.GetSpellChargeDuration, id)
+                bar:FeedCooldown(dur, charges.cooldownStartTime, charges.cooldownDuration)
+            end
             return "cooldown"
         end
         return "ready"
@@ -89,16 +93,126 @@ local function Check(bar, id)
     local active, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
     if active == nil then return nil end
     if active == true and onGCD ~= true then
-        local dur = Call(S.GetSpellCooldownDuration, id, true)
-        bar:FeedCooldown(dur, info.startTime, info.duration)
+        if not test then
+            local dur = Call(S.GetSpellCooldownDuration, id, true)
+            bar:FeedCooldown(dur, info.startTime, info.duration)
+        end
         return "cooldown"
     end
     return "ready"
 end
 
+-- What the game shows in place of the bar's spell right now: base, override
+-- (a plain number that differs from the base), or nil when there is none or
+-- the answer can't be read.
+local function Replacement(bar)
+    local base = C.SpellOf(bar.cfg)
+    if type(base) ~= "number" or not C_Spell.GetOverrideSpell then return base, nil end
+    local ok, o = pcall(C_Spell.GetOverrideSpell, base)
+    if not ok or issecret(o) or type(o) ~= "number" or o == base then return base, nil end
+    return base, o
+end
+
+-- Is the bar's spell swapped for another, ready one right now? Darkglare turns
+-- into its replacement for the length of a buff: the replacement may be used
+-- while the main spell still cools down, so the icon must not grey. True only
+-- when the game gives a readable override that differs from the spell, that
+-- override is ready, the main spell is the one cooling down, and no extra ID
+-- (a pet's own ability, say) is cooling down either. A read-only test.
+local function Swapped(bar, base, o)
+    local cfg = bar.cfg
+    if not o then return false end
+    if Check(bar, o, true) ~= "ready" then return false end
+    if Check(bar, base, true) ~= "cooldown" then return false end
+    for _, id in ipairs(cfg.cdIDs or {}) do
+        if type(id) == "number" and id ~= o and id ~= base and Check(bar, id, true) == "cooldown" then
+            return false
+        end
+    end
+    return true
+end
+
+-- A charge spell's segments (a resource bar with cfg.charges, drawn by Bar:FeedCharges).
+-- How many are full, from what the game says:
+--   currentCharges plain (out of combat)      : that number
+--   charges.isActive false                    : all full
+--   cooldown active and not on the GCD        : none
+--   cooldown not active, or only the GCD      : with 2 charges exactly 1
+--   3 or more charges between 1 and max - 1   : unknown (nil): the bar draws it
+--                                               as unknown, never as a certain count
+-- (the user's measurement, spell 17962: currentCharges secret in combat; maxCharges,
+-- charges.isActive, cooldown.isActive and isOnGCD plain.) The count itself (secret)
+-- only goes to the text. The edge: at 0 charges with the recharge nearly done and a GCD
+-- running, isOnGCD can say true a moment early (it would read as 1); a bar that was at 0
+-- stays at 0 on such a reading unless the game says SPELL_UPDATE_CHARGES, so the segment
+-- does not flash full for the length of the GCD at most. Nothing secret is compared.
+-- Returns "cooldown" | "ready" | nil (not a charge spell / unanswered).
+local function FeedChargeBar(bar, id)
+    local S = C_Spell
+    local charges = Call(S.GetSpellCharges, id)
+    local maxC = Flag(charges, "maxCharges")
+    if type(maxC) ~= "number" or maxC < 2 then
+        -- no charges (the talent that gave the extra one is gone, or the game says
+        -- nothing of charges): a spell with one use, from the cooldown's plain flags.
+        -- Ready or only the GCD: full; on cooldown: empty and the segment recharges
+        -- through the cooldown's duration object (never read). The number follows.
+        local info = Call(S.GetSpellCooldown, id)
+        local cdOn, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
+        if cdOn == nil then return nil end
+        local one, dur = 1, nil
+        if cdOn == true and onGCD ~= true then
+            one = 0
+            dur = Call(S.GetSpellCooldownDuration, id, true)
+        end
+        bar.chargeFull = one
+        bar:FeedCharges(1, one, dur, one)
+        return one == 1 and "ready" or "cooldown"
+    end
+    local cur = charges.currentCharges
+    local active = Flag(charges, "isActive")
+    local full
+    if not issecret(cur) and type(cur) == "number" then
+        full = math.max(0, math.min(maxC, cur))
+    elseif active == false then
+        full = maxC
+    elseif active == true then
+        local info = Call(S.GetSpellCooldown, id)
+        local cdOn, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
+        if cdOn == true and onGCD ~= true then
+            full = 0
+        elseif maxC == 2 then
+            full = 1
+            if cdOn == true and bar.chargeFull == 0 and C.event ~= "SPELL_UPDATE_CHARGES" then full = 0 end
+            if cdOn == nil then full = bar.chargeFull or 1 end
+        end
+    end
+    bar.chargeFull = full
+    local dur
+    if full == nil or full < maxC then dur = Call(S.GetSpellChargeDuration, id) end
+    bar:FeedCharges(maxC, full, dur, cur)
+    return (full ~= nil and full >= maxC) and "ready" or "cooldown"
+end
+
 -- Returns "cooldown" | "ready" | nil (the game won't say: keep the state).
 -- On cooldown when any candidate spell is; ready when one answered and none is.
 function C.UpdateBar(bar)
+    if bar.cfg and bar.cfg.charges and bar.charges then
+        for _, id in ipairs(C.Candidates(bar.cfg)) do
+            local res = FeedChargeBar(bar, id)
+            if res then return res end
+        end
+        return nil
+    end
+    -- before anything is fed: Bar:ApplyGrey reads it there
+    local base, o = Replacement(bar)
+    -- replaced: the game shows a replacement, whatever its cooldown (the glow
+    -- that waits for it); swapped: the replacement is ready as well
+    bar.replaced = o ~= nil
+    local okS, sw = pcall(Swapped, bar, base, o)
+    bar.swapped = okS and sw == true
+    if not okS then NS.Error("cooldown swap " .. tostring(base), sw) end
+    -- the gate of a swap-only glow (Container.lua) follows at once
+    if bar.swapGate and NS.Containers and NS.Containers.GateBar then NS.Containers.GateBar(bar) end
     local answered = false
     for _, id in ipairs(C.Candidates(bar.cfg)) do
         local res = Check(bar, id)
@@ -112,6 +226,55 @@ function C.UpdateBar(bar)
     bar.cdSpell = nil
     bar:FeedReady()
     return "ready"
+end
+
+-- /mab debug: one plain line that tells apart how the game swaps the icon (an
+-- override spell the game reports by default / only when known, or only the
+-- icon changing). Secret values print as "secret", nothing is compared.
+local function Plain(v)
+    if issecret(v) then return "secret" end
+    return tostring(v)
+end
+local function Field(t, key)
+    if t == nil then return "nil" end
+    if issecret(t) then return "secret" end
+    if type(t) ~= "table" then return "?" end
+    return Plain(t[key])
+end
+local function Probe(fn, ...)
+    local ok, v = pcall(fn, ...)
+    if not ok then return "err" end
+    return Plain(v)
+end
+function C.DescribeSwap(bar)
+    local ok, text = pcall(function()
+        local S = C_Spell
+        local base = C.SpellOf(bar.cfg)
+        if not base then return "swap: no spell" end
+        local parts = { "swap " .. Plain(base) }
+        local ov = S.GetOverrideSpell and Probe(S.GetOverrideSpell, base) or "?"
+        local ovAll = S.GetOverrideSpell and Probe(S.GetOverrideSpell, base, 0, false) or "?"
+        parts[#parts + 1] = "override=" .. ov .. " (onlyKnown=false: " .. ovAll .. ")"
+        local function Cd(label, id)
+            local okC, info = pcall(S.GetSpellCooldown, id)
+            if not okC then info = nil end
+            parts[#parts + 1] = ("%s isActive=%s isOnGCD=%s"):format(label, Field(info, "isActive"), Field(info, "isOnGCD"))
+        end
+        Cd("base", base)
+        local o = S.GetOverrideSpell and select(2, pcall(S.GetOverrideSpell, base))
+        if type(o) == "number" and not issecret(o) and o ~= base then Cd("override", o) end
+        local okT, icon, orig, cond = pcall(S.GetSpellTexture, base)
+        if okT then
+            parts[#parts + 1] = ("texture=%s original=%s conditional=%s"):format(Plain(icon), Plain(orig), Plain(cond))
+        else
+            parts[#parts + 1] = "texture=err"
+        end
+        parts[#parts + 1] = "swapped=" .. Plain(bar.swapped)
+        parts[#parts + 1] = "replaced=" .. Plain(bar.replaced)
+        parts[#parts + 1] = "gate=" .. (NS.Containers and NS.Containers.DescribeGate and NS.Containers.DescribeGate(bar) or "none")
+        return table.concat(parts, ", ")
+    end)
+    return ok and text or ("swap: error " .. tostring(text))
 end
 
 C.state = setmetatable({}, { __mode = "k" })
@@ -132,23 +295,39 @@ end
 local ev = CreateFrame("Frame")
 -- pet abilities report their cooldowns with the pet bar's events
 for _, e in ipairs({ "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
-    "PET_BAR_UPDATE_COOLDOWN", "PET_BAR_UPDATE", "UNIT_PET" }) do
+    "PET_BAR_UPDATE_COOLDOWN", "PET_BAR_UPDATE", "UNIT_PET",
+    -- a swap (Darkglare's replacement) starts or ends: look at once, but only
+    -- once per frame, as these come in bursts
+    "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED", "SPELL_UPDATE_ICON" }) do
     if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
         -- only our own pet matters: other players' pets don't wake us
         if e == "UNIT_PET" then ev:RegisterUnitEvent(e, "player") else ev:RegisterEvent(e) end
     end
 end
-ev:SetScript("OnEvent", function()
-    if #C.bars > 0 then C.UpdateAll() end
+local dirty = false      -- swap events: one update on the next frame
+ev:SetScript("OnEvent", function(_, event)
+    if event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" or event == "SPELL_UPDATE_ICON" then
+        dirty = true
+    elseif #C.bars > 0 then
+        C.event = event
+        C.UpdateAll()
+        C.event = nil
+    end
 end)
 
 local elapsed = 0
 ev:SetScript("OnUpdate", function(_, dt)
+    if dirty then
+        dirty = false
+        if #C.bars > 0 then C.UpdateAll() end
+    end
     elapsed = elapsed + dt
     if elapsed < 0.5 then return end
     elapsed = 0
     for _, bar in ipairs(C.bars) do
-        if C.state[bar] == "cooldown" then
+        -- (a bar with a swap-only glow is looked at too: a replacement can come
+        -- and go while its spell is ready)
+        if C.state[bar] == "cooldown" or bar.swapGate then
             C.UpdateAll()
             return
         end

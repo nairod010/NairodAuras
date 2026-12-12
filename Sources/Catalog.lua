@@ -82,6 +82,20 @@ function C.IsHarmful(id)
     return ok and Readable(v) and v == true
 end
 
+-- The player's spells the game counts as a totem: the summon fills a totem slot
+-- and that slot is its timer (Totems.lua), whatever C_Spell.IsSpellHarmful says
+-- about it (it says true for these: it is no debuff on the target). Add a spell
+-- here only when it was seen working in the game; nothing is guessed.
+local SUMMONS = {
+    [205180] = true,    -- Summon Darkglare
+    [265187] = true,    -- Summon Demonic Tyrant
+    [104316] = true,    -- Call Dreadstalkers
+}
+C.SUMMONS = SUMMONS
+function C.IsSummon(id)
+    return type(id) == "number" and Readable(id) and SUMMONS[id] == true
+end
+
 -- Spell-category entries (potions, healthstones: one shared cooldown for a
 -- whole kind of item), as the Manager's own table has them
 -- (CooldownViewerItemData.lua spellCategoryMetadataLookup). item = a fixed item
@@ -128,6 +142,10 @@ function C.Entry(cooldownID)
     if type(linked) == "table" and Readable(linked) then
         for _, v in ipairs(linked) do Take(v) end
     end
+    -- a known summon, by the entry's own spells (override, tooltip, base), not
+    -- the linked ones
+    local summon = C.IsSummon(PlainNumber(info.overrideTooltipSpellID)) or C.IsSummon(PlainNumber(info.overrideSpellID))
+        or C.IsSummon(PlainNumber(info.spellID))
     -- helper entries the Manager itself hides from view
     local invisible = info.isInvisible
     if Readable(invisible) and invisible == true then return nil end
@@ -181,6 +199,8 @@ function C.Entry(cooldownID)
         itemID = itemID,
         equipSlot = slot,
         buffSlot = PlainNumber(info.buffSlot),
+        -- read by NS.AddBar: one of the known summons (C.SUMMONS) -> the totem source
+        summon = summon,
         catID = catID,
     }
 end
@@ -191,6 +211,10 @@ local function FromViewer(viewerName)
     if not viewerName then return nil end        -- the pools have no viewer of their own
     local v = _G[viewerName]
     if not (C.CanTouch(v) and v.GetChildren) then return nil end
+    -- a hidden viewer (the Cooldown Manager is off, say) keeps its old items
+    -- until it is shown again: what it holds is not what the player has now
+    local okS, shown = pcall(v.IsShown, v)
+    if not okS or Readable(shown) == false or shown ~= true then return nil end
     local found = {}
     local function Take(child)
         if not C.CanTouch(child) then return end
@@ -301,7 +325,17 @@ function C.Lists()
                 end
             end
         else
-            for _, id in ipairs(FromViewer(kind.viewer) or FromCategory(kind)) do
+            local ids = FromViewer(kind.viewer)
+            if not ids and kind.viewer then
+                -- the viewer is hidden or empty (the Cooldown Manager is off):
+                -- the player's own layout, as the guide reads it, before the defaults
+                local av = C.Available(kind.key)
+                if type(av) == "table" then
+                    ids = {}
+                    for _, e in ipairs(av) do ids[#ids + 1] = e.id end
+                end
+            end
+            for _, id in ipairs(ids or FromCategory(kind)) do
                 local e = not dup[id] and not taken[id] and C.Entry(id)
                 if e and e.known then
                     dup[id] = true
@@ -472,6 +506,33 @@ function C.Available(key)
     return out, LayoutName(layout)
 end
 
+-- Every aura the Cooldown Manager lists for the spec played that the player
+-- really has (learned): the entries of both aura headings (Tracked Buffs and
+-- Tracked Bars) as the game defines them, the ones hidden by default too, in the
+-- game's order, each one once, as C.Entry gives them. Nothing of the player's own
+-- layout or of what is drawn matters. nil + why when it can't be read (in combat).
+function C.AuraPool()
+    if InCombatLockdown() then return nil, "in combat" end
+    local CV = C_CooldownViewer
+    if not (CV and CV.GetCooldownViewerCategorySet) then return nil, "no Cooldown Manager" end
+    local out, seen = {}, {}
+    for _, key in ipairs({ "buffs", "bars" }) do
+        local kind
+        for _, k in ipairs(C.KINDS) do if k.key == key then kind = k end end
+        local ok, set = pcall(CV.GetCooldownViewerCategorySet, CategoryValue(kind), true)
+        if ok and type(set) == "table" and Readable(set) then
+            for _, id in ipairs(set) do
+                if PlainNumber(id) and not seen[id] then
+                    seen[id] = true
+                    local e = C.Entry(id)
+                    if e and e.known then out[#out + 1] = e end
+                end
+            end
+        end
+    end
+    return out
+end
+
 function C.InTrackedBars(cooldownID)
     if not cooldownID then return false end
     for _, e in ipairs(C.Lists().bars) do
@@ -512,7 +573,27 @@ function C.FromSpell(spellID)
         name = C.SpellName(spellID),
         icon = C.SpellIcon(spellID) or 134400,
         harmful = C.IsHarmful(spellID),
+        summon = C.IsSummon(spellID),
     }
+end
+
+-- /mab debug: the plain flags the game gives a Cooldown Manager entry, so we can
+-- see whether hasAura can be trusted. Out of combat only; secret values print
+-- as "secret"; nothing is compared.
+function C.DescribeFlags(cooldownID)
+    local CV = C_CooldownViewer
+    if InCombatLockdown() or not (CV and CV.GetCooldownViewerCooldownInfo) then return nil end
+    local ok, info = pcall(CV.GetCooldownViewerCooldownInfo, cooldownID)
+    if not ok or type(info) ~= "table" or not Readable(info) then return nil end
+    local function Plain(v)
+        if not Readable(v) then return "secret" end
+        return tostring(v)
+    end
+    local linked = info.linkedSpellIDs
+    local n = (type(linked) == "table" and Readable(linked)) and #linked or "?"
+    local spell = PlainNumber(info.spellID)
+    return ("hasAura=%s selfAura=%s linked=%s harmful=%s summon=%s"):format(Plain(info.hasAura), Plain(info.selfAura),
+        tostring(n), spell and tostring(C.IsHarmful(spell)) or "?", spell and tostring(C.IsSummon(spell)) or "?")
 end
 
 ----------------------------------------------------------------------------

@@ -147,9 +147,16 @@ function Bar:Grey(on)
 end
 
 -- grey: recovering (group option), the item's own "grey out when" conditions
--- (D.CheckConditions), or a greyed "show while missing" copy
+-- (D.CheckConditions), or a greyed "show while missing" copy.
+-- The cooldown grey is skipped while the game shows another, ready spell in
+-- place of this one (self.swapped, set by Cooldowns.lua) if the group keeps its
+-- colour then and the bar follows the spell's current icon (a pinned icon stays grey).
 function Bar:ApplyGrey()
-    local cd = self.cdGrey and Icons(self) and S(self).iconDesaturate == true
+    local s = S(self)
+    local cd = self.cdGrey and Icons(self) and s.iconDesaturate == true
+    if cd and self.swapped == true and s.iconSwapColor == true and self.cfg and D.Follows(self.cfg) then
+        cd = false
+    end
     self.icon:SetDesaturated((cd or self.condGrey or self.alwaysShow) and true or false)
 end
 
@@ -381,9 +388,20 @@ function D.IconOf(cfg)
     return cfg.icon or 134400
 end
 
-local function CreateBar()
+-- plain: the options window's sample bars. The group's own bars carry the
+-- forbidden aspect for layout scripts from the start (it can only be given at
+-- creation): a centred shared row hangs them from a point the game's aura
+-- containers work out (Container.lua, "One shared row"), and a frame anchored
+-- to one must have it. It only stops layout scripts (OnSizeChanged), which no
+-- bar uses.
+local function CreateBar(plain)
     local o = setmetatable({}, Bar)
-    local f = CreateFrame("Frame", nil, UIParent)
+    local f
+    if not plain then
+        local ok, made = pcall(CreateFrame, "Frame", nil, UIParent, "DisableUntrustedLayoutScriptsTemplate")
+        if ok and made then f = made end
+    end
+    f = f or CreateFrame("Frame", nil, UIParent)
     o.f = f
     o.border = NS.Outline(f)
     o.border:SetAllPoints()
@@ -505,10 +523,16 @@ function Bar:StyleIcon(s)
         self.time:SetJustifyH("RIGHT")
         self.stk:Show()
     else
-        SetFont(self.time, fsz, s)
-        SetFont(self.stk, ssz, s)
+        -- (T-155: the drawn sizes follow where the count stands: a smaller time beside the
+        -- count on an aura icon's border, a count that stays clear of the time inside the others)
+        local tsz, ssz2 = NS.IconTextSizes(s, self.gid, ih)
+        SetFont(self.time, tsz, s)
+        SetFont(self.stk, ssz2, s)
         D.PlaceText(self.time, self.icon, TL.time)
-        D.PlaceText(self.stk, self.icon, TL.stacks)
+        -- above the icon (aura groups only: T-154, the others get the same corner inside the
+        -- icon): on the outer frame, so the count's right edge is the border's
+        local entry, above = NS.StackEntry(self.gid)
+        D.PlaceText(self.stk, above and f or self.icon, entry)
         self.stk:SetShown(s.showStacks)
     end
     self.time:SetShown(s.iconTimeText ~= false)
@@ -566,6 +590,27 @@ function Bar:ResourceSample()
     local n = self.pipCount or 0
     local k = math.max(1, math.ceil(n * 0.6))
     local s = S(self)
+    if self.charges and not on then
+        -- a charge spell's bar is live: the segments are the spell's charges
+        -- (Cooldowns.lua), asked again here as a restyle makes them new
+        -- "only show while the aura is up" has no meaning here: for an aura bar our
+        -- segments are the empty background, for a charges bar they are the fill
+        for i = 1, n do self.pips[i]:SetAlpha(1) end
+        self.border:SetAlpha(1)
+        self.stk:SetShown(s.resShowCount ~= false)
+        if NS.Cooldowns and NS.Cooldowns.UpdateBar then pcall(NS.Cooldowns.UpdateBar, self) end
+        return
+    end
+    if self.chargesDrawn then
+        -- the preview after live charges: the segments are plain again
+        self.chargesDrawn = nil
+        for i = 1, n do
+            local pip = self.pips[i]
+            pip.timed = nil
+            pip.sb:SetAlpha(1)
+            if pip.sb.ClearTimerDuration then pcall(pip.sb.ClearTimerDuration, pip.sb) end
+        end
+    end
     for i = 1, n do
         local pip = self.pips[i]
         pip.sb:SetMinMaxValues(0, 1)
@@ -576,6 +621,50 @@ function Bar:ResourceSample()
     self.border:SetAlpha((on or not s.resHideMissing) and 1 or 0)
     self.stk:SetText(on and k or "")
     self.stk:SetShown(on and s.resShowCount ~= false)
+end
+
+-- The live segments of a charge spell's bar (Cooldowns.lua): n segments, `full` of
+-- them full when that is known (nil: only "some, not none, not all" is known: the
+-- first one full, the last empty, the ones between half bright, never drawn as if
+-- certain), the next one filling up as the charge recharges: the StatusBar runs the
+-- spell's charge duration object by itself, nothing of it is read. `cur`: the count,
+-- plain or secret, only handed to the text.
+function Bar:FeedCharges(n, full, dur, cur)
+    if not (self.pips and self.pipCount == n) then return end   -- styled for another count: a rebuild follows
+    local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
+    self.chargesDrawn = true
+    for i = 1, n do
+        local sb = self.pips[i].sb
+        local pip = self.pips[i]
+        local value, alpha, run = 0, 1, false
+        if full ~= nil then
+            if i <= full then
+                value = 1
+            elseif i == full + 1 and (issecret(dur) or dur ~= nil) then
+                run = true
+            end
+        elseif i == 1 then
+            value = 1
+        elseif i < n then
+            value, alpha = 1, 0.45
+        end
+        if pip.timed and not run and sb.ClearTimerDuration then pcall(sb.ClearTimerDuration, sb) end
+        pip.timed = nil
+        sb:SetAlpha(alpha)
+        if run then
+            sb:SetMinMaxValues(0, 1)
+            if pcall(sb.SetTimerDuration, sb, dur, I and I.Immediate, T and T.ElapsedTime) then
+                pip.timed = true
+            else
+                sb:SetValue(0)
+            end
+        else
+            sb:SetMinMaxValues(0, 1)
+            sb:SetValue(value)
+        end
+    end
+    if issecret(cur) or cur ~= nil then self:FeedText("stack", true, "%d", cur) end
+    self.stk:SetShown(S(self).resShowCount ~= false)
 end
 
 function Bar:StyleResource(s)
@@ -776,6 +865,7 @@ function Bar:Bind(cfg)
     self.cfg = cfg
     self.gid = NS.GroupOf(cfg)
     self.active = nil
+    self.swapped = nil
     self.f:SetParent(D.Group(self.gid).anchor)
     self.f:Show()
     self.icon:SetTexture(D.IconOf(cfg))
@@ -792,7 +882,7 @@ end
 ----------------------------------------------------------------------------
 
 function D.NewPreviewBar(parent)
-    local o = CreateBar()
+    local o = CreateBar(true)
     o.preview = true
     o.f:SetParent(parent)
     return o
@@ -804,6 +894,7 @@ function Bar:BindPreview(cfg, gid)
     self.gid = gid
     self.alwaysShow = nil
     self.active = nil
+    self.swapped = nil
     self.ready = nil
     self.f:Show()
     self.icon:SetTexture(D.IconOf(cfg))
@@ -818,6 +909,7 @@ function Bar:Release()
     self.f:Hide()
     self.cfg = nil
     self.active = nil
+    self.swapped = nil
 end
 
 ----------------------------------------------------------------------------
@@ -923,8 +1015,23 @@ function D.Layout(light)
             local slot = slot0 - 1
             o.f:ClearAllPoints()
             if s.display == "icons" then
-                local x, y, point = D.IconCell(s, slot, #list)
-                o.f:SetPoint(point, G.anchor, point, x, y)
+                local x, y, point = D.IconCell(s, slot, #list, gid)
+                -- a centred shared row: the icons hang from the point the row
+                -- starts at (Container.lua); a refused anchor ends the shared
+                -- row of this group
+                -- (not in the preview: its stand-ins wrap at perRow around the
+                -- middle like the mover box, and the real auras must not move them)
+                local H, hv, step
+                if not D.preview then H, hv, step = NS.Containers.RowStart(gid) end
+                local done = false
+                if H then
+                    done = pcall(o.f.SetPoint, o.f, hv .. "LEFT", H, hv, slot * step, 0)
+                    if not done then
+                        NS.Containers.RowFailed(gid, "own icon anchor refused")
+                        o.f:ClearAllPoints()
+                    end
+                end
+                if not done then o.f:SetPoint(point, G.anchor, point, x, y) end
             else
                 local _, H, gap = NS.BarMetrics(s, G.anchor)
                 local step = H + gap
@@ -1039,13 +1146,13 @@ end
 -- Where icon number `slot` (from 0) of `total` in a group sits: rows of
 -- `perRow` icons growing left or right from the anchor's corner, or centred
 -- on the anchor (each row centred on its own count); more rows grow up or down.
-function D.IconCell(s, slot, total)
+function D.IconCell(s, slot, total, gid)
     local per = math.max(1, s.perRow or 8)
     if NS.IconColumns(s) then
         -- columns: down / up / centred within a column, new columns right or left
         local iw, ih = NS.IconDims(s)
         local gap = NS.IconGap(s)
-        local stepX, stepY = iw + gap, ih + gap
+        local stepX, stepY = iw + gap, ih + gap + NS.StackRoom(s, nil, gid)
         local k, line = slot % per, math.floor(slot / per)
         local right = s.growH ~= "LEFT"
         local x = (right and 1 or -1) * line * stepX
@@ -1059,7 +1166,7 @@ function D.IconCell(s, slot, total)
     end
     local iw, ih = NS.IconDims(s)
     local gap = NS.IconGap(s)
-    local stepX, stepY = iw + gap, ih + gap
+    local stepX, stepY = iw + gap, ih + gap + NS.StackRoom(s, nil, gid)
     local col, row = slot % per, math.floor(slot / per)
     local down = s.growV ~= "UP"
     local y = (down and -1 or 1) * row * stepY
@@ -1243,6 +1350,9 @@ local function RebuildBody()
         D.objs[#D.objs + 1] = o
         o.viaContainer = nil
         o.resource = NS.StyleOf(NS.GroupOf(cfg)).display == "resources" or nil
+        -- a charge spell's bar in a resource group: its segments are fed by
+        -- Cooldowns.lua (the charges), not by the aura container
+        o.charges = (o.resource and cfg.charges == true and cfg.source == "cooldown") or nil
         -- a buff / debuff shown greyed while missing: our own copy stays up,
         -- the game's live aura is laid over it (Container.lua, "full" overlay)
         o.alwaysShow = not o.resource and useContainer and cfg.showMissing == true
@@ -1253,7 +1363,9 @@ local function RebuildBody()
         -- enabled, and its talent condition (if any) met
         o.loaded = cfg.enabled and NS.Talents.Pass(cfg) and NS.IsLiveGroup(NS.GroupOf(cfg)) or false
         if o.loaded and o.resource then
-            -- filled by the aura container's segment slots (overlays below)
+            -- filled by the aura container's segment slots (overlays below); a charge
+            -- spell's segments by Cooldowns.lua
+            if o.charges then NS.Cooldowns.Add(o) end
         elseif o.loaded then
             if cfg.source == "cdm" then
                 if cfg.id then NS.Mirror.Want(cfg.id, o) end
@@ -1298,11 +1410,13 @@ local function RebuildBody()
         for _, o in ipairs(D.objs) do
             local c = o.loaded and o.cfg
             if c and o.resource then
-                local ids = c.spellIDs or { c.spellID }
-                local n = o.pipCount or NS.MaxStacks(c)
-                for i = 1, n do
-                    overlays[#overlays + 1] = { kind = "pip", bar = o, unit = c.source == "target" and "target" or "player",
-                        ids = ids, mine = c.mineOnly ~= false, cfg = c, pip = i, n = n }
+                if not o.charges then
+                    local ids = c.spellIDs or { c.spellID }
+                    local n = o.pipCount or NS.MaxStacks(c)
+                    for i = 1, n do
+                        overlays[#overlays + 1] = { kind = "pip", bar = o, unit = c.source == "target" and "target" or "player",
+                            ids = ids, mine = c.mineOnly ~= false, cfg = c, pip = i, n = n }
+                    end
                 end
             elseif c then
                 local sa = c.stackAura
@@ -1370,11 +1484,15 @@ function D.Rebuild()
     NS.Unlock.QueueSync()
 end
 
--- Whether a talent change flips any bar's load condition.
+-- Whether a talent change flips any bar's load condition, or changes the number of
+-- segments of a loaded resource bar whose maximum follows a rule (Infusion of Light
+-- has 2 with its talent, else the game's number: R.HandMax, NS.MaxStacks). Nothing
+-- secret is read: the rule answers a plain number out of combat.
 function D.LoadChanged()
     for _, o in ipairs(D.objs) do
         local c = o.cfg
         if c and c.talent and (c.enabled and NS.Talents.Pass(c) and NS.IsLiveGroup(NS.GroupOf(c)) or false) ~= o.loaded then return true end
+        if c and o.loaded and o.resource and o.pipCount and (c.maxRule or c.charges) and NS.MaxStacks(c) ~= o.pipCount then return true end
     end
     return false
 end
@@ -1397,6 +1515,8 @@ end
 
 function D.UpdatePreview()
     local want = (NS.Options and NS.Options.IsShown and NS.Options.IsShown()) or not NS.db.locked
+        -- the welcome window's last step shows the result with sample timers
+        or (NS.Welcome and NS.Welcome.WantsPreview and NS.Welcome.WantsPreview()) or false
     NS.Castbars.SetPreview(want)
     if NS.Resources.forceShow ~= want then
         NS.Resources.forceShow = want

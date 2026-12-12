@@ -1,7 +1,7 @@
 ## Interface: 120100, 120105, 120107, 120200
 ## Title: |cff4fc3f7Nairod|rCDM
 ## Notes: Companion to Blizzard's Cooldown Manager (CDM): restyles its tracked bars into your own stacked bars and icons, plus totems, resource bars and castbars. Mirrors the CDM, doesn't replace it: keep the Cooldown Manager enabled. /mab
-## Version: 1.37.8
+## Version: 1.38.0
 ## SavedVariables: MyAuraBarsDB
 ## OptionalDeps: LibSharedMedia-3.0, SharedMedia
 
@@ -27,9 +27,16 @@ Render\Bars.lua
 UI\UIKit.lua
 UI\Unlock.lua
 Features\Resources.lua
+Features\DoomWinds.lua
+Features\Dominion.lua
+Features\ResourceChoices.lua
 Features\Castbars.lua
 UI\Preview.lua
+UI\Looks.lua
+UI\LookPicker.lua
+UI\Layouts.lua
 UI\Options.lua
+UI\Welcome.lua
 UI\Profiles.lua
 # Debug
 Debug\Probe.lua

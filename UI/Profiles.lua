@@ -233,6 +233,7 @@ local function ApplySpec(tag, data, mode, sharedUIDs)
             local c = NS.CopyTable(b)
             c.uid, c.ref = nil, nil
             c.group = map[b.group] or first
+            NS.FixSummonBar(c)
             if mode == "replace" or not NS.HasBar(c, tag) then
                 spec.bars[#spec.bars + 1] = c
                 added = added + 1
@@ -255,6 +256,7 @@ local function ApplyInto(t, mode, tag)
         for i, b in ipairs(t.shared or {}) do
             local c = NS.CopyTable(b)
             c.uid = NS.NewUID()
+            NS.FixSummonBar(c)
             shared[#shared + 1] = c
             uids[i] = c.uid
         end
@@ -268,6 +270,12 @@ end
 local function TakeLooks(looks)
     for _, k in ipairs(LOOK_KEYS) do
         if type(looks[k]) == "table" then NS.db[k] = NS.CopyTable(looks[k]) end
+    end
+    -- T-153: the text layout may have moved the icon stack count above or off the icons: the
+    -- room for it changes, so the stack is laid out again (once, in a fight after it)
+    if type(looks.textLayout) == "table" and NS.Layouts and NS.Layouts.QueueStackChange then
+        local ok, err = pcall(NS.Layouts.QueueStackChange)
+        if not ok then NS.Error("profiles", err) end
     end
 end
 

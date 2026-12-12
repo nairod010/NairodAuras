@@ -188,6 +188,26 @@ local function PointXY(f, point)
     return x, y
 end
 
+-- Where a frame's point is on screen, as an offset from the screen's centre in
+-- UIParent units. NOT rounded: a 1-pixel gap and the sub-pixel alignment must
+-- survive (U.Reanchor rounds to whole units, which is fine for a drag but not
+-- for a layout). nil when it can't be read (not laid out yet, or secret): the
+-- caller leaves things as they are; it is never 0, 0 for "unknown".
+function U.ScreenOffset(f, point)
+    if not f then return nil end
+    local x, y = PointXY(f, point)
+    local cx, cy = PointXY(UIParent, "CENTER")
+    if not (x and y and cx and cy) then return nil end
+    local dx, dy = x - cx, y - cy
+    if dx ~= dx or dy ~= dy or math.abs(dx) > 20000 or math.abs(dy) > 20000 then return nil end
+    return dx, dy
+end
+
+-- the same for a group's placed frame (its box) or a resource / cast bar
+function U.PlacedOffset(gid, point)
+    return U.ScreenOffset(Placed(gid), point)
+end
+
 -- would anchoring gid to relTo loop back to gid?
 local function Loops(gid, relTo)
     local seen = {}
@@ -203,6 +223,24 @@ local function Loops(gid, relTo)
     return false
 end
 
+-- for the cast / GCD bars' automatic places (Castbars.lua CB.GCDPos): would
+-- hanging gid from relTo lead back to gid? Follows the same saved anchors, with
+-- the same substitution, as the check when a group is anchored by hand.
+--
+-- One check at a time: walking the saved anchors reads the other bars' places,
+-- and an automatic bar works its place out by asking WouldLoop itself. That
+-- inner question answers "no loop" at once (the place is then returned
+-- unchecked), so the outer walk, which has its own `seen`, is the one that finds
+-- a circle through several automatic bars. The flag is cleared after an error too.
+local checking = false
+function U.WouldLoop(gid, relTo)
+    if checking then return false end
+    checking = true
+    local ok, loops = pcall(Loops, gid, relTo)
+    checking = false
+    return ok and loops or false
+end
+
 -- Hang a group from a new frame / points, keeping it where it is on screen.
 function U.Reanchor(gid, relTo, point, relPoint)
     local g, G = Grp(gid), Frames(gid)
@@ -215,6 +253,11 @@ function U.Reanchor(gid, relTo, point, relPoint)
         if relTo == "MyAuraBars_ClassResource" then relTo = "group:res:class" end
         if relTo == "MyAuraBars_CastBar" then relTo = "group:res:cast" end
         if relTo == "MyAuraBars_GCDBar" then relTo = "group:res:gcd" end
+        if relTo == "MyAuraBars_ExtraManaBar" then relTo = "group:res:mana" end
+        if relTo == "MyAuraBars_StaggerBar" then relTo = "group:res:stagger" end
+        if relTo == "MyAuraBars_DoomWindsBar" then relTo = "group:res:doomwinds" end
+        if relTo == "MyAuraBars_DominionBar" then relTo = "group:res:dominion" end
+        if relTo == "MyAuraBars_SoulsBar" then relTo = "group:res:souls" end
     end
     if relTo == "group:" .. gid then
         NS.Print("that would anchor the group to itself")
@@ -541,7 +584,7 @@ function U.Extent(gid)
     end
     n = math.max(1, n)
     if s.display == "icons" then
-        local L = NS.IconLayout(s, n)
+        local L = NS.IconLayout(s, n, gid)
         return L.W, L.H, L.corner
     end
     local W, H, gap = NS.BarMetrics(s)
@@ -643,32 +686,21 @@ local function PointMenu(root, title, current, onPick)
     end
 end
 
-StaticPopupDialogs["MYAURABARS_ANCHOR_NAME"] = {
-    text = "Anchor the group to the frame named:\n(/fstack shows frame names)",
-    button1 = OKAY,
-    button2 = CANCEL,
-    hasEditBox = true,
-    OnAccept = function(self, gid)
-        local eb = self.editBox or self.EditBox
-        local name = eb and eb:GetText() or ""
-        name = name:match("^%s*(.-)%s*$")
-        if name == "" then return end
-        if not _G[name] then
-            NS.Print("no frame named " .. name)
-            return
-        end
-        U.Reanchor(gid, name)
-    end,
-    EditBoxOnEnterPressed = function(self)
-        local parent = self:GetParent()
-        StaticPopupDialogs.MYAURABARS_ANCHOR_NAME.OnAccept(parent, parent.data)
-        parent:Hide()
-    end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
+-- ask for a frame's name; a missing or unknown name keeps the dialog open
+local function AskFrameName(gid)
+    UI.Dialog({
+        owner = overlay and overlay.top,
+        title = "Anchor to a frame",
+        text = "Anchor the group to the frame named:\n(/fstack shows frame names)",
+        edit = "",
+        onAccept = function(name)
+            name = (name or ""):match("^%s*(.-)%s*$")
+            if name == "" then return false, "Type a frame name." end
+            if not _G[name] then return false, "No frame has that name." end
+            U.Reanchor(gid, name)
+        end,
+    })
+end
 
 ----------------------------------------------------------------------------
 -- Picking a frame on screen: the frame under the cursor is outlined and
@@ -683,7 +715,7 @@ local picker
 local function IsOurs(f)
     local p = f
     while p do
-        if p == overlay or p == overlay.top or p == picker then return true end
+        if p == overlay or p == overlay.top or p == picker or p == UI.menuFrame then return true end
         p = p:GetParent()
     end
     return false
@@ -859,10 +891,10 @@ local function AttachOptions(root, gid)
 end
 
 AttachMenu = function(owner, gid)
-    MenuUtil.CreateContextMenu(owner, function(_, root)
+    UI.Menu(owner, function(root)
         root:CreateTitle("Anchored to " .. U.RelName(Grp(gid).pos.relTo))
         AttachOptions(root, gid)
-    end)
+    end, { cursor = true })
 end
 
 local function AnchorMenu(root, gid)
@@ -892,7 +924,7 @@ local function AnchorMenu(root, gid)
             to:CreateRadio(k[2], function() return cur() == k[1] end, function() U.Reanchor(gid, k[1]) end)
         end
     end
-    to:CreateButton("Type a frame name...", function() StaticPopup_Show("MYAURABARS_ANCHOR_NAME", nil, nil, gid) end)
+    to:CreateButton("Type a frame name...", function() AskFrameName(gid) end)
     PointMenu(root, "My point: " .. POINT_NAMES[g.pos.point or "CENTER"], function() return g.pos.point or "CENTER" end,
         function(p) U.Reanchor(gid, nil, p, nil) end)
     PointMenu(root, "Their point: " .. POINT_NAMES[g.pos.relPoint or g.pos.point or "CENTER"],
@@ -936,7 +968,7 @@ local function GrowMenu(root, gid)
 end
 
 local function CogMenu(owner, gid)
-    MenuUtil.CreateContextMenu(owner, function(_, root)
+    UI.Menu(owner, function(root)
         root:CreateTitle(Grp(gid).name)
         root:CreateTitle("|cff9a9ea8Arrow keys: 1 px (Shift: 10 px). Escape: leave.|r")
         root:CreateButton(U.extra[gid] and "Options" or "Group options", function()
@@ -953,7 +985,7 @@ local function CogMenu(owner, gid)
             ApplyAll()
             U.Refresh()
         end)
-    end)
+    end, { cursor = true })
 end
 
 local function MakeMover(gid)
@@ -974,7 +1006,7 @@ local function MakeMover(gid)
     anchorLink.t = UI.Text(anchorLink, "Anchor", 10, C.accent, "RIGHT")
     anchorLink.t:SetAllPoints()
     anchorLink:SetScript("OnClick", function(self)
-        MenuUtil.CreateContextMenu(self, function(_, root) AnchorMenu(root, gid) end)
+        UI.Menu(self, function(root) AnchorMenu(root, gid) end, { cursor = true })
     end)
     local bar = UI.Text(m.links, "|", 10, C.dim, "CENTER")
     bar:SetPoint("CENTER")
@@ -984,7 +1016,7 @@ local function MakeMover(gid)
     growLink.t = UI.Text(growLink, "Grow", 10, { 0.97, 0.75, 0.31, 1 }, "LEFT")
     growLink.t:SetAllPoints()
     growLink:SetScript("OnClick", function(self)
-        MenuUtil.CreateContextMenu(self, function(_, root) GrowMenu(root, gid) end)
+        UI.Menu(self, function(root) GrowMenu(root, gid) end, { cursor = true })
     end)
     m.coords = UI.Text(m, "", 10, C.text)
     m.coords:SetPoint("TOPLEFT", 4, -3)
@@ -1114,8 +1146,21 @@ local function BuildToolbar()
     local save = UI.Button(toolbar, "Lock & save", 110, 26, function() U.Exit() end, "accent")
     save:SetPoint("LEFT", x + 18, 0)
     toolbar:SetWidth(x + 18 + 110 + 12)
+    -- one short line under the toolbar while someone asks for it (U.SetHint)
+    local hintBox = CreateFrame("Frame", nil, toolbar)
+    hintBox:SetPoint("TOP", toolbar, "BOTTOM", 0, -6)
+    UI.Tex(hintBox, "BACKGROUND", { 0.05, 0.06, 0.07, 0.95 }):SetAllPoints()
+    UI.Outline(hintBox, { C.accent[1], C.accent[2], C.accent[3], 0.5 })
+    local hintText = UI.Text(hintBox, "", 13, C.text, "CENTER")
+    hintText:SetPoint("CENTER")
+    hintBox:Hide()
     function toolbar.Refresh()
         for _, e in ipairs(buttons) do e.b:SetLabel(e.label()) end
+        if U.hint then
+            hintText:SetText(U.hint)
+            hintBox:SetSize(math.ceil(hintText:GetStringWidth()) + 28, 28)
+        end
+        hintBox:SetShown(U.hint ~= nil)
     end
 end
 
@@ -1168,7 +1213,21 @@ function U.Enter()
     U.Refresh()
 end
 
+-- Whoever needs to know when unlock mode ends (however it ends: Lock & save,
+-- Exit, Escape, /mab lock, right-click, combat, a profile change, a cog menu
+-- entry): U.OnExit(fn) adds fn(wasActive), called at the end of U.Exit.
+local exitHooks = {}
+function U.OnExit(fn) exitHooks[#exitHooks + 1] = fn end
+
+-- A short line under the toolbar (nil: none). Set by the one who wants it and
+-- cleared by the same; the normal unlock mode shows none.
+function U.SetHint(text)
+    U.hint = text
+    if toolbar then toolbar.Refresh() end
+end
+
 function U.Exit()
+    local was = U.active
     U.StopPick()
     U.active = false
     NS.db.locked = true
@@ -1179,6 +1238,7 @@ function U.Exit()
     end
     NS.Display.UpdatePreview()
     if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    for _, fn in ipairs(exitHooks) do xpcall(fn, geterrorhandler(), was == true) end
 end
 
 -- combat closes it (moving frames mid-fight isn't worth the risk)

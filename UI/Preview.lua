@@ -3,7 +3,8 @@
 -- cooldowns empty and refill then read Ready, buffs and debuffs drain, a
 -- sample stack count shows where stacks would, the pandemic effect lights up
 -- near the end of an aura and a glow pulses mid-cycle. The whole drawing
--- scales down to fit the panel; the aura being edited is outlined.
+-- scales down to fit the panel; the aura being edited is outlined. At the end
+-- of the file: a look card (the standard layout in a given look, no group).
 local ADDON, NS = ...
 
 local PV = {}
@@ -137,7 +138,7 @@ function Panel:Layout()
     local cw, ch = 1, 1
     if n > 0 then
         if s.display == "icons" then
-            local L = NS.IconLayout(s, n)
+            local L = NS.IconLayout(s, n, self.gid)
             cw, ch = L.W, L.H
             for i = 1, n do
                 local o = self.bars[i]
@@ -225,4 +226,1372 @@ function Panel:Step(o, i, cfg, now)
             o.pvGlow.root:SetShown(cfg.glowAura ~= nil and t > len * 0.2 and t < len * 0.8)
         end
     end
+end
+
+----------------------------------------------------------------------------
+-- A look card (the welcome window's "Pick a look"): a small copy of the
+-- standard layout, centred, drawn with the look's own values: two buff icons
+-- (smaller than the main ones, NS.Looks.BuffSize),
+-- the resource bar (as wide as the main row), five main icons (one ready, the
+-- rest on a sample cooldown: dimmed and grey, with a timer), and three Utility
+-- icons 5 px smaller. One screen pixel between the rows, as in the game.
+-- Tied to no group: no NS.BarList, no NS.StyleOf, nothing saved; the times and
+-- stacks are made up (nothing is read from an aura). Light on frames: one frame
+-- per icon and one for the bar (textures and text on them), no Bar objects and
+-- no cooldown frames; the card's OnUpdate only runs while it is shown.
+--   local card = NS.Preview.NewCard(parent)       card.frame: place and size it
+--   NS.Preview.CardSize(iconStyle, res)           -> w, h of the content (scale 1)
+--   NS.Preview.CardScale(list, boxW, boxH)        -> one scale for every card
+--   card:Set{ icons = style, res = table, entries = {...}, scale = number }
+-- icons: the look's icon style (NS.Looks.StyleFor(id, "icons")): iconSize,
+--   iconSpacing, iconZoom, border, borderSize, borderColor, font, outline,
+--   iconFontSize, iconStackSize, iconDesaturate. res: the look's resource
+--   values (NS.Looks.Get(id).data.res): texture, bgTexture, bgColor, border,
+--   borderSize, borderColor, font, fontSize, outline, ["power.height"].
+-- entries: { { name, icon, ... }, ... }: slots 1-2 the buffs, 3-7 the main
+-- icons, 8-10 the Utility icons; a missing one (false / nil) draws the sample icon.
+----------------------------------------------------------------------------
+
+local SAMPLE = { name = "Sample", icon = 134400 }
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+local BAR_BLUE = { 0.30, 0.65, 1.00 }       -- a look never sets power colours: the power bar's default blue
+local BAR_FILL = 0.7                        -- how full the sample resource bar is
+local SOULS_COLOR = { 0.64, 0.19, 0.79 }    -- the Soul Fragments bar's colour when the entry has none
+local SOULS_VALUE, SOULS_MAX = 32, 50       -- its sample: 32 of 50 (scaled to the entry's maximum)
+-- the sample slots in order. row: buffs | main | util. len: the sample's length
+-- in seconds (the timer counts it down, then 2 s of "ready" / gap), off: a
+-- head start so the icons don't move together; ready: always ready, no timer.
+local SLOTS = {
+    { row = "buffs", aura = true, len = 18, off = 0 },
+    { row = "buffs", aura = true, len = 24, off = 7, stacks = true },
+    { row = "main", ready = true },
+    { row = "main", len = 9, off = 2 },
+    { row = "main", len = 12, off = 5 },
+    { row = "main", len = 7, off = 1 },
+    { row = "main", len = 15, off = 9 },
+    { row = "util", len = 10, off = 3 },
+    { row = "util", ready = true },
+    { row = "util", len = 14, off = 8 },
+}
+local ROW_N = { buffs = 2, main = 5, util = 3 }
+
+-- every size of the card in the units of frame f (its screen pixel is what
+-- everything snaps to): icon sizes, gap, borders, the bar, the rows' places
+-- the pixel grid and the icon sizes of an icon style in the units of frame f
+-- (shared by the cards and the big layout): px, Whole(v), Snap(v), b (the icon
+-- border), gap, iw / ih (main icons), uw / uh (Utility: 5 px smaller), RowW(n, iw)
+local function Base(si, f)
+    local px = NS.PixelSize(f)
+    local function Whole(v) return math.floor(v / px + 0.5) * px end
+    local b = si.border and math.max(0, math.floor((si.borderSize or 1) + 0.5)) * px or 0
+    local function Snap(v) return math.max(2 * b + px, Whole(v or 36)) end
+    local M = { px = px, b = b, gap = Whole(math.floor((si.iconSpacing or 0) + 0.5) * px), Whole = Whole, Snap = Snap }
+    local w, h = si.iconWidth or si.iconSize or 36, si.iconHeight or si.iconSize or 36
+    M.iw, M.ih = Snap(w), Snap(h)
+    -- T-153: the stack count sits above its icon: the space the rows leave for it
+    -- (the buff row's alone: the main and Utility counts are inside their icons, T-154)
+    M.room = NS.StackRoom(si, f, true)
+    -- a look's sizes are the unscaled ones (5 px less for Utility); the
+    -- player's own style brings its real step (si.utilityStep, Welcome.lua OwnStyle)
+    local step = si.utilityStep or 5
+    M.uw, M.uh = Snap(math.max(12, w - step)), Snap(math.max(12, h - step))
+    -- the Buffs row: NS.Looks.BuffSize of the main icons (Looks.lua loads after
+    -- this file, but Base only runs when something is drawn); for the
+    -- player's own style the real size of its Buffs group (si.buffW / buffH,
+    -- Welcome.lua OwnStyle) when it has one
+    local BS = NS.Looks.BuffSize
+    if si.buffW or si.buffH then
+        M.bw, M.bh = Snap(si.buffW or si.buffH), Snap(si.buffH or si.buffW)
+    else
+        M.bw, M.bh = Snap(BS(w)), Snap(BS(h))
+    end
+    function M.RowW(n, iw) return n * (iw + M.gap) - M.gap end
+    return M
+end
+
+local function Measure(si, res, f)
+    local M = Base(si, f)
+    local px, Whole, RowW = M.px, M.Whole, M.RowW
+    local mainW = RowW(ROW_N.main, M.iw)
+    M.rb = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
+    M.rh = math.max(2 * M.rb + px, Whole(res["power.height"] or 14))
+    M.rw = mainW                                -- the bar is as wide as the main row
+    M.W = math.max(mainW, RowW(ROW_N.buffs, M.bw), RowW(ROW_N.util, M.uw))
+    -- (the room above the first row too: the buffs' counts stand above it)
+    M.y = { buffs = M.room }
+    M.y.res = M.y.buffs + M.bh + px
+    M.y.main = M.y.res + M.rh + px
+    M.y.util = M.y.main + M.ih + px
+    M.H = M.y.util + M.uh
+    -- a row of n icons of width iw, centred, from the left in whole pixels
+    function M.RowX(n, iw) return math.floor((M.W - RowW(n, iw)) / (2 * px)) * px end
+    return M
+end
+
+-- the content's size at scale 1, in UI units (pixel-snapped like the real thing)
+function PV.CardSize(si, res)
+    local M = Measure(si, res, UIParent)
+    return M.W, M.H
+end
+
+-- one scale for a set of cards, so a 28 px look stays smaller than a 46 px
+-- one: the largest scale (at most 1) at which every look fits the box.
+-- list: { { icons = style, res = table }, ... }
+function PV.CardScale(list, boxW, boxH)
+    local scale = 1
+    for _, item in ipairs(list) do
+        local w, h = PV.CardSize(item.icons, item.res)
+        scale = math.min(scale, boxW / math.max(1, w), boxH / math.max(1, h))
+    end
+    return math.max(0.2, scale)
+end
+
+local function SetFont(fs, name, size, outline)
+    local path = NS.Media.Fetch("font", name)
+    local o = (outline and outline ~= "") and outline or nil
+    if not fs:SetFont(path, size, o) then
+        if not fs:SetFont(STANDARD_TEXT_FONT, size, o) then fs:SetFontObject("GameFontHighlightSmall") end
+    end
+end
+
+local Card = {}
+Card.__index = Card
+
+-- A new FontString in the game has no font: SetText on it raises "Font not set", even
+-- with "". Every text of the preview gets one when it is made (SetFont later replaces it),
+-- so no branch, reused frame or tick can ever write to one without a font.
+local function Text(parent, layer)
+    local fs = parent:CreateFontString(nil, layer or "OVERLAY")
+    fs:SetFontObject("GameFontHighlightSmall")
+    return fs
+end
+
+-- one sample icon: a frame with the border, the icon, a dimming layer and two texts
+local function NewIcon(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f.edge = f:CreateTexture(nil, "BACKGROUND")
+    f.edge:SetAllPoints()
+    f.icon = f:CreateTexture(nil, "ARTWORK")
+    f.shade = f:CreateTexture(nil, "ARTWORK", nil, 1)
+    f.shade:SetColorTexture(0, 0, 0, 0.5)
+    f.shade:SetAllPoints(f.icon)
+    f.time = Text(f)
+    f.time:SetPoint("CENTER")
+    f.time:SetTextColor(1, 1, 1, 1)
+    f.stk = Text(f)
+    f.stk:SetPoint("BOTTOMRIGHT", -1, 2)
+    f.stk:SetJustifyH("RIGHT")
+    f.stk:SetTextColor(1, 1, 1, 1)
+    return f
+end
+
+-- the sample resource bar: border, background, a fill and a number in the middle
+local function NewBar(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f.edge = f:CreateTexture(nil, "BACKGROUND")
+    f.edge:SetAllPoints()
+    f.bg = f:CreateTexture(nil, "BORDER")
+    f.fill = f:CreateTexture(nil, "ARTWORK")
+    f.num = Text(f)
+    f.num:SetPoint("CENTER")
+    f.num:SetTextColor(1, 1, 1, 1)
+    return f
+end
+
+-- a bar for the big layout (cast bar, tracked bars): the same plus a name on
+-- the left and a time on the right
+local function NewBar2(parent)
+    local f = NewBar(parent)
+    f.left = Text(f)
+    f.left:SetJustifyH("LEFT")
+    f.left:SetTextColor(1, 1, 1, 1)
+    f.right = Text(f)
+    f.right:SetJustifyH("RIGHT")
+    f.right:SetTextColor(1, 1, 1, 1)
+    return f
+end
+
+-- the border, background and fill of a sample bar of w x h (units of a frame
+-- whose screen pixel is px). s: { border, borderSize, borderColor, bgTexture,
+-- bgColor, texture, color = {r, g, b, a}, fill = 0..1 }. Returns the border
+-- width and the width inside it. The caller sizes and places the frame.
+local function StyleBar(bar, w, h, px, s)
+    local rb = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) * px or 0
+    if rb > 0 then
+        bar.edge:SetColorTexture(unpack(s.borderColor or { 0, 0, 0, 1 }))
+        bar.edge:Show()
+    else
+        bar.edge:Hide()
+    end
+    bar.bg:ClearAllPoints()
+    bar.bg:SetPoint("TOPLEFT", rb, -rb)
+    bar.bg:SetPoint("BOTTOMRIGHT", -rb, rb)
+    bar.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
+    bar.bg:SetVertexColor(unpack(s.bgColor or { 0, 0, 0, 0.6 }))
+    local innerW = math.max(px, w - 2 * rb)
+    bar.fill:ClearAllPoints()
+    bar.fill:SetPoint("TOPLEFT", rb, -rb)
+    bar.fill:SetPoint("BOTTOMLEFT", rb, rb)
+    bar.fill:SetWidth(math.max(px, math.floor(innerW * s.fill / px + 0.5) * px))
+    bar.fill:SetTexture(NS.Media.Fetch("statusbar", s.texture))
+    bar.fill:SetTexCoord(0, s.fill, 0, 1)
+    local c = s.color
+    bar.fill:SetVertexColor(c[1], c[2], c[3], c[4] or 1)
+    return rb, innerW
+end
+
+-- one sample icon of entry e (name, icon) at size w x h, in icon style si
+-- aura: a buff row's icon (its count may stand above it)
+local function StyleIcon(f, si, M, w, h, e, fsz, ssz, aura)
+    if M.b > 0 then
+        f.edge:SetColorTexture(unpack(si.borderColor or { 0, 0, 0, 1 }))
+        f.edge:Show()
+    else
+        f.edge:Hide()
+    end
+    f.icon:ClearAllPoints()
+    f.icon:SetPoint("TOPLEFT", M.b, -M.b)
+    f.icon:SetPoint("BOTTOMRIGHT", -M.b, M.b)
+    f.icon:SetTexture(e.icon or SAMPLE.icon)
+    f.icon:SetTexCoord(NS.IconCoords(si, w, h))
+    -- (T-155: the sizes drawn follow where the count stands, exactly as Render/Bars.lua does:
+    -- fsz / ssz are the settings)
+    local tsz, ssz2 = NS.IconTextSizes(si, aura == true and true or nil, h)
+    SetFont(f.time, si.font, tsz, si.outline)
+    SetFont(f.stk, si.font, ssz2, si.outline)
+    -- the count where the Text tab puts it (above the icon: on the outer frame, so its
+    -- right edge is the border's, as Render/Bars.lua StyleIcon does)
+    -- (T-154: only the buff row, an aura group, has it above; the main and Utility icons get
+    -- the same corner inside the icon)
+    local e, above = NS.StackEntry(aura == true and true or nil)
+    NS.Display.PlaceText(f.stk, above and f or f.icon, e)
+    f.stk:SetShown(si.showStacks ~= false)
+    f.state = nil                      -- drawn again by the next tick
+end
+
+-- one sample icon's made-up state at `now`: ready, running a cooldown (grey,
+-- dimmed, a timer in whole seconds / 1:24) or, for an aura, gone. Texts and
+-- layers are set only when the state or the second changes.
+local function TickIcon(f, slot, now, desat)
+    local state, text, stacks = "ready", "", ""
+    if not slot.ready then
+        local span = slot.len + 2
+        local t = (now + slot.off) % span
+        if t < slot.len then
+            state, text = "running", NS.TimeString("mmss", slot.len - t)
+            if slot.stacks then stacks = "3" end
+        elseif slot.aura then
+            state = "gone"
+        end
+    elseif slot.stacks then
+        stacks = "3"
+    end
+    local sig = state .. "|" .. text
+    if f.state ~= sig then
+        f.state = sig
+        f.time:SetText(text)
+        f.stk:SetText(stacks)
+        -- a cooldown recovering: dimmed and grey (an aura just runs; a gone one is dim)
+        local cd = state == "running" and not slot.aura
+        f.icon:SetDesaturated(cd and desat or false)
+        f.shade:SetShown(cd or state == "gone")
+    end
+end
+
+function PV.NewCard(parent)
+    local self = setmetatable({ icons = {} }, Card)
+    local f = CreateFrame("Frame", nil, parent)
+    self.frame = f
+    self.content = CreateFrame("Frame", nil, f)
+    self.content:SetPoint("CENTER")
+    self.content:SetSize(1, 1)
+    self.bar = NewBar(self.content)
+    for i = 1, #SLOTS do self.icons[i] = NewIcon(self.content) end
+    self.since = 0
+    f:SetScript("OnUpdate", function(_, dt) self:Tick(dt) end)
+    return self
+end
+
+function Card:Set(o)
+    local si, res = o.icons, o.res
+    -- the scale first: everything snaps to whole screen pixels at it
+    local c = self.content
+    c:SetScale(math.max(0.2, o.scale or 1))
+    local M = Measure(si, res, c)
+    self.si = si
+    local desat = si.iconDesaturate ~= false
+    self.desat = desat
+    local fsz, ssz = NS.FontSize(si, "icons"), NS.StackSize(si, "icons")
+    local at = { buffs = 0, main = 0, util = 0 }
+    for i, slot in ipairs(SLOTS) do
+        local f = self.icons[i]
+        local e = (o.entries and o.entries[i]) or SAMPLE
+        local w, h = M.iw, M.ih
+        if slot.row == "util" then w, h = M.uw, M.uh
+        elseif slot.row == "buffs" then w, h = M.bw, M.bh end
+        local n = ROW_N[slot.row]
+        local k = at[slot.row]
+        at[slot.row] = k + 1
+        f:SetSize(w, h)
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", c, "TOPLEFT", M.RowX(n, w) + k * (w + M.gap), -M.y[slot.row])
+        StyleIcon(f, si, M, w, h, e, fsz, ssz, slot.row == "buffs")
+    end
+    -- the resource bar: the look's texture, background, border and height
+    local bar = self.bar
+    bar:SetSize(M.rw, M.rh)
+    bar:ClearAllPoints()
+    bar:SetPoint("TOPLEFT", c, "TOPLEFT", M.RowX(1, M.rw), -M.y.res)
+    StyleBar(bar, M.rw, M.rh, M.px, { border = res.border, borderSize = res.borderSize, borderColor = res.borderColor,
+        bgTexture = res.bgTexture, bgColor = res.bgColor, texture = res.texture, color = BAR_BLUE, fill = BAR_FILL })
+    SetFont(bar.num, res.font, res.fontSize or 12, res.outline)
+    bar.num:SetText("72")
+    c:SetSize(math.max(1, M.W), math.max(1, M.H))
+    self.since = 1                          -- draw the first state now
+    self:Tick(0)
+end
+
+-- sample timers: a made-up cycle per icon, staggered so they don't move
+-- together; whole seconds, then 1:24 above a minute. Nothing is set again
+-- unless the second (or the state) changed.
+function Card:Tick(dt)
+    self.since = self.since + dt
+    if self.since < 0.1 then return end
+    self.since = 0
+    local now = GetTime()
+    for i, slot in ipairs(SLOTS) do TickIcon(self.icons[i], slot, now, self.desat) end
+end
+
+----------------------------------------------------------------------------
+-- The big layout (the welcome window's live preview): the whole standard
+-- layout, centred, in a look, with the player's own spells. From the top: buff
+-- icons (one row, at most 8), cast bar, class resource (segments), power bar,
+-- main icons (8 a row, two rows at most), Utility icons (5 px smaller, at most
+-- 8); one screen pixel between the rows. The bars are as wide as the first main
+-- row (as Layouts.lua Fit does: 150-420, else the 240 default; with no main
+-- row, 240). Tracked auras shown as BARS: up to 3 sample bars, 60 px left of the
+-- buff row growing up from its bottom edge, as the real build places them (or
+-- left of the cast bar when there are no buffs). The drawing is as wide as the
+-- farthest of them, so they make the scale smaller: see the hand-in numbers.
+-- Same light drawing as the cards: one frame per icon and per bar, made once
+-- and reused on every Set; made-up times; nothing read from an aura or a
+-- cooldown, nothing saved, no group touched; plain frames, so it works in
+-- combat too. The OnUpdate only runs while it is shown, 10 times a second at
+-- most, and sets a text only when it changed.
+--   local lay = NS.Preview.NewLayout(parent)    lay.frame: place and size it
+--   lay:Set{
+--     look  = "clean",              a look id (NS.Looks.Get): its icons, bars,
+--                                   resource and cast values; or
+--     style = { icons =, bars =, res =, cast =, gcd = },
+--                                   values the caller passes ("keep my own
+--                                   look"): icons / bars as NS.Looks.StyleFor
+--                                   gives (iconSize, iconSpacing, border*, font,
+--                                   iconFontSize, iconStackSize, width, height,
+--                                   spacing, texture, fillColor, classColor...),
+--                                   res / cast as in NS.Looks.Get(id).data (a
+--                                   missing key takes the game's default);
+--     lists = { buffs =, tracked =, main =, utility = },
+--                                   each a list of { icon =, name = } (or false:
+--                                   a sample icon); an empty or missing list
+--                                   draws a few sample icons;
+--     show  = { buffs =, tracked =, main =, utility = },
+--                                   false hides a list, the rest closes up
+--                                   (nil: shown);
+--     trackedAs = "icons" | "bars", the Tracked auras card (default "icons");
+--     class = nil | false | { n =, color = {r, g, b} },
+--                                   nil: the spec's own class resource (none for
+--                                   a spec without one); false: none;
+--     bars = { class =, power =, cast = },
+--                                   booleans; default: what the profile has on
+--                                   (and the class bar for this spec), a bar
+--                                   that is off is left out and the rows close up;
+--     extras = { entries },     the extra resources (entries of Resources.Choices():
+--                                   kind "time" | "stacks" | "bar" with id "stagger" /
+--                                   "mana" / "doomwinds" (sample of both game versions:
+--                                   e.mode "since" | "deck", else NS.DoomWinds.Get().mode),
+--                                   name, max, color; "dominion" of kind "points": five segments),
+--                                   each one row between
+--                                   the cast bar and the class resource, top to bottom:
+--                                   time bars (a running bar, name left, time right),
+--                                   stacks (segments, entry.max, half lit), Stagger,
+--                                   extra mana (a bar in its colour with a number); at
+--                                   most 6 time and 6 stacks bars. The rows follow
+--                                   the order L.SetResources builds them;
+--     castPlace = "above" | "below" | "free",
+--                                where the cast bar is drawn (default "above" the
+--                                resources): "below" the Utility row, or "free":
+--                                by itself at the top with the note "drag it
+--                                anywhere", not part of the stack;
+--     gcd = true,                   the GCD bar above the cast bar ("above" only), 10
+--                                high (Looks.GCDHeight), the look's GCD values;
+--     powerColor = {r, g, b},       default the power bar's blue;
+--     box = { w =, h = },           the pane to fit in (default 510 x 290);
+--     k = number,                   the screen factor of the style's sizes (only
+--                                   with style = the player's own: the 150-420 limits
+--                                   of the bars' width are multiplied by it); default 1;
+--     maxScale = 1.3 }
+--   lay:Set returns scale, w, h: the scale used (the largest that fits, at most
+--   maxScale, the sizes snapped to whole screen pixels at it) and the drawing's
+--   size in the box's units (scale applied).
+--   NS.Preview.LayoutSize(o)      -> w, h of the same drawing at scale 1
+----------------------------------------------------------------------------
+
+local Lay = {}
+Lay.__index = Lay
+
+local LAY = { maxScale = 1.3, buffs = 8, util = 8, per = 8, lines = 2, tracked = 3, barOffset = 60, extraMax = 6,
+    fitMin = 150, fitMax = 420, defaultBarW = 240 }          -- fitMin / fitMax / defaultBarW: as Layouts.lua Fit
+local SAMPLE_N = { buffs = 4, main = 5, util = 3, tracked = 2 }
+
+-- the class resource of the spec played: segments and colour, as the real class
+-- bar draws them (Resources.lua R.ClassSample); a spec without one: nil
+local function ClassSegments()
+    local R = NS.Resources
+    if not (R and R.ClassSample) then return nil end
+    local ok, n, color = pcall(R.ClassSample)
+    if ok and type(n) == "number" and type(color) == "table" then return { n = n, color = color } end
+    return nil
+end
+
+local function PlayerClassColor()
+    local _, class = UnitClass("player")
+    local c = class and ((C_ClassColor and C_ClassColor.GetClassColor and C_ClassColor.GetClassColor(class))
+        or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]))
+    if c then return { c.r, c.g, c.b, 1 } end
+    return { 0.30, 0.65, 1.00, 1 }
+end
+
+-- a table that answers from t, else from the defaults
+local function With(t, defaults)
+    return setmetatable({}, { __index = function(_, k)
+        local v = t[k]
+        if v ~= nil then return v end
+        return defaults[k]
+    end })
+end
+
+-- the four value sets of the look (or of the style the caller passes)
+local function Resolve(o)
+    local id = o.look or NS.Looks.DEFAULT
+    local st = o.style or {}
+    local look = NS.Looks.Get(id) or NS.Looks.Get(NS.Looks.DEFAULT)
+    local d = look and look.data or {}
+    local DEF = NS.DEFAULTS
+    local S = {}
+    S.icons = st.icons or NS.Looks.StyleFor(id, "icons")
+    S.bars = st.bars or NS.Looks.StyleFor(id, "bars")
+    S.res = With(st.res or d.res or {}, DEF.resources)
+    S.cast = With(st.cast or d.cast or {}, DEF.castbars.cast)
+    S.gcd = With(st.gcd or d.gcd or {}, DEF.castbars.gcd)
+    return S
+end
+
+-- a height from a style that may spell it flat ("power.height") or nested
+local function Dim(res, flat, group, key, default)
+    local v = res[flat]
+    if v == nil and type(res[group]) == "table" then v = res[group][key] end
+    return v or default
+end
+
+-- The Soul Fragments settings a sample follows: the player's own (NS.db.resources.souls: a
+-- look carries none of them), else what the look's values give (the defaults)
+local function SoulsCfg(res)
+    local t = NS.db and NS.db.resources and NS.db.resources.souls
+    if type(t) == "table" then return t end
+    local d = res and res.souls
+    return type(d) == "table" and d or {}
+end
+local function SoulsVal(res, key, default)
+    local v = SoulsCfg(res)[key]
+    if v == nil then return default end
+    return v
+end
+
+-- The Dominion of Argus settings a sample follows: the player's own (NS.db.resources.dominion:
+-- a look carries none of them), else what the look's values give (the defaults)
+local function DominionCfg(res)
+    local t = NS.db and NS.db.resources and NS.db.resources.dominion
+    if type(t) == "table" then return t end
+    local d = res and res.dominion
+    return type(d) == "table" and d or {}
+end
+local function DominionVal(res, key, default)
+    local v = DominionCfg(res)[key]
+    if v == nil then return default end
+    return v
+end
+
+-- the bar's display for a sample: the entry's own (the welcome window's choice before the
+-- build), else the profile's setting, else "demons"
+local function DominionDisplay(e, res)
+    local d = e and e.display
+    if d ~= "demons" and d ~= "timer" then d = DominionCfg(res).display end
+    return d == "timer" and "timer" or "demons"
+end
+
+-- Which of the class resource, the power bar and the cast bar the profile has
+-- on, by the conditions the real bars use (Resources.lua R.Stack, Castbars.lua):
+-- on in the settings, and for the resources on for this spec. A new profile
+-- reads what the defaults turn on. o.bars = { class =, power =, cast = } (booleans)
+-- overrides what the caller wants to show regardless.
+local function BarsOn(o)
+    local db, DEF = NS.db, NS.DEFAULTS
+    local function Section(key)
+        local t = db and db[key]
+        if type(t) == "table" then return t end
+        return DEF and DEF[key] or {}
+    end
+    local res, cb = Section("resources"), Section("castbars")
+    local R = NS.Resources
+    local function SpecOn(key)
+        if not (db and R and R.SpecOn) then return true end
+        local ok, on = pcall(R.SpecOn, key)
+        return not ok or on ~= false
+    end
+    local on = {
+        class = type(res.class) == "table" and res.class.enabled and SpecOn("class") and true or false,
+        power = type(res.power) == "table" and res.power.enabled and SpecOn("power") and true or false,
+        cast = type(cb.cast) == "table" and cb.cast.enabled == true,
+    }
+    if type(o.bars) == "table" then
+        for k in pairs(on) do
+            if o.bars[k] ~= nil then on[k] = o.bars[k] and true or false end
+        end
+    end
+    return on
+end
+
+-- Everything the drawing needs, in the units of frame f (so its screen pixel is
+-- what sizes snap to): the entries of each row, sizes, places (x from the left,
+-- y from the top of the drawing), and the drawing's size.
+local function Plan(o, S, f)
+    local si, sb, res, cast = S.icons, S.bars, S.res, S.cast
+    local M = Base(si, f)
+    local px, Whole, RowW = M.px, M.Whole, M.RowW
+    local show, lists = o.show or {}, o.lists or {}
+    local asBars = o.trackedAs == "bars"
+    local P = { M = M }
+    local function Pick(list, cap)
+        local out = {}
+        if type(list) == "table" then
+            for _, e in ipairs(list) do
+                if #out >= cap then break end
+                out[#out + 1] = type(e) == "table" and e or false
+            end
+        end
+        return out
+    end
+    local function Samples(n) local t = {} for i = 1, n do t[i] = false end return t end
+
+    local buffsOn, trackedOn = show.buffs ~= false, show.tracked ~= false
+    local buffs = {}
+    if buffsOn then for _, e in ipairs(Pick(lists.buffs, LAY.buffs)) do buffs[#buffs + 1] = e end end
+    if trackedOn and not asBars then
+        for _, e in ipairs(Pick(lists.tracked, LAY.buffs)) do
+            if #buffs < LAY.buffs then buffs[#buffs + 1] = e end
+        end
+    end
+    if #buffs == 0 and (buffsOn or (trackedOn and not asBars)) then buffs = Samples(SAMPLE_N.buffs) end
+    local main, util, tb = {}, {}, {}
+    if show.main ~= false then
+        main = Pick(lists.main, LAY.per * LAY.lines)
+        if #main == 0 then main = Samples(SAMPLE_N.main) end
+    end
+    if show.utility ~= false then
+        util = Pick(lists.utility, LAY.util)
+        if #util == 0 then util = Samples(SAMPLE_N.util) end
+    end
+    if trackedOn and asBars then
+        tb = Pick(lists.tracked, LAY.tracked)
+        if #tb == 0 then tb = Samples(SAMPLE_N.tracked) end
+    end
+    P.buffs, P.main, P.util, P.tb = buffs, main, util, tb
+
+    -- the bars are as wide as the first main row (150-420), else the default
+    local line1 = math.min(LAY.per, #main)
+    local mainW = line1 > 0 and RowW(line1, M.iw) or nil
+    P.barW = Whole(LAY.defaultBarW)
+    -- (the limits follow the screen factor like Layouts.lua Fit: the player's own
+    -- style has scaled sizes, o.k; a look is drawn unscaled, so 1)
+    local fk = type(o.k) == "number" and o.k >= 1 and o.k or 1
+    if mainW and mainW >= LAY.fitMin * fk and mainW <= LAY.fitMax * fk then P.barW = mainW end
+
+    local function Height(s, v, default)
+        local b = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) * px or 0
+        return math.max(2 * b + px, Whole(v or default))
+    end
+    P.castH = Height(cast, cast.height, 20)
+    -- the GCD bar that follows the cast bar: 10 high, grown with the screen
+    -- (Looks.GCDHeight; a look is drawn unscaled, the player's own style at o.k)
+    P.gcdH = Height(S.gcd, NS.Looks.GCDHeight(fk), 10)
+    P.powerH = Height(res, Dim(res, "power.height", "power", "height", 14), 14)
+    local on = BarsOn(o)
+    P.on = on
+    local cls = o.class
+    if cls == nil then cls = ClassSegments() end
+    if not on.class then cls = nil end
+    if cls then
+        local gap = Dim(res, "class.gap", "class", "gap", 1)
+        local bp = res.border and res.borderSize or 0
+        local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, Dim(res, "class.height", "class", "height", 10),
+            cls.n or 5, gap, bp)
+        P.cls = { n = cls.n or 5, color = cls.color or { 1, 0.82, 0.2 }, H = H, segs = segs, segH = segH, top = top, shared = shared }
+    end
+
+    -- the column, top to bottom, a screen pixel between the rows
+    -- o.castPlace: "above" the resources (the default), "below" the icons, or
+    -- "free": by itself at the top with a note, not part of the stack. o.gcd: the
+    -- GCD bar above the cast bar ("above" only). Top to bottom: buffs, GCD bar,
+    -- cast bar, class resource, power bar, main icons, Utility (cast bar last when below).
+    local castPlace = nil
+    if on.cast then
+        castPlace = (o.castPlace == "below" or o.castPlace == "free") and o.castPlace or "above"
+    end
+    P.castPlace = castPlace
+    local y = 0
+    local function Row(key, h) P[key] = { y = y, h = h }; y = y + h + px end
+    if castPlace == "free" then
+        Row("rFree", Whole(12))                       -- the note "drag it anywhere"
+        y = y + Whole(2)
+        Row("rCast", P.castH)
+        y = y + Whole(18)                             -- clear of the stack: it is somewhere by itself
+    end
+    -- (T-153: the buffs' counts stand above their row, the main and Utility icons' in the
+    -- space left over them: M.room)
+    if #buffs > 0 then y = y + M.room; Row("rBuffs", M.bh) end
+    if castPlace == "above" and o.gcd == true then Row("rGcd", P.gcdH) end
+    if castPlace == "above" then Row("rCast", P.castH) end
+    -- The extra resources (o.extras, entries of Resources.Choices()), between the cast
+    -- bar and the points, in the order L.SetResources builds them: time bars on top,
+    -- then the stacks (one bar of segments each), Stagger, extra mana; one row each
+    P.xrows = {}
+    do
+        local xt, xs, xstag, xmana, xdoom, xdom, xsouls = {}, {}, nil, nil, nil, nil, nil
+        for _, e in ipairs(type(o.extras) == "table" and o.extras or {}) do
+            -- (Dominion of Argus: kind "points" but not the class resource: an extra bar by its id)
+            if e.kind == "points" and e.id == "dominion" then xdom = e
+            elseif e.kind == "time" and #xt < LAY.extraMax then xt[#xt + 1] = e
+            elseif e.kind == "stacks" and #xs < LAY.extraMax then xs[#xs + 1] = e
+            elseif e.kind == "bar" and e.id == "doomwinds" then xdoom = e
+            elseif e.kind == "bar" and e.id == "stagger" then xstag = e
+            elseif e.kind == "bar" and e.id == "mana" then xmana = e
+            elseif e.kind == "bar" and e.id == "souls" then xsouls = e end
+        end
+        local function XRow(kind, e, h, geo)
+            P.xrows[#P.xrows + 1] = { kind = kind, e = e, y = y, h = h, geo = geo }
+            y = y + h + px
+        end
+        for _, e in ipairs(xt) do XRow("time", e, P.powerH) end
+        for _, e in ipairs(xs) do
+            local n = math.max(1, math.min(20, math.floor(tonumber(e.max) or 1)))
+            local gap = Dim(res, "class.gap", "class", "gap", 1)
+            local bp = res.border and res.borderSize or 0
+            local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, Dim(res, "class.height", "class", "height", 10),
+                n, gap, bp)
+            XRow("stacks", e, H, { n = n, H = H, segs = segs, segH = segH, top = top, shared = shared })
+        end
+        -- (Dominion of Argus above Doom Winds, which sits above Stagger and the extra mana:
+        -- Resources.lua's order; five segments, one row like a points row)
+        if xdom then
+            local gap = DominionVal(res, "gap", 3)
+            local bp = res.border and res.borderSize or 0
+            local segsH = DominionVal(res, "height", 12)
+            local timerH = DominionVal(res, "timerHeight", 4)
+            local R_ = NS.Resources
+            -- "demons" (segments and the strip) or "timer" (the one bar): the entry's own (the
+            -- welcome window's click), else the profile's setting
+            local display = DominionDisplay(xdom, res)
+            if R_ and R_.DominionRow then
+                -- the row's TOTAL height (segments + the timer strip under them) is what the stack takes
+                local d = R_.DominionRow(f, P.barW, segsH, gap, timerH, bp, display)
+                XRow("stacks", xdom, d.H, { n = 5, H = d.H, segs = d.segs, segH = d.segH, top = d.top, shared = d.shared,
+                    rowH = d.rowH, timerY = d.timerY, timerH = d.timerH, display = display })
+            else
+                local _, _, H, segs, segH, top, shared = NS.SegmentRow(f, P.barW, segsH, 5, gap, bp)
+                XRow("stacks", xdom, H, { n = 5, H = H, segs = segs, segH = segH, top = top, shared = shared })
+            end
+        end
+        -- (Doom Winds sits above Stagger and the extra mana: Resources.lua's order)
+        if xdoom then XRow("bar", xdoom, Height(res, Dim(res, "doomwinds.height", "doomwinds", "height", 12), 12)) end
+        if xstag then XRow("bar", xstag, Height(res, Dim(res, "stagger.height", "stagger", "height", 10), 10)) end
+        if xmana then XRow("bar", xmana, Height(res, Dim(res, "mana.height", "mana", "height", 10), 10)) end
+        -- (Soul Fragments: right above the power bar, below the other extra bars: Resources.lua's order)
+        if xsouls then XRow("bar", xsouls, Height(res, SoulsVal(res, "height", 12), 12)) end
+    end
+    if P.cls then Row("rClass", P.cls.H) end
+    if on.power then Row("rPower", P.powerH) end
+    local lines = math.min(LAY.lines, math.ceil(#main / LAY.per))
+    if #main > 0 then Row("rMain", lines * M.ih + (lines - 1) * M.gap) end
+    if #util > 0 then Row("rUtil", M.uh) end
+    if castPlace == "below" then Row("rCast", P.castH) end
+    local colH = math.max(0, y - px)
+    local buffsW = #buffs > 0 and RowW(#buffs, M.bw) or 0
+    local utilW = #util > 0 and RowW(#util, M.uw) or 0
+    -- the bars' width only counts while one of them is drawn
+    local barsDrawn = P.rCast or P.rClass or P.rPower or P.rGcd or #P.xrows > 0
+    P.colW = math.max(barsDrawn and P.barW or 0, buffsW, mainW or 0, utilW)
+    if P.colW <= 0 then P.colW = P.barW end
+    local function CenterX(w) return math.floor((P.colW - w) / (2 * px)) * px end
+    P.CenterX = CenterX
+
+    -- tracked bars: the right edge 60 px left of the buffs (or of the cast bar),
+    -- the first bar at the bottom edge of the buffs row, the rest above it
+    local left, top = 0, 0
+    if #tb > 0 then
+        P.tbW = Whole(sb.width or 220)
+        P.tbH = Height(sb, sb.height, 20)
+        P.tbGap = math.floor((sb.spacing or 0) + 0.5) * px
+        local total = #tb * P.tbH + (#tb - 1) * P.tbGap
+        local right, bottom
+        if P.rBuffs then
+            right, bottom = CenterX(buffsW) - Whole(LAY.barOffset), P.rBuffs.y + P.rBuffs.h
+        else
+            -- above the first row that is drawn (the GCD bar, the cast bar when it
+            -- is above the resources, else the next one)
+            local first = P.rGcd or (castPlace == "above" and P.rCast) or P.xrows[1] or P.rClass or P.rPower or P.rMain
+                or P.rUtil
+            right, bottom = CenterX(barsDrawn and P.barW or P.colW) - Whole(LAY.barOffset), (first and first.y or 0) - px
+        end
+        P.tbX, P.tbBottom = right - P.tbW, bottom
+        left, top = math.min(0, P.tbX), math.min(0, bottom - total)
+    end
+    P.dx, P.dy = -left, -top
+    P.W, P.H = P.colW + P.dx, colH + P.dy
+    return P
+end
+
+-- the drawing's size at scale 1
+function PV.LayoutSize(o)
+    local P = Plan(o or {}, Resolve(o or {}), UIParent)
+    return P.W, P.H
+end
+
+function PV.NewLayout(parent)
+    local self = setmetatable({ icons = {}, tbars = {}, act = {} }, Lay)
+    local f = CreateFrame("Frame", nil, parent)
+    self.frame = f
+    self.content = CreateFrame("Frame", nil, f)
+    self.content:SetPoint("CENTER")
+    self.content:SetSize(1, 1)
+    self.cast = NewBar2(self.content)
+    self.gcd = NewBar2(self.content)             -- the GCD bar above the cast bar (when asked for)
+    self.freeNote = Text(self.content)
+    self.freeNote:SetJustifyH("CENTER")
+    self.freeNote:SetTextColor(0.62, 0.66, 0.72, 1)
+    self.power = NewBar(self.content)
+    self.segs = CreateFrame("Frame", nil, self.content)
+    self.segs.s = {}
+    self.xbars, self.xsegs = {}, {}              -- the extra resources: bars (time, Stagger, mana) and segment rows (stacks)
+    self.since = 0
+    f:SetScript("OnUpdate", function(_, dt) self:Tick(dt) end)
+    return self
+end
+
+-- one segment of the class resource (made when first needed)
+local function Seg(segs, i)
+    local s = segs.s[i]
+    if not s then
+        s = { edge = segs:CreateTexture(nil, "BACKGROUND"), bg = segs:CreateTexture(nil, "BORDER"),
+            fill = segs:CreateTexture(nil, "ARTWORK") }
+        segs.s[i] = s
+    end
+    return s
+end
+
+-- n segments in the row's own pixels (as Resources.lua draws): the class resource, or
+-- a stacks bar of the extra resources (c: the row's geometry from NS.SegmentRow,
+-- k: how many are lit, default 60 %)
+-- charge: the spell's charges: k are full and the next one fills up (recharging); Lay:Tick
+-- moves it (segs.charge)
+local function StyleSegs(segs, c, barW, res, px, k, charge)
+    local bp = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
+    segs.charge = nil
+    local b = c.shared and 0 or bp
+    k = k or math.max(1, math.ceil(c.n * 0.6))
+    local tex, bgTex = NS.Media.Fetch("statusbar", res.texture), NS.Media.Fetch("statusbar", res.bgTexture)
+    segs:SetSize(barW, c.H)
+    for i = 1, c.n do
+        local sg, seg = Seg(segs, i), c.segs[i]
+        local x, w = seg.x, seg.w
+        sg.edge:ClearAllPoints()
+        sg.edge:SetPoint("TOPLEFT", segs, "TOPLEFT", x, -c.top)
+        sg.edge:SetSize(w, c.segH)
+        if b > 0 then
+            sg.edge:SetColorTexture(unpack(res.borderColor or { 0, 0, 0, 1 }))
+            sg.edge:Show()
+        else
+            sg.edge:Hide()
+        end
+        for _, t in ipairs({ sg.bg, sg.fill }) do
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", sg.edge, "TOPLEFT", b, -b)
+            t:SetPoint("BOTTOMRIGHT", sg.edge, "BOTTOMRIGHT", -b, b)
+        end
+        sg.bg:SetTexture(bgTex)
+        sg.bg:SetVertexColor(unpack(res.bgColor or { 0, 0, 0, 0.6 }))
+        sg.bg:Show()
+        sg.fill:SetTexture(tex)
+        sg.fill:SetVertexColor(c.color[1], c.color[2], c.color[3], 1)
+        sg.fill:SetShown(i <= k)
+        if charge and i == k + 1 then
+            sg.fill:Show()
+            segs.charge = { sg = sg, edge = sg.edge, w = math.max(px, w - 2 * b), b = b, px = px }
+        end
+    end
+    for i = c.n + 1, #segs.s do
+        local sg = segs.s[i]
+        sg.edge:Hide(); sg.bg:Hide(); sg.fill:Hide()
+    end
+    if c.shared and bp > 0 then
+        -- gap 0: one border round the whole row (the segments only, not the timer strip under them)
+        segs.outer = segs.outer or segs:CreateTexture(nil, "BACKGROUND", nil, -1)
+        segs.outer:SetColorTexture(unpack(res.borderColor or { 0, 0, 0, 1 }))
+        segs.outer:ClearAllPoints()
+        if c.rowH then
+            segs.outer:SetPoint("TOPLEFT", segs, "TOPLEFT", 0, 0)
+            segs.outer:SetSize(barW, c.rowH)
+        else
+            segs.outer:SetAllPoints(segs)
+        end
+        segs.outer:Show()
+    elseif segs.outer then
+        segs.outer:Hide()
+    end
+end
+
+-- a sample bar's text: a font, a size and a place at the left or right end
+local function BarText(fs, name, size, outline, side, px, width)
+    SetFont(fs, name, size, outline)
+    fs:ClearAllPoints()
+    fs:SetPoint(side, fs:GetParent(), side, side == "LEFT" and 4 * px or -4 * px, 0)
+    fs:SetWordWrap(false)
+    if width then fs:SetWidth(width) end
+end
+
+-- The Dominion of Argus sample: five segments (the same NS.SegmentRow as the points row): the
+-- first at 35 %, the second at 80 %, the third half filled in a dim colour (one more Hand of
+-- Gul'dan brings a demon), the fourth and fifth empty; under them a strip of its own (the same
+-- background and border as a segment, the bar's texture, in gold) filled to 60 % (the portal
+-- time), and "2" on the right, centred on the segments. The colours are the defaults of Core.lua.
+local DOM_FILL, DOM_PORTAL, DOM_COUNT = { 0.35, 0.8, 0.5 }, 0.6, "2"
+local DOM_COLOR, DOM_TIMER_COLOR = { 0.58, 0.85, 0.25, 1 }, { 1.00, 0.70, 0.20, 1 }
+
+-- the pooled row goes to another resource: its strip and number are hidden
+local function HideDominion(sf)
+    for _, t in ipairs({ "tedge", "tbg", "tfill" }) do
+        if sf[t] then sf[t]:Hide() end
+    end
+    if sf.dnum then sf.dnum:Hide() end
+    if sf.dleft then sf.dleft:Hide() end
+end
+
+-- the "timer" display's sample: seconds left on the left, demons summoned on the right
+local DOM_TIMER_LEFT, DOM_SUMMONED = "9.0", "5"
+
+local function DominionDraw(sf, geo, e, barW, res, px)
+    local display = geo.display == "timer" and "timer" or "demons"
+    local col = e.color or DOM_COLOR
+    geo.color = col
+    local bp = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
+    if display == "timer" then
+        -- one bar: no segments and no shared outline left over from the pooled row
+        for _, sg in ipairs(sf.s) do sg.edge:Hide(); sg.bg:Hide(); sg.fill:Hide() end
+        if sf.outer then sf.outer:Hide() end
+        sf.charge = nil
+        sf:SetSize(barW, geo.H)
+    else
+        StyleSegs(sf, geo, barW, res, px, 0)             -- (no segment lit: filled by hand below)
+        local b = geo.shared and 0 or bp
+        for i, frac in ipairs(DOM_FILL) do
+            local sg, seg = sf.s[i], geo.segs[i]
+            if sg and seg then
+                local fw = math.max(px, math.floor(math.max(px, seg.w - 2 * b) * frac / px + 0.5) * px)
+                sg.fill:ClearAllPoints()
+                sg.fill:SetPoint("TOPLEFT", sg.edge, "TOPLEFT", b, -b)
+                sg.fill:SetPoint("BOTTOMRIGHT", sg.edge, "BOTTOMLEFT", b + fw, b)
+                sg.fill:SetVertexColor(col[1], col[2], col[3], i == 3 and 0.45 or 1)
+                sg.fill:Show()
+            end
+        end
+    end
+    -- the timer strip under the segments: its own border and background like a segment's
+    local pc = e.colorTimer or DominionVal(res, "colorTimer", DOM_TIMER_COLOR)
+    local tY, tH = geo.timerY, geo.timerH
+    if tY and tH and tH > 0 then
+        if not sf.tedge then
+            sf.tedge = sf:CreateTexture(nil, "BACKGROUND")
+            sf.tbg = sf:CreateTexture(nil, "BORDER")
+            sf.tfill = sf:CreateTexture(nil, "ARTWORK")
+        end
+        sf.tedge:ClearAllPoints()
+        sf.tedge:SetPoint("TOPLEFT", sf, "TOPLEFT", 0, -tY)
+        sf.tedge:SetSize(barW, tH)
+        if bp > 0 then
+            sf.tedge:SetColorTexture(unpack(res.borderColor or { 0, 0, 0, 1 }))
+            sf.tedge:Show()
+        else
+            sf.tedge:Hide()
+        end
+        for _, t in ipairs({ sf.tbg, sf.tfill }) do
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", sf.tedge, "TOPLEFT", bp, -bp)
+        end
+        local innerW, innerH = math.max(px, barW - 2 * bp), math.max(px, tH - 2 * bp)
+        sf.tbg:SetSize(innerW, innerH)
+        sf.tbg:SetTexture(NS.Media.Fetch("statusbar", res.bgTexture))
+        sf.tbg:SetVertexColor(unpack(res.bgColor or { 0, 0, 0, 0.6 }))
+        sf.tbg:Show()
+        sf.tfill:SetSize(math.max(px, math.floor(innerW * DOM_PORTAL / px + 0.5) * px), innerH)
+        sf.tfill:SetTexture(NS.Media.Fetch("statusbar", res.texture))
+        sf.tfill:SetVertexColor(pc[1], pc[2], pc[3], pc[4] or 1)
+        sf.tfill:Show()
+    else
+        HideDominion(sf)
+    end
+    if not sf.dnum then
+        sf.dnum = Text(sf)
+        sf.dnum:SetTextColor(1, 1, 1, 1)
+    end
+    SetFont(sf.dnum, res.font, res.fontSize or 12, res.outline)
+    sf.dnum:ClearAllPoints()
+    if display == "timer" then
+        -- the portal's seconds on the left, the demons summoned on the right, both on the one bar
+        if not sf.dleft then
+            sf.dleft = Text(sf)
+            sf.dleft:SetTextColor(1, 1, 1, 1)
+        end
+        SetFont(sf.dleft, res.font, res.fontSize or 12, res.outline)
+        sf.dleft:ClearAllPoints()
+        sf.dleft:SetPoint("LEFT", sf, "TOPLEFT", 4 * px, -(geo.H / 2))
+        sf.dleft:SetText(DOM_TIMER_LEFT)
+        sf.dleft:Show()
+        sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px, -(geo.H / 2))
+        sf.dnum:SetText(DOM_SUMMONED)
+    else
+        if sf.dleft then sf.dleft:Hide() end
+        -- (centred on the segments, not on the whole row with the strip)
+        sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px, -((geo.rowH or geo.H) / 2))
+        -- the number as set in the options: 2 active of 5 summoned, certain
+        local txt = DOM_COUNT
+        local R_ = NS.Resources
+        if R_ and R_.DominionText then
+            local cfg = {}
+            for k, v in pairs(DominionCfg(res)) do cfg[k] = v end
+            cfg.display = "demons"                       -- (this sample is the demons display, whatever the setting)
+            local ok, t = pcall(R_.DominionText, cfg, 2, 5, true)
+            if ok and type(t) == "string" then txt = t end
+        end
+        sf.dnum:SetText(txt)
+    end
+    sf.dnum:Show()
+end
+
+-- The Doom Winds sample. "since" (12.2): 34 of 100 stacks since the last proc, marks at 20 and
+-- 60, "~36%". "deck" (live): 412 of 600 cards left, 2 of 3 procs left lit in the middle, and
+-- the chance of a proc within the 10 stacks spent, as the real bar works it out (the exact draw
+-- without putting back): 1 - product of (N - K - i) / (N - i) over the stacks, N cards left, K procs
+-- left = 4.8% for 412 / 2 / 10.
+local DOOM_SINCE, DOOM_SINCE_PCT = 34, "~36%"
+local DOOM_DECK, DOOM_LEFT, DOOM_PROCS, DOOM_PROCS_ALL, DOOM_SPENT = 600, 412, 2, 3, 10
+local function DoomDeckChance(n, k, stacks)
+    local none = 1
+    for i = 0, stacks - 1 do none = none * math.max(0, n - k - i) / (n - i) end
+    return 1 - none
+end
+local DOOM_DECK_PCT = string.format("%.1f%%", 100 * DoomDeckChance(DOOM_LEFT, DOOM_PROCS, DOOM_SPENT))
+
+-- which sample: the entry's own mode (a caller may set it), else the game version's
+-- (NS.DoomWinds.Get().mode, may be missing), else the live deck
+local function DoomMode(e)
+    if e and (e.mode == "since" or e.mode == "deck") then return e.mode end
+    local D = NS.DoomWinds
+    local ok, g = pcall(function() return D and D.Get and D.Get() end)
+    if ok and type(g) == "table" and g.mode == "since" then return "since" end
+    return "deck"
+end
+
+local function HideDoom(bf)
+    for _, t in ipairs(bf.dwMarks or {}) do t:Hide() end
+    for _, t in ipairs(bf.dwSq or {}) do t:Hide() end
+end
+
+-- the marks / squares and the two texts of the sample bar bf (inner width `inner`, border rb)
+local function DoomDraw(bf, mode, rb, inner, h, px)
+    if not bf.dwMarks then
+        bf.dwMarks, bf.dwSq = {}, {}
+        for i = 1, 2 do bf.dwMarks[i] = bf:CreateTexture(nil, "OVERLAY") end
+        for i = 1, DOOM_PROCS_ALL do bf.dwSq[i] = bf:CreateTexture(nil, "OVERLAY") end
+    end
+    HideDoom(bf)
+    if mode == "since" then
+        bf.left:SetText(tostring(DOOM_SINCE))
+        bf.right:SetText(DOOM_SINCE_PCT)
+        for i, at in ipairs({ 20, 60 }) do
+            local t = bf.dwMarks[i]
+            t:SetColorTexture(1, 1, 1, 0.8)
+            t:SetSize(px, math.max(px, h - 2 * rb))
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", bf, "TOPLEFT", rb + math.floor(inner * at / 100 / px) * px, -rb)
+            t:Show()
+        end
+    else
+        bf.left:SetText(tostring(DOOM_LEFT))
+        bf.right:SetText(DOOM_DECK_PCT)
+        local sq = math.max(2 * px, math.floor(math.max(1, h - 2 * rb) * 0.5 / px) * px)
+        local gap = 2 * px
+        local total = DOOM_PROCS_ALL * sq + (DOOM_PROCS_ALL - 1) * gap
+        local x0 = rb + math.floor((inner - total) / (2 * px)) * px
+        for i = 1, DOOM_PROCS_ALL do
+            local t = bf.dwSq[i]
+            if i <= DOOM_PROCS then t:SetColorTexture(1, 1, 1, 0.95) else t:SetColorTexture(0, 0, 0, 0.55) end
+            t:SetSize(sq, sq)
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", bf, "TOPLEFT", x0 + (i - 1) * (sq + gap), -(math.floor((h - sq) / (2 * px)) * px))
+            t:Show()
+        end
+    end
+end
+
+-- the fill of a draining / filling sample bar and its time text, set only when
+-- they change. slot: { len, off, up = fills up, castText = one decimal }
+local function TickBar(f, slot, now)
+    local span = slot.len + (slot.gap or 2)
+    local t = (now + slot.off) % span
+    local running = t < slot.len
+    local frac = 0
+    local text = ""
+    if running then
+        frac = slot.up and t / slot.len or (slot.len - t) / slot.len
+        local left = slot.len - t
+        text = slot.castText and string.format("%.1f", left) or NS.TimeString("mmss", left)
+        if slot.noText then text = "" end
+    end
+    local steps = math.floor(f.innerW * frac / f.px + 0.5)
+    local sig = steps .. "|" .. text
+    if f.sig == sig then return end
+    f.sig = sig
+    if steps > 0 then
+        f.fill:SetWidth(steps * f.px)
+        f.fill:SetTexCoord(0, math.min(1, steps * f.px / f.innerW), 0, 1)
+        f.fill:Show()
+    else
+        f.fill:Hide()
+    end
+    if not slot.noText then f.right:SetText(text) end   -- (a bar with no text is never written to)
+end
+
+function Lay:Set(o)
+    o = o or {}
+    local S = Resolve(o)
+    local box = o.box or {}
+    local boxW, boxH = box.w or 510, box.h or 290
+    local c = self.content
+    -- the largest scale that fits, then checked at that scale (sizes snap to
+    -- whole screen pixels there, so a row can come out a pixel or two wider)
+    local W1, H1 = PV.LayoutSize(o)
+    local scale = math.min(o.maxScale or LAY.maxScale, boxW / math.max(1, W1), boxH / math.max(1, H1))
+    scale = math.max(0.2, math.floor(scale * 100) / 100)
+    c:SetScale(scale)
+    local P = Plan(o, S, c)
+    for _ = 1, 8 do
+        if (P.W * scale <= boxW + 0.01 and P.H * scale <= boxH + 0.01) or scale <= 0.2 then break end
+        scale = math.max(0.2, scale * 0.97)
+        c:SetScale(scale)
+        P = Plan(o, S, c)
+    end
+    self.scale = scale
+    local M, si, res, cast, sb = P.M, S.icons, S.res, S.cast, S.bars
+    local px = M.px
+    self.desat = si.iconDesaturate ~= false
+    local fsz, ssz = NS.FontSize(si, "icons"), NS.StackSize(si, "icons")
+    c:SetSize(math.max(1, P.W), math.max(1, P.H))
+
+    -- icons: one frame each, taken in order from the pool, the rest hidden
+    wipe(self.act)
+    local used = 0
+    local function Icon(e, w, h, x, y, slot, aura)
+        used = used + 1
+        local f = self.icons[used]
+        if not f then
+            f = NewIcon(c)
+            self.icons[used] = f
+        end
+        f:Show()
+        f:SetSize(w, h)
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", c, "TOPLEFT", x, -y)
+        StyleIcon(f, si, M, w, h, e or SAMPLE, fsz, ssz, aura)
+        f.slot = slot
+        self.act[#self.act + 1] = f
+    end
+    local function Row(list, row, iw, ih, kind)
+        local n = #list
+        for i, e in ipairs(list) do
+            local line = math.floor((i - 1) / LAY.per)
+            local inLine = math.min(LAY.per, n - line * LAY.per)
+            local k = (i - 1) % LAY.per
+            local x = P.dx + P.CenterX(M.RowW(inLine, iw)) + k * (iw + M.gap)
+            -- (the room between lines is the buff row's alone: T-154)
+            local y = P.dy + row.y + line * (ih + M.gap + (kind == "buffs" and M.room or 0))
+            local slot
+            if kind == "buffs" then
+                slot = { aura = true, len = 14 + (i * 5) % 11, off = i * 2.3, stacks = i == 2 or i == 5 }
+            elseif kind == "main" then
+                -- (a charge count on the third icon: inside its top right)
+                slot = i == 1 and { ready = true } or { len = 5 + (i * 7) % 11, off = i * 1.9, stacks = i == 3 }
+            else
+                slot = i == 2 and { ready = true } or { len = 6 + (i * 5) % 9, off = i * 2.7 }
+            end
+            Icon(e, iw, ih, x, y, slot, kind == "buffs")
+        end
+    end
+    if P.rBuffs then Row(P.buffs, P.rBuffs, M.bw, M.bh, "buffs") end
+    if P.rMain then Row(P.main, P.rMain, M.iw, M.ih, "main") end
+    if P.rUtil then Row(P.util, P.rUtil, M.uw, M.uh, "util") end
+    for i = used + 1, #self.icons do self.icons[i]:Hide() end
+
+    -- cast bar: the look's cast values; the name is the first main spell's
+    local cb = self.cast
+    if P.rCast then
+        local ccolor = cast.classColor and PlayerClassColor() or cast.color or { 0.9, 0.73, 0.27, 1 }
+        cb:Show()
+        cb:SetSize(P.barW, P.castH)
+        cb:ClearAllPoints()
+        cb:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rCast.y))
+        local _, innerW = StyleBar(cb, P.barW, P.castH, px, { border = cast.border, borderSize = cast.borderSize,
+            borderColor = cast.borderColor, bgTexture = cast.bgTexture, bgColor = cast.bgColor, texture = cast.texture,
+            color = ccolor, fill = 0.5 })
+        cb.innerW, cb.px = innerW, px
+        local first = P.main[1]
+        BarText(cb.left, cast.font, cast.nameSize or 11, cast.outline, "LEFT", px, math.max(20, P.barW - 60))
+        BarText(cb.right, cast.font, cast.timerSize or 11, cast.outline, "RIGHT", px)
+        cb.left:SetText(first and first.name or "Casting")
+        cb.sig = nil
+    else
+        cb:Hide()
+    end
+    -- (set whether or not the bar is drawn: Tick waits for it, it means "Set has run")
+    cb.slot = { len = 2.4, off = 0, up = true, castText = true, gap = 1 }
+    self.castOn = P.rCast ~= nil
+
+    -- a cast bar left free is drawn by itself, with a note
+    local fn = self.freeNote
+    if P.rFree then
+        SetFont(fn, cast.font, 10, nil)
+        fn:ClearAllPoints()
+        fn:SetPoint("TOP", c, "TOPLEFT", P.dx + P.colW / 2, -(P.dy + P.rFree.y))
+        fn:SetText("drag it anywhere")
+        fn:Show()
+    else
+        fn:Hide()
+    end
+
+    -- the GCD bar above the cast bar: the look's GCD values, a quick fill, no text
+    local gb = self.gcd
+    local gcd = S.gcd
+    if P.rGcd then
+        local gcolor = gcd.classColor and PlayerClassColor() or gcd.color or { 0.27, 0.73, 0.9, 1 }
+        gb:Show()
+        gb:SetSize(P.barW, P.gcdH)
+        gb:ClearAllPoints()
+        gb:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rGcd.y))
+        local _, ginner = StyleBar(gb, P.barW, P.gcdH, px, { border = gcd.border, borderSize = gcd.borderSize,
+            borderColor = gcd.borderColor, bgTexture = gcd.bgTexture, bgColor = gcd.bgColor, texture = gcd.texture,
+            color = gcolor, fill = 0.5 })
+        gb.innerW, gb.px = ginner, px
+        gb.sig = nil
+        gb.slot = { len = 1.5, off = 0.6, up = true, castText = true, gap = 1.2, noText = true }
+    else
+        gb:Hide()
+    end
+    self.gcdOn = P.rGcd ~= nil
+
+    -- class resource
+    if P.cls then
+        self.segs:Show()
+        self.segs:ClearAllPoints()
+        self.segs:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rClass.y))
+        StyleSegs(self.segs, P.cls, P.barW, res, px)
+    else
+        self.segs:Hide()
+    end
+
+    -- the extra resources, in the order of P.xrows (top to bottom)
+    local nb, ns = 0, 0
+    for _, r in ipairs(P.xrows) do
+        local e = r.e
+        local x0, y0 = P.dx + P.CenterX(P.barW), P.dy + r.y
+        if r.kind == "stacks" then
+            ns = ns + 1
+            local sf = self.xsegs[ns]
+            if not sf then
+                sf = CreateFrame("Frame", nil, c)
+                sf.s = {}
+                self.xsegs[ns] = sf
+            end
+            sf:Show()
+            sf:ClearAllPoints()
+            sf:SetPoint("TOPLEFT", c, "TOPLEFT", x0, -y0)
+            local geo = r.geo
+            geo.color = PlayerClassColor()
+            if e.id == "dominion" then
+                DominionDraw(sf, geo, e, P.barW, res, px)
+            elseif e.charges then
+                HideDominion(sf)
+                -- charges: all but the last one full, the last one recharging (drawn by Tick)
+                StyleSegs(sf, geo, P.barW, res, px, math.max(0, geo.n - 1), true)
+            else
+                HideDominion(sf)
+                -- partly filled: about half of the segments
+                StyleSegs(sf, geo, P.barW, res, px, math.max(1, math.ceil(geo.n / 2)))
+            end
+        else
+            nb = nb + 1
+            local bf = self.xbars[nb]
+            if not bf then
+                bf = NewBar2(c)
+                self.xbars[nb] = bf
+            end
+            bf:Show()
+            bf:SetSize(P.barW, r.h)
+            bf:ClearAllPoints()
+            bf:SetPoint("TOPLEFT", c, "TOPLEFT", x0, -y0)
+            local style = { border = res.border, borderSize = res.borderSize, borderColor = res.borderColor,
+                bgTexture = res.bgTexture, bgColor = res.bgColor, texture = res.texture }
+            if r.kind == "time" then
+                if bf.dwMarks then HideDoom(bf) end
+                style.color, style.fill = PlayerClassColor(), 0.6
+                local _, inner = StyleBar(bf, P.barW, r.h, px, style)
+                bf.innerW, bf.px = inner, px
+                BarText(bf.left, res.font, res.fontSize or 12, res.outline, "LEFT", px, math.max(20, P.barW - 50))
+                BarText(bf.right, res.font, res.fontSize or 12, res.outline, "RIGHT", px)
+                bf.left:SetText(e.name or "Aura")
+                bf.num:SetText("")
+                bf.sig = nil
+                bf.slot = { len = 10 + (nb * 5) % 9, off = nb * 2.9 }
+                self.act[#self.act + 1] = bf
+            elseif e.id == "doomwinds" then
+                -- Doom Winds: "since" (12.2) = stacks spent since the last proc, marks at 20
+                -- and 60, an estimated chance; "deck" (live) = cards left, procs lit, chance
+                local col = e.color or BAR_BLUE
+                local mode = DoomMode(e)
+                local fill = mode == "since" and DOOM_SINCE / 100 or DOOM_LEFT / DOOM_DECK
+                style.color, style.fill = { col[1], col[2], col[3], 1 }, fill
+                local rb, inner = StyleBar(bf, P.barW, r.h, px, style)
+                bf.innerW, bf.slot = nil, nil
+                bf.num:SetText("")
+                BarText(bf.left, res.font, res.fontSize or 12, res.outline, "LEFT", px, math.max(20, P.barW / 3))
+                BarText(bf.right, res.font, res.fontSize or 12, res.outline, "RIGHT", px, math.max(20, P.barW / 3))
+                DoomDraw(bf, mode, rb, inner, r.h, px)
+            elseif e.id == "souls" then
+                if bf.dwMarks then HideDoom(bf) end
+                -- Soul Fragments: 32 of 50 (scaled to the entry's maximum: 35 or 50), the text from
+                -- Resources.SoulsText with the player's own setting
+                local col = e.color or SOULS_COLOR
+                local max = math.max(1, math.floor(tonumber(e.max) or SOULS_MAX))
+                local value = math.max(0, math.min(max, math.floor(SOULS_VALUE / SOULS_MAX * max + 0.5)))
+                style.color, style.fill = { col[1], col[2], col[3], 1 }, value / max
+                StyleBar(bf, P.barW, r.h, px, style)
+                bf.innerW, bf.slot = nil, nil
+                bf.left:SetText("")
+                bf.right:SetText("")
+                SetFont(bf.num, res.font, res.fontSize or 12, res.outline)
+                local text = value .. " / " .. max
+                local R_ = NS.Resources
+                if R_ and R_.SoulsText then
+                    local okT, t = pcall(R_.SoulsText, SoulsCfg(res), value, max, true)
+                    if okT and type(t) == "string" then text = t end
+                end
+                bf.num:SetText(text)
+            else
+                if bf.dwMarks then HideDoom(bf) end
+                -- Stagger / extra mana: a bar in its colour with a number in the middle
+                local col = e.color or BAR_BLUE
+                style.color, style.fill = { col[1], col[2], col[3], 1 }, e.id == "stagger" and 0.25 or BAR_FILL
+                StyleBar(bf, P.barW, r.h, px, style)
+                bf.innerW, bf.slot = nil, nil
+                bf.left:SetText("")
+                bf.right:SetText("")
+                SetFont(bf.num, res.font, res.fontSize or 12, res.outline)
+                bf.num:SetText(e.id == "stagger" and "38" or "72")
+            end
+        end
+    end
+    for i = ns + 1, #self.xsegs do self.xsegs[i]:Hide() end
+    for i = nb + 1, #self.xbars do self.xbars[i]:Hide() end
+
+    -- power bar with a number
+    local pb = self.power
+    if P.rPower then
+        local pc = o.powerColor or BAR_BLUE
+        pb:Show()
+        pb:SetSize(P.barW, P.powerH)
+        pb:ClearAllPoints()
+        pb:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rPower.y))
+        StyleBar(pb, P.barW, P.powerH, px, { border = res.border, borderSize = res.borderSize, borderColor = res.borderColor,
+            bgTexture = res.bgTexture, bgColor = res.bgColor, texture = res.texture, color = pc, fill = BAR_FILL })
+        SetFont(pb.num, res.font, res.fontSize or 12, res.outline)
+        pb.num:SetText("72")
+    else
+        pb:Hide()
+    end
+
+    -- tracked auras as bars (the look's bar style), the first at the bottom
+    local tcolor = sb.classColor and PlayerClassColor() or sb.fillColor or { 0.3, 0.65, 1, 1 }
+    for i, e in ipairs(P.tb) do
+        local b = self.tbars[i]
+        if not b then
+            b = NewBar2(c)
+            self.tbars[i] = b
+        end
+        b:Show()
+        b:SetSize(P.tbW, P.tbH)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.tbX, -(P.dy + P.tbBottom - i * P.tbH - (i - 1) * P.tbGap))
+        local _, inner = StyleBar(b, P.tbW, P.tbH, px, { border = sb.border, borderSize = sb.borderSize,
+            borderColor = sb.borderColor, bgTexture = sb.bgTexture, bgColor = sb.bgColor, texture = sb.texture,
+            color = tcolor, fill = 0.6 })
+        b.innerW, b.px = inner, px
+        local fs = sb.fontSize or 12
+        BarText(b.left, sb.font, fs, sb.outline, "LEFT", px, math.max(20, P.tbW - 50))
+        BarText(b.right, sb.font, fs, sb.outline, "RIGHT", px)
+        b.left:SetText(e and e.name or "Tracked aura")
+        b.sig = nil
+        b.slot = { len = 12 + (i * 5) % 9, off = i * 3.1 }
+        self.act[#self.act + 1] = b
+    end
+    for i = #P.tb + 1, #self.tbars do self.tbars[i]:Hide() end
+    self.since = 1
+    self:Tick(0)
+    return scale, P.W * scale, P.H * scale
+end
+
+function Lay:Tick(dt)
+    -- Set has not run yet (the frame was shown early): nothing to animate
+    if not self.cast.slot then return end
+    self.since = self.since + dt
+    if self.since < 0.1 then return end
+    self.since = 0
+    local now = GetTime()
+    for _, f in ipairs(self.act) do
+        if f.innerW then TickBar(f, f.slot, now) else TickIcon(f, f.slot, now, self.desat) end
+    end
+    -- a spell's charges: the next segment fills up in 5 s, then starts again (whole pixels)
+    for _, sf in ipairs(self.xsegs) do
+        local ch = sf.charge
+        if ch and sf:IsShown() then
+            local frac = (now % 5) / 5
+            local steps = math.max(1, math.floor(ch.w * frac / ch.px + 0.5))
+            if ch.steps ~= steps then
+                ch.steps = steps
+                local fill, b = ch.sg.fill, ch.b
+                fill:ClearAllPoints()
+                fill:SetPoint("TOPLEFT", ch.edge, "TOPLEFT", b, -b)
+                fill:SetPoint("BOTTOMLEFT", ch.edge, "BOTTOMLEFT", b, b)
+                fill:SetWidth(steps * ch.px)
+            end
+        end
+    end
+    if self.castOn then TickBar(self.cast, self.cast.slot, now) end
+    if self.gcdOn then TickBar(self.gcd, self.gcd.slot, now) end
 end

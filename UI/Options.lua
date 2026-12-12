@@ -62,6 +62,9 @@ O.editAll = false
 local GROUP_PAGES = { bars = true, icons = true, resources = true }
 local function IsGroupPage(id) return GROUP_PAGES[id] == true end
 local function KindOf(gid)
+    -- no group (a spec without any): no kind. NS.StyleOf(nil) is a fallback
+    -- style, which would pass for a Bar group.
+    if not gid then return nil end
     local d = NS.StyleOf(gid).display
     return (d == "icons" or d == "resources") and d or "bars"
 end
@@ -177,81 +180,55 @@ local function AuraName(cfg)
     return (cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "?"
 end
 
-StaticPopupDialogs["MYAURABARS_DELETE_GROUP"] = {
-    text = "Delete the group \"%s\"? Its auras move to your first other group (with no other group, they're removed with it).",
-    button1 = YES,
-    button2 = NO,
-    OnAccept = function(_, gid)
-        if NS.RemoveGroup(gid, Spec()) then
-            O.group = NS.FirstGroup(Spec())
-            UI.RefreshAll()
-        end
-    end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
-
--- Profiles: a name prompt (new / copy / rename) and a yes / no confirm.
--- data = { mode = "new" | "copy" | "rename", from = name }
-StaticPopupDialogs["MYAURABARS_PROFILE_NAME"] = {
-    text = "%s",
-    button1 = OKAY,
-    button2 = CANCEL,
-    hasEditBox = true,
-    OnShow = function(self, data)
-        local eb = self.editBox or self.EditBox
-        if eb then eb:SetText(data and data.mode == "rename" and data.from or ""); eb:HighlightText() end
-    end,
-    OnAccept = function(self, data)
-        local eb = self.editBox or self.EditBox
-        local name = eb and eb:GetText() or ""
-        if data.mode == "rename" then
-            NS.RenameProfile(data.from, name)
-        else
-            NS.NewProfile(name, data.mode == "copy" and data.from or nil)
-        end
-        UI.RefreshAll()
-    end,
-    EditBoxOnEnterPressed = function(self)
-        local parent = self:GetParent()
-        StaticPopupDialogs.MYAURABARS_PROFILE_NAME.OnAccept(parent, parent.data)
-        parent:Hide()
-    end,
-    EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
-
--- data = { fn = function to run on Yes }
-StaticPopupDialogs["MYAURABARS_PROFILE_CONFIRM"] = {
-    text = "%s",
-    button1 = YES,
-    button2 = NO,
-    OnAccept = function(_, data)
-        data.fn()
-        UI.RefreshAll()
-    end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
+-- Profiles: a name prompt (new / copy / rename) and a confirm, both in the
+-- kit's own dialog. A name that is empty or taken keeps the dialog open with
+-- the reason.
+local NAME_TITLES = { new = "New profile", copy = "Copy as new", rename = "Rename profile" }
 
 local function AskName(mode, from, prompt)
-    StaticPopup_Show("MYAURABARS_PROFILE_NAME", prompt, nil, { mode = mode, from = from })
+    UI.Dialog({
+        owner = win,
+        title = NAME_TITLES[mode] or "Profile name",
+        text = prompt,
+        edit = mode == "rename" and from or "",
+        onAccept = function(name)
+            name = (name or ""):match("^%s*(.-)%s*$")
+            if name == "" then return false, "Type a name." end
+            if mode == "rename" and name == from then return false, "That is already its name." end
+            if NS.acct.profiles[name] then return false, "That name is already taken." end
+            local ok
+            if mode == "rename" then
+                ok = NS.RenameProfile(from, name)
+            else
+                ok = NS.NewProfile(name, mode == "copy" and from or nil)
+            end
+            -- refused for another reason (in combat): the game already said why
+            if not ok then return false, "Not possible right now." end
+            UI.RefreshAll()
+        end,
+    })
 end
 
-local function Confirm(text, fn)
-    StaticPopup_Show("MYAURABARS_PROFILE_CONFIRM", text, nil, { fn = fn })
+-- danger buttons: the label says what happens (Delete, Reset, Replace)
+local function Confirm(title, text, fn, label)
+    UI.Dialog({
+        owner = win,
+        title = title,
+        text = text,
+        accept = label or "Yes",
+        cancel = "Cancel",
+        danger = true,
+        onAccept = function()
+            fn()
+            UI.RefreshAll()
+        end,
+    })
 end
 
 -- the active profile changed or was replaced: forget what was selected
 function O.ProfileChanged()
     O.group, O.selected = nil, nil
+    O.lookMsg = ""
     if O.page == "aura" or O.page == "group" then O.page = "group" end
     O.Refresh()
 end
@@ -263,7 +240,7 @@ end
 -- "group" stands for the page matching the current group: Bar groups or Icon groups.
 -- Opening one of those with a group of the other kind picks one of its kind.
 local function ResolvePage(id)
-    if id == "group" then return KindOf(CurrentGroup()) end
+    if id == "group" then return KindOf(CurrentGroup()) or "bars" end
     if IsGroupPage(id) and KindOf(CurrentGroup()) ~= id then
         local list = GroupsOfKind(id)
         if list[1] then O.group = list[1] end
@@ -597,6 +574,12 @@ local function RefreshTabs(id)
         for _, holder in pairs(set.holders) do holder:Hide() end
         return
     end
+    -- a group page with no group of its kind (a spec without any, say) shows
+    -- its empty state instead of tabs: the tabs' rows must not refresh
+    if IsGroupPage(id) and KindOf(CurrentGroup()) ~= id then
+        for _, holder in pairs(set.holders) do holder:Hide() end
+        return
+    end
     local cur = O[set.stateKey]
     for tid, holder in pairs(set.holders) do holder:SetShown(tid == cur) end
     for tid, b in pairs(set.tabs) do
@@ -769,6 +752,13 @@ local function BuildAuraPage()
         local c = Sel()
         return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "resources"
     end
+    -- a spell's charges as segments (cfg.charges, made by the welcome window): the game's
+    -- own charge number always counts, and what the bar tracks is fixed
+    local function Charges()
+        local c = Sel()
+        return c ~= nil and c.charges == true
+    end
+    local function SegmentsOK() return InResources() and not Charges() end
     f:Section("Resource bar")
     f:Row("Segments (max stacks)", function(cell)
         return UI.Slider(cell, 1, 20, 1, function() local c = Sel(); return c and NS.MaxStacks(c) or 1 end, function(v)
@@ -779,17 +769,21 @@ local function BuildAuraPage()
                 if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
             end
         end, 130)
-    end, InResources)
+    end, SegmentsOK)
     f:Row("Use the game's maximum", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function()
             local c = Sel()
             if c then c.maxStacks, c.autoMax = nil, nil; NS.Display.Rebuild() end
         end)
-    end, InResources)
+    end, SegmentsOK)
     f:Note(function()
         if not InResources() then return "" end
         local c = Sel()
+        if c and c.charges then return "One segment per charge. The number comes from the game." end
         if c and c.maxStacks then return "Set by hand. Each segment fills at one more stack." end
+        if c and c.maxRule then
+            return "The addon sets this number, because the game's own is too high or too low. The slider changes it."
+        end
         if c and c.autoMax then return ("The game says this aura stacks to %d."):format(c.autoMax) end
         return "The game doesn't report a stack maximum for this aura: it shows as one segment, full while it's up. Set the segments to its stack cap."
     end, 30)
@@ -805,7 +799,7 @@ local function BuildAuraPage()
             return out
         end, function() local c = Sel(); return c and c.source end,
             function(v) local c = Sel(); if c then c.source = v; NS.Display.Rebuild() end end)
-    end, HasSel, true)
+    end, function() return HasSel() and not Charges() end, true)
     f:Row("Spell IDs to look for", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
@@ -841,7 +835,7 @@ local function BuildAuraPage()
             c.cdIDs = #extra > 0 and extra or nil
             if before ~= tostring(ids[1]) .. "|" .. table.concat(extra, ",") then NS.Display.Rebuild() end
         end)
-    end, function() local c = Sel(); return c ~= nil and (c.source == "cooldown" or c.source == "totem") end)
+    end, function() local c = Sel(); return c ~= nil and not c.charges and (c.source == "cooldown" or c.source == "totem") end)
     f:Row("Item ID", function(cell)
         return UI.Edit(cell, 120, function()
             local c = Sel()
@@ -962,10 +956,11 @@ local function BuildAuraPage()
 
     -- greyed out while a condition isn't met (Bars.lua D.GREY_IF)
     f:Section("Grey out the icon when")
-    local function Greyable() local c = Sel(); return c ~= nil and NS.Display.CanGrey(c) end
+    local function Greyable() local c = Sel(); return c ~= nil and not c.charges and NS.Display.CanGrey(c) end
     f:Note(function()
         local c = Sel()
         if not c then return "" end
+        if c.charges then return "A charges bar is segments, not an icon: nothing to grey out." end
         if not NS.Display.CanGrey(c) then
             return "Only for cooldowns, items, summons and Cooldown Manager copies: the game draws buff and debuff icons itself, and addon code can't change them in combat."
         end
@@ -1123,6 +1118,29 @@ local function BuildAuraPage()
             function() local g = Glow(); return g and g.unit or "player" end,
             function(v) SetGlow({ unit = v }); NS.Display.Rebuild() end)
     end, GlowOn)
+    -- glowAura.swapOnly: only while the game shows another spell in this one's place
+    -- (cooldown auras only). SetGlow merges fields, so a new trigger, other spell IDs
+    -- or "It is on" keep it; "None" / empty IDs drop the whole glowAura with it.
+    local function SwapGlowOn()
+        local c = Sel()
+        return GlowOn() and c ~= nil and c.source == "cooldown"
+    end
+    f:Row("Only while the spell is swapped", function(cell)
+        return UI.Toggle(cell, function() local g = Glow(); return g ~= nil and g.swapOnly == true end,
+            function(v)
+                local c = Sel()
+                if not (c and c.glowAura) then return end
+                c.glowAura.swapOnly = v and true or nil
+                NS.Display.Rebuild()
+            end)
+    end, SwapGlowOn)
+    f:Note(function()
+        local c = Sel()
+        if c and c.source ~= "cooldown" then
+            return "Only for cooldown auras: a buff or debuff has no swapped spell."
+        end
+        return "The glow shows only while a talent or buff has turned this spell into another one (Summon Darkglare into Malefic Grasp, for example). While the normal spell shows, the trigger does nothing."
+    end, 34)
     OwnLookRows(f, "glow", "Glow", GlowOn)
     f:Row("The group's glow look", function(cell)
         return UI.Button(cell, "Procs tab", 110, 22, function()
@@ -1347,87 +1365,14 @@ local function BuildAddPage()
     -- or not it's turned on), and you tick which ones
     f:Section("Cooldown Manager lists as icon groups")
     local cdmMsg = ""
-    local function Entries(key) return NS.Catalog.Available(key) end
-    -- The default layout: the icon groups centred under your resource bars
-    -- (Essential, then Utility, then Buffs, each under the one before), and
-    -- the Tracked Bars group growing up from the top right of the resources.
-    -- Groups made here remember their list (group.cdmList) to find each other.
-    local function CdmGroup(key)
-        for _, gid in ipairs(NS.GroupIDs(Spec())) do
-            local g = NS.Group(gid)
-            if g and g.cdmList == key then return gid end
-        end
-    end
-    -- The default layout, top to bottom:
-    --   Tracked bars (60 px left of the buffs)   Buffs
-    --                                            cast bar
-    --                                            resource bars
-    --                                            Essential (8 a row)
-    --                                            Utility (8 a row, icons 5 px smaller)
-    local function PlaceCdm(gid, key)
-        local g, st = NS.Group(gid), NS.StyleOf(gid)
-        local px = NS.PixelSize(UIParent)
-        local top, bottom = NS.Resources.Stack()
-        -- what sits right above the resources: the cast bar when it's on
-        local overRes = NS.db.castbars.cast.enabled and "group:res:cast" or top
-        if key == "bars" then
-            st.grow = "UP"
-            local buffs = CdmGroup("buffs")
-            if buffs and buffs ~= gid then
-                g.pos = { point = "BOTTOMRIGHT", relTo = "group:" .. buffs, relPoint = "BOTTOMLEFT", x = -60, y = 0, box = true }
-            elseif overRes then
-                g.pos = { point = "BOTTOMRIGHT", relTo = overRes, relPoint = "TOPLEFT", x = -60, y = px, box = true }
-            else
-                g.pos = { point = "BOTTOMRIGHT", relTo = "UIParent", relPoint = "CENTER", x = -60, y = -150, box = true }
-            end
-            return
-        end
-        st.iconFlow, st.growH = nil, "CENTER"
-        if key == "buffs" then
-            -- above the cast bar (else the resources); more rows go up
-            st.growV = "UP"
-            g.pos = overRes and { point = "BOTTOM", relTo = overRes, relPoint = "TOP", x = 0, y = px, box = true }
-                or { point = "BOTTOM", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -150, box = true }
-            return
-        end
-        st.growV = "DOWN"
-        st.perRow = 8
-        local above = key == "utility" and CdmGroup("essential") or nil
-        if key == "utility" then
-            -- 5 px smaller than the Essential icons (or than its own size)
-            local ref = above and NS.StyleOf(above) or st
-            local w = (ref.iconWidth or ref.iconSize or 36)
-            local h = (ref.iconHeight or ref.iconSize or 36)
-            if ref.iconWidth == nil and ref.iconHeight == nil then
-                st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - 5), nil, nil
-            else
-                st.iconWidth, st.iconHeight = math.max(12, w - 5), math.max(12, h - 5)
-            end
-        end
-        local rel = (above and above ~= gid and ("group:" .. above)) or bottom
-        g.pos = rel and { point = "TOP", relTo = rel, relPoint = "BOTTOM", x = 0, y = -px, box = true }
-            or { point = "TOP", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -230, box = true }
-    end
+    -- The default layout (where each group goes, how Utility is sized) lives
+    -- in UI/Layouts.lua, shared with the welcome window; this page keeps its
+    -- messages and the selection.
+    local function Entries(key) return NS.Layouts.Entries(key) end
     local function MakeGroup(key, name, chosen)
-        local display = key == "bars" and "bars" or "icons"
-        local same = GroupsOfKind(display)
-        local added = 0
-        NS.holdRebuild = true
-        local ok, gid = pcall(function()
-            local id = NS.AddGroup(name, same[#same], Spec())
-            NS.StyleOf(id).display = display
-            NS.Group(id).cdmList = key
-            PlaceCdm(id, key)
-            for _, e in ipairs(chosen) do
-                if not NS.HasBar(e, Spec()) and NS.AddBar(e, key, id, Spec()) then added = added + 1 end
-            end
-            return id
-        end)
-        NS.holdRebuild = nil
-        if not ok then geterrorhandler()(gid) return end
-        cdmMsg = ("|cff55ff55New %s group \"%s\": %d added.|r"):format(display == "bars" and "bar" or "icon", name, added)
-        NS.Display.Rebuild()
-        NS.Display.ApplyPositions()
+        local gid, added = NS.Layouts.Make(key, name, chosen, Spec())
+        if not gid then return end
+        cdmMsg = ("|cff55ff55New %s group \"%s\": %d added.|r"):format(key == "bars" and "bar" or "icon", name, added)
         O.SelectGroup(gid)
         UI.RefreshAll()
         return added
@@ -1448,21 +1393,21 @@ local function BuildAddPage()
         end
         local pick = {}
         for _, e in ipairs(list) do pick[e] = not NS.HasBar(e, Spec()) end
-        MenuUtil.CreateContextMenu(owner, function(_, root)
+        UI.Menu(owner, function(root)
             root:CreateTitle(name .. (from == "defaults" and "  (the game's defaults for this spec)" or ("  (layout: " .. from .. ")")))
             root:CreateButton("Tick all", function()
                 for _, e in ipairs(list) do if not NS.HasBar(e, Spec()) then pick[e] = true end end
-                return MenuResponse and MenuResponse.Refresh
+                return UI.MenuAnswer.Refresh
             end)
             root:CreateButton("Untick all", function()
                 for _, e in ipairs(list) do pick[e] = false end
-                return MenuResponse and MenuResponse.Refresh
+                return UI.MenuAnswer.Refresh
             end)
             root:CreateDivider()
             for _, e in ipairs(list) do
                 if NS.HasBar(e, Spec()) then
                     root:CreateButton(Icon(e.icon) .. " |cff808080" .. e.name .. "  (already tracked)|r", function()
-                        return MenuResponse and MenuResponse.Open
+                        return UI.MenuAnswer.Open
                     end)
                 else
                     root:CreateCheckbox(Icon(e.icon) .. " " .. e.name, function() return pick[e] == true end,
@@ -1483,7 +1428,7 @@ local function BuildAddPage()
         end)
     end
     f:Note(function()
-        return "Each button lists what your Cooldown Manager has under that heading and you've learned with your current talents (it doesn't need to be turned on). Tick what you want and a new group is made with it: Essential and Utility (8 a row, Utility 5 px smaller) under your resource bars, Buffs above the cast bar, Tracked bars 60 px to the left of the Buffs."
+        return "Each button lists what your Cooldown Manager has under that heading and you've learned with your current talents (it doesn't need to be turned on). Tick what you want and a new group is made with it: Essential and Utility (8 a row, Utility 5 px smaller) under your resource bars, Buffs above the cast bar. \"Tracked bars...\" makes a group of bars 60 px to the left of the Buffs; \"All four at once\" makes the tracked auras icons too, in the Buffs group (a Buffs group you already have takes them; it stays where it is)."
     end, 40)
     f:Buttons({
         { "Essential cooldowns...", function(btn) OpenPicker(btn, "essential", "Essential cooldowns") end, nil, 170 },
@@ -1493,23 +1438,25 @@ local function BuildAddPage()
     })
     f:Buttons({
         { "All four at once", function()
-            local made, total = 0, 0
-            for _, d in ipairs({ { "essential", "Essential cooldowns" }, { "utility", "Utility cooldowns" },
-                { "buffs", "Buffs" }, { "bars", "Tracked bars" } }) do
-                local list, why = Entries(d[1])
-                if not list then
-                    cdmMsg = "|cffff8080Can't read the Cooldown Manager right now (" .. (why or "?") .. ").|r"
-                    return
-                end
-                local fresh = {}
-                for _, e in ipairs(list) do if not NS.HasBar(e, Spec()) then fresh[#fresh + 1] = e end end
-                if #fresh > 0 then
-                    total = total + (MakeGroup(d[1], d[2], fresh) or 0)
-                    made = made + 1
-                end
+            -- the standard layout: the tracked auras are icons, in the Buffs group
+            local res = NS.Layouts.Build(nil, Spec(), { barsAs = "icons" })
+            local made, joined = #res.made, #res.joined
+            if made > 0 then
+                -- the last one made is selected, as each group used to be in turn
+                O.SelectGroup(res.made[made].gid)
+            elseif joined > 0 then
+                O.SelectGroup(res.joined[joined].gid)
             end
-            cdmMsg = made == 0 and "|cffff8080Nothing new to add from the Cooldown Manager.|r"
-                or ("|cff55ff55%d groups made, %d entries added, laid out under your resource bars.|r"):format(made, total)
+            if res.aborted then
+                cdmMsg = "|cffff8080Can't read the Cooldown Manager right now (" .. (res.aborted.why or "?") .. ").|r"
+            elseif made == 0 and joined == 0 then
+                cdmMsg = "|cffff8080Nothing new to add from the Cooldown Manager.|r"
+            elseif joined > 0 then
+                cdmMsg = ("|cff55ff55%d groups made, %d entries added (new buffs went into your Buffs group, which stays where it is).|r"):format(made, res.entries)
+            else
+                cdmMsg = ("|cff55ff55%d groups made, %d entries added, laid out under your resource bars.|r"):format(made, res.entries)
+            end
+            UI.RefreshAll()
         end, nil, 160 },
     })
     f:Note(function() return cdmMsg end, 20)
@@ -1642,9 +1589,10 @@ local function Points(prefix, label)
         { label .. "bottom left", prefix .. "BOTTOMLEFT" }, { label .. "bottom", prefix .. "BOTTOM" }, { label .. "bottom right", prefix .. "BOTTOMRIGHT" },
     }
 end
-local function Outside(out)
-    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Above" .. sd[1], "ABOVE" .. sd[2] } end
-    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Below" .. sd[1], "BELOW" .. sd[2] } end
+local function Outside(out, noun)
+    noun = noun or ""
+    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Above" .. noun .. sd[1], "ABOVE" .. sd[2] } end
+    for _, sd in ipairs(SIDES) do out[#out + 1] = { "Below" .. noun .. sd[1], "BELOW" .. sd[2] } end
     return out
 end
 local BAR_POS = function()
@@ -1653,18 +1601,28 @@ local BAR_POS = function()
     return out
 end
 local ICON_POS = function()
-    local out = Outside(Points("", "On the icon: "))
+    local out = Outside(Points("", "On the icon: "), " the icon")
     out[#out + 1] = { "Left of the icon", "OUTLEFT" }
     out[#out + 1] = { "Right of the icon", "OUTRIGHT" }
     return out
 end
 
 -- one text's rows: where, and the X / Y nudge
+-- (T-153: the icon stack count above the icon leaves room for itself between the icon
+-- groups and what is above them: a change of where it sits, or of its Y nudge, lays the stack
+-- out again, once for a dragged slider and after a fight: Layouts.QueueStackChange)
+local function RoomChanged(kind, key)
+    if kind == "icons" and key == "stacks" and NS.Layouts and NS.Layouts.QueueStackChange then
+        local ok, err = pcall(NS.Layouts.QueueStackChange)
+        if not ok then NS.Error("options", err) end
+    end
+end
 local function TextRows(f, kind, key, label, items)
     local function E() return NS.db.textLayout[kind][key] end
-    f:Row(label .. " position", Drop(items, function() return E().pos end, function(v) E().pos = v; Restyle() end, 210), nil, true)
-    f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, function(v) E().x = v; Restyle() end))
-    f:Row(label .. " Y offset", Slider(-60, 60, 1, function() return E().y or 0 end, function(v) E().y = v; Restyle() end))
+    local function Set(field) return function(v) E()[field] = v; Restyle(); RoomChanged(kind, key) end end
+    f:Row(label .. " position", Drop(items, function() return E().pos end, Set("pos"), 210), nil, true)
+    f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, Set("x")))
+    f:Row(label .. " Y offset", Slider(-60, 60, 1, function() return E().y or 0 end, Set("y")))
 end
 
 ----------------------------------------------------------------------------
@@ -1688,9 +1646,10 @@ end
 local function NewGroupOfKind(kind)
     local gid = NS.AddGroup(nil, nil, Spec())
     local st = NS.StyleOf(gid)
+    NS.Looks.ScaleStyle(st)                  -- from the defaults: the sizes of this screen
     st.display = kind
     if kind == "resources" then
-        st.height, st.spacing, st.pipGap = 12, 6, 2
+        st.height, st.spacing, st.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
         NS.Group(gid).name = "Resources"
     end
     NS.Display.Rebuild()
@@ -1805,7 +1764,19 @@ local function GroupRows(f, kind)
     f:Row("Delete this group", function(cell)
         return UI.Button(cell, "Delete", 90, 22, function()
             local gid = CurrentGroup()
-            StaticPopup_Show("MYAURABARS_DELETE_GROUP", GroupName(gid), nil, gid)
+            UI.Dialog({
+                owner = win,
+                title = "Delete group",
+                text = ("Delete the group \"%s\"? Its auras move to your first other group (with no other group, they're removed with it)."):format(GroupName(gid)),
+                accept = "Delete",
+                danger = true,
+                onAccept = function()
+                    if NS.RemoveGroup(gid, Spec()) then
+                        O.group = NS.FirstGroup(Spec())
+                        UI.RefreshAll()
+                    end
+                end,
+            })
         end)
     end, function() return OneGroup() and CurrentGroup() ~= nil end)
     f:Row("Load this group", Toggle(function() return NS.GroupEnabled(CurrentGroup()) end,
@@ -1843,8 +1814,11 @@ local function GroupRows(f, kind)
     end)
     f:Row("Frame name (for other addons)", function(cell)
         -- read-only: click, Ctrl+A, Ctrl+C
-        return UI.Edit(cell, 190, function() return "MyAuraBars_Group_" .. CurrentGroup() end, function() UI.RefreshAll() end)
-    end, OneGroup)
+        return UI.Edit(cell, 190, function()
+            local gid = CurrentGroup()
+            return gid and ("MyAuraBars_Group_" .. gid) or ""
+        end, function() UI.RefreshAll() end)
+    end, function() return OneGroup() and CurrentGroup() ~= nil end)
     f:Note(function()
         return "This frame covers the whole group (all its bars or icons). Other addons, and other groups, anchor to it."
     end)
@@ -1929,7 +1903,7 @@ local function ProcsTab(f, kind)
             EachEditedAura(function(cfg, index)
                 any = true
                 local g = cfg.glowAura
-                local tag = (g and g.ids and #g.ids > 0) and "  |cff4fc3f7glows|r" or ""
+                local tag = (g and g.ids and #g.ids > 0) and (g.swapOnly == true and "  |cff4fc3f7glows when swapped|r" or "  |cff4fc3f7glows|r") or ""
                 root:CreateButton(Icon(cfg.icon) .. " " .. AuraName(cfg) .. tag, function()
                     O.auraTab = "stacks"
                     O.SelectAura(index)
@@ -2099,6 +2073,11 @@ local function BuildDisplayPage(kind)
         f:Row("Buffs and debuffs: swipe starts clear", Toggle(StyleGet("buffSwipeReverse"), StyleSet("buffSwipeReverse")),
             function() return Style().iconSwipe ~= false end)
         f:Row("Grey while on cooldown", Toggle(StyleGet("iconDesaturate"), StyleSet("iconDesaturate")))
+        f:Row("Keep colour while the spell is swapped", Toggle(StyleGet("iconSwapColor"), StyleSet("iconSwapColor")),
+            function() return Style().iconDesaturate == true end)
+        f:Note(function()
+            return "When a talent or buff turns the spell into another one you can use (Summon Darkglare, for example), its icon stays in colour although the main spell is on cooldown."
+        end, 34)
     end
     f:Section("Border")
     f:Row("Border", Toggle(StyleGet("border"), StyleSet("border")))
@@ -2123,8 +2102,13 @@ local function BuildDisplayPage(kind)
     end
     f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
     f:Section("Stacks")
-    f:Row("Show stacks", Toggle(StyleGet("showStacks"), StyleSet("showStacks")))
-    f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, StyleSet(NS.StackSizeKey(kind))),
+    -- (an icon group's stack count above the icon: its size and whether it shows change the room)
+    local function RoomSet(k)
+        local set = StyleSet(k)
+        return function(v) set(v); RoomChanged(kind, "stacks") end
+    end
+    f:Row("Show stacks", Toggle(StyleGet("showStacks"), RoomSet("showStacks")))
+    f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, RoomSet(NS.StackSizeKey(kind))),
         function() return Style().showStacks end)
     if not isBars then
         f:Row("Big stack number size (0 = auto)", Slider(0, 64, 1, StyleGet("bigStackSize"), StyleSet("bigStackSize")), nil, true)
@@ -2143,11 +2127,15 @@ local function BuildDisplayPage(kind)
         TextRows(f, "icons", "name", "Name", ICON_POS)
         TextRows(f, "icons", "time", "Duration", ICON_POS)
         TextRows(f, "icons", "stacks", "Stacks", ICON_POS)
+        f:Note(function()
+            return "Above the icon is for the aura groups (Buffs, your own aura icons): the count sits on the icon's top border, their time is drawn a little smaller, and room is left for it. The main, Utility and cooldown icons show the count inside the same top corner (a size that stays clear of the time), so the gaps between groups stay at one pixel."
+        end, 58)
     end
     f:Buttons({
         { "Reset text positions", function()
             NS.db.textLayout[kind] = NS.CopyTable(NS.DEFAULTS.textLayout[kind])
             Restyle()
+            RoomChanged(kind, "stacks")
         end, nil, 170 },
     })
     f:Finish()
@@ -2249,7 +2237,7 @@ end
 -- the player's power bar and class resource (Resources.lua)
 local function BuildPowerPage()
     local p = NewPage("power", "Resources", "Your power bar and class resource (combo points, holy power, runes...).")
-    local f = FormIn(p, "power", nil, 10, 20, FORM_W)
+    local f, content = FormIn(p, "power", nil, 10, 20, FORM_W)
     local function R() return NS.db.resources end
     -- groups matching a resource bar's width follow it
     local function Re() NS.Resources.Layout(); NS.Unlock.QueueSync() end
@@ -2275,7 +2263,7 @@ local function BuildPowerPage()
             return (m and m.adjust) or 0
         end, function(v) NS.Unlock.SetMatch("res:" .. key, nil, v) end), function() return on() and Matching(key) end)
     end
-    f:Row("Width", Slider(40, 600, 1, Get("power", "width"), Set("power", "width")), function() return PowerOn() and not Matching("power") end)
+    f:Row("Width", Slider(40, 800, 1, Get("power", "width"), Set("power", "width")), function() return PowerOn() and not Matching("power") end)
     MatchRows("power", PowerOn)
     f:Row("Height", Slider(2, 60, 1, Get("power", "height"), Set("power", "height")), PowerOn)
     f:Row("Text", Drop(function()
@@ -2294,7 +2282,7 @@ local function BuildPowerPage()
         if HasClass() then return "Shown as segments, one per point. Runes recharge in their segment." end
         return "|cffffd100This spec has no class resource to show|r (combo points, holy power, chi, soul shards, arcane charges, essence or runes)."
     end, 26)
-    f:Row("Width", Slider(40, 600, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") end)
+    f:Row("Width", Slider(40, 800, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") end)
     MatchRows("class", ClassOn)
     f:Row("Height", Slider(2, 60, 1, Get("class", "height"), Set("class", "height")), ClassOn)
     f:Row("Gap between segments", Slider(0, 12, 1, Get("class", "gap"), Set("class", "gap")), ClassOn)
@@ -2352,6 +2340,121 @@ local function BuildPowerPage()
             Re()
         end, nil, 140 },
     })
+
+    -- Doom Winds (Enhancement shaman with Ascendance and Feral Spirit or Rolling Thunder): a
+    -- block at the very end of the page, so showing or hiding it moves nothing above it. It
+    -- is a form of its own in a holder; the page grows by its height while the spec has the bar.
+    f:NewLine()
+    local baseH = -f.y + 12
+    local blocks = {}
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not p:IsVisible() then return end
+        local extra = 0
+        for _, b in ipairs(blocks) do
+            local has = b.has()
+            b.holder:SetShown(has)
+            if has then extra = math.max(extra, b.h) end
+        end
+        content:SetHeight(baseH + extra)
+    end
+    -- A block of its own at the end of the page for a bar only some specs have: key = the
+    -- resources table, title = the section, has() = does this spec have the bar, fill(g, Get,
+    -- Set, On) = the rows after "Show the ... bar". The holders sit at the same place (a spec
+    -- has one of the bars at most); the page grows by the shown one's height. The form has the
+    -- page's scroll, the holder's distance from the top (UI.Reveal adds it to cell.y) and has()
+    -- as `available`, so the search skips its rows while the spec has no bar.
+    local function ExtraBlock(key, title, has, fill)
+        local holder = CreateFrame("Frame", nil, content)
+        holder:SetPoint("TOPLEFT", content, "TOPLEFT", 0, f.y)
+        holder:SetSize(FORM_W, 10)
+        local g = UI.Form(holder, FORM_W, "power", nil, f.scroll)
+        g.offset = -f.y
+        g.available = has
+        local function T() return R()[key] end
+        local function Get(k) return function() local t = T(); return t and t[k] end end
+        local function Set(k) return function(v) local t = T(); if t then t[k] = v; Re() end end end
+        local function On() local t = T(); return t ~= nil and t.enabled == true and NS.Resources.SpecOn(key) end
+        g:Section(title)
+        g:Row("Show the " .. title .. " bar", Toggle(On, function(v)
+            if NS.Resources.SetBarOn then NS.Resources.SetBarOn(key, v == true, NS.SpecKey()); Re() end
+        end))
+        fill(g, Get, Set, On)
+        g:Finish()
+        blocks[#blocks + 1] = { holder = holder, has = has, h = holder:GetHeight() }
+        holder:SetShown(false)
+    end
+    -- a setter for a value that changes how tall a bar is (a height, a display): what hangs above
+    -- it (cast bar, GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight
+    -- (Layouts.QueueStackChange); a group the player moved is left alone
+    local function QueuedSet(Set, key)
+        local set = Set(key)
+        return function(v)
+            set(v)
+            if NS.Layouts and NS.Layouts.QueueStackChange then
+                local ok, err = pcall(NS.Layouts.QueueStackChange)
+                if not ok then NS.Error("options", err) end
+            end
+        end
+    end
+    ExtraBlock("doomwinds", "Doom Winds", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasDoomWinds ~= nil and R_.HasDoomWinds() == true
+    end, function(g, Get, Set, On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Color when due", Swatch(Get("colorDue"), Set("colorDue"), true), On)
+        g:Note(function()
+            return "On 12.2 the percentage is an estimate from a measured sample (Blizzard hasn't published the rule). A \"?\" means the count isn't certain yet."
+        end, 30)
+    end)
+    -- Dominion of Argus (Demonology warlock with the talent): five segments, one per demon
+    ExtraBlock("dominion", "Dominion of Argus", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasDominion ~= nil and R_.HasDominion() == true
+    end, function(g, Get, Set, On)
+        -- (Set redraws the real bar at once: Re = Resources.Layout, also in the middle of a portal)
+        local function Demons() return On() and (Get("display")() or "demons") ~= "timer" end
+        -- the display and the two heights change how tall the bar is: what hangs above it (cast bar,
+        -- GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight; a group the
+        -- player moved is left alone
+        local function SetTall(key) return QueuedSet(Set, key) end
+        g:Row("Display", Drop(function()
+            return { { "Demons and portal timer", "demons" }, { "Portal timer only", "timer" } }
+        end, function() return Get("display")() or "demons" end, SetTall("display"), 220), On)
+        g:Row("Number", Drop(function()
+            return { { "Active / summoned", "both" }, { "Active", "active" }, { "Summoned", "summoned" }, { "None", "none" } }
+        end, function() return Get("count")() or "both" end, Set("count"), 180), Demons)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), SetTall("height")), On)
+        g:Row("Gap between segments", Slider(0, 12, 1, Get("gap"), Set("gap")), Demons)
+        g:Row("Portal timer height", Slider(2, 20, 1, Get("timerHeight"), SetTall("timerHeight")), Demons)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), Demons)
+        g:Row("Portal timer color", Swatch(Get("colorTimer"), Set("colorTimer"), true), On)
+        g:Note(function()
+            return "Summoned = all the demons that came since your last Tyrant, active = those still out. \"Portal timer only\" shows one bar: the portal's seconds on the left, the demons summoned on the right."
+        end, 30)
+        g:Note(function()
+            return "The number is counted from your own casts. A \"?\" means the count isn't certain, for example after a /reload while the portal is open."
+        end, 30)
+    end)
+    -- Soul Fragments (Devourer Demon Hunter): one bar right above the Fury bar
+    ExtraBlock("souls", "Soul Fragments", function()
+        local R_ = NS.Resources
+        return R_ ~= nil and R_.HasSouls ~= nil and R_.HasSouls() == true
+    end, function(g, Get, Set, On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
+        g:Row("Height", Slider(2, 60, 1, Get("height"), QueuedSet(Set, "height")), On)
+        g:Row("Text", Drop(function()
+            return { { "Current / needed", "full" }, { "Current", "value" }, { "None", "none" } }
+        end, function() return Get("text")() or "full" end, Set("text"), 180), On)
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Color when ready", Swatch(Get("colorReady"), Set("colorReady"), true), On)
+        g:Row("Color for Collapsing Star", Swatch(Get("colorStar"), Set("colorStar"), true), On)
+        g:Note(function()
+            return "The bar fills until Void Metamorphosis can be used. During Metamorphosis it shows the souls towards Collapsing Star."
+        end, 30)
+    end)
     f:Finish()
 end
 
@@ -2406,7 +2509,8 @@ local function BuildCastbarsPage()
     local DIRS = function() return { { "Horizontal", "HORIZONTAL" }, { "Vertical", "VERTICAL" } } end
     local function Matching(id) return NS.Unlock.Matching(id) end
     local function Anchored(k)
-        local pos = (k == "cast") and NS.Castbars.CastPos() or DBc(k).pos
+        -- (the worked-out place: the GCD bar that follows the cast bar has { auto = true } saved)
+        local pos = (k == "cast") and NS.Castbars.CastPos() or NS.Castbars.GCDPos()
         local rel = pos and pos.relTo
         return rel ~= nil and rel ~= "UIParent"
     end
@@ -2550,6 +2654,10 @@ local function BuildCastbarsPage()
             { "Reset position", function()
                 DBc("gcd").pos = NS.CopyTable(NS.DEFAULTS.castbars.gcd.pos); Re()
             end, nil, 130 },
+            -- (Reset can drop the bar on top of the icons: this puts it back above the cast bar)
+            { "Above the cast bar", function()
+                DBc("gcd").pos = { auto = true }; Re()
+            end, nil, 150 },
         })
         f:Finish()
     end
@@ -2577,7 +2685,8 @@ local function BuildProfilesPage()
         end, nil, 120 },
         { "Rename", function() AskName("rename", NS.ProfileName(), "New name for this profile:") end, nil, 90 },
         { "Reset", function()
-            Confirm(("Reset the profile \"%s\"? Its groups and auras are deleted."):format(NS.ProfileName()), NS.ResetProfile)
+            Confirm("Reset profile", ("Reset the profile \"%s\"? Its groups and auras are deleted."):format(NS.ProfileName()),
+                NS.ResetProfile, "Reset")
         end, nil, 80 },
     })
     f:Row("Copy everything from", function(cell)
@@ -2587,8 +2696,8 @@ local function BuildProfilesPage()
                 if name ~= NS.ProfileName() then
                     any = true
                     root:CreateButton(name, function()
-                        Confirm(("Replace everything in \"%s\" with a copy of \"%s\"?"):format(NS.ProfileName(), name),
-                            function() NS.CopyProfileFrom(name) end)
+                        Confirm("Copy from a profile", ("Replace everything in \"%s\" with a copy of \"%s\"?"):format(NS.ProfileName(), name),
+                            function() NS.CopyProfileFrom(name) end, "Replace")
                     end)
                 end
             end
@@ -2602,8 +2711,8 @@ local function BuildProfilesPage()
                 if name ~= NS.ProfileName() then
                     any = true
                     root:CreateButton(name, function()
-                        Confirm(("Delete the profile \"%s\"? Characters using it go back to Default."):format(name),
-                            function() NS.DeleteProfile(name) end)
+                        Confirm("Delete profile", ("Delete the profile \"%s\"? Characters using it go back to Default."):format(name),
+                            function() NS.DeleteProfile(name) end, "Delete")
                     end)
                 end
             end
@@ -2826,7 +2935,7 @@ local function BuildProfilesPage()
                 end
             end
             if imp.target == "replace" then
-                Confirm("Replace part of \"" .. NS.ProfileName() .. "\" with the import? This can't be undone.", Go)
+                Confirm("Replace", "Replace part of \"" .. NS.ProfileName() .. "\" with the import? This can't be undone.", Go, "Replace")
             else
                 Go()
             end
@@ -2840,6 +2949,74 @@ local function BuildProfilesPage()
     f:Finish()
 end
 
+-- "Ready-made looks": the six live cards (the welcome window's grid), then
+-- "Use this look" (after a question) and "Undo". Built with the page, on its
+-- first view. Nothing says which look is "current": it isn't saved.
+local function BuildLooksSection(f)
+    if not (NS.Looks and NS.LookPicker) then return end
+    -- the one short line under the buttons (O.lookMsg: cleared when the page is
+    -- left and when the profile changes, O.ProfileChanged)
+    O.lookMsg = ""
+    local picker
+    local function Say(text, bad)
+        O.lookMsg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
+    end
+    local function Why(why)
+        if why == "in combat" then return "Not in combat. Try again when it ends." end
+        if why == "the profile changed" then return "The profile changed since, so there is nothing to put back." end
+        return "Couldn't do that now (" .. tostring(why) .. ")."
+    end
+    local function NoGroups() return #NS.GroupIDs(Spec()) == 0 end
+
+    f:Section("Ready-made looks")
+    f:Note(function() return "Click a look, then use it for this spec's groups and for the resource, cast and GCD bars." end, 18)
+    f:NewLine()
+    picker = NS.LookPicker.New(f.parent, {
+        cols = 3, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = false,
+        onSelect = function() O.lookMsg = ""; UI.RefreshAll() end,
+    })
+    -- leaving the page (or closing the window) clears the line
+    picker.frame:HookScript("OnHide", function() O.lookMsg = "" end)
+    picker.frame:SetPoint("TOPLEFT", f.parent, "TOPLEFT", 0, f.y)
+    f.y = f.y - picker.height - 10
+    -- the sample spells come from the played spec: read them again when it changes
+    local seen = NS.SpecKey()
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not picker.frame:IsVisible() then return end
+        local now = NS.SpecKey()
+        if now ~= seen then seen = now; picker:Invalidate() end
+        picker:Refresh()
+    end
+
+    f:Buttons({
+        { "Use this look", function()
+            local id = picker:GetSelected()
+            if not id then return end
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            local tag = Spec()
+            local text = NoGroups()
+                and "This spec has no groups yet, so only the resource, cast and GCD bars of the whole profile change (fonts, textures, colours and sizes). Positions stay."
+                or ("This replaces the look (fonts, textures, colours and sizes) of all groups of " .. NS.SpecName(tag)
+                    .. " and of the resource, cast and GCD bars of the whole profile. Spells and positions stay.")
+            Confirm("Use this look?", text, function()
+                if InCombatLockdown() then Say(Why("in combat"), true) return end
+                local ok, why = NS.Looks.Apply(id, tag)
+                if ok then Say("Look applied.") else Say(Why(why), true) end
+            end, "Use this look")
+        end, function() return picker:GetSelected() ~= nil end, 150, "accent" },
+        { "Undo", function()
+            local ok, why = NS.Looks.Undo()
+            if ok then Say("Put back.") else Say(Why(why), true) end
+        end, function() return NS.Looks.CanUndo() end, 90 },
+    })
+    f:Note(function()
+        local t = "Undo puts back the look from before, including look settings you changed since, and only until the next /reload."
+        if NoGroups() then t = t .. " This spec has no groups: only the resource, cast and GCD bars change." end
+        return t
+    end, 30)
+    f:Note(function() return O.lookMsg end, 18)
+end
+
 local function BuildGeneralPage()
     local p = NewPage("general", "General", "Moving the groups, Blizzard's own bars, and this window.")
     local f = FormIn(p, "general", nil, 10, 20, FORM_W)
@@ -2848,6 +3025,7 @@ local function BuildGeneralPage()
     f:Row("Reset group positions", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.MYAURABARS("reset") end)
     end)
+    BuildLooksSection(f)
     f:Section("Blizzard")
     f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
         function(v) NS.db.hideBlizzard = v; NS.Mirror.ApplyHide() end))
@@ -2862,6 +3040,20 @@ local function BuildGeneralPage()
         return "Blizzard's Tracked Bars must stay shown (visibility Always in Edit Mode) for copied bars to update; hiding sets their opacity to 0."
     end, 30)
     f:Section("This window")
+    f:Row("Welcome guide", function(cell)
+        return UI.Button(cell, "Show the welcome guide", 190, 22, function()
+            if NS.Welcome and NS.Welcome.Open then
+                if InCombatLockdown() then
+                    NS.welcomeRequested = true
+                    NS.Print("the welcome window opens when combat ends.")
+                else
+                    NS.welcomeRequested = nil
+                    local ok, err = pcall(NS.Welcome.Open)
+                    if not ok then NS.Error("welcome", err) end
+                end
+            end
+        end)
+    end, function() return NS.Welcome ~= nil end)
     f:Row("Window scale", Slider(0.6, 1.4, 0.05, function() return NS.acct.optScale or 1 end, function(v)
         NS.acct.optScale = v
         win:SetScale(v)
@@ -3005,7 +3197,9 @@ local function BuildSearch(parent)
         local n = 0
         for _, entry in ipairs(UI.index) do
             if n >= #buttons then break end
-            if entry.label:lower():find(q, 1, true) then
+            -- (a form with an `available` function, such as the Doom Winds block, only shows while it says true)
+            local avail = entry.form and entry.form.available
+            if (not avail or avail()) and entry.label:lower():find(q, 1, true) then
                 n = n + 1
                 local b = buttons[n]
                 b.entry = entry
@@ -3208,7 +3402,14 @@ local function Build()
     sep:SetPoint("BOTTOMRIGHT", barsNav, "TOPRIGHT", -14, 6)
     sep:SetHeight(1)
     local newGroup = UI.Button(side, "+ New group", (SIDE_W - 42) / 2, 24, function()
-        O.SelectGroup(NS.AddGroup(nil, CurrentGroup(), Spec()))
+        local from = CurrentGroup()
+        local gid = NS.AddGroup(nil, from, Spec())
+        -- a copy keeps its sizes; only a group from the defaults gets the screen's
+        if not (from and NS.Group(from)) then
+            NS.Looks.ScaleStyle(NS.StyleOf(gid))
+            NS.Display.Rebuild()
+        end
+        O.SelectGroup(gid)
     end)
     newGroup:SetPoint("BOTTOMLEFT", sep, "TOPLEFT", 4, 8)
     local addAura = UI.Button(side, "+ Add aura", (SIDE_W - 42) / 2, 24, function() O.ShowPage("add") end, "accent")
@@ -3339,13 +3540,20 @@ local function Build()
     NS.Profiles.Toggle = function() O.Open("profiles") end
 
     win:SetScript("OnShow", function()
+        -- never both windows at once (the guide isn't finished by this)
+        if NS.Welcome and NS.Welcome.Hide then NS.Welcome.Hide() end
         O.spec = NS.SpecKey()
         NS.Catalog.Dirty()
         if O.page == "aura" and not Sel() then O.page = "group" end
         O.ShowPage(O.page)
         NS.Display.UpdatePreview()
     end)
-    win:SetScript("OnHide", function() NS.Display.UpdatePreview() end)
+    win:SetScript("OnHide", function()
+        NS.Display.UpdatePreview()
+        -- really closed, not just hidden with the rest of the interface: the guide
+        -- may come now if a reset / delete / switch made it due (NS.GuideMayBeDue)
+        if not win:IsShown() and NS.OptionsClosed then NS.OptionsClosed() end
+    end)
 end
 
 -- Game events can come in bursts: refresh the window once, on the next frame.
@@ -3361,6 +3569,11 @@ end
 
 function O.IsShown()
     return win ~= nil and win:IsShown()
+end
+
+-- (the welcome window closes the options when it opens: never both at once)
+function O.Close()
+    if win and win:IsShown() then win:Hide() end
 end
 
 function O.Toggle()
