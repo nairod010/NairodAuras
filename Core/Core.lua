@@ -163,6 +163,11 @@ NS.DEFAULTS = {
         souls = { enabled = true, width = 240, height = 12, text = "full", textPos = "CENTER", textX = 0, textY = 0,
             color = { 0.45, 0.35, 0.95, 1 }, colorReady = { 0.80, 0.60, 1.00, 1 },
             colorStar = { 0.30, 0.70, 1.00, 1 } },
+        -- the Arcane Salvo bar (Arcane Mage, Resources.lua BuildSalvo, T-252/T-255): the buff's stacks
+        -- as one smooth bar. text: "full" ("12 / 30"), "value" ("12") or "none". No pos: the
+        -- automatic place right above the class resource
+        salvo = { enabled = true, width = 240, height = 12, text = "full", textPos = "CENTER", textX = 0, textY = 0,
+            color = { 0.85, 0.45, 1.00, 1 } },
         -- extra bars, off for everyone (Resources.lua). No default pos: nil = the
         -- automatic place, 1 pixel above the bar under it (a default table would
         -- merge into a plain place saved later)
@@ -177,6 +182,7 @@ NS.DEFAULTS = {
         -- the next proc; color normally, colorDue when a proc is due. No pos: it takes
         -- the automatic place above the bar under it, like the extra mana / Stagger bar
         doomwinds = { enabled = false, width = 240, height = 12,
+            textX = 0, textY = 0,       -- T-253: the text's nudge (-60..60), dragged in the options sample
             color = { 0.30, 0.65, 1.00, 1 }, colorDue = { 1.00, 0.82, 0.20, 1 } },
         -- the Dominion of Argus bar (Demonology, Dominion.lua): five segments, one per
         -- demon, each draining its own time (height = the segments'); under them a strip
@@ -187,6 +193,7 @@ NS.DEFAULTS = {
         -- summoned), "active", "summoned" or "none"; any other value counts as the default
         dominion = { enabled = false, width = 240, height = 12, gap = 3, timerHeight = 4,
             display = "demons", count = "both",
+            textX = 0, textY = 0,       -- T-253: the number's nudge (-60..60), dragged in the options sample
             color = { 0.58, 0.85, 0.25, 1 }, colorTimer = { 1.00, 0.70, 0.20, 1 } },
     },
     -- the player cast bar and the GCD bar (Castbars.lua)

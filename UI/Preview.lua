@@ -1137,6 +1137,8 @@ local BAR_BLUE = { 0.30, 0.65, 1.00 }       -- a look never sets power colours: 
 local BAR_FILL = 0.7                        -- how full the sample resource bar is
 local SOULS_COLOR = { 0.64, 0.19, 0.79 }    -- the Soul Fragments bar's colour when the entry has none
 local SOULS_VALUE, SOULS_MAX = 32, 50       -- its sample: 32 of 50 (scaled to the entry's maximum)
+local SALVO_COLOR = { 0.85, 0.45, 1.00 }   -- the Arcane Salvo bar's colour when the entry has none
+local SALVO_VALUE = 12                     -- its sample: 12 of Resources.SalvoMax() (T-255)
 -- the sample slots in order. row: buffs | main | util. len: the sample's length
 -- in seconds (the timer counts it down, then 2 s of "ready" / gap), off: a
 -- head start so the icons don't move together; ready: always ready, no timer.
@@ -1586,6 +1588,19 @@ local function SoulsVal(res, key, default)
     return v
 end
 
+-- The Arcane Salvo settings a sample follows (as SoulsCfg)
+local function SalvoCfg(res)
+    local t = NS.db and NS.db.resources and NS.db.resources.salvo
+    if type(t) == "table" then return t end
+    local d = res and res.salvo
+    return type(d) == "table" and d or {}
+end
+local function SalvoVal(res, key, default)
+    local v = SalvoCfg(res)[key]
+    if v == nil then return default end
+    return v
+end
+
 -- The Dominion of Argus settings a sample follows: the player's own (NS.db.resources.dominion:
 -- a look carries none of them), else what the look's values give (the defaults)
 local function DominionCfg(res)
@@ -1745,7 +1760,7 @@ local function Plan(o, S, f)
     -- then the stacks (one bar of segments each), Stagger, extra mana; one row each
     P.xrows = {}
     do
-        local xt, xs, xstag, xmana, xdoom, xdom, xsouls = {}, {}, nil, nil, nil, nil, nil
+        local xt, xs, xstag, xmana, xdoom, xdom, xsouls, xsalvo = {}, {}, nil, nil, nil, nil, nil, nil
         for _, e in ipairs(type(o.extras) == "table" and o.extras or {}) do
             -- (Dominion of Argus: kind "points" but not the class resource: an extra bar by its id)
             if e.kind == "points" and e.id == "dominion" then xdom = e
@@ -1754,7 +1769,8 @@ local function Plan(o, S, f)
             elseif e.kind == "bar" and e.id == "doomwinds" then xdoom = e
             elseif e.kind == "bar" and e.id == "stagger" then xstag = e
             elseif e.kind == "bar" and e.id == "mana" then xmana = e
-            elseif e.kind == "bar" and e.id == "souls" then xsouls = e end
+            elseif e.kind == "bar" and e.id == "souls" then xsouls = e
+            elseif e.kind == "bar" and e.id == "salvo" then xsalvo = e end
         end
         local function XRow(kind, e, h, geo)
             P.xrows[#P.xrows + 1] = { kind = kind, e = e, y = y, h = h, geo = geo }
@@ -1796,6 +1812,8 @@ local function Plan(o, S, f)
         if xmana then XRow("bar", xmana, Height(res, Dim(res, "mana.height", "mana", "height", 10), 10)) end
         -- (Soul Fragments: right above the power bar, below the other extra bars: Resources.lua's order)
         if xsouls then XRow("bar", xsouls, Height(res, SoulsVal(res, "height", 12), 12)) end
+        -- (Arcane Salvo: the same place, right above the class resource: Resources.lua's order)
+        if xsalvo then XRow("bar", xsalvo, Height(res, SalvoVal(res, "height", 12), 12)) end
     end
     if P.cls then Row("rClass", P.cls.H) end
     if on.power then Row("rPower", P.powerH) end
@@ -2379,6 +2397,29 @@ function Lay:Set(o)
                 local R_ = NS.Resources
                 if R_ and R_.SoulsText then
                     local okT, t = pcall(R_.SoulsText, SoulsCfg(res), value, max, true)
+                    if okT and type(t) == "string" then text = t end
+                end
+                bf.num:SetText(text)
+            elseif e.id == "salvo" then
+                if bf.dwMarks then HideDoom(bf) end
+                -- Arcane Salvo: 12 of the player's maximum (plain sample numbers), text from Resources.SalvoText
+                local col = e.color or SALVO_COLOR
+                local R_ = NS.Resources
+                local max = 30
+                if R_ and R_.SalvoMax then
+                    local okM, m = pcall(R_.SalvoMax)
+                    if okM and type(m) == "number" and m >= 1 then max = math.floor(m) end
+                end
+                local value = math.min(SALVO_VALUE, max)
+                style.color, style.fill = { col[1], col[2], col[3], 1 }, value / max
+                StyleBar(bf, P.barW, r.h, px, style)
+                bf.innerW, bf.slot = nil, nil
+                bf.left:SetText("")
+                bf.right:SetText("")
+                SetFont(bf.num, res.font, res.fontSize or 12, res.outline)
+                local text = value .. " / " .. max
+                if R_ and R_.SalvoText then
+                    local okT, t = pcall(R_.SalvoText, SalvoCfg(res), value, max)
                     if okT and type(t) == "string" then text = t end
                 end
                 bf.num:SetText(text)

@@ -2002,7 +2002,7 @@ end
 K.ovl = {}                 -- unit -> { frame, made = {kind=n}, frames = {kind={...}}, parts = {key=p}, entries = {kind={...}} }
 K.ovlPending = false
 K.OVL_FILTER = { player = "HELPFUL", target = "HARMFUL" }
-K.KINDS = { "stacks", "full", "glow", "pip", "buffswipe", "powertint" }
+K.KINDS = { "stacks", "full", "glow", "pip", "buffswipe", "powertint", "salvo" }
 -- Blizzard's pale gold for an item's aura (ITEM_AURA_COLOR), the buff-up swipe and border
 K.BUFF_SWIPE_COLOR = { 1, 0.95, 0.57, 0.7 }
 K.BUFF_BORDER_COLOR = { 1, 0.95, 0.57, 1 }
@@ -2354,6 +2354,96 @@ function STYLE.powertint(button, p, e)
     e.tint = p
 end
 
+-- The Arcane Salvo bar (T-252): ONE slot for the aura (unit "player", HELPFUL, its spell ID),
+-- shown by the game while the buff is up. In it, our own smooth StatusBar over the bar's fill,
+-- handed to button:SetApplicationBar with the window 0 .. max (the game fills it C-side: the
+-- count may be secret and never reaches Lua), and the count text through
+-- SetApplicationCount. "x / max" is two texts side by side: the secret count, and a plain
+-- " / max" of ours (the cached plain maximum). Entries come from Resources.lua (e.max, e.ease,
+-- e.text, e.textPos, e.tdx, e.tdy, e.color, anchor, fills). Set up out of combat only.
+function INIT.salvo(button, box, key, e)
+    local p = { key = key, bars = {} }
+    if button.EnableMouse then button:EnableMouse(false) end
+    p.sb = CreateFrame("StatusBar", nil, button)
+    p.bars[1] = p.sb
+    p.text = CreateFrame("Frame", nil, button)
+    p.text:SetAllPoints()
+    p.stk = p.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.sep = p.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    button:SetApplicationCount(p.stk)
+    box.parts[key] = p
+    FirstStyle("salvo", button, box, key, e)
+end
+
+function STYLE.salvo(button, p, e)
+    local fills = e.fills
+    local ref = type(fills) == "table" and fills[1]
+    if not (ref and e.anchor) then return end
+    button:ClearAllPoints()
+    button:SetAllPoints(e.anchor)
+    button:SetFrameStrata(ref:GetFrameStrata())
+    button:SetFrameLevel(ref:GetFrameLevel() + 10)
+    p.sb:SetFrameLevel(button:GetFrameLevel() + 1)
+    p.text:SetFrameLevel(button:GetFrameLevel() + 3)
+    p.sb:ClearAllPoints()
+    p.sb:SetAllPoints(ref)
+    p.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", NS.db.resources.texture))
+    local c = e.color or { 1, 1, 1, 1 }
+    p.sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+    p.sb:SetAlpha(e.shown == false and 0 or 1)
+    p.sb:Show()
+    -- the window 0 .. max, eased when the resources are smooth; set again only when it changed
+    local I = Enum.StatusBarInterpolation
+    local ease = e.ease and I and I.ExponentialEaseOut or nil
+    local win = tostring(e.max) .. (ease and "e" or "")
+    if p.win ~= win then
+        local ok, err = pcall(button.SetApplicationBar, button, p.sb,
+            { minApplications = 0, maxApplications = e.max, interpolation = ease })
+        if ok then p.win = win elseif not K.Refused(err) then geterrorhandler()(err) else error(err) end
+    end
+    -- the count text: font like the other resource texts; "full" adds our plain " / max"
+    local R = NS.db.resources
+    local path = NS.Media.Fetch("font", R.font)
+    local outline = R.outline ~= "" and R.outline or nil
+    local size = R.fontSize or 12
+    for _, fs in ipairs({ p.stk, p.sep }) do
+        if not fs:SetFont(path, size, outline) then fs:SetFont(STANDARD_TEXT_FONT, size, outline) end
+        fs:ClearAllPoints()
+        fs:SetAlpha(e.shown == false and 0 or 1)
+    end
+    local mode, pos = e.text, e.textPos or "CENTER"
+    local dx, dy = e.tdx or 0, e.tdy or 0
+    if mode == "none" then
+        p.stk:SetAlpha(0)
+        p.sep:SetAlpha(0)
+        p.sep:SetText("")
+    elseif mode == "value" then
+        p.sep:SetText("")
+        local pt = (pos == "LEFT" or pos == "RIGHT") and pos or "CENTER"
+        p.stk:SetPoint(pt, ref, pt, (pt == "LEFT" and 4 or (pt == "RIGHT" and -4 or 0)) + dx, dy)
+        p.stk:SetJustifyH(pt)
+    else
+        -- "full": the count ends where " / max" starts
+        p.sep:SetText(" / " .. tostring(e.max))
+        p.sep:SetJustifyH("LEFT")
+        p.stk:SetJustifyH("RIGHT")
+        if pos == "LEFT" then
+            p.stk:SetPoint("LEFT", ref, "LEFT", 4 + dx, dy)
+            p.sep:SetPoint("LEFT", p.stk, "RIGHT", 0, 0)
+        elseif pos == "RIGHT" then
+            p.sep:SetPoint("RIGHT", ref, "RIGHT", -4 + dx, dy)
+            p.stk:SetPoint("RIGHT", p.sep, "LEFT", 0, 0)
+        else
+            p.sep:SetPoint("CENTER", ref, "CENTER", dx, dy)
+            p.stk:SetPoint("RIGHT", p.sep, "LEFT", 0, 0)
+        end
+    end
+    -- one slot, one bar entry: a slot given to another entry lets the old one go
+    if p.entry and p.entry ~= e and p.entry.tint == p then p.entry.tint = nil end
+    p.entry = e
+    e.tint = p
+end
+
 function STYLE.pip(button, p, e)
     local o = e.bar
     local s = NS.StyleOf(o.gid)
@@ -2458,8 +2548,8 @@ local function DisableSlots(box, kind, from)
             -- a slot that is off follows no icon any more
             local p = box.parts[key]
             if p and p.icon then K.UnmirrorIcon(p.icon) end
-        elseif kind == "powertint" then
-            -- ... and a tint slot that is off is fed by no bar (T-203)
+        elseif kind == "powertint" or kind == "salvo" then
+            -- ... and a tint slot that is off is fed by no bar (T-203; the Salvo bar's slot too)
             local p = box.parts[key]
             if p then
                 if p.entry and p.entry.tint == p then p.entry.tint = nil end
