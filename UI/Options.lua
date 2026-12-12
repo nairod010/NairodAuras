@@ -986,6 +986,60 @@ local function BuildAuraPage()
 
     -- Stacks & effects
     f = FormIn(H.stacks, "aura", "stacks", 6, 20, FORM_W)
+    -- (T-176) One switch for a debuff on the target: greyed while it is missing, full colour
+    -- with a timer and a glow while it is up. It sets the two settings below (showMissing and
+    -- glowAura, the bar's own spell IDs on "My target") and marks that it did: cfg.greyGlow.
+    -- The switch reads ON only while the marker is set AND both settings are still as it set
+    -- them (showMissing on, glowAura on the target with the bar's own IDs). Change either by
+    -- hand and it reads off; turning it ON again sets them again. Turning it OFF clears the
+    -- marker, showMissing (only if the marker was set) and the glowAura only if it is still
+    -- the one the switch made (the bar's own IDs on the target): a glow set up by hand for
+    -- other IDs, or another unit, stays. An existing glowAura's other fields are kept.
+    local function SameIds(a, b)
+        if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
+        for i = 1, #a do if a[i] ~= b[i] then return false end end
+        return true
+    end
+    local function OwnGlow(c)
+        local g = c and c.glowAura
+        return g ~= nil and g.unit == "target" and SameIds(g.ids, c.spellIDs)
+    end
+    local function GreyGlowOn()
+        local c = Sel()
+        return c ~= nil and c.greyGlow == true and c.showMissing == true and OwnGlow(c)
+    end
+    local function GreyGlowAllowed()
+        local c = Sel()
+        return c ~= nil and c.source == "target" and type(c.spellIDs) == "table" and #c.spellIDs > 0
+    end
+    f:Section("Debuff on my target")
+    f:Row("Grey while missing, glow while up", function(cell)
+        return UI.Toggle(cell, GreyGlowOn, function(v)
+            local c = Sel()
+            if not (c and GreyGlowAllowed()) then return end
+            if v then
+                local ids = {}
+                for i, id in ipairs(c.spellIDs) do ids[i] = id end
+                local g = c.glowAura or {}
+                g.ids, g.unit = ids, "target"
+                c.glowAura = g
+                c.showMissing = true
+                c.greyGlow = true
+            else
+                if c.greyGlow == true then
+                    c.showMissing = nil
+                    if OwnGlow(c) then c.glowAura = nil end
+                end
+                c.greyGlow = nil
+            end
+            NS.Display.Rebuild()
+            UI.RefreshAll()
+        end)
+    end, GreyGlowAllowed)
+    f:Note(function()
+        if not GreyGlowAllowed() then return "For a bar that tracks a debuff on your target." end
+        return "Greyed out while your debuff is missing from your target; full colour with a timer and a glow while it is up."
+    end, 34)
     f:Section("While missing")
     f:Row("Show while missing (greyed)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.showMissing end,
