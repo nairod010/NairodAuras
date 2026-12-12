@@ -90,6 +90,8 @@ local TIPS = {
     border = "Border — Appearance", fill = "Bar texture — Appearance", edge = "Group layout — Layout",
 }
 local TEXT_PAD_X, TEXT_PAD_Y, EDGE_T = 5, 3, 3
+-- T-233: the pieces that are a text (dragged to move it, not to reorder the item)
+local TEXT_PIECE = { time = true, name = true, stacks = true }
 local DRAG_PX2 = 25     -- a press that moves more than 5 screen pixels is a drag, not a click
 
 -- hover / click scripts of a hit frame (h.piece set; h.bar the preview Bar, nil for the edge)
@@ -202,6 +204,9 @@ function Panel:Hover(h)
     hv:SetFrameLevel((o and o.f:GetFrameLevel() or self.content:GetFrameLevel()) + 40)
     hv:Show()
     local tip = TIPS[piece]
+    if tip and TEXT_PIECE[piece] and self.onTextMove and self:TextKind() then
+        tip = tip .. " · drag to move (Shift: snap)"
+    end
     if piece == "body" and o then
         local cfg = self.list[o.pvIndex or 0]
         tip = "Aura: " .. ((cfg and ((cfg.label and cfg.label ~= "" and cfg.label) or cfg.name)) or "?")
@@ -276,12 +281,16 @@ function Panel:Unwatch()
     if self.dragger then self.dragger:SetScript("OnUpdate", nil) end
 end
 
-function Panel:StartDrag(h)
-    local o = h.bar
-    local i = o and o.pvIndex
-    if not (i and self.list[i]) then return end
+-- the ghost, the insertion line, the snap dot and the Esc catcher: made on the first drag
+function Panel:DragParts()
     if not self.ghost then
         local UI, C = NS.UI, NS.UI.C
+        local dot = CreateFrame("Frame", nil, self.content)
+        dot:SetSize(9, 9)
+        dot:EnableMouse(false)
+        UI.Tex(dot, "OVERLAY", C.accent):SetAllPoints()
+        dot:Hide()
+        self.snapDot = dot
         local g = CreateFrame("Frame", nil, UIParent)
         g:SetFrameStrata("TOOLTIP")
         g:EnableMouse(false)
@@ -315,6 +324,13 @@ function Panel:StartDrag(h)
         end)
         self.keys = k
     end
+end
+
+function Panel:StartDrag(h)
+    local o = h.bar
+    local i = o and o.pvIndex
+    if not (i and self.list[i]) then return end
+    self:DragParts()
     local cfg = self.list[i]
     local scale = o.f:GetEffectiveScale() / UIParent:GetEffectiveScale()
     self.ghost:SetSize(math.max(24, o.f:GetWidth() * scale), math.max(24, o.f:GetHeight() * scale))
@@ -380,12 +396,17 @@ function Panel:DragTick()
     local x, y = GetCursorPosition()
     if not self.drag then
         local h = p.hit
-        if self.single or not h or h.piece == "edge" or not h.bar or #self.list < 2 then return end
+        if not h or h.piece == "edge" or not h.bar then return end
         local dx, dy = x - p.x, y - p.y
         if dx * dx + dy * dy <= DRAG_PX2 then return end
-        self:StartDrag(h)
+        if TEXT_PIECE[h.piece] and self.onTextMove and self:TextKind() then
+            self:StartTextDrag(h, p.x, p.y)             -- T-233: a text moves, the item stays
+        elseif not self.single and #self.list >= 2 then
+            self:StartDrag(h)
+        end
         if not self.drag then return end
     end
+    if self.drag.text then self:TextTick(x, y) return end
     local us = UIParent:GetEffectiveScale()
     self.ghost:ClearAllPoints()
     self.ghost:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / us, y / us)
@@ -423,12 +444,159 @@ function Panel:EndDrag(drop)
     self:Unwatch()
     if self.ghost then self.ghost:Hide() end
     if self.mark then self.mark:Hide() end
+    if self.snapDot then self.snapDot:Hide() end
     if self.keys and not InCombatLockdown() then self.keys:EnableKeyboard(false) end
+    if d and d.text then self:EndTextDrag(d, drop) return end
     if not (drop and d and d.target and self.onMove) then return end
     local from, target = self.index[d.from], self.index[d.target]
     if not (from and target) then return end
     local ok, err = pcall(self.onMove, from, target, d.after == true)
     if not ok and NS.Error then NS.Error("preview", err) end
+end
+
+----------------------------------------------------------------------------
+-- T-233: drag a text (time, stacks, name) of an item to move it. The text's shared layout entry
+-- (NS.db.textLayout[kind][key]: pos, x, y) is changed through the owner: onTextMove(kind, key, x, y,
+-- pos, done) writes it and restyles, so the preview and the live bars move together; textSpots(kind)
+-- returns the Text tab's position list ({ { label, value }, ... }). Shift at release snaps the
+-- anchor to the nearest spot of that list (x / y back to 0). Esc restores what it was.
+----------------------------------------------------------------------------
+
+-- the layout kind of the previewed group's texts ("bars" | "icons"; nil: resource groups)
+function Panel:TextKind()
+    local s = self.style or NS.StyleOf(self.gid)
+    local d = s and s.display
+    if d == "icons" then return "icons" end
+    if d == "resources" then return nil end
+    return "bars"
+end
+
+local function Round(v) return math.floor(v + 0.5) end
+local function Clamp60(v) return math.max(-60, math.min(60, v)) end
+
+function Panel:TextMove(d, x, y, pos, done)
+    if not self.onTextMove then return end
+    local ok, err = pcall(self.onTextMove, d.kind, d.key, x, y, pos, done)
+    if not ok and NS.Error then NS.Error("preview", err) end
+end
+
+function Panel:StartTextDrag(h, px, py)
+    local kind, key = self:TextKind(), h.piece
+    local e = kind and NS.db and NS.db.textLayout and NS.db.textLayout[kind] and NS.db.textLayout[kind][key]
+    if not (e and self.onTextMove) then return end
+    self:DragParts()
+    local ox, oy = e.x or 0, e.y or 0
+    self.drag = { text = true, kind = kind, key = key, o = h.bar, hit = h, cx = px, cy = py,
+        ox = ox, oy = oy, opos = e.pos, x = ox, y = oy, pos = e.pos }
+    self:Unhover()
+    if not InCombatLockdown() then
+        self.keys:EnableKeyboard(true)
+        self.keys:SetPropagateKeyboardInput(true)
+    end
+end
+
+-- where a spot of the position list puts the text's centre, in the content's units
+local function SpotPoint(region, fs, value)
+    local l, r, b, t = region:GetLeft(), region:GetRight(), region:GetBottom(), region:GetTop()
+    if not (l and r and b and t) then return end
+    local w, h = math.max(6, fs:GetStringWidth() or 0), math.max(6, fs:GetStringHeight() or 0)
+    local cx, cy = (l + r) / 2, (b + t) / 2
+    local side = value:match("^ABOVE(.*)$") or value:match("^BELOW(.*)$")
+    if side then
+        local x = (side == "LEFT" and l + w / 2) or (side == "RIGHT" and r - w / 2) or cx
+        local y = value:find("^ABOVE") and (t + 2 + h / 2) or (b - 2 - h / 2)
+        return x, y
+    elseif value == "OUTLEFT" then return l - 2 - w / 2, cy
+    elseif value == "OUTRIGHT" then return r + 2 + w / 2, cy
+    end
+    local x = (value:find("LEFT") and l + w / 2) or (value:find("RIGHT") and r - w / 2) or cx
+    local y = (value:find("TOP") and t - h / 2) or (value:find("BOTTOM") and b + h / 2) or cy
+    return x, y
+end
+
+-- the spot of the list nearest the cursor: value, label, x, y (content units)
+function Panel:NearestSpot(d)
+    if not self.textSpots then return end
+    local o = d.o
+    local ok, items = pcall(self.textSpots, d.kind)
+    if not (ok and type(items) == "table") then return end
+    local fs = (d.key == "time" and o.time) or (d.key == "name" and o.name) or o.stk
+    local es = self.content:GetEffectiveScale()
+    local cx, cy = GetCursorPosition()
+    cx, cy = cx / es, cy / es
+    local s = self.style or NS.StyleOf(self.gid)
+    local best, bd, bl, bx, by
+    for _, it in ipairs(items) do
+        local value = it[2]
+        if type(value) == "string" then
+            local region = o.icon
+            local plain = value:gsub("^ICON:", "")
+            if d.kind == "bars" and not value:find("^ICON:") then region = o.fill end
+            if d.kind == "bars" and value:find("^ICON:") and not s.showIcon then region = o.fill end
+            -- an aura icon's count above the icon stands on the outer frame (its border's edge)
+            if d.key == "stacks" and d.kind == "icons" and value:find("^ABOVE") and NS.IsAuraGroup(self.gid) then
+                region = o.f
+            end
+            local x, y
+            if region then x, y = SpotPoint(region, fs, plain) end
+            if x then
+                local dist = (x - cx) ^ 2 + (y - cy) ^ 2
+                if not bd or dist < bd then best, bd, bl, bx, by = value, dist, it[1], x, y end
+            end
+        end
+    end
+    return best, bl, bx, by
+end
+
+function Panel:TextTick(cx, cy)
+    local d = self.drag
+    local k = self.content:GetEffectiveScale()
+    if not (k and k > 0) then return end
+    local nx = Clamp60(Round(d.ox + (cx - d.cx) / k))
+    local ny = Clamp60(Round(d.oy + (cy - d.cy) / k))
+    if nx ~= d.x or ny ~= d.y then
+        d.x, d.y = nx, ny
+        self:TextMove(d, nx, ny, d.pos, false)
+    end
+    local tip
+    if IsShiftKeyDown() then
+        local value, label, x, y = self:NearestSpot(d)
+        if value then
+            local dot = self.snapDot
+            dot:ClearAllPoints()
+            dot:SetPoint("CENTER", self.content, "BOTTOMLEFT", x - self.content:GetLeft(), y - self.content:GetBottom())
+            dot:SetFrameLevel(self.content:GetFrameLevel() + 130)
+            dot:Show()
+            tip = "Snap: " .. tostring(label)
+        end
+    end
+    if not tip then
+        self.snapDot:Hide()
+        tip = ("X %d, Y %d"):format(d.x, d.y)
+    end
+    if d.tip ~= tip and d.hit then
+        d.tip = tip
+        GameTooltip:SetOwner(d.hit, "ANCHOR_TOP")
+        GameTooltip:SetText(tip, 1, 1, 1)
+        GameTooltip:Show()
+    end
+end
+
+-- the drop (drop = true) or the cancel of a text drag (the drag state is already cleared)
+function Panel:EndTextDrag(d, drop)
+    if d.hit and GameTooltip:IsShown() and GameTooltip:GetOwner() == d.hit then GameTooltip:Hide() end
+    if not drop then
+        self:TextMove(d, d.ox, d.oy, d.opos, true)
+        return
+    end
+    if IsShiftKeyDown() then
+        local value = self:NearestSpot(d)
+        if value then
+            self:TextMove(d, 0, 0, value, true)
+            return
+        end
+    end
+    self:TextMove(d, d.x, d.y, d.pos, true)
 end
 
 -- the sample's kind of motion
@@ -463,7 +631,8 @@ end
 -- display: "bars" | "icons" to draw the group that way whatever it is set to
 -- single (T-226): draw only `selected`, centred and larger (the aura page); the sample effects run
 function Panel:Show(gid, tag, selected, display, single)
-    if self.drag then self:EndDrag(false) end      -- the list is about to change under the drag
+    -- (an item drag: the list is about to change under it. A text drag survives: the same items stay)
+    if self.drag and not self.drag.text then self:EndDrag(false) end
     self.gid, self.tag, self.selected = gid, tag, selected
     local base = NS.StyleOf(gid)
     if display and base.display ~= display then

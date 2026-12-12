@@ -695,6 +695,9 @@ local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     preview.onPick = function(piece, cfg, index) O.PreviewPick(piece, preview.gid, cfg, index) end
     -- (the menu's owner is the unscaled preview frame, not the hit piece: the menu takes its owner's
     -- scale, and a piece sits in the content scaled to fit the preview)
+    -- T-233: a text dragged in the preview moves the shared Text layout (X / Y; Shift: the anchor)
+    preview.onTextMove = function(kind, key, x, y, pos, done) O.PreviewTextMove(kind, key, x, y, pos, done) end
+    preview.textSpots = function(kind) return O.TextSpots(kind) end
     preview.onMenu = function(_, cfg, index) O.PreviewMenu(preview.frame, preview.gid, cfg, index) end
     -- T-227: an item dragged to a new place in its group (BarList places); saved at once
     preview.onMove = function(from, target, after) O.PreviewMove(preview.gid, from, target, after) end
@@ -1931,6 +1934,28 @@ local function RoomChanged(kind, key)
     if kind == "icons" and key == "stacks" and NS.Layouts and NS.Layouts.QueueStackChange then
         local ok, err = pcall(NS.Layouts.QueueStackChange)
         if not ok then NS.Error("options", err) end
+    end
+end
+-- T-233: the Text tab's position list of a kind ("bars" | "icons"), for the preview's anchor snap
+function O.TextSpots(kind)
+    return (kind == "icons" and ICON_POS or BAR_POS)()
+end
+-- T-233: a text dragged in the preview: the same write as the Text tab's rows (the entry's x, y, pos;
+-- Restyle; the stack room), then the sliders follow (RefreshAll, about 20 times a second at most;
+-- always when the drag is done)
+function O.PreviewTextMove(kind, key, x, y, pos, done)
+    local layout = NS.db and NS.db.textLayout and NS.db.textLayout[kind]
+    local e = layout and layout[key]
+    if not e then return end
+    if not done and (e.x or 0) == x and (e.y or 0) == y and e.pos == pos then return end
+    e.x, e.y = x, y
+    if pos then e.pos = pos end
+    Restyle()
+    RoomChanged(kind, key)
+    local now = GetTime()
+    if done or now - (O.textDragAt or 0) >= 0.05 then
+        O.textDragAt = now
+        UI.RefreshAll()
     end
 end
 local function TextRows(f, kind, key, label, items)
