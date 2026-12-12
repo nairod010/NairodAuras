@@ -1065,7 +1065,13 @@ local function BuildAuraPage()
         return UI.Toggle(cell, function() local c = Sel(); return c and c.pandemic end,
             function(v) local c = Sel(); if c then c.pandemic = v; Restyle() end end)
     end, AuraSource)
-    OwnLookRows(f, "pandemic", "Pandemic", function() local c = Sel(); return AuraSource() and c ~= nil and c.pandemic == true end)
+    -- the same own-look picker serves a cooldown icon whose debuff swipe plays the pandemic (T-189)
+    OwnLookRows(f, "pandemic", "Pandemic", function()
+        local c = Sel()
+        if c == nil then return false end
+        if AuraSource() then return c.pandemic == true end
+        return c.buffSwipe ~= nil and c.buffSwipe.unit == "target" and c.buffSwipe.pandemic == true
+    end)
 
     f:Section("Stacks of another aura")
     f:Row("Stacking aura", function(cell)
@@ -1179,16 +1185,47 @@ local function BuildAuraPage()
             UI.RefreshAll()
         end)
     end, SwipeAllowed)
-    f:Row("Grey while the debuff is missing", function(cell)
-        return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.grey == true end,
-            function(v)
-                local c = Sel()
-                if not (c and c.buffSwipe) then return end
-                c.buffSwipe.grey = v or nil
-                NS.Display.Rebuild()
-                UI.RefreshAll()
-            end)
+    -- the swipe's own settings are changed in place (ids, unit, grey, auto, replace, showTime all stay)
+    local function SetSwipeField(key, v)
+        local c = Sel()
+        if not (c and c.buffSwipe) then return end
+        c.buffSwipe[key] = v
+        NS.Display.Rebuild()
+        UI.RefreshAll()
+    end
+    local function Replacing()
+        local c = Sel()
+        return c ~= nil and c.buffSwipe ~= nil and c.buffSwipe.replace == true
+    end
+    f:Row("Show the debuff's time", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.showTime ~= false end,
+            function(v) SetSwipeField("showTime", (not v) and false or nil) end)
     end, function() return SwipeOn() and OnTarget() end)
+    f:Note(function() return "The debuff's remaining time on the icon while it is up." end, 20)
+    -- opt-in: bs.pandemic = true (Container.lua plays the Pandemic tab's look); nil = off
+    f:Row("Show the refresh window (pandemic)", function(cell)
+        return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.pandemic == true end,
+            function(v) SetSwipeField("pandemic", v or nil) end)
+    end, function() return SwipeOn() and OnTarget() end)
+    f:Note(function()
+        return "Plays your pandemic look during the last part of the debuff, when recasting adds the remaining time. The look is the one set on the Pandemic tab; \"Own pandemic look\" under While missing changes it for this icon only."
+    end, 44)
+    f:Row("Replace the spell's cooldown with the debuff", function(cell)
+        return UI.Toggle(cell, function() return Replacing() end, function(v) SetSwipeField("replace", v or nil) end)
+    end, function()
+        if not (SwipeOn() and OnTarget()) then return false end
+        if Replacing() then return true end
+        local d = DebuffInfo(Sel())
+        return d ~= nil and d.cooldown ~= false     -- only a spell with a real cooldown
+    end)
+    f:Note(function() return "On: the icon shows only your debuff (grey while missing). Off: gold while the debuff is up, then the spell's cooldown." end, 34)
+    -- replace implies grey (Bars.lua staticGrey): shown on and locked while replacing
+    f:Row("Grey while the debuff is missing", function(cell)
+        return UI.Toggle(cell, function()
+            local c = Sel()
+            return c ~= nil and c.buffSwipe ~= nil and (c.buffSwipe.grey == true or c.buffSwipe.replace == true)
+        end, function(v) SetSwipeField("grey", v or nil) end)
+    end, function() return SwipeOn() and OnTarget() and not Replacing() end)
     f:Row("Its spell IDs", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()

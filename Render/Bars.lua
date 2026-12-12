@@ -76,6 +76,11 @@ function Bar:Tick()
     if not c then return end
     local s = S(self)
     local showText = OwnTimeText(s, self) and self.time:IsShown()
+    -- replace: the spell's cooldown time is not written (the debuff's own time shows on the overlay)
+    if self.hideOwnCooldown then
+        showText = false
+        self.time:SetText("")
+    end
     if c.kind == "times" then
         local left = c.expires - GetTime()
         if left <= 0 then
@@ -127,6 +132,7 @@ end
 -- nothing (the icon still greys out and its text runs).
 function Bar:Swipe(dur, start, length)
     local cd = self.cd
+    if self.hideOwnCooldown then pcall(cd.Clear, cd) return end
     if (issecret(dur) or dur ~= nil) and pcall(cd.SetCooldownFromDurationObject, cd, dur) then return end
     if Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         if pcall(cd.SetCooldown, cd, start, length) then return end
@@ -299,7 +305,7 @@ function Bar:FeedReady()
     self:NoSwipe()
     self:Grey(false)
     -- an icon simply lights up; a bar spells it out
-    self.time:SetText(Icons(self) and "" or "Ready")
+    self.time:SetText((Icons(self) or self.hideOwnCooldown) and "" or "Ready")
     self:SetActive(true)
     self.spark:Hide()
 end
@@ -502,8 +508,9 @@ function Bar:StyleIcon(s)
 
     self.cd:ClearAllPoints()
     self.cd:SetAllPoints(self.icon)
-    self.cd:SetAlpha(1)
-    pcall(self.cd.SetDrawSwipe, self.cd, s.iconSwipe ~= false)
+    -- hideOwnCooldown (buffSwipe.replace): our swipe and the widget's own numbers stay hidden
+    self.cd:SetAlpha(self.hideOwnCooldown and 0 or 1)
+    pcall(self.cd.SetDrawSwipe, self.cd, s.iconSwipe ~= false and not self.hideOwnCooldown)
     local aura = cfg and (cfg.source == "player" or cfg.source == "target" or cfg.source == "selfdebuff")
     pcall(self.cd.SetReverse, self.cd, (aura and s.buffSwipeReverse ~= false) and true or false)
 
@@ -1372,8 +1379,14 @@ local function RebuildBody()
             and (cfg.source == "player" or cfg.source == "target") or nil
         -- a cooldown icon whose gold swipe watches my debuff on the target: grey base icon
         -- (a setting, read here once; the overlay shows the full-colour copy)
-        o.staticGrey = (cfg.source == "cooldown" and not o.resource and type(cfg.buffSwipe) == "table"
-            and cfg.buffSwipe.unit == "target" and cfg.buffSwipe.grey == true) or nil
+        -- buffSwipe.replace: the icon shows only my debuff, so it is grey while the debuff
+        -- is missing (replace implies grey) and our own cooldown swipe and cooldown time are
+        -- hidden (o.hideOwnCooldown). Both are settings read here, never aura state.
+        -- The charge count is kept: it counts the spell's charges, not its cooldown.
+        local bsw = (cfg.source == "cooldown" and not o.resource and type(cfg.buffSwipe) == "table"
+            and cfg.buffSwipe.unit == "target") and cfg.buffSwipe or nil
+        o.hideOwnCooldown = (bsw and bsw.replace == true) or nil
+        o.staticGrey = (bsw and (bsw.grey == true or bsw.replace == true)) or nil
         -- one broken bar is reported but never stops the rest from being made
         -- Bind styles the bar once; D.StyleAll(true) then leaves it alone
         o.freshStyled = xpcall(o.Bind, geterrorhandler(), o, cfg) or nil

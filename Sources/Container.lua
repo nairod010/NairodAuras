@@ -722,8 +722,10 @@ local function EnsurePandemic(button, p)
     return false
 end
 
-local function StylePandemic(p, cfg)
-    local on = cfg and cfg.pandemic == true
+-- on: the caller's own answer (the gold swipe overlay asks by cfg.buffSwipe.pandemic);
+-- nil: the bar's own cfg.pandemic
+local function StylePandemic(p, cfg, on)
+    if on == nil then on = cfg and cfg.pandemic == true end
     if not p.panReady then
         -- an effect nobody uses is never made
         if not on then return end
@@ -2079,7 +2081,7 @@ end
 -- the aura's duration (SetDurationCooldown), so no aura is read and presence is
 -- never tested in Lua.
 function INIT.buffswipe(button, box, key, e)
-    local p = { key = key }
+    local p = { key = key, f = button, gid = e.bar.gid }
     if button.EnableMouse then button:EnableMouse(false) end
     p.icon = button:CreateTexture(nil, "ARTWORK")
     p.icon:SetAllPoints()
@@ -2092,6 +2094,14 @@ function INIT.buffswipe(button, box, key, e)
     p.border:SetAllPoints()
     p.border:SetFrameLevel(button:GetFrameLevel() + 3)
     button:SetDurationCooldown(p.cd)
+    -- the aura's own remaining time as text, formatted by the game from the aura's
+    -- duration (our rule formatter, as on every container bar): nothing is read in Lua
+    p.text = CreateFrame("Frame", nil, button)
+    p.text:SetAllPoints()
+    p.text:SetFrameLevel(button:GetFrameLevel() + 4)
+    p.time = p.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.time:SetJustifyH("RIGHT")
+    BindTime(button, p, NS.StyleOf(e.bar.gid).timeFormat or "dec1")
     box.parts[key] = p
     FirstStyle("buffswipe", button, box, key, e)
 end
@@ -2189,7 +2199,10 @@ function STYLE.buffswipe(button, p, e)
     button:ClearAllPoints()
     button:SetAllPoints(region)
     button:SetFrameStrata(o.f:GetFrameStrata())
-    button:SetFrameLevel(o.f:GetFrameLevel() + 2)
+    -- above our icon's own text (its frame is at +3: Bars.lua), so our cooldown time is
+    -- covered while the aura is up; below the stack / glow overlays (+10 / +12). The
+    -- icon copy also covers our own charge or stack count meanwhile (accepted)
+    button:SetFrameLevel(o.f:GetFrameLevel() + 5)
     -- the icon in full colour: our icon's own picture (a plain texture of ours), never grey
     local okT, tex = pcall(o.icon.GetTexture, o.icon)
     if okT and tex ~= nil and not (issecretvalue and issecretvalue(tex)) then
@@ -2206,6 +2219,37 @@ function STYLE.buffswipe(button, p, e)
     pcall(p.cd.SetReverse, p.cd, false)
     p.border:SetThickness(1)
     p.border:SetVertexColor(unpack(K.BUFF_BORDER_COLOR))
+    -- the time text, in the group's own icon time style (Bars.lua StyleIcon): font, size,
+    -- outline and the text layout's time place. Faded, not hidden (the game drives the text).
+    local fmt = s.timeFormat or "dec1"
+    if p.timeFmt ~= fmt then BindTime(button, p, fmt) end
+    local bs = e.cfg and e.cfg.buffSwipe
+    local show = s.iconTimeText ~= false and not (type(bs) == "table" and bs.showTime == false)
+    p.time:SetAlpha(show and 1 or 0)
+    local iw, ih = NS.IconDims(s)
+    local size
+    if e.cfg and e.cfg.bigStacks then
+        size = math.max(8, math.floor(NS.FontSize(s, "icons") * 0.85 + 0.5))
+        p.time:ClearAllPoints()
+        p.time:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", -1, 2)
+        p.time:SetJustifyH("RIGHT")
+    else
+        size = NS.IconTextSizes(s, o.gid, ih)
+    end
+    local path = NS.Media.Fetch("font", s.font)
+    local outline = s.outline ~= "" and s.outline or nil
+    if not p.time:SetFont(path, size, outline) then
+        if not p.time:SetFont(STANDARD_TEXT_FONT, size, outline) then p.time:SetFontObject("GameFontHighlightSmall") end
+    end
+    if not (e.cfg and e.cfg.bigStacks) then
+        local TL = NS.db and NS.db.textLayout and NS.db.textLayout.icons
+        if TL and TL.time then NS.Display.PlaceText(p.time, region, TL.time) end
+    end
+    -- the refresh-window effect (cfg.buffSwipe.pandemic == true), made and registered with the
+    -- button only out of combat; an effect nobody asks for is never made. Above the swipe, border
+    -- and time text (p.text is at +4, the effect one more), as on our container bars.
+    p.gid = o.gid
+    StylePandemic(p, e.cfg, type(bs) == "table" and bs.pandemic == true)
 end
 
 function STYLE.pip(button, p, e)
