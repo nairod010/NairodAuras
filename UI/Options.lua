@@ -2744,11 +2744,63 @@ local function BuildResourceSample(fr, W, edit)
 
     -- the sample bars: a label, then the bar
     local items = {}
+    -- T-228: a point of the class resource (segments look) is clickable: it adds a "point N" colour
+    -- rule in the editor below (edit.AddPointRule). Hover: an accent outline and a soft fill.
+    local function ClearHover(it, hit)
+        if hit and it.hovHit ~= hit then return end
+        local was = it.hovHit
+        it.hovHit = nil
+        if it.hov then it.hov:Hide() end
+        if was and GameTooltip:IsShown() and GameTooltip:GetOwner() == was then GameTooltip:Hide() end
+    end
+    local function ShowHover(it, hit)
+        if not it.hov then
+            local hv = CreateFrame("Frame", nil, it.box)
+            hv:EnableMouse(false)
+            UI.Tex(hv, "BACKGROUND", C.accentSoft):SetAllPoints()
+            UI.Outline(hv, C.accent)
+            it.hov = hv
+        end
+        it.hovHit = hit
+        it.hov:SetFrameLevel(it.box:GetFrameLevel() + 40)
+        it.hov:ClearAllPoints()
+        it.hov:SetPoint("TOPLEFT", hit, "TOPLEFT", -1, 1)
+        it.hov:SetPoint("BOTTOMRIGHT", hit, "BOTTOMRIGHT", 1, -1)
+        it.hov:Show()
+        GameTooltip:SetOwner(hit, "ANCHOR_TOP")
+        GameTooltip:SetText(("Point %d — add a colour rule"):format(hit.point or 0), 1, 1, 1)
+        GameTooltip:Show()
+    end
+    local function HideHits(it)
+        ClearHover(it)
+        for _, h in ipairs(it.hits) do h:Hide() end
+    end
+    -- the hit frame over point j (a segment's frame)
+    local function PointHit(it, j, seg)
+        local hit = it.hits[j]
+        if not hit then
+            hit = CreateFrame("Frame", nil, it.box)
+            hit:EnableMouse(true)
+            hit:SetScript("OnEnter", function(h) ShowHover(it, h) end)
+            hit:SetScript("OnLeave", function(h) ClearHover(it, h) end)
+            hit:SetScript("OnMouseUp", function(h, button)
+                if button ~= "LeftButton" or not h:IsMouseOver() or not edit.AddPointRule then return end
+                local ok, err = pcall(edit.AddPointRule, h.point)
+                if not ok then NS.Error("options", "point rule: " .. tostring(err)) end
+            end)
+            it.hits[j] = hit
+        end
+        hit.point = j
+        hit:SetFrameLevel(it.box:GetFrameLevel() + 30)
+        hit:ClearAllPoints()
+        hit:SetAllPoints(seg.frame)
+        hit:Show()
+    end
     local function Item(i)
         local it = items[i]
         if not it then
             it = { label = UI.Text(fr, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {},
-                sliceFill = {}, sliceBG = {} }
+                sliceFill = {}, sliceBG = {}, hits = {} }
             it.box = CreateFrame("Frame", nil, fr)
             it.lineHost = CreateFrame("Frame", nil, it.box)
             it.lineHost:SetAllPoints()
@@ -2912,6 +2964,7 @@ local function BuildResourceSample(fr, W, edit)
                 local col = Colour(sp.key, cfg, base, v, mx, 1)
                 local b = it.bar
                 it.box:Hide()
+                HideHits(it)
                 Marks(it.lines, it.lineHost, {}, 1)
                 Marks(it.divs, b.over, {}, 1)
                 HideSlices(it)
@@ -2974,6 +3027,7 @@ local function BuildResourceSample(fr, W, edit)
                     lw, lx, ly, lh = innerW, bpx, bpx, h - 2 * bpx
                 end
                 if look == "bar" then
+                    HideHits(it)         -- (the one-bar look has no single points to click)
                     for _, sg in ipairs(it.segs) do sg.frame:Hide() end
                     local b = it.bar
                     StyleBar(b, s, w, h, bpx)
@@ -2996,6 +3050,7 @@ local function BuildResourceSample(fr, W, edit)
                     it.bar.frame:Hide()
                     HideSlices(it)
                     Marks(it.divs, it.bar.over, {}, 1)
+                    local canPoint = ResClassKey() ~= nil
                     local gap = math.max(0, math.floor((cfg.gap or 0) * kw + 0.5))
                     local shared = gap == 0
                     local segW = shared and (w + (n - 1) * bpx) / n or (w - gap * (n - 1)) / n
@@ -3017,8 +3072,13 @@ local function BuildResourceSample(fr, W, edit)
                         if pf then sg.sb:SetStatusBarColor(pf[1], pf[2], pf[3], pf[4] or 1) end
                         if pb then sg.bg:SetVertexColor(pb[1], pb[2], pb[3], pb[4] or 1) end
                         sg.text:SetText("")
+                        if canPoint then PointHit(it, j, sg) elseif it.hits[j] then it.hits[j]:Hide() end
                     end
                     for j = n + 1, #it.segs do it.segs[j].frame:Hide() end
+                    for j = n + 1, #it.hits do
+                        if it.hovHit == it.hits[j] then ClearHover(it) end
+                        it.hits[j]:Hide()
+                    end
                 end
                 Marks(it.lines, it.lineHost, Lines(cfg, n, mod, lw, pts / n), lh, lx, ly)
                 SetText(it.boxText, s, math.max(8, math.min(cfg.fontSize or s.fontSize or 12, h + 6)),
@@ -3027,11 +3087,13 @@ local function BuildResourceSample(fr, W, edit)
             y = y - h - 8
         end
         for i = #specs + 1, #items do
+            HideHits(items[i])
             items[i].label:Hide()
             items[i].bar.frame:Hide()
             items[i].box:Hide()
         end
     end
+    fr:HookScript("OnHide", function() for _, it in pairs(items) do ClearHover(it) end end)
     UI.refreshers[#UI.refreshers + 1] = function()
         if not fr:IsVisible() then return end
         -- protected: a sample error must never stop the refreshers after it (UI.RefreshAll has no pcall)
@@ -3683,6 +3745,24 @@ local function BuildPowerPage()
             end,
         }
 
+        -- T-228: a click on a point of the sample adds one "point N, always" rule (no buff, the default
+        -- colour), switches the editor to the class resource, scrolls to the new row and flashes it.
+        -- Nothing is added without a class resource; N is held to the resource's point count.
+        resEdit.AddPointRule = function(n)
+            if not ClassKeyNow() then return end
+            n = math.max(1, math.min(MaxPoints(), math.floor(tonumber(n) or 1)))
+            resEdit.sel = "class"
+            Add("points", { which = "fixed", point = n, color = { 1, 0.35, 0.3, 1 } })
+            local row = sections[4].rows[#List("points")]
+            if row then
+                -- (the page body is resized by the refresh: scroll once it has settled)
+                C_Timer.After(0.05, function()
+                    if p:IsVisible() and row:IsShown() then UI.Reveal({ form = f, cell = row }) end
+                end)
+            end
+            return row
+        end
+
         -- the header: a title and the bar to edit
         local tick = UI.Tex(holder, "ARTWORK", C.accent)
         tick:SetSize(3, 11)
@@ -3767,6 +3847,10 @@ local function BuildPowerPage()
                         row.bg = UI.Tex(row, "BACKGROUND", C.card)
                         row.bg:SetAllPoints()
                         UI.Outline(row, { 1, 1, 1, 0.045 })
+                        -- T-228: a row can be flashed by UI.Reveal (row.y: its place in the page body)
+                        row.flash = UI.Tex(row, "BORDER", C.accentSoft)
+                        row.flash:SetAllPoints()
+                        row.flash:Hide()
                         s.rows[i] = row
                         s.refresh[i] = s.build(row, i, s.key)
                     end
@@ -3776,6 +3860,7 @@ local function BuildPowerPage()
                         if i <= #list then
                             row:ClearAllPoints()
                             row:SetPoint("TOPLEFT", 0, y)
+                            row.y = y - (baseH + curExtra)
                             y = y - ROW_H
                             s.refresh[i]()
                         end

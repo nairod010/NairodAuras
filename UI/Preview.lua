@@ -300,6 +300,12 @@ function Panel:StartDrag(h)
         -- (SetPropagateKeyboardInput is restricted in combat: Esc-to-cancel is only out of combat)
         k:SetScript("OnKeyDown", function(frame, key)
             if InCombatLockdown() then return end
+            -- no drag running (one that crossed into combat left the catcher on): let the keys through
+            if not self.drag then
+                frame:EnableKeyboard(false)
+                frame:SetPropagateKeyboardInput(true)
+                return
+            end
             if key == "ESCAPE" then
                 frame:SetPropagateKeyboardInput(false)
                 self:EndDrag(false)
