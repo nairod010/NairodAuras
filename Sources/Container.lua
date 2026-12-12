@@ -2235,7 +2235,12 @@ function STYLE.buffswipe(button, p, e)
     local o = e.bar
     local s = NS.StyleOf(o.gid)
     local region = (s.display == "icons" and o.icon) or (s.showIcon and o.icon) or nil
-    if not region then return end
+    if not region then
+        -- no icon to cover: an effect already made while this was an icon group goes dark
+        -- (alpha only, never built here); the saved setting stays for a switch back
+        if p.panReady then StylePandemic(p, e.cfg, false) end
+        return
+    end
     button:ClearAllPoints()
     button:SetAllPoints(region)
     button:SetFrameStrata(o.f:GetFrameStrata())
@@ -2299,8 +2304,9 @@ function STYLE.buffswipe(button, p, e)
     -- the refresh-window effect (cfg.buffSwipe.pandemic == true), made and registered with the
     -- button only out of combat; an effect nobody asks for is never made. Above the swipe, border
     -- and time text (p.text is at +4, the effect one more), as on our container bars.
+    -- (icon groups only: a bar's own aura pandemic is a different thing and is not touched)
     p.gid = o.gid
-    StylePandemic(p, e.cfg, type(bs) == "table" and bs.pandemic == true)
+    StylePandemic(p, e.cfg, s.display == "icons" and type(bs) == "table" and bs.pandemic == true)
 end
 
 -- One buff colour of a resource bar (T-203). The slot's button sits over the bar and holds our

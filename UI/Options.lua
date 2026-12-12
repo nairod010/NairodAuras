@@ -1232,6 +1232,12 @@ local function BuildAuraPage()
         return UI.Toggle(cell, function() local c = Sel(); return c and c.showMissing end,
             function(v) local c = Sel(); if c then c.showMissing = v or nil; NS.Display.Rebuild() end end)
     end, MissingAllowed)
+    -- T-261: the selected aura's group shows icons (the gold swipe's pandemic is for icons only;
+    -- rows are checked on every refresh, so they follow a change of the group's display)
+    local function InIconGroup()
+        local c = Sel()
+        return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "icons"
+    end
     f:Row("Pandemic effect", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.pandemic end,
             function(v) local c = Sel(); if c then c.pandemic = v; Restyle() end end)
@@ -1241,7 +1247,7 @@ local function BuildAuraPage()
         local c = Sel()
         if c == nil then return false end
         if AuraSource() then return c.pandemic == true end
-        return c.buffSwipe ~= nil and c.buffSwipe.unit == "target" and c.buffSwipe.pandemic == true
+        return c.buffSwipe ~= nil and c.buffSwipe.unit == "target" and c.buffSwipe.pandemic == true and InIconGroup()
     end)
 
     f:Section("Stacks of another aura")
@@ -1374,13 +1380,18 @@ local function BuildAuraPage()
     end, function() return SwipeOn() and OnTarget() end)
     f:Note(function() return "The debuff's remaining time on the icon while it is up." end, 20)
     -- opt-in: bs.pandemic = true (Container.lua plays the Pandemic tab's look); nil = off
-    f:Row("Show the refresh window (pandemic)", function(cell)
+    -- T-261: icons only: the row and its note are hidden (the saved bs.pandemic stays) for a bar group
+    local _, pandCell = f:Row("Show the refresh window (pandemic)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.pandemic == true end,
             function(v) SetSwipeField("pandemic", v or nil) end)
     end, function() return SwipeOn() and OnTarget() end)
     f:Note(function()
+        if not InIconGroup() then return "" end
         return "Plays your pandemic look during the last part of the debuff, when recasting adds the remaining time. The look is the one set on the Pandemic tab; \"Own pandemic look\" under While missing changes it for this icon only."
     end, 44)
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if pandCell:GetParent():IsVisible() then pandCell:SetShown(InIconGroup()) end
+    end
     f:Row("Replace the spell's cooldown with the debuff", function(cell)
         return UI.Toggle(cell, function() return Replacing() end, function(v) SetSwipeField("replace", v or nil) end)
     end, function()
