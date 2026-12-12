@@ -350,6 +350,7 @@ end
 
 -- T-226: the right-click menu of a preview piece (hit: the piece's frame, gid the previewed group,
 -- cfg the aura, index its place in NS.BarList(Spec())). Items that don't fit the aura are left out.
+-- hit is the menu's owner: it sets the menu's scale and when it closes (pass an unscaled frame).
 function O.PreviewMenu(hit, gid, cfg, index)
     if not (hit and cfg and index and gid and NS.HasGroup(gid, Spec())) then return end
     local kind = KindOf(gid) or "bars"
@@ -692,7 +693,9 @@ local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     local preview = NS.Preview.New(p)
     -- T-224: a click on a piece of the preview goes to its setting (the panel knows no page)
     preview.onPick = function(piece, cfg, index) O.PreviewPick(piece, preview.gid, cfg, index) end
-    preview.onMenu = function(hit, cfg, index) O.PreviewMenu(hit, preview.gid, cfg, index) end
+    -- (the menu's owner is the unscaled preview frame, not the hit piece: the menu takes its owner's
+    -- scale, and a piece sits in the content scaled to fit the preview)
+    preview.onMenu = function(_, cfg, index) O.PreviewMenu(preview.frame, preview.gid, cfg, index) end
     -- T-227: an item dragged to a new place in its group (BarList places); saved at once
     preview.onMove = function(from, target, after) O.PreviewMove(preview.gid, from, target, after) end
     preview.frame:SetPoint("TOPLEFT", 20, -12 - (topPad or 0))
