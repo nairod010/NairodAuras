@@ -426,7 +426,6 @@ function CB.Repaint()
     C.spark:SetShown(s.spark and C.active == true)
 end
 
--- the shown name: the spell (and its rank), shrunk to fit if asked
 -- the name text on o, shrunk to fit if asked (shared with the sample)
 local function ApplyName(o, s, text)
     o.name:SetText(text)
@@ -440,6 +439,7 @@ local function ApplyName(o, s, text)
     end
 end
 
+-- the shown name: the spell (and its rank), shrunk to fit if asked
 local function SetName(text, spellID)
     local s = DB().cast
     if text == nil then text = "" end

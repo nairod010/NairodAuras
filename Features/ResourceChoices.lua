@@ -90,8 +90,8 @@ local AURAS = {
     ["DEATHKNIGHT:2"] = { A("killingMachine", { 51124 }, "stacks"), A("rime", { 59052 }, "time") },
     ["DEATHKNIGHT:3"] = { A("lesserGhoul", { 1254252 }, "stacks") },
     ["DEMONHUNTER:1"] = { A("initiative", { 391215 }, "time") },
-    -- listed, not ticked until it has been seen working in game; the aura allows 20, a bar holds 6
-    ["DEMONHUNTER:2"] = { A("soulFragments", { 203981 }, "stacks", { hand = 6 }) },
+    -- ticked by default: seen working in combat in game (12.2, the aura stays readable); the aura allows 20, a bar holds 6
+    ["DEMONHUNTER:2"] = { A("soulFragments", { 203981 }, "stacks", { core = true, hand = 6 }) },
     ["DRUID:1"] = { A("solar", { 48517 }, "time"), A("lunar", { 48518 }, "time") },
     ["DRUID:2"] = { A("clearcasting", { 135700 }, "time") },
     ["DRUID:3"] = { A("ironfur", { 192081 }, "stacks", { core = true, hand = 8 }) },
