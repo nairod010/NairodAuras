@@ -347,14 +347,16 @@ function NS.ProfileName() return NS.acct.chars[NS.charKey] end
 
 -- The welcome guide: when it is due, and when it comes by itself.
 --
--- It is due when ALL of these hold: the account has no profile with a name
--- other than "Default"; that profile has no aura at all (groups do not count,
--- nor do the resource, cast and GCD bars); and the player has not closed the
--- guide for this empty profile (db.guideClosed, set by the guide's X, Skip,
--- Finish and Open options while the profile is still empty). It opens by
--- itself at login, /reload and after a loading screen, once per session, and
--- again after resetting the profile, deleting a profile or switching to
--- Default (NS.GuideMayBeDue). /mab welcome and the General page open it by hand.
+-- It is due for the ACTIVE profile when both hold: the profile has no aura at
+-- all (groups do not count, nor do the resource, cast and GCD bars; a copy of
+-- another profile, or a new one an import fills, has auras), and the player has
+-- not closed the guide for this empty profile (db.guideClosed, set by the
+-- guide's X, Skip, Finish and Open options while the profile is still empty:
+-- per profile, so the next new profile gets the guide again). How many profiles
+-- exist does not matter (T-162). It opens by itself at login, /reload and after
+-- a loading screen, once per session, and again after making or switching to a
+-- profile, resetting it or deleting a profile (NS.GuideMayBeDue), once the options
+-- window is really closed. /mab welcome and the General page open it by hand.
 --
 -- When it opens by itself (T-88): never before the world is really there
 -- (NS.worldReady: PLAYER_ENTERING_WORLD and the end of the loading screen,
@@ -393,9 +395,6 @@ end
 function NS.WelcomeWhyNot()
     local acct, db = NS.acct, NS.db
     if not (acct and db and type(acct.profiles) == "table") then return "the profiles are not loaded" end
-    for name in pairs(acct.profiles) do
-        if name ~= "Default" then return "another profile exists" end
-    end
     if not NS.ProfileIsEmpty(db) then
         db.guideClosed = nil                    -- it has auras now: an old "closed" mark is gone
         return "the profile has auras"
@@ -552,11 +551,14 @@ function NS.GuideDebugLine()
         guide.blocked or "nothing", guide.closed or "not closed yet")
 end
 
--- Resetting the profile, deleting a profile or switching to Default can make
--- the guide due during play. Then it may open again once: as soon as the
--- options window is really closed (NS.OptionsClosed, one frame later). Only
--- these three do this; deleting the last aura by hand waits for the next
--- login, so the guide does not jump up while somebody is rearranging things.
+-- Making a profile, switching to one (SetProfile), resetting the profile or
+-- deleting a profile can make the guide due during play (an empty, not closed
+-- profile). Then it may open again once: as soon as the options window is really
+-- closed (NS.OptionsClosed, one frame later). Only these do this; deleting the
+-- last aura by hand waits for the next login, so the guide does not jump up while
+-- somebody is rearranging things. An import into a new profile fills it in the
+-- same call, so by the time the guide is looked at again (a frame later at the
+-- earliest, NS.MaybeOpenWelcome asks NS.WelcomeDue again) it is not due.
 function NS.GuideMayBeDue()
     if not NS.WelcomeDue() then return end
     NS.welcomeAutoTried = nil
@@ -630,7 +632,7 @@ function NS.SetProfile(name)
     NS.db = Prepare(NS.acct.profiles[name])
     Reload()
     NS.Print("profile: " .. name)
-    if name == "Default" then NS.GuideMayBeDue() end   -- an empty Default: the guide may come
+    NS.GuideMayBeDue()                          -- an empty profile that is not closed: the guide may come
     return true
 end
 

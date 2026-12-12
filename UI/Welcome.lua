@@ -40,9 +40,10 @@
 --   three ways on: Move my bars (unlock mode, it comes back here), Change the
 --   setup (screen 1) and Open the options. Finish closes it. The bars show
 --   sample timers while it is open (W.WantsPreview).
--- It opens by itself whenever it is due (NS.WelcomeDue in Core.lua: only the
--- Default profile exists and it has no aura at all; NS.MaybeOpenWelcome), the
--- same for every empty profile, and from /mab welcome, the General page and the
+-- It opens by itself whenever it is due (NS.WelcomeDue in Core.lua: the active
+-- profile has no aura at all and the player has not closed the guide for it;
+-- NS.MaybeOpenWelcome), so for every new empty profile too once the options window
+-- is closed, and from /mab welcome, the General page and the
 -- prompt "Set up this spec?" (end of the file) by hand. W.Open(which): a number
 -- (1, 2) or an id: "welcome", "choose", "look" = screen 1, "place", "done" =
 -- screen 2. The window can be dragged by its header (the place is not saved).

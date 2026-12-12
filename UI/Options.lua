@@ -3551,7 +3551,7 @@ local function Build()
     win:SetScript("OnHide", function()
         NS.Display.UpdatePreview()
         -- really closed, not just hidden with the rest of the interface: the guide
-        -- may come now if a reset / delete / switch made it due (NS.GuideMayBeDue)
+        -- may come now if a new profile / switch / reset / delete made it due (NS.GuideMayBeDue)
         if not win:IsShown() and NS.OptionsClosed then NS.OptionsClosed() end
     end)
 end
