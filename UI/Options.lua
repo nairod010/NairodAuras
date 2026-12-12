@@ -655,8 +655,55 @@ local function NewPage(id, title, subtitle)
     return p
 end
 
+----------------------------------------------------------------------------
+-- T-238: the window's scale. O.SetScale(v) clamps to 0.5-2.0 in steps of 0.05 and never above what
+-- still fits the screen (the whole window stays on screen: a window bigger than the screen has its
+-- title bar and close button out of reach); it saves NS.acct.optScale (the General slider's key, also
+-- read by the welcome window), keeps the window's centre where it was (moved back inside the screen)
+-- and refreshes the controls. The -/%/+ group in the top bar, the slider and Ctrl + mouse wheel use it.
+----------------------------------------------------------------------------
+local SCALE_MIN, SCALE_MAX, SCALE_STEP = 0.5, 2.0, 0.05
+local function ScaleFit()
+    local fit = math.min(UIParent:GetWidth() / WIN_W, UIParent:GetHeight() / WIN_H)
+    return math.max(SCALE_MIN, math.floor(fit * 20 + 0.0001) / 20)
+end
+-- fromBuild: the saved value is only clamped to the range (a screen that fits less shows it smaller
+-- for now, without changing what was saved)
+function O.SetScale(v, fromBuild)
+    v = tonumber(v) or 1
+    v = math.max(SCALE_MIN, math.min(SCALE_MAX, math.floor(v * 20 + 0.5) / 20))
+    local shown = math.min(v, ScaleFit())
+    if not fromBuild then v = shown end
+    NS.acct.optScale = v
+    if not win then return end
+    local old = win:GetScale()
+    local cx, cy = win:GetCenter()
+    win:SetScale(shown)
+    if cx and cy and old and old > 0 then
+        local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+        local hw, hh = win:GetWidth() * shown / 2, win:GetHeight() * shown / 2
+        local ux = math.max(hw, math.min(sw - hw, cx * old))
+        local uy = math.max(hh, math.min(sh - hh, cy * old))
+        win:ClearAllPoints()
+        win:SetPoint("CENTER", UIParent, "BOTTOMLEFT", ux / shown, uy / shown)
+    end
+    if win:IsShown() then UI.RefreshAll() end
+end
+-- Ctrl + wheel steps the scale by one notch
+function O.WheelScale(d)
+    O.SetScale((win and win:GetScale() or NS.acct.optScale or 1) + (d > 0 and SCALE_STEP or -SCALE_STEP))
+end
+-- a scroll area that changes the scale on Ctrl + wheel and scrolls as before on a plain wheel
+local function CtrlWheel(sf)
+    local old = sf:GetScript("OnMouseWheel")
+    sf:SetScript("OnMouseWheel", function(self, d, ...)
+        if IsControlKeyDown() then O.WheelScale(d) elseif old then old(self, d, ...) end
+    end)
+end
+
 local function FormIn(parent, page, tab, top, left, width)
     local sf, content = UI.ScrollBody(parent, width)
+    CtrlWheel(sf)
     sf:SetPoint("TOPLEFT", left or 20, -(top or 10))
     sf:SetPoint("BOTTOMRIGHT", -28, 8)
     return UI.Form(content, width, page, tab, sf), content
@@ -4547,10 +4594,8 @@ local function BuildGeneralPage()
     f:Row("Show minimap button", Toggle(function() return not NS.acct.minimap.hide end, function(v)
         if NS.Launcher then NS.Launcher.SetShown(v) end
     end), function() return NS.Launcher ~= nil end)
-    f:Row("Window scale", Slider(0.6, 1.4, 0.05, function() return NS.acct.optScale or 1 end, function(v)
-        NS.acct.optScale = v
-        win:SetScale(v)
-    end))
+    f:Row("Window scale", Slider(SCALE_MIN, SCALE_MAX, SCALE_STEP, function() return win and win:GetScale() or NS.acct.optScale or 1 end,
+        function(v) O.SetScale(v) end))
     f:Row("Window font", function(cell)
         return UI.MediaPicker(cell, 220, "font", function() return NS.acct.uiFont or NS.Media.UI_FONT_DEFAULT end,
             function(v) NS.acct.uiFont = v; O.fontChanged = true end)
@@ -4748,7 +4793,10 @@ local function Build()
     win:SetClampedToScreen(true)
     win:SetMovable(true)
     win:EnableMouse(true)
-    win:SetScale(NS.acct.optScale or 1)
+    O.SetScale(NS.acct.optScale or 1, true)
+    -- T-238: Ctrl + wheel anywhere on the window (the scroll areas do the same themselves)
+    win:EnableMouseWheel(true)
+    win:SetScript("OnMouseWheel", function(_, d) if IsControlKeyDown() then O.WheelScale(d) end end)
     win:Hide()
     tinsert(UISpecialFrames, "MyAuraBarsOptions")
     -- a soft shadow: rings of faint black growing out of the edge
@@ -4918,6 +4966,7 @@ local function Build()
     treeChild = CreateFrame("Frame", nil, treeSF)
     treeChild:SetSize(SIDE_W - 22, 1)
     treeSF:SetScrollChild(treeChild)
+    CtrlWheel(treeSF)
     local ghost = CreateFrame("Frame", nil, UIParent)
     ghost:SetFrameStrata("TOOLTIP")
     ghost:SetHeight(22)
@@ -4959,7 +5008,31 @@ local function Build()
     close:SetScript("OnClick", function() win:Hide() end)
     local search = BuildSearch(head)
     search:SetPoint("RIGHT", close, "LEFT", -12, 0)
-    header.title:SetPoint("RIGHT", search, "LEFT", -20, 0)
+    -- T-238: "-  100%  +" left of the search box: a step of 5 % each way, the % resets to 100 %
+    local zoom = CreateFrame("Frame", nil, head)
+    zoom:SetSize(22 + 4 + 52 + 4 + 22, 22)
+    zoom:SetPoint("RIGHT", search, "LEFT", -14, 0)
+    local function ZoomTip(b, text)
+        b:HookScript("OnEnter", function()
+            GameTooltip:SetOwner(b, "ANCHOR_BOTTOM")
+            GameTooltip:SetText(text, 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        b:HookScript("OnLeave", function() if GameTooltip:GetOwner() == b then GameTooltip:Hide() end end)
+    end
+    local smaller = UI.Button(zoom, "-", 22, 22, function() O.WheelScale(-1) end)
+    smaller:SetPoint("LEFT")
+    ZoomTip(smaller, "Smaller (Ctrl+wheel)")
+    local pct = UI.Button(zoom, "100%", 52, 22, function() O.SetScale(1) end)
+    pct:SetPoint("LEFT", smaller, "RIGHT", 4, 0)
+    ZoomTip(pct, "Reset to 100%")
+    local larger = UI.Button(zoom, "+", 22, 22, function() O.WheelScale(1) end)
+    larger:SetPoint("LEFT", pct, "RIGHT", 4, 0)
+    ZoomTip(larger, "Larger (Ctrl+wheel)")
+    UI.refreshers[#UI.refreshers + 1] = function()
+        pct:SetLabel(("%d%%"):format((win and win:GetScale() or 1) * 100 + 0.5))
+    end
+    header.title:SetPoint("RIGHT", zoom, "LEFT", -20, 0)
     local headLine = UI.Tex(head, "BORDER", C.line)
     headLine:SetPoint("BOTTOMLEFT")
     headLine:SetPoint("BOTTOMRIGHT")
