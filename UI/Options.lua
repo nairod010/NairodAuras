@@ -755,6 +755,9 @@ local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     preview.onMenu = function(_, cfg, index) O.PreviewMenu(preview.frame, preview.gid, cfg, index) end
     -- T-227: an item dragged to a new place in its group (BarList places); saved at once
     preview.onMove = function(from, target, after) O.PreviewMove(preview.gid, from, target, after) end
+    -- T-242: the preview's normal height (it grows for big groups) and Ctrl + wheel over it = the window's scale
+    preview.baseH = PREVIEW_H
+    preview.onCtrlWheel = function(d) O.WheelScale(d) end
     preview.frame:SetPoint("TOPLEFT", 20, -12 - (topPad or 0))
     preview.frame:SetPoint("TOPRIGHT", -20, -12 - (topPad or 0))
     preview.frame:SetHeight(PREVIEW_H)
