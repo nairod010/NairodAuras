@@ -184,55 +184,68 @@ CB.preview = false
 local C = {}        -- the cast bar's frames and state
 CB.cast = C
 
-local function BuildCast()
-    if C.anchor then return end
-    local a = CreateFrame("Frame", "MyAuraBars_CastBar", UIParent)
-    a:SetFrameStrata("MEDIUM")
-    a:SetClampedToScreen(true)
+-- The frames of a cast bar are made and laid out by code that takes the object table, so the
+-- real bar (C, a named child of UIParent, with fade) and the options sample (an unnamed
+-- child of any frame, no fade, no events) share every line of the drawing (T-244).
+-- o: the object table; parent: its parent frame; name: global frame name or nil;
+-- real: the real bar only (strata, clamp, hidden at first, the fade out).
+local function BuildCastObj(o, parent, name, real)
+    if o.anchor then return end
+    local a = CreateFrame("Frame", name, parent)
+    if real then
+        a:SetFrameStrata("MEDIUM")
+        a:SetClampedToScreen(true)
+    end
     a:SetSize(240, 20)
-    a:Hide()
-    C.anchor = a
-    C.border = NS.Outline(a)
-    C.border:SetTexture(WHITE)
-    C.icon = a:CreateTexture(nil, "ARTWORK")
-    C.iconBorder = NS.Outline(a)
-    C.div = a:CreateTexture(nil, "BORDER")
-    C.div:SetColorTexture(1, 1, 1, 1)
-    C.iconBorder:SetTexture(WHITE)
-    C.sb = CreateFrame("StatusBar", nil, a)
-    C.bg = C.sb:CreateTexture(nil, "BACKGROUND")
-    C.bg:SetAllPoints()
-    C.latency = C.sb:CreateTexture(nil, "ARTWORK", nil, 2)
-    C.latency:SetTexture(WHITE)
-    C.spark = C.sb:CreateTexture(nil, "OVERLAY")
-    C.spark:SetTexture(SPARK)
-    C.spark:SetBlendMode("ADD")
-    C.marks = CreateFrame("Frame", nil, C.sb)
-    C.marks:SetAllPoints()
-    C.ticks, C.stages = {}, {}
-    C.gcdLine = C.marks:CreateTexture(nil, "OVERLAY")
-    C.gcdLine:SetTexture(WHITE)
-    C.text = CreateFrame("Frame", nil, a)
-    C.text:SetAllPoints(C.sb)
-    C.name = C.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    C.name:SetWordWrap(false)
-    C.time = C.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    C.lat = C.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    C.fade = a:CreateAnimationGroup()
-    local al = C.fade:CreateAnimation("Alpha")
-    al:SetFromAlpha(1)
-    al:SetToAlpha(0)
-    al:SetDuration(0.25)
-    C.fade:SetScript("OnFinished", function()
-        a:SetAlpha(1)
-        if not C.active then CB.ShowIdle() end
-    end)
+    if real then a:Hide() end
+    o.anchor = a
+    o.border = NS.Outline(a)
+    o.border:SetTexture(WHITE)
+    o.icon = a:CreateTexture(nil, "ARTWORK")
+    o.iconBorder = NS.Outline(a)
+    o.div = a:CreateTexture(nil, "BORDER")
+    o.div:SetColorTexture(1, 1, 1, 1)
+    o.iconBorder:SetTexture(WHITE)
+    o.sb = CreateFrame("StatusBar", nil, a)
+    o.bg = o.sb:CreateTexture(nil, "BACKGROUND")
+    o.bg:SetAllPoints()
+    o.latency = o.sb:CreateTexture(nil, "ARTWORK", nil, 2)
+    o.latency:SetTexture(WHITE)
+    o.spark = o.sb:CreateTexture(nil, "OVERLAY")
+    o.spark:SetTexture(SPARK)
+    o.spark:SetBlendMode("ADD")
+    o.marks = CreateFrame("Frame", nil, o.sb)
+    o.marks:SetAllPoints()
+    o.ticks, o.stages = {}, {}
+    o.gcdLine = o.marks:CreateTexture(nil, "OVERLAY")
+    o.gcdLine:SetTexture(WHITE)
+    o.text = CreateFrame("Frame", nil, a)
+    o.text:SetAllPoints(o.sb)
+    o.name = o.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    o.name:SetWordWrap(false)
+    o.time = o.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    o.lat = o.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if real then
+        o.fade = a:CreateAnimationGroup()
+        local al = o.fade:CreateAnimation("Alpha")
+        al:SetFromAlpha(1)
+        al:SetToAlpha(0)
+        al:SetDuration(0.25)
+        o.fade:SetScript("OnFinished", function()
+            a:SetAlpha(1)
+            if not o.active then CB.ShowIdle() end
+        end)
+    end
 end
 
-local function Mark(list, i, layer)
+local function BuildCast()
+    BuildCastObj(C, UIParent, "MyAuraBars_CastBar", true)
+end
+
+local function Mark(o, list, i, layer)
     local t = list[i]
     if not t then
-        t = C.marks:CreateTexture(nil, "OVERLAY", nil, layer or 1)
+        t = o.marks:CreateTexture(nil, "OVERLAY", nil, layer or 1)
         t:SetTexture(WHITE)
         list[i] = t
     end
@@ -242,123 +255,144 @@ end
 local function HideMarks(list) for _, t in ipairs(list) do t:Hide() end end
 
 -- a 1-pixel vertical line at fraction f of the fill
-local function PlaceMark(t, f, color)
-    local px = C.px or 1
+local function PlaceMark(o, t, f, color)
+    local px = o.px or 1
     t:ClearAllPoints()
-    t:SetPoint("TOP", C.sb, "TOPLEFT", (C.barW or 0) * f, 0)
-    t:SetPoint("BOTTOM", C.sb, "BOTTOMLEFT", (C.barW or 0) * f, 0)
+    t:SetPoint("TOP", o.sb, "TOPLEFT", (o.barW or 0) * f, 0)
+    t:SetPoint("BOTTOM", o.sb, "BOTTOMLEFT", (o.barW or 0) * f, 0)
     t:SetWidth(px)
     t:SetVertexColor(color[1], color[2], color[3], color[4] or 1)
     t:Show()
 end
 
-local function PlaceText(fs, side, x, y)
+local function PlaceText(o, fs, side, x, y)
     fs:ClearAllPoints()
     if side == "LEFT" then
-        fs:SetPoint("LEFT", C.sb, "LEFT", 4 + x, y)
+        fs:SetPoint("LEFT", o.sb, "LEFT", 4 + x, y)
         fs:SetJustifyH("LEFT")
     elseif side == "RIGHT" then
-        fs:SetPoint("RIGHT", C.sb, "RIGHT", -4 + x, y)
+        fs:SetPoint("RIGHT", o.sb, "RIGHT", -4 + x, y)
         fs:SetJustifyH("RIGHT")
     else
-        fs:SetPoint("CENTER", C.sb, "CENTER", x, y)
+        fs:SetPoint("CENTER", o.sb, "CENTER", x, y)
         fs:SetJustifyH("CENTER")
     end
 end
 
-function CB.LayoutCast()
-    BuildCast()
-    local s = DB().cast
-    local a = C.anchor
+-- Lays the cast bar object o out from the settings s (castbars.cast): size, border, icon,
+-- divider, textures, fonts, colours, text places. Does not touch the bar's state or look
+-- at active casts. Returns W, H (the anchor's size) and the box the whole drawing covers,
+-- relative to the anchor's TOPLEFT (x right, y up): minX, maxX, minY, maxY (an outside
+-- icon, or one moved by iconX/iconY, reaches past the anchor).
+local function LayoutCastObj(o, s)
+    local a = o.anchor
     local px = NS.PixelSize(a)
-    C.px = px
+    o.px = px
     local b = s.border and math.floor((s.borderSize or 1) + 0.5) * px or 0
-    local W, H = Snap(s.width, px), Snap(s.height, px)
+    local W, H = Snap(s.width or 240, px), Snap(s.height or 20, px)
     if H < 2 * b + px then H = 2 * b + px end
     a:SetSize(W, H)
     local inner = H - 2 * b
+    local minX, maxX, minY, maxY = 0, W, -H, 0
     -- the icon: inside the bar's border (size 0) or its own square beside it
     local iconIn = s.showIcon and (s.iconSize or 0) <= 0
     local iconOut = s.showIcon and (s.iconSize or 0) > 0
     local iw = iconIn and inner or 0
     local div = (iconIn and s.iconDivider) and b or 0
-    C.border:ClearAllPoints()
-    C.border:SetAllPoints(a)
-    C.border:SetThickness(b)
-    C.border:SetShown(b > 0)
-    C.border:SetVertexColor(unpack(s.borderColor))
-    C.div:Hide()
-    C.icon:ClearAllPoints()
-    C.iconBorder:Hide()
-    C.sb:ClearAllPoints()
+    o.border:ClearAllPoints()
+    o.border:SetAllPoints(a)
+    o.border:SetThickness(b)
+    o.border:SetShown(b > 0)
+    o.border:SetVertexColor(unpack(s.borderColor))
+    o.div:Hide()
+    o.icon:ClearAllPoints()
+    o.iconBorder:Hide()
+    o.sb:ClearAllPoints()
     local right = s.iconRight == true
+    local ix, iy = s.iconX or 0, s.iconY or 0
     if iconIn then
+        local x0
         if right then
-            C.icon:SetPoint("TOPRIGHT", a, "TOPRIGHT", -b + (s.iconX or 0), -b + (s.iconY or 0))
-            C.sb:SetPoint("TOPLEFT", a, "TOPLEFT", b, -b)
-            C.sb:SetPoint("BOTTOMRIGHT", a, "BOTTOMRIGHT", -(b + iw + div), b)
+            o.icon:SetPoint("TOPRIGHT", a, "TOPRIGHT", -b + ix, -b + iy)
+            o.sb:SetPoint("TOPLEFT", a, "TOPLEFT", b, -b)
+            o.sb:SetPoint("BOTTOMRIGHT", a, "BOTTOMRIGHT", -(b + iw + div), b)
+            x0 = W - b - iw + ix
         else
-            C.icon:SetPoint("TOPLEFT", a, "TOPLEFT", b + (s.iconX or 0), -b + (s.iconY or 0))
-            C.sb:SetPoint("TOPLEFT", a, "TOPLEFT", b + iw + div, -b)
-            C.sb:SetPoint("BOTTOMRIGHT", a, "BOTTOMRIGHT", -b, b)
+            o.icon:SetPoint("TOPLEFT", a, "TOPLEFT", b + ix, -b + iy)
+            o.sb:SetPoint("TOPLEFT", a, "TOPLEFT", b + iw + div, -b)
+            o.sb:SetPoint("BOTTOMRIGHT", a, "BOTTOMRIGHT", -b, b)
+            x0 = b + ix
         end
-        C.icon:SetSize(iw, inner)
+        o.icon:SetSize(iw, inner)
+        minX, maxX = math.min(minX, x0), math.max(maxX, x0 + iw)
+        minY, maxY = math.min(minY, -b + iy - inner), math.max(maxY, -b + iy)
         if div > 0 then
-            C.div:ClearAllPoints()
-            C.div:SetVertexColor(unpack(s.borderColor))
-            C.div:SetPoint("TOPLEFT", C.sb, right and "TOPRIGHT" or "TOPLEFT", right and 0 or -div, 0)
-            C.div:SetPoint("BOTTOMRIGHT", C.sb, right and "BOTTOMRIGHT" or "BOTTOMLEFT", right and div or 0, 0)
-            C.div:Show()
+            o.div:ClearAllPoints()
+            o.div:SetVertexColor(unpack(s.borderColor))
+            o.div:SetPoint("TOPLEFT", o.sb, right and "TOPRIGHT" or "TOPLEFT", right and 0 or -div, 0)
+            o.div:SetPoint("BOTTOMRIGHT", o.sb, right and "BOTTOMRIGHT" or "BOTTOMLEFT", right and div or 0, 0)
+            o.div:Show()
         end
     else
-        C.sb:SetPoint("TOPLEFT", a, "TOPLEFT", b, -b)
-        C.sb:SetPoint("BOTTOMRIGHT", a, "BOTTOMRIGHT", -b, b)
+        o.sb:SetPoint("TOPLEFT", a, "TOPLEFT", b, -b)
+        o.sb:SetPoint("BOTTOMRIGHT", a, "BOTTOMRIGHT", -b, b)
         if iconOut then
             local size = Snap(s.iconSize, px)
-            C.icon:SetSize(size - 2 * b, size - 2 * b)
+            o.icon:SetSize(size - 2 * b, size - 2 * b)
+            local x0
             if right then
-                C.icon:SetPoint("LEFT", a, "RIGHT", b + px + (s.iconX or 0), s.iconY or 0)
+                o.icon:SetPoint("LEFT", a, "RIGHT", b + px + ix, iy)
+                x0 = W + b + px + ix
             else
-                C.icon:SetPoint("RIGHT", a, "LEFT", -(b + px) + (s.iconX or 0), s.iconY or 0)
+                o.icon:SetPoint("RIGHT", a, "LEFT", -(b + px) + ix, iy)
+                x0 = -(b + px) + ix - (size - 2 * b)
             end
-            C.iconBorder:ClearAllPoints()
-            C.iconBorder:SetPoint("TOPLEFT", C.icon, "TOPLEFT", -b, b)
-            C.iconBorder:SetPoint("BOTTOMRIGHT", C.icon, "BOTTOMRIGHT", b, -b)
-            C.iconBorder:SetThickness(b)
-            C.iconBorder:SetVertexColor(unpack(s.borderColor))
-            C.iconBorder:SetShown(b > 0)
+            o.iconBorder:ClearAllPoints()
+            o.iconBorder:SetPoint("TOPLEFT", o.icon, "TOPLEFT", -b, b)
+            o.iconBorder:SetPoint("BOTTOMRIGHT", o.icon, "BOTTOMRIGHT", b, -b)
+            o.iconBorder:SetThickness(b)
+            o.iconBorder:SetVertexColor(unpack(s.borderColor))
+            o.iconBorder:SetShown(b > 0)
+            -- the icon with its border, centred on the bar's middle line plus iconY
+            minX, maxX = math.min(minX, x0 - b), math.max(maxX, x0 + size - 2 * b + b)
+            minY, maxY = math.min(minY, -H / 2 + iy - size / 2), math.max(maxY, -H / 2 + iy + size / 2)
         end
     end
-    C.icon:SetShown(s.showIcon == true)
-    C.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    C.barW = W - 2 * b - iw - div
-    C.barH = inner
+    o.icon:SetShown(s.showIcon == true)
+    o.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    o.barW = W - 2 * b - iw - div
+    o.barH = inner
 
-    C.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
-    C.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
-    C.bg:SetVertexColor(unpack(s.bgColor))
-    C.spark:ClearAllPoints()
-    C.spark:SetSize(math.max(8, inner * 0.6), inner * 2.2)
-    C.spark:SetPoint("CENTER", C.sb:GetStatusBarTexture(), "RIGHT", 0, 0)
-    C.latency:SetVertexColor(unpack(s.latencyColor))
+    o.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
+    o.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
+    o.bg:SetVertexColor(unpack(s.bgColor))
+    o.spark:ClearAllPoints()
+    o.spark:SetSize(math.max(8, inner * 0.6), inner * 2.2)
+    o.spark:SetPoint("CENTER", o.sb:GetStatusBarTexture(), "RIGHT", 0, 0)
+    o.latency:SetVertexColor(unpack(s.latencyColor))
 
-    SetFont(C.name, s, s.nameSize)
-    SetFont(C.time, s, s.timerSize)
-    SetFont(C.lat, s, math.max(7, math.floor(s.timerSize * 0.75 + 0.5)))
-    C.name:SetTextColor(unpack(s.nameColor))
-    C.time:SetTextColor(unpack(s.timerColor))
-    C.lat:SetTextColor(unpack(s.latencyColor))
-    PlaceText(C.name, s.nameSide, s.nameX or 0, s.nameY or 0)
-    PlaceText(C.time, s.timerSide, s.timerX or 0, s.timerY or 0)
-    C.lat:ClearAllPoints()
-    C.lat:SetPoint("BOTTOMRIGHT", C.sb, "BOTTOMRIGHT", -2, 1)
-    C.name:SetShown(s.showName)
-    C.time:SetShown(s.showTimer)
+    SetFont(o.name, s, s.nameSize)
+    SetFont(o.time, s, s.timerSize)
+    SetFont(o.lat, s, math.max(7, math.floor(s.timerSize * 0.75 + 0.5)))
+    o.name:SetTextColor(unpack(s.nameColor))
+    o.time:SetTextColor(unpack(s.timerColor))
+    o.lat:SetTextColor(unpack(s.latencyColor))
+    PlaceText(o, o.name, s.nameSide, s.nameX or 0, s.nameY or 0)
+    PlaceText(o, o.time, s.timerSide, s.timerX or 0, s.timerY or 0)
+    o.lat:ClearAllPoints()
+    o.lat:SetPoint("BOTTOMRIGHT", o.sb, "BOTTOMRIGHT", -2, 1)
+    o.name:SetShown(s.showName)
+    o.time:SetShown(s.showTimer)
     -- the name stops short of the time
-    local room = C.barW - 8 - ((s.showTimer and s.nameSide ~= "CENTER") and 40 or 0)
-    C.nameRoom = math.max(10, room)
-    C.name:SetWidth(s.fitName and 0 or C.nameRoom)
+    local room = o.barW - 8 - ((s.showTimer and s.nameSide ~= "CENTER") and 40 or 0)
+    o.nameRoom = math.max(10, room)
+    o.name:SetWidth(s.fitName and 0 or o.nameRoom)
+    return W, H, minX, maxX, minY, maxY
+end
 
+function CB.LayoutCast()
+    BuildCast()
+    LayoutCastObj(C, DB().cast)
     if C.active then CB.Repaint() else CB.ShowIdle() end
 end
 
@@ -393,6 +427,19 @@ function CB.Repaint()
 end
 
 -- the shown name: the spell (and its rank), shrunk to fit if asked
+-- the name text on o, shrunk to fit if asked (shared with the sample)
+local function ApplyName(o, s, text)
+    o.name:SetText(text)
+    if s.fitName and Plain(text) then
+        local size = s.nameSize
+        SetFont(o.name, s, size)
+        while size > 6 and o.name:GetStringWidth() > o.nameRoom do
+            size = size - 1
+            SetFont(o.name, s, size)
+        end
+    end
+end
+
 local function SetName(text, spellID)
     local s = DB().cast
     if text == nil then text = "" end
@@ -400,77 +447,83 @@ local function SetName(text, spellID)
         local ok, sub = pcall(C_Spell.GetSpellSubtext, spellID)
         if ok and Plain(sub) and sub ~= "" then text = text .. " |cffb0b4bc(" .. sub .. ")|r" end
     end
-    C.name:SetText(text)
-    if s.fitName and Plain(text) then
-        local size = s.nameSize
-        SetFont(C.name, s, size)
-        while size > 6 and C.name:GetStringWidth() > C.nameRoom do
-            size = size - 1
-            SetFont(C.name, s, size)
-        end
-    end
+    ApplyName(C, s, text)
 end
 
-local function Marks()
-    local s = DB().cast
-    HideMarks(C.ticks)
-    HideMarks(C.stages)
-    C.gcdLine:Hide()
-    if not C.plain then return end
+-- The marks of object o from plain numbers d: d.plain, d.kind, d.spellID, d.total,
+-- d.empower, d.stageEnds, d.gcd (the real bar passes its own state C). tickFracs: marks to
+-- use instead of CB.TickMarks(d.spellID, d.total) (the sample).
+local function DrawMarks(o, s, d, tickFracs)
+    HideMarks(o.ticks)
+    HideMarks(o.stages)
+    o.gcdLine:Hide()
+    if not d.plain then return end
     -- channel ticks: a tick at each k / n of the channel; the bar drains, so
     -- the last full tick lands at 1 / n from the left
-    if C.kind == "channel" and s.ticks then
+    if d.kind == "channel" and s.ticks then
         -- the bar drains: time gone f sits at 1 - f from the left
-        local marks = CB.TickMarks(C.spellID, C.total)
+        local marks = tickFracs or CB.TickMarks(d.spellID, d.total)
         if marks then
             for k, f in ipairs(marks) do
                 local last = k == #marks and s.lastTick
-                PlaceMark(Mark(C.ticks, k), 1 - f, last and s.lastTickColor or s.tickColor)
+                PlaceMark(o, Mark(o, o.ticks, k), 1 - f, last and s.lastTickColor or s.tickColor)
             end
         end
     end
     -- empower stages: a mark at the end of each stage
-    if C.empower and C.stageEnds then
-        for i, t in ipairs(C.stageEnds) do
-            if t < C.total then PlaceMark(Mark(C.stages, i, 2), t / C.total, { 1, 1, 1, 0.9 }) end
+    if d.empower and d.stageEnds then
+        for i, t in ipairs(d.stageEnds) do
+            if t < d.total then PlaceMark(o, Mark(o, o.stages, i, 2), t / d.total, { 1, 1, 1, 0.9 }) end
         end
     end
     -- where the global cooldown ends inside a cast
-    if s.gcdLine and C.kind == "cast" and C.gcd and C.gcd > 0 and C.gcd < C.total then
-        PlaceMark(C.gcdLine, C.gcd / C.total, s.gcdLineColor)
+    if s.gcdLine and d.kind == "cast" and d.gcd and d.gcd > 0 and d.gcd < d.total then
+        PlaceMark(o, o.gcdLine, d.gcd / d.total, s.gcdLineColor)
     end
+end
+
+local function Marks()
+    DrawMarks(C, DB().cast, C)
+end
+
+-- the latency box and text of o: d.plain, d.lag, d.total, d.kind (as DrawMarks)
+local function DrawLatency(o, s, d)
+    o.latency:Hide()
+    o.lat:SetText("")
+    if not (s.latency and d.plain and d.lag and d.total > 0) then return end
+    local w = math.min(1, d.lag / d.total) * o.barW
+    if w < (o.px or 1) then return end
+    o.latency:ClearAllPoints()
+    -- the part of the bar the server already counts: its end (casts), its start (channels)
+    if d.kind == "channel" then
+        o.latency:SetPoint("TOPLEFT", o.sb, "TOPLEFT", 0, 0)
+        o.latency:SetPoint("BOTTOMLEFT", o.sb, "BOTTOMLEFT", 0, 0)
+    else
+        o.latency:SetPoint("TOPRIGHT", o.sb, "TOPRIGHT", 0, 0)
+        o.latency:SetPoint("BOTTOMRIGHT", o.sb, "BOTTOMRIGHT", 0, 0)
+    end
+    o.latency:SetWidth(w)
+    o.latency:SetAlpha(0.6)
+    o.latency:Show()
+    if s.latencyText then o.lat:SetFormattedText("%dms", d.lag * 1000) end
 end
 
 local function Latency()
-    local s = DB().cast
-    C.latency:Hide()
-    C.lat:SetText("")
-    if not (s.latency and C.plain and C.lag and C.total > 0) then return end
-    local w = math.min(1, C.lag / C.total) * C.barW
-    if w < (C.px or 1) then return end
-    C.latency:ClearAllPoints()
-    -- the part of the bar the server already counts: its end (casts), its start (channels)
-    if C.kind == "channel" then
-        C.latency:SetPoint("TOPLEFT", C.sb, "TOPLEFT", 0, 0)
-        C.latency:SetPoint("BOTTOMLEFT", C.sb, "BOTTOMLEFT", 0, 0)
+    DrawLatency(C, DB().cast, C)
+end
+
+-- the timer text on o (shared with the sample): time left, and the total if asked
+local function SetTime(o, s, left, total)
+    if not s.showTimer then return end
+    if s.totalTime and total then
+        o.time:SetFormattedText("%.1f / %.1f", math.max(0, left), total)
     else
-        C.latency:SetPoint("TOPRIGHT", C.sb, "TOPRIGHT", 0, 0)
-        C.latency:SetPoint("BOTTOMRIGHT", C.sb, "BOTTOMRIGHT", 0, 0)
+        o.time:SetFormattedText("%.1f", math.max(0, left))
     end
-    C.latency:SetWidth(w)
-    C.latency:SetAlpha(0.6)
-    C.latency:Show()
-    if s.latencyText then C.lat:SetFormattedText("%dms", C.lag * 1000) end
 end
 
 local function TimeText(left)
-    local s = DB().cast
-    if not s.showTimer then return end
-    if s.totalTime and C.total then
-        C.time:SetFormattedText("%.1f / %.1f", math.max(0, left), C.total)
-    else
-        C.time:SetFormattedText("%.1f", math.max(0, left))
-    end
+    SetTime(C, DB().cast, left, C.total)
 end
 
 local rangeElapsed = 0
@@ -670,51 +723,62 @@ end
 local G = {}
 CB.gcd = G
 
-local function BuildGCD()
-    if G.anchor then return end
-    local a = CreateFrame("Frame", "MyAuraBars_GCDBar", UIParent)
-    a:SetClampedToScreen(true)
+-- as BuildCastObj: the GCD bar's frames on the object o (the real bar G, or a sample)
+local function BuildGCDObj(o, parent, name, real)
+    if o.anchor then return end
+    local a = CreateFrame("Frame", name, parent)
+    if real then a:SetClampedToScreen(true) end
     a:SetSize(240, 6)
-    a:Hide()
-    G.anchor = a
-    G.border = NS.Outline(a)
-    G.border:SetAllPoints()
-    G.border:SetTexture(WHITE)
-    G.sb = CreateFrame("StatusBar", nil, a)
-    G.bg = G.sb:CreateTexture(nil, "BACKGROUND")
-    G.bg:SetAllPoints()
-    G.spark = G.sb:CreateTexture(nil, "OVERLAY")
-    G.spark:SetTexture(SPARK)
-    G.spark:SetBlendMode("ADD")
+    if real then a:Hide() end
+    o.anchor = a
+    o.border = NS.Outline(a)
+    o.border:SetAllPoints()
+    o.border:SetTexture(WHITE)
+    o.sb = CreateFrame("StatusBar", nil, a)
+    o.bg = o.sb:CreateTexture(nil, "BACKGROUND")
+    o.bg:SetAllPoints()
+    o.spark = o.sb:CreateTexture(nil, "OVERLAY")
+    o.spark:SetTexture(SPARK)
+    o.spark:SetBlendMode("ADD")
+end
+
+local function BuildGCD()
+    BuildGCDObj(G, UIParent, "MyAuraBars_GCDBar", true)
+end
+
+-- Lays the GCD bar object o out from s (castbars.gcd). real: also sets the frame strata (the
+-- sample keeps its parent's). Returns W, H, vertical.
+local function LayoutGCDObj(o, s, real)
+    local a = o.anchor
+    local px = NS.PixelSize(a)
+    local b = s.border and math.floor((s.borderSize or 1) + 0.5) * px or 0
+    local W, H = Snap(s.width or 240, px), Snap(s.height or 6, px)
+    a:SetSize(W, H)
+    if real then a:SetFrameStrata(s.strata or "MEDIUM") end
+    o.border:SetThickness(b)
+    o.border:SetShown(b > 0)
+    o.border:SetVertexColor(unpack(s.borderColor))
+    o.sb:ClearAllPoints()
+    o.sb:SetPoint("TOPLEFT", b, -b)
+    o.sb:SetPoint("BOTTOMRIGHT", -b, b)
+    local vertical = s.orientation ~= "HORIZONTAL"
+    o.sb:SetOrientation(vertical and "VERTICAL" or "HORIZONTAL")
+    o.sb:SetReverseFill(s.orientation == "VERTICAL_DOWN")
+    o.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
+    o.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
+    o.bg:SetVertexColor(unpack(s.bgColor))
+    Paint(o.sb, s, BaseRGB(s))
+    o.spark:ClearAllPoints()
+    local inner = (vertical and W or H) - 2 * b
+    o.spark:SetSize(math.max(6, inner * 0.6), inner * 2.2)
+    o.spark:SetPoint("CENTER", o.sb:GetStatusBarTexture(), "RIGHT", 0, 0)
+    o.spark:SetShown(s.spark and not vertical and o.active == true)
+    return W, H, vertical
 end
 
 function CB.LayoutGCD()
     BuildGCD()
-    local s = DB().gcd
-    local a = G.anchor
-    local px = NS.PixelSize(a)
-    local b = s.border and math.floor((s.borderSize or 1) + 0.5) * px or 0
-    local W, H = Snap(s.width, px), Snap(s.height, px)
-    a:SetSize(W, H)
-    a:SetFrameStrata(s.strata or "MEDIUM")
-    G.border:SetThickness(b)
-    G.border:SetShown(b > 0)
-    G.border:SetVertexColor(unpack(s.borderColor))
-    G.sb:ClearAllPoints()
-    G.sb:SetPoint("TOPLEFT", b, -b)
-    G.sb:SetPoint("BOTTOMRIGHT", -b, b)
-    local vertical = s.orientation ~= "HORIZONTAL"
-    G.sb:SetOrientation(vertical and "VERTICAL" or "HORIZONTAL")
-    G.sb:SetReverseFill(s.orientation == "VERTICAL_DOWN")
-    G.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
-    G.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
-    G.bg:SetVertexColor(unpack(s.bgColor))
-    Paint(G.sb, s, BaseRGB(s))
-    G.spark:ClearAllPoints()
-    local inner = (vertical and W or H) - 2 * b
-    G.spark:SetSize(math.max(6, inner * 0.6), inner * 2.2)
-    G.spark:SetPoint("CENTER", G.sb:GetStatusBarTexture(), "RIGHT", 0, 0)
-    G.spark:SetShown(s.spark and not vertical and G.active == true)
+    LayoutGCDObj(G, DB().gcd, true)
     CB.UpdateGCD()
 end
 
@@ -797,6 +861,133 @@ function CB.StartGCD()
     G.anchor:SetScript("OnUpdate", GCDTick)
     GCDTick()
     CB.UpdateGCD()
+end
+
+----------------------------------------------------------------------------
+-- Samples for the options preview (T-244)
+-- The sample bars are built, laid out and painted by the same code as the real ones
+-- (BuildCastObj / LayoutCastObj / DrawMarks / DrawLatency / SetTime / ApplyName,
+-- BuildGCDObj / LayoutGCDObj): only plain sample numbers, no game reads, no events, no
+-- fade, no driver. A missing setting falls back to NS.DEFAULTS.castbars. Every function is
+-- pcall-safe (an error goes to NS.Error; the return is then nil / no change).
+--
+--   CB.NewCastSample(parent)      -> obj | nil
+--       obj.anchor (root frame, child of parent, unnamed, shown), and for hit frames:
+--       obj.icon, obj.iconBorder, obj.sb, obj.bg, obj.name, obj.time, obj.lat, obj.border,
+--       obj.spark, obj.gcdLine, obj.latency, obj.div
+--   CB.StyleCastSample(obj)       -> fullW, fullH, left, top | nil
+--       lays obj out from NS.db.castbars.cast; fullW / fullH: the whole drawing including
+--       an outside icon; left / top: how far it reaches left of / above obj.anchor
+--       (>= 0), so the caller can centre it: anchor TOPLEFT at (boxX + left, boxY - top).
+--       Also obj.anchor's own size is W x H of the settings (snapped to pixels).
+--   CB.PaintCastSample(obj, frac, kind)    frac 0..1 of a 2.5 s sample cast; kind "cast"
+--       (fills) or "channel" (drains, channel colour when channelColorOn).
+--       Name "Sample cast" (+ a sample rank when showRank), fixed icon, time text as the
+--       real one (totalTime), spark, GCD line at 1.5 s (cast), 4 channel ticks (the last in
+--       lastTickColor when lastTick), latency box 0.12 s + "120ms" (latency/latencyText).
+--   CB.NewGCDSample(parent)       -> obj | nil    obj.anchor, obj.sb, obj.bg, obj.border, obj.spark
+--   CB.StyleGCDSample(obj)        -> W, H | nil   from NS.db.castbars.gcd (orientation incl.
+--       VERTICAL_DOWN reverse fill, textures, colours, border)
+--   CB.PaintGCDSample(obj, frac)  frac 0..1: the fill (draining when deplete); the spark
+--       only when horizontal and s.spark.
+----------------------------------------------------------------------------
+
+local SAMPLE_ICON = 136243      -- a fixed icon (Interface\Icons\Trade_Engineering)
+local SAMPLE_TOTAL = 2.5
+
+-- the settings of one bar with the defaults behind them
+local function SampleSettings(which)
+    local s = NS.db and NS.db.castbars and NS.db.castbars[which]
+    local d = NS.DEFAULTS and NS.DEFAULTS.castbars and NS.DEFAULTS.castbars[which]
+    if not d then return s end
+    if not s then return d end
+    return setmetatable({}, { __index = function(_, k)
+        local v = s[k]
+        if v == nil then v = d[k] end
+        return v
+    end })
+end
+
+local function SampleFrac(frac)
+    if not Num(frac) then return 0 end
+    return math.max(0, math.min(1, frac))
+end
+
+local function SampleCall(what, f, ...)
+    local r = { pcall(f, ...) }
+    if not r[1] then
+        if NS.Error then NS.Error(what, r[2]) end
+        return nil
+    end
+    return unpack(r, 2)
+end
+
+function CB.NewCastSample(parent)
+    local o = {}
+    SampleCall("cast sample", BuildCastObj, o, parent, nil, false)
+    if not o.anchor then return nil end
+    return o
+end
+
+function CB.StyleCastSample(o)
+    if not (o and o.anchor) then return nil end
+    local W, H, minX, maxX, minY, maxY = SampleCall("cast sample style", LayoutCastObj, o, SampleSettings("cast"))
+    if not W then return nil end
+    return maxX - minX, maxY - minY, math.max(0, -minX), math.max(0, maxY)
+end
+
+function CB.PaintCastSample(o, frac, kind)
+    if not (o and o.anchor and o.barW) then return end
+    SampleCall("cast sample paint", function()
+        local s = SampleSettings("cast")
+        frac = SampleFrac(frac)
+        kind = kind == "channel" and "channel" or "cast"
+        local done = frac * SAMPLE_TOTAL
+        local left = SAMPLE_TOTAL - done
+        o.sb:SetMinMaxValues(0, SAMPLE_TOTAL)
+        o.sb:SetValue(kind == "channel" and left or done)
+        if kind == "channel" and s.channelColorOn then
+            Paint(o.sb, s, unpack(s.channelColor))
+        else
+            Paint(o.sb, s, BaseRGB(s))
+        end
+        o.spark:SetShown(s.spark == true)
+        o.icon:SetTexture(SAMPLE_ICON)
+        local text = "Sample cast"
+        if s.showRank then text = text .. " |cffb0b4bc(Rank 2)|r" end
+        ApplyName(o, s, text)
+        o.time:SetText("")
+        SetTime(o, s, left, SAMPLE_TOTAL)
+        local d = { plain = true, kind = kind, total = SAMPLE_TOTAL, gcd = 1.5, lag = 0.12 }
+        DrawMarks(o, s, d, { 0.2, 0.4, 0.6, 0.8 })
+        DrawLatency(o, s, d)
+    end)
+end
+
+function CB.NewGCDSample(parent)
+    local o = {}
+    SampleCall("GCD sample", BuildGCDObj, o, parent, nil, false)
+    if not o.anchor then return nil end
+    return o
+end
+
+function CB.StyleGCDSample(o)
+    if not (o and o.anchor) then return nil end
+    local W, H, vertical = SampleCall("GCD sample style", LayoutGCDObj, o, SampleSettings("gcd"), false)
+    if not W then return nil end
+    o.vertical = vertical
+    return W, H
+end
+
+function CB.PaintGCDSample(o, frac)
+    if not (o and o.anchor) then return end
+    SampleCall("GCD sample paint", function()
+        local s = SampleSettings("gcd")
+        frac = SampleFrac(frac)
+        o.sb:SetMinMaxValues(0, 1)
+        o.sb:SetValue(s.deplete and (1 - frac) or frac)
+        o.spark:SetShown(s.spark == true and not o.vertical)
+    end)
 end
 
 ----------------------------------------------------------------------------
