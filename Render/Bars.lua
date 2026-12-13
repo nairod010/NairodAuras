@@ -572,6 +572,7 @@ function Bar:FeedText(kind, formatted, ...)
         fs = self.time
     else
         fs = self.stk
+        self.stkEmpty = false                    -- (T-436) the count may now show: FeedIdle clears it (nothing is compared)
     end
     if formatted then
         pcall(fs.SetFormattedText, fs, ...)
