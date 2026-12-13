@@ -50,6 +50,24 @@ local function ShowFull(fill)
     fill:SetValue(1)
 end
 
+-- (T-405) A plain timer (start and length are plain numbers, checked by the feed) run by the game: one
+-- duration object per bar, made once and set again from the plain start and length, then
+-- SetTimerDuration on the fill, so Bar:Tick moves nothing per frame. remaining = the fill drains
+-- (RemainingTime), else it fills up (ElapsedTime). Returns false when the game refuses it (no
+-- C_DurationUtil, SetTimerDuration or setter): the feed then falls back to Bar:Tick's per-frame SetValue.
+local function PlainFill(self, remaining, start, length)
+    local DU, fill = C_DurationUtil, self.fill
+    if not (DU and DU.CreateDuration and type(fill.SetTimerDuration) == "function") then return false end
+    local d = self.plainDur
+    if not d then
+        d = DU.CreateDuration()
+        self.plainDur = d
+    end
+    if type(d.SetTimeFromStart) ~= "function" or not pcall(d.SetTimeFromStart, d, start, length) then return false end
+    local I, T = Enum.StatusBarInterpolation, Enum.StatusBarTimerDirection
+    return (pcall(fill.SetTimerDuration, fill, d, I and I.Immediate, T and (remaining and T.RemainingTime or T.ElapsedTime)))
+end
+
 -- Does an ordinary bar (not a resource bar, not shown by the game's aura container) take a slot, if it is
 -- `active`? The one rule D.Layout shows bars by, and Bar:SetActive asks the same to see whether a flip of
 -- `active` can change anything (T-388).
@@ -122,22 +140,22 @@ function Bar:Tick()
     local due = showText and now >= self.textNext
     if due then self.textNext = now + 0.1 end
     if c.kind == "times" then
-        -- (plain expiry: its end is checked, and its Lua-driven fill moved, every frame)
+        -- (plain expiry: its end is checked every frame; the fill is the game's (fillGame, T-405), else moved here)
         local left = c.expires - now
         if left <= 0 then
             self:FeedIdle()
             return
         end
-        self.fill:SetValue(left)
+        if not self.fillGame then self.fill:SetValue(left) end
         if due then NS.SetTimeText(self.time, self.tFmt, left) end
     elseif c.kind == "elapsed" then
         local done = now - c.start
         if done >= c.length then
-            self.fill:SetValue(c.length)
+            if not self.fillGame then self.fill:SetValue(c.length) end
             if due then self.time:SetText("") end
             return
         end
-        self.fill:SetValue(done)
+        if not self.fillGame then self.fill:SetValue(done) end
         if due then NS.SetTimeText(self.time, self.tFmt, c.length - done) end
     elseif c.kind == "object" and due then
         local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
@@ -291,7 +309,9 @@ function Bar:FeedCooldown(dur, start, length)
         self:RunClock("object", dur, plain and start or nil, plain and length or nil)
     elseif Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         self.cdPath = "plain times"
-        fill:SetMinMaxValues(0, length)
+        -- the game fills it from our plain times; refused: Bar:Tick sets the value each frame
+        self.fillGame = PlainFill(self, false, start, length)
+        if not self.fillGame then fill:SetMinMaxValues(0, length) end
         self:RunClock("elapsed", nil, start, length)
     else
         -- nothing usable: an empty bar, the text from the object if it answers
@@ -322,7 +342,8 @@ function Bar:FeedTotem(dur, start, length)
         self:RunClock("object", dur, plain and start or nil, plain and length or nil, true)
     elseif plain then
         self.cdPath = "cast time + length"
-        fill:SetMinMaxValues(0, length)
+        self.fillGame = PlainFill(self, true, start, length)
+        if not self.fillGame then fill:SetMinMaxValues(0, length) end
         self:RunClock("times", nil, nil, nil, nil, start + length)
     else
         self.cdPath = "no timer (length unknown)"
@@ -376,7 +397,9 @@ function Bar:FeedTimes(duration, expires)
         self:SetActive(true)
         return
     end
-    self.fill:SetMinMaxValues(0, duration)
+    -- (the game drains it from our plain times; refused: Bar:Tick sets the value each frame)
+    self.fillGame = PlainFill(self, true, expires - duration, duration)
+    if not self.fillGame then self.fill:SetMinMaxValues(0, duration) end
     self:Swipe(nil, expires - duration, duration)
     self:RunClock("times", nil, nil, nil, nil, expires)
     self:SetActive(true)
