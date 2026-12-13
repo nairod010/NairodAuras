@@ -835,7 +835,16 @@ end
 -- time the text may be written, plain GetTime() seconds) is reset too, so the text follows a restyle at once.
 function Bar:TickCache()
     self.tFmt = TimeFmt(S(self))
-    self.tShow = OwnTimeText() and self.time:IsShown() and true or false
+    -- IsShown may be a secret boolean for a frame the game drives (an aura button's text through
+    -- D.StyleParts): never tested then. Such a part has no clock of ours (Bar:Tick only runs for our own bars,
+    -- whose text visibility is ours), so the answer only matters for a bar we own: true = try to write the
+    -- text (NS.SetTimeText is guarded), so a visible timer never loses its text.
+    local shown = self.time:IsShown()
+    if issecret(shown) then
+        self.tShow = true
+    else
+        self.tShow = OwnTimeText() and shown and true or false
+    end
     self.textNext = 0
 end
 
