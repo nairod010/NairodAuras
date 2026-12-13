@@ -108,6 +108,21 @@ end
 -- driverNext the earliest of them all, so a frame where nothing is due costs one GetTime and one compare.
 -- Everything here is plain numbers; a secret time is only ever handed to the FontString inside Bar:Tick.
 local HUGE = math.huge
+
+-- (T-417) Seconds until the text of a PLAIN remaining time v (> 0) can change, for the format in use
+-- (the same rules as NS.TimeString in Core/Data.lua): tenths change every 0.1 s; whole seconds show
+-- ceil(v), so they change when v drops to the next whole number below; m:ss (60 s and over) shows floor(v),
+-- so it changes when v drops under floor(v). A small margin keeps the write just past the boundary.
+local function TextStep(fmt, v)
+    if not (v and v > 0) or fmt == "dec1" or (fmt == "mmss1" and v < 10) then return 0.1 end
+    local f
+    if (fmt == "mmss" or fmt == "mmss1") and v >= 60 then
+        f = v - math.floor(v)
+    else
+        f = v - math.ceil(v) + 1
+    end
+    return f + 0.01
+end
 local running, nRun, driverNext = {}, 0, 0
 function D.RunningBars() return nRun end         -- (T-411: /mab perf counts the running bars)
 local driver = CreateFrame("Frame")
@@ -178,10 +193,21 @@ function Bar:Tick()
     local now = GetTime()
     local showText = self.tShow and not self.hideOwnCooldown
     local due = showText and now >= self.textNext
-    if due then self.textNext = now + 0.1 end
+    local kind = c.kind
+    if due then
+        -- (T-417) the next write is when the shown text can change: a plain clock knows its remaining time
+        -- (c.expires, or c.length - (now - c.start): plain, stored by the feeds), so a whole-second text is
+        -- written once per second. An object clock sets its own below, once it has read its time.
+        if kind == "times" then
+            self.textNext = now + TextStep(self.tFmt, c.expires - now)
+        elseif kind == "elapsed" then
+            self.textNext = now + TextStep(self.tFmt, c.length - (now - c.start))
+        else
+            self.textNext = now + 0.1
+        end
+    end
     -- (T-408) when this bar needs the driver again: a plain end (c.expires, or c.start + c.length, stored
     -- plain by the feeds) and the next text write, or every frame while Lua moves its fill
-    local kind = c.kind
     local nw
     if kind == "object" then
         nw = showText and self.textNext or HUGE
@@ -221,6 +247,27 @@ function Bar:Tick()
             self:FeedIdle()
             return
         end
+        -- (T-417) when this text can change next. A readable time schedules like a plain clock. A secret
+        -- one can't be looked at: the plain start / length that ride along give the boundary (written
+        -- again 0.15 s after it, so a small drift between them and the object shows at most that late);
+        -- with nothing plain, 0.1 s as before (tenths) or 0.2 s (whole seconds: at most one step late).
+        local step
+        if ok and Readable(left) and type(left) == "number" then
+            step = TextStep(self.tFmt, left)
+        elseif c.start and c.length then
+            step = TextStep(self.tFmt, c.length - (now - c.start))
+            if step > 0.11 then
+                if self.textTap then
+                    self.textTap = false
+                else
+                    self.textTap, step = true, 0.15
+                end
+            end
+        else
+            step = (self.tFmt == "dec1" or self.tFmt == "mmss1") and 0.1 or 0.2
+        end
+        self.textNext = now + step
+        self.nextWork = self.textNext
         if ok and (issecret(left) or left ~= nil) then
             self.textPath = "duration object"
             local okT = pcall(NS.SetTimeText, self.time, self.tFmt, left)

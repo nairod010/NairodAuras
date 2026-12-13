@@ -192,8 +192,11 @@ function A.ScanOwn(unit, cfg)
     if not byIndex then return nil end
     local want, names = ScanLists(cfg)
     local harmful = unit ~= "player" or cfg.source == "selfdebuff"
-    local filter = harmful and "HARMFUL" or "HELPFUL"
-    if OnlyMine(cfg) then filter = filter .. "|PLAYER" end
+    -- (T-419) the four filters are fixed strings: nothing is joined per scan
+    local mine = OnlyMine(cfg)
+    local filter
+    if harmful then filter = mine and "HARMFUL|PLAYER" or "HARMFUL"
+    else filter = mine and "HELPFUL|PLAYER" or "HELPFUL" end
     for i = 1, 255 do
         local ok, aura = pcall(byIndex, unit, i, filter)
         if not ok or issecret(aura) then return nil end
@@ -300,13 +303,19 @@ end
 -- A second look shortly after each change: a fresh aura can be announced a
 -- moment before every API answers for it. Repeated events share one timer.
 A.recheck = {}
+local recheckFn = {}     -- (T-419) one function per unit, made once: no closure per UNIT_AURA
 local function Recheck(unit)
     if A.recheck[unit] then return end
     A.recheck[unit] = true
-    C_Timer.After(0.15, function()
-        A.recheck[unit] = nil
-        A.Update(unit)
-    end)
+    local fn = recheckFn[unit]
+    if not fn then
+        fn = function()
+            A.recheck[unit] = nil
+            A.Update(unit)
+        end
+        recheckFn[unit] = fn
+    end
+    C_Timer.After(0.15, fn)
 end
 
 local ev = CreateFrame("Frame")

@@ -142,6 +142,23 @@ local function Call(fn, ...)
     return nil
 end
 
+-- (T-419) GetSpellCooldown hands out a new table on every call. Inside one UpdateAll pass (one
+-- frame: the answer cannot change) a spell asked twice (a swap bar asks the override and the base
+-- once to test the swap and once to feed; two bars on one spell) is asked once. The table is the
+-- game's, kept only until the pass ends; outside a pass nothing is kept.
+local inPass = false
+local cdMemo = {}
+
+local function CooldownOf(id)
+    if not inPass then return Call(C_Spell.GetSpellCooldown, id) end
+    local m = cdMemo[id]
+    if m == nil then
+        m = Call(C_Spell.GetSpellCooldown, id) or false
+        cdMemo[id] = m
+    end
+    return m or nil
+end
+
 -- A readable table's NeverSecret field (nil when the table can't be read).
 local function Flag(t, key)
     if t == nil or issecret(t) or type(t) ~= "table" then return nil end
@@ -240,7 +257,7 @@ local function Check(bar, id, test)
     end
 
     -- plain cooldowns: on cooldown unless it's only the global cooldown
-    local info = Call(S.GetSpellCooldown, id)
+    local info = CooldownOf(id)
     local active, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
     if active == nil then return nil end
     if active == true and onGCD ~= true then
@@ -319,7 +336,7 @@ local function FeedChargeBar(bar, id)
         -- nothing of charges): a spell with one use, from the cooldown's plain flags.
         -- Ready or only the GCD: full; on cooldown: empty and the segment recharges
         -- through the cooldown's duration object (never read). The number follows.
-        local info = Call(S.GetSpellCooldown, id)
+        local info = CooldownOf(id)
         local cdOn, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
         if cdOn == nil then return nil end
         local one, dur = 1, nil
@@ -342,7 +359,7 @@ local function FeedChargeBar(bar, id)
     elseif active == false then
         full = maxC
     elseif active == true then
-        local info = Call(S.GetSpellCooldown, id)
+        local info = CooldownOf(id)
         local cdOn, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
         if cdOn == true and onGCD ~= true then
             full = 0
@@ -533,6 +550,8 @@ function C.UpdateAll(mode, selective)
     end
     soft = mode ~= nil
     local now = mode == "sweep" and GetTime() or nil
+    wipe(cdMemo)
+    inPass = true
     for _, bar in ipairs(C.bars) do
         if mode == nil then bar.cdSigState = nil end
         local skip = false
@@ -549,6 +568,8 @@ function C.UpdateAll(mode, selective)
             end
         end
     end
+    inPass = false
+    wipe(cdMemo)
     soft = false
     if p then
         p.passes = p.passes + 1
