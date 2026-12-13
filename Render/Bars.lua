@@ -109,7 +109,9 @@ end
 -- Everything here is plain numbers; a secret time is only ever handed to the FontString inside Bar:Tick.
 local HUGE = math.huge
 local running, nRun, driverNext = {}, 0, 0
+function D.RunningBars() return nRun end         -- (T-411: /mab perf counts the running bars)
 local driver = CreateFrame("Frame")
+D.barDriver = driver                             -- (T-411: /mab perf reads whether its OnUpdate is on)
 local function DriverTick()
     local now = GetTime()
     if now < driverNext then return end
@@ -1197,6 +1199,7 @@ local hold, layoutDue, placeDue = 0, false, false
 local lightDue, lightFull, layoutBusy = false, false, false
 local placedT, slotsT, listPool = {}, {}, {}      -- (reused by every layout: emptied with wipe, never new tables)
 local lightFrame = CreateFrame("Frame")
+D.lightFrame = lightFrame                        -- (T-411: /mab perf)
 lightFrame:SetScript("OnUpdate", nil)
 local function FlushLight()
     lightFrame:SetScript("OnUpdate", nil)
@@ -1560,6 +1563,7 @@ end
 do
     local acc = 0
     local tick = CreateFrame("Frame")
+    D.condFrame = tick                           -- (T-411: /mab perf)
     tick:SetScript("OnUpdate", function(_, dt)
         acc = acc + dt
         if acc < 0.15 then return end
