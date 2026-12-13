@@ -346,6 +346,20 @@ local AREAS = {
     { "bfeedch", "Bar:FeedCharges", function() return NS.Display and NS.Display.Bar end, "FeedCharges" },
     { "bgrey", "Bar:ApplyGrey", function() return NS.Display and NS.Display.Bar end, "ApplyGrey" },
     { "kgate", "Containers.GateBar", function() return NS.Containers end, "GateBar" },
+    -- (T-425) pass 8: every event handler and the on-demand flush / sweep / tick bodies, as table entries
+    -- (an entry a build doesn't have yet is skipped at start: no record, no line)
+    { "cdev", "Cooldowns.OnEvent", function() return NS.Cooldowns end, "OnEvent" },
+    { "cdflush", "Cooldowns.Flush", function() return NS.Cooldowns end, "Flush" },
+    { "cdsweep", "Cooldowns.Sweep", function() return NS.Cooldowns end, "Sweep" },
+    { "itev", "Items.OnEvent", function() return NS.Items end, "OnEvent" },
+    { "itflush", "Items.Flush", function() return NS.Items end, "Flush" },
+    { "itsweep", "Items.Sweep", function() return NS.Items end, "Sweep" },
+    { "totev", "Totems.OnEvent", function() return NS.Totems end, "OnEvent" },
+    { "rev", "Resources.OnEvent", function() return NS.Resources end, "OnEvent" },
+    { "rsouls", "Resources.OnSoulsEvent", function() return NS.Resources end, "OnSoulsEvent" },
+    { "cbev", "Castbars.OnEvent", function() return NS.Castbars end, "OnEvent" },
+    { "dcond", "Display.CondTick", function() return NS.Display end, "CondTick" },
+    { "dicon", "Display.OnIconEvent", function() return NS.Display end, "OnIconEvent" },
     { "mxalpha", "Mirror viewer SetAlpha hook", function() return NS.Mirror end, "OnViewerAlpha" },
     { "mxhide", "Mirror.ApplyHide", function() return NS.Mirror end, "ApplyHide" },
 }
@@ -378,7 +392,37 @@ local T = {
     nextSample = 0, samples = 0, upSum = 0, upMax = 0, barSum = 0, otherSum = 0,
     heapLast = nil, heapGrow = 0, heapMaxGrow = 0, heapDrops = 0, heapSecs = 0, heapNow = 0,
     unreachable = {},
+    -- (T-423) the game profiler's RecentAverageTime for the addon, once a second (plain numbers only)
+    profOn = false, profSum = 0, profN = 0, profMin = nil, profMax = nil,
+    -- (T-425) per sample: pending NS.wakes by name, and whether the Resources ticker exists
+    wakeN = {}, wakeOrder = {}, tickerOn = 0,
+    -- (T-423) /mab perf start dispatch: alternating phases A (normal) / B (+ DUMMIES empty OnUpdates)
+    dispatch = false, phase = nil, phaseEnd = 0, phaseStart = 0,
+    ph = { A = { sum = 0, n = 0, phases = 0 }, B = { sum = 0, n = 0, phases = 0 } },
+    -- (T-423) event counts: ev[event][unit] = { c = in combat, o = out of combat }; combat seconds
+    evc = {}, inCombat = false, combatSince = nil, combatSecs = 0,
 }
+
+-- (T-423) the dispatch measure: 20 of the Probe's own frames, made on the first dispatch run, whose
+-- empty OnUpdate is set only in phase B; a phase lasts PHASE seconds and its first SETTLE seconds are
+-- not averaged (the profiler's "recent" average lags behind a switch)
+local DUMMIES, PHASE, SETTLE = 20, 20, 5
+local dummies = {}
+local function Empty() end
+local function SetDummies(on)
+    if on then
+        for i = 1, DUMMIES do
+            local f = dummies[i]
+            if not f then
+                f = CreateFrame("Frame")
+                dummies[i] = f
+            end
+            f:SetScript("OnUpdate", Empty)
+        end
+    else
+        for i = 1, #dummies do dummies[i]:SetScript("OnUpdate", nil) end
+    end
+end
 local dps = debugprofilestop
 
 local function Leave(a, ...)
@@ -449,12 +493,98 @@ local function Sample()
         end
     end
     T.heapLast, T.heapNow = kb, kb
+    -- (T-425) the on-demand wake-ups (Core NS.NewWake): which are pending now; the Resources poll ticker
+    local wakes = NS.wakes
+    if type(wakes) == "table" then
+        for _, w in ipairs(wakes) do
+            local name = tostring(w.name)
+            if T.wakeN[name] == nil then
+                T.wakeN[name] = 0
+                T.wakeOrder[#T.wakeOrder + 1] = name
+            end
+            if w.due then T.wakeN[name] = T.wakeN[name] + 1 end
+        end
+    end
+    if NS.Resources and NS.Resources.pollTicker ~= nil then T.tickerOn = T.tickerOn + 1 end
+    -- (T-423) the game profiler's recent average for the addon (ms per frame), plain only
+    if T.profOn then
+        local v = PMetric("RecentAverageTime")
+        if v then
+            T.profSum, T.profN = T.profSum + v, T.profN + 1
+            if not T.profMin or v < T.profMin then T.profMin = v end
+            if not T.profMax or v > T.profMax then T.profMax = v end
+            if T.dispatch and T.phase and GetTime() - T.phaseStart >= SETTLE then
+                local p = T.ph[T.phase]
+                p.sum, p.n = p.sum + v, p.n + 1
+            end
+        end
+    end
+end
+
+-- (T-423) Event counts while the window is open: one plain frame of the Probe's, registered at the start and
+-- unregistered at the stop. Only the event name and the unit token are used: a secret unit counts as "?",
+-- and no payload field (updateInfo and the rest) is read. Combat is followed by the regen events
+-- (InCombatLockdown is still false inside PLAYER_REGEN_DISABLED), starting from InCombatLockdown().
+local evFrame
+local EV_UNIT = { "UNIT_AURA", "UNIT_FLAGS", "UNIT_FACTION" }
+local EV_PLAIN = { "PLAYER_TARGET_CHANGED", "SPELL_UPDATE_COOLDOWN" }
+local function OnCountEvent(_, event, unit)
+    if event == "PLAYER_REGEN_DISABLED" then
+        if not T.inCombat then T.inCombat, T.combatSince = true, GetTime() end
+        return
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if T.inCombat and T.combatSince then T.combatSecs = T.combatSecs + (GetTime() - T.combatSince) end
+        T.inCombat, T.combatSince = false, nil
+        return
+    end
+    local u = ""
+    if issecret(unit) then u = "?" elseif type(unit) == "string" then u = unit end
+    local byUnit = T.evc[event]
+    if not byUnit then
+        byUnit = {}
+        T.evc[event] = byUnit
+    end
+    local c = byUnit[u]
+    if not c then
+        c = { c = 0, o = 0 }
+        byUnit[u] = c
+    end
+    if T.inCombat then c.c = c.c + 1 else c.o = c.o + 1 end
+end
+
+local function StartEvents()
+    if not evFrame then
+        evFrame = CreateFrame("Frame")
+        evFrame:SetScript("OnEvent", OnCountEvent)
+    end
+    wipe(T.evc)
+    T.inCombat = InCombatLockdown() and true or false
+    T.combatSince = T.inCombat and GetTime() or nil
+    T.combatSecs = 0
+    for _, e in ipairs(EV_UNIT) do pcall(evFrame.RegisterUnitEvent, evFrame, e, "player", "target") end
+    for _, e in ipairs(EV_PLAIN) do pcall(evFrame.RegisterEvent, evFrame, e) end
+    evFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
+    evFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+end
+
+local function StopEvents()
+    if not evFrame then return end
+    evFrame:UnregisterAllEvents()
+    if T.inCombat and T.combatSince then T.combatSecs = T.combatSecs + (GetTime() - T.combatSince) end
+    T.inCombat, T.combatSince = false, nil
 end
 
 -- once a frame while the window is open: the frame count and the outermost time of the last frame
 local probe = CreateFrame("Frame")
 local function ProbeTick()
     local now = GetTime()
+    -- (T-423) the dispatch measure's phases (GetTime only)
+    if T.dispatch and now >= T.phaseEnd then
+        T.phase = (T.phase == "A") and "B" or "A"
+        T.phaseStart, T.phaseEnd = now, now + PHASE
+        T.ph[T.phase].phases = T.ph[T.phase].phases + 1
+        SetDummies(T.phase == "B")
+    end
     if now >= T.nextSample then
         T.nextSample = now + SAMPLE_EVERY
         Sample()
@@ -482,6 +612,11 @@ local function StopTiming()
     T.on = false
     if NS.Cooldowns and NS.Cooldowns.Profile then NS.Cooldowns.Profile(nil) end   -- (T-413) the pass split stops adding up
     probe:SetScript("OnUpdate", nil)
+    StopEvents()                                 -- (T-423)
+    if T.dispatch then
+        T.dispatch = false
+        SetDummies(false)
+    end
     for _, s in ipairs(T.swapped) do
         -- put back only what is still ours (a later replacement keeps its place; our wrapper then just passes through)
         if s.tbl[s.name] == s.wrapper then s.tbl[s.name] = s.orig end
@@ -489,13 +624,24 @@ local function StopTiming()
     wipe(T.swapped)
 end
 
-local function StartTiming()
+local function StartTiming(mode)
     StopTiming()
     if not dps then return end
+    -- (T-423) the profiler samples, the event counts and (mode "dispatch") the A/B phases
+    local CAP = C_AddOnProfiler
+    local okE, en = false, nil
+    if CAP and CAP.IsEnabled then okE, en = pcall(CAP.IsEnabled) end
+    T.profOn = okE and not issecret(en) and en == true
+    T.profSum, T.profN, T.profMin, T.profMax = 0, 0, nil, nil
+    T.ph.A.sum, T.ph.A.n, T.ph.A.phases, T.ph.B.sum, T.ph.B.n, T.ph.B.phases = 0, 0, 0, 0, 0, 0
+    T.dispatch = mode == "dispatch" and T.profOn
+    T.phase, T.phaseEnd, T.phaseStart = nil, 0, 0
+    StartEvents()
     wipe(T.rec)
     T.depth, T.frameSum, T.frames, T.worst, T.over05, T.over1, T.outer, T.unbalanced = 0, 0, 0, 0, 0, 0, 0, 0
     T.nextSample, T.samples, T.upSum, T.upMax, T.barSum, T.otherSum = 0, 0, 0, 0, 0, 0
     T.heapLast, T.heapGrow, T.heapMaxGrow, T.heapDrops, T.heapSecs, T.heapNow = nil, 0, 0, 0, 0, 0
+    wipe(T.wakeN); wipe(T.wakeOrder); T.tickerOn = 0     -- (T-425)
     wipe(T.unreachable)
     for _, d in ipairs(DRIVERS) do
         if d[3] and type(d[2]()) ~= "table" then T.unreachable[#T.unreachable + 1] = d[1] end
@@ -526,9 +672,9 @@ local function StartTiming()
     probe:SetScript("OnUpdate", ProbeTick)
 end
 
-function NS.PerfStart()
+function NS.PerfStart(mode)
     InstallCounters()                            -- (the counter hooks first: the timed wrappers go around them)
-    StartTiming()
+    StartTiming(mode)
     local CD, CB = NS.Cooldowns, NS.Castbars
     win = {
         t = GetTime(), mem = AddonKB(), over1 = PMetric("CountTimeOver1Ms"), over5 = PMetric("CountTimeOver5Ms"),
@@ -536,7 +682,38 @@ function NS.PerfStart()
             aupdate = counters.aupdate, ascan = counters.ascan },
         cd = CD and CD.updates, gcd = CB and CB.gcdReads,
     }
-    NS.Print("perf window started. Fight, then leave combat and use /mab perf.")
+    if mode == "dispatch" then
+        if T.dispatch then
+            NS.Print(string.format("perf window started with the dispatch measure: %d s phases, every other one adds %d empty OnUpdate scripts. Stand still or fight evenly for 2 minutes or more, then /mab perf.", PHASE, DUMMIES))
+        else
+            NS.Print("perf window started, but the dispatch measure needs the game's addon profiler (C_AddOnProfiler.IsEnabled is false).")
+        end
+    else
+        NS.Print("perf window started. Fight, then leave combat and use /mab perf. (Also: /mab perf start dispatch, /mab perf nocontainers)")
+    end
+end
+
+-- (T-423) /mab perf nocontainers: turns our aura containers off until /reload (Sources/Container.lua's
+-- K.PerfDisable, out of combat only), for an A/B with AddonPulse or the profiler line of /mab perf
+function NS.PerfNoContainers()
+    local K = NS.Containers
+    if InCombatLockdown() then
+        NS.Print("perf nocontainers: only out of combat.")
+        return
+    end
+    if not (K and type(K.PerfDisable) == "function") then
+        NS.Print("perf nocontainers: not available in this build.")
+        return
+    end
+    local ok, res, msg = pcall(K.PerfDisable)
+    if not ok then
+        NS.Error("perf nocontainers", res)
+        NS.Print("perf nocontainers: failed (see /mab debug).")
+    elseif res == false then
+        NS.Print("perf nocontainers: " .. (type(msg) == "string" and msg or "refused (only out of combat)."))
+    else
+        NS.Print("our aura containers are off until /reload: container bars and overlays stop updating.")
+    end
 end
 
 -- the window's numbers now (taken at the start of /mab perf, before its own passes run: those
@@ -629,6 +806,27 @@ local function PrintWindow(print, now)
     end
     print(string.format("  timed total: %.4f ms/frame; worst frame %.3f ms; frames over 0.5 ms: %d, over 1 ms: %d",
         T.outer / frames, T.worst, T.over05, T.over1))
+    -- (T-423) the game profiler's own average for the addon (everything charged to it), and the gap
+    if T.profN > 0 then
+        local avg, timed, fps = T.profSum / T.profN, T.outer / frames, frames / secs
+        print(string.format("  game profiler: avg %.4f ms/frame (min %.4f / max %.4f, %d samples of RecentAverageTime)%s",
+            avg, T.profMin or 0, T.profMax or 0, T.profN, T.ph.B.n > 0 and "; includes the dispatch measure's phase B" or ""))
+        print(string.format("  untimed: %.4f - %.4f = %.4f ms/frame (%.2f ms/s at ~%.0f fps)",
+            avg, timed, avg - timed, (avg - timed) * fps, fps))
+    else
+        print("  game profiler: not available (C_AddOnProfiler is off or gave no plain number)")
+    end
+    -- (T-423) the dispatch measure: the profiler average per phase; B has DUMMIES more empty OnUpdates a frame
+    local A, B = T.ph.A, T.ph.B
+    if A.n > 0 and B.n > 0 then
+        local a, b = A.sum / A.n, B.sum / B.n
+        print(string.format("  dispatch measure: phase A (normal) %.4f ms/frame (%d phases, %d samples), phase B (+%d empty OnUpdates) %.4f ms/frame (%d phases, %d samples)",
+            a, A.phases, A.n, DUMMIES, b, B.phases, B.n))
+        print(string.format("  one OnUpdate dispatch ~ %.2f us (B - A over %d scripts; uneven fighting between phases skews it: repeat if negative)",
+            (b - a) * 1000 / DUMMIES, DUMMIES))
+    elseif A.phases + B.phases > 0 then
+        print(string.format("  dispatch measure: not enough samples (run it for at least %d s)", 2 * PHASE + 2 * SETTLE))
+    end
     print(string.format("  timer cost: ~%.2f us per timed call, ~%.4f ms/frame of the numbers above%s",
         T.cost * 1000, T.cost * calls / frames, T.unbalanced > 0 and string.format(" (%d frames reset after an error)", T.unbalanced) or ""))
     -- (T-409) the once-a-second samples
@@ -637,6 +835,19 @@ local function PrintWindow(print, now)
         print(string.format("  OnUpdate scripts running (sampled each second, %d samples): avg %.1f, max %d per frame (drivers incl. the shared bar driver; the perf probe itself not counted)",
             s, T.upSum / s, T.upMax))
         print(string.format("    bars ticked by the driver: avg %.1f per frame", T.barSum / s))
+        -- (T-425) the on-demand wake-ups (not OnUpdate scripts: one C_Timer call when due)
+        if #T.wakeOrder > 0 then
+            local parts, total = {}, 0
+            for _, name in ipairs(T.wakeOrder) do
+                local n = T.wakeN[name] / s
+                total = total + n
+                parts[#parts + 1] = string.format("%s %.2f", name, n)
+            end
+            print(string.format("    wake-ups pending: avg %.2f per sample (%s)", total, table.concat(parts, ", ")))
+        else
+            print("    wake-ups pending: none made (NS.NewWake not used by this build)")
+        end
+        print(string.format("    Resources ticker: on %.0f %% of samples", 100 * T.tickerOn / s))
         if #T.unreachable > 0 then
             print("    not reachable, not counted (frame is a local in its file): " .. table.concat(T.unreachable, ", "))
         end
@@ -645,7 +856,50 @@ local function PrintWindow(print, now)
         print(string.format("  Lua heap, all addons (collectgarbage count): +%.1f KB/s net growth, max +%.0f KB in one second, %d of %d seconds with a net drop (the collector ran); now %.1f MB",
             T.heapGrow / T.heapSecs, T.heapMaxGrow, T.heapDrops, T.heapSecs, T.heapNow / 1024))
     end
+    -- (T-423) the counted events: per second in combat, the out-of-combat count in brackets
+    local cs = T.combatSecs
+    local order = { "UNIT_AURA", "UNIT_FLAGS", "UNIT_FACTION", "PLAYER_TARGET_CHANGED", "SPELL_UPDATE_COOLDOWN" }
+    local unitOrder = { "player", "target", "?", "" }
+    if cs > 0 then
+        print(string.format("  events per second in combat (%.0f s in combat; out-of-combat counts in brackets):", cs))
+    else
+        print("  events (no combat in the window; counts out of combat):")
+    end
+    for _, e in ipairs(order) do
+        local byUnit = T.evc[e]
+        local parts = {}
+        if byUnit then
+            for _, u in ipairs(unitOrder) do
+                local c = byUnit[u]
+                if c then
+                    local label = (u == "" and "" or (u == "?" and "secret unit " or (u .. " ")))
+                    if cs > 0 then
+                        parts[#parts + 1] = string.format("%s%.1f/s (%d)", label, c.c / cs, c.o)
+                    else
+                        parts[#parts + 1] = string.format("%s%d", label, c.o)
+                    end
+                end
+            end
+        end
+        print("    " .. e .. ": " .. (#parts > 0 and table.concat(parts, ", ") or "none"))
+    end
     print("  untimed: Blizzard's aura-container code on our containers (UNIT_AURA inside the template), OnUpdate dispatch, GC steps and other addons; AddonPulse minus the timed total is the rest")
+end
+
+-- (T-423) Sources/Container.lua's K.PerfCounts (T-422), if this build has it: one table with cp / gp (player
+-- containers / groups), ct / gt (target), clones, cloneGroups, ovl (overlay slots), gates, buttons
+local function PrintContainerCounts(print)
+    local K = NS.Containers
+    if not (K and type(K.PerfCounts) == "function") then return end
+    local ok, t = pcall(K.PerfCounts)
+    if not ok then
+        NS.Error("perf container counts", t)
+        return
+    end
+    if type(t) ~= "table" then return end
+    local function N(v) return (type(v) == "number" and not issecret(v)) and tostring(v) or "?" end
+    print(string.format("containers: player %s (groups %s), target %s (groups %s), clones %s (groups %s), overlay slots %s, gates %s, buttons %s",
+        N(t.cp), N(t.gp), N(t.ct), N(t.gt), N(t.clones), N(t.cloneGroups), N(t.ovl), N(t.gates), N(t.buttons)))
 end
 
 function NS.Perf()
@@ -661,6 +915,7 @@ function NS.Perf()
     local M = C_AddOnProfiler and C_AddOnProfiler.MeasureCall
     if not M then
         print("perf: C_AddOnProfiler.MeasureCall is not available in this client.")
+        PrintContainerCounts(print)              -- (T-423)
         PrintWindow(print, WindowNow())          -- (T-401) the window's numbers still print, and its timing stops
         return
     end
@@ -702,6 +957,7 @@ function NS.Perf()
     local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "?"
     local bars = NS.Display.objs and #NS.Display.objs or 0
     print("version " .. tostring(version) .. ", bars loaded " .. bars)
+    PrintContainerCounts(print)                  -- (T-423)
     local CD = NS.Cooldowns
     if CD and CD.updates and CD.updatesSince then
         local secs = math.max(1, GetTime() - CD.updatesSince)

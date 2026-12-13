@@ -1602,12 +1602,25 @@ local function Unmet(cfg, key)
     return false
 end
 
+-- (T-428) The check runs from a wake-up every 0.15 s only while some bar uses a grey-if key (D.condAny,
+-- worked out by every D.CheckConditions); with none, nothing runs. D.CheckConditions is called after a
+-- rebuild and by the options toggle, so a change is seen at once and arms or stops the wake-up.
+local condWake
+local function CondWake()
+    if not condWake then condWake = NS.NewWake("conditions", function(now) D.CondTick(now) end) end
+    return condWake
+end
+
 function D.CheckConditions()
+    local any = false
     for _, o in ipairs(D.objs) do
         local cfg, grey = o.cfg, false
         if cfg and cfg.greyIf and D.CanGrey(cfg) and not o.resource then
             for key, on in pairs(cfg.greyIf) do
-                if on and Unmet(cfg, key) then grey = true break end
+                if on then
+                    any = true
+                    if Unmet(cfg, key) then grey = true break end
+                end
             end
         end
         if grey ~= (o.condGrey == true) then
@@ -1615,19 +1628,22 @@ function D.CheckConditions()
             o:ApplyGrey()
         end
     end
+    local was = D.condAny == true
+    D.condAny = any
+    if any and not was then
+        CondWake():At(GetTime() + 0.15)
+    elseif was and not any and condWake then
+        condWake:Stop()
+    end
 end
 
-do
-    local acc = 0
-    local tick = CreateFrame("Frame")
-    D.condFrame = tick                           -- (T-411: /mab perf)
-    tick:SetScript("OnUpdate", function(_, dt)
-        acc = acc + dt
-        if acc < 0.15 then return end
-        acc = 0
-        if NS.db then D.CheckConditions() end
-    end)
+-- the wake-up's function: arm the next one first (an error below must not end the chain), then check
+function D.CondTick(now)
+    if D.condAny then CondWake():At(now + 0.15) end
+    if NS.db then D.CheckConditions() end
 end
+
+D.condFrame = CreateFrame("Frame")               -- (T-411: /mab perf; no script any more, the wake-up runs the check)
 
 -- /mab perf asks the game's profiler for a snapshot at each step of a rebuild
 -- (C_AddOnProfiler.AddMeasuredCallEvent records only inside a MeasureCall and
@@ -1815,6 +1831,9 @@ function D.Rebuild()
     end)
     local done = ReleaseLayout()
     Mark("final layout")
+    -- (T-428) a state shows at once, not 0.15 s later; also arms or stops the conditions wake-up
+    local okC, errC = pcall(D.CheckConditions)
+    if not okC then NS.Error("conditions", errC) end
     if not (ok and done) then return end
     -- these read the finished layout (group boxes and their sizes)
     -- groups added / removed while unlocked get / lose their mover
@@ -1901,12 +1920,13 @@ end
 for _, ev in ipairs({ "PLAYER_SPECIALIZATION_CHANGED", "UNIT_PET" }) do
     pcall(iconEvents.RegisterUnitEvent, iconEvents, ev, "player")
 end
-iconEvents:SetScript("OnEvent", function(_, ev, unit)
+function D.OnIconEvent(_, ev, unit)              -- (T-428: through the table, so /mab perf can time it)
     if ev == "UNIT_PET" and unit ~= "player" then return end
     if iconsQueued or not D.built then return end
     iconsQueued = true
     C_Timer.After(0, D.RefreshIcons)
-end)
+end
+iconEvents:SetScript("OnEvent", function(...) D.OnIconEvent(...) end)
 
 function D.Init()
     D.ready = true

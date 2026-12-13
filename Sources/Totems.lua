@@ -25,12 +25,20 @@ T.cdOn = {}            -- spellID -> its cooldown was running (to see it start)
 T.pendingSlot = nil    -- { slot, at }: a slot that filled before we saw a cast
 local WINDOW = 1.0     -- seconds between a cast and its totem slot
 
+-- (T-429) SPELL_UPDATE_COOLDOWN and UNIT_SPELLCAST_SUCCEEDED are registered only while a totem bar exists
+-- (the handler ignored them with no bars); SyncEvents is defined with the event frame below
+local SyncEvents
+
 function T.Clear()
     for _, b in ipairs(T.bars) do b.totemSlot, b.castUsed = nil, nil end
     wipe(T.bars)
+    SyncEvents()
 end
 
-function T.Add(bar) T.bars[#T.bars + 1] = bar end
+function T.Add(bar)
+    T.bars[#T.bars + 1] = bar
+    SyncEvents()
+end
 
 local function Spells(bar) return NS.Cooldowns.Candidates(bar.cfg) end
 
@@ -170,9 +178,22 @@ end
 
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_TOTEM_UPDATE")
-ev:RegisterEvent("SPELL_UPDATE_COOLDOWN")
-ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
-ev:SetScript("OnEvent", function(_, event, a1, _, a3)
+local cdEvents = false
+function SyncEvents()
+    local want = #T.bars > 0
+    if want == cdEvents then return end
+    cdEvents = want
+    if want then
+        ev:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+        ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+    else
+        ev:UnregisterEvent("SPELL_UPDATE_COOLDOWN")
+        ev:UnregisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+    end
+end
+
+-- (T-429) the handler is T.OnEvent, looked up at each event, so /mab perf can time it (Debug/Probe.lua)
+function T.OnEvent(_, event, a1, _, a3)
     if #T.bars == 0 then return end
     if event == "PLAYER_TOTEM_UPDATE" then
         if Readable(a1) and type(a1) == "number" then T.SlotUpdate(a1) end
@@ -182,4 +203,5 @@ ev:SetScript("OnEvent", function(_, event, a1, _, a3)
         -- UNIT_SPELLCAST_SUCCEEDED: unit, castGUID, spellID (may be secret)
         if Readable(a3) and type(a3) == "number" and Tracked(a3) then T.Cast(a3, GetTime()) end
     end
-end)
+end
+ev:SetScript("OnEvent", function(...) T.OnEvent(...) end)

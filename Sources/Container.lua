@@ -168,6 +168,7 @@ function K.Box(gid, unit)
         return nil
     end
     f:SetUnit(unit)
+    if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422) made after the test switch: hidden too
     box = { frame = f, gid = gid, unit = unit, made = 0, used = 0 }
     K.boxes[gid][unit] = box
     return box
@@ -1364,6 +1365,7 @@ local function EnsureRowFrames(gid, plan)
                 return false, "measuring container: " .. tostring(c)
             end
             c:SetUnit(unit)
+            if K.perfOff and not InCombatLockdown() then c:Hide() end   -- (T-422)
             c:SetAlpha(0)
             pcall(c.EnableMouse, c, false)
             fr.clone[unit] = { frame = c, gid = gid, unit = unit, made = 0, used = 0 }
@@ -1685,6 +1687,7 @@ end
 -- preview runs (our own sample bars stand in for them then) or for a group
 -- that was deleted.
 function K.Place(gid, slot, shown)
+    if K.perfOff then return end    -- (T-422) the containers are hidden for a test: nothing is placed or shown
     local units = K.boxes[gid]
     if not units then return end
     local s = NS.StyleOf(gid)
@@ -1756,6 +1759,7 @@ end
 -- timers) would linger. Blizzard's own target frame refreshes its container
 -- on target change the same way (TargetFrameMixin:UpdateAuras).
 function K.Refresh(unit)
+    if K.perfOff then return end    -- (T-422)
     for _, units in pairs(K.boxes) do
         local box = units[unit]
         if box and box.used > 0 then
@@ -1782,6 +1786,7 @@ end
 -- waits for RunPending (K.relayoutLate).
 local RELAYOUT_TRIES = 3
 function K.Relayout()
+    if K.perfOff then return end    -- (T-422)
     -- not before the bars are built either (a /reload in combat builds them at
     -- combat end): the 10 s ticker looks at relayoutLate again
     if K.Locked() or not (NS.Display and NS.Display.built) then
@@ -2020,6 +2025,7 @@ local function OverlayBox(unit)
         "CustomAuraContainerTemplate")
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
+    if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422)
     f:SetSize(1, 1)
     f:SetPoint("CENTER")
     box = { frame = f, unit = unit, made = {}, frames = {}, parts = {}, entries = {} }
@@ -2612,6 +2618,7 @@ local function GateBox(unit, i)
     local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_SwapGateBox_" .. name, g, "CustomAuraContainerTemplate")
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
+    if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422)
     f:SetSize(1, 1)
     f:SetPoint("CENTER")
     box = { frame = f, gate = g, unit = unit, made = { glow = 0 }, frames = { glow = {} }, parts = {},
@@ -2622,6 +2629,7 @@ end
 
 -- The gate follows the bar's replaced flag: SetAlpha only.
 function K.GateBar(bar)
+    if K.perfOff then return end    -- (T-422)
     local box = bar.swapGate
     if not box then return end
     local want = bar.replaced == true and 1 or 0
@@ -2782,6 +2790,7 @@ local ovlEvents = CreateFrame("Frame")
 ovlEvents:RegisterEvent("PLAYER_TARGET_CHANGED")
 ovlEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
 function K.OnOverlayEvent(_, event)
+    if K.perfOff then return end    -- (T-422)
     if event == "PLAYER_TARGET_CHANGED" then
         local box = K.ovl.target
         if box then pcall(box.frame.UpdateAllAuras, box.frame) end
@@ -2793,3 +2802,84 @@ function K.OnOverlayEvent(_, event)
     end
 end
 ovlEvents:SetScript("OnEvent", function(...) K.OnOverlayEvent(...) end)
+
+----------------------------------------------------------------------------
+-- Measuring the containers' cost (T-422; /mab perf, Debug/Probe.lua)
+----------------------------------------------------------------------------
+
+-- A registered container: shown (its parent too), whatever its alpha. Our own frame's plain boolean.
+local function Registered(f)
+    if not f then return false end
+    local v = f:IsVisible()
+    return not K.IsSecret(v) and v == true
+end
+
+local perfCounts = {}      -- one table, refilled on each call
+
+-- How many containers the template code runs on, from our own bookkeeping. Plain numbers only.
+--   cp / gp   player containers that have at least one enabled group or slot and are registered
+--             (shown, alpha 0 counts), and their enabled groups plus slots; ct / gt the same for the
+--             target. They cover the bar containers (groups), the overlay container (slots) and the
+--             swap-gate containers (their slot).
+--   clones    registered measuring containers of a centred shared row; cloneGroups their groups
+--   ovl       enabled overlay slots; gates: swap-gate containers with a bar; buttons: our styled buttons
+function K.PerfCounts()
+    local c = perfCounts
+    c.cp, c.gp, c.ct, c.gt = 0, 0, 0, 0
+    c.clones, c.cloneGroups, c.ovl, c.gates, c.buttons = 0, 0, 0, 0, 0
+    local function Add(unit, n)
+        if n <= 0 then return end
+        if unit == "player" then c.cp, c.gp = c.cp + 1, c.gp + n
+        elseif unit == "target" then c.ct, c.gt = c.ct + 1, c.gt + n end
+    end
+    for _, units in pairs(K.boxes) do
+        for unit, box in pairs(units) do
+            if box.used > 0 and Registered(box.frame) then Add(unit, box.used) end
+        end
+    end
+    for _, fr in pairs(K.rowFrames) do
+        for _, cl in pairs(fr.clone) do
+            if cl.used > 0 and Registered(cl.frame) then
+                c.clones, c.cloneGroups = c.clones + 1, c.cloneGroups + cl.used
+            end
+        end
+    end
+    for unit, box in pairs(K.ovl) do
+        local n = 0
+        for _, list in pairs(box.entries) do n = n + #list end
+        c.ovl = c.ovl + n
+        if Registered(box.frame) then Add(unit, n) end
+    end
+    for unit, list in pairs(K.gates) do
+        for _, box in ipairs(list) do
+            local n = box.bar and #box.entries.glow or 0
+            if n > 0 and Registered(box.frame) then
+                c.gates = c.gates + 1
+                Add(unit, n)
+            end
+        end
+    end
+    for _ in pairs(K.parts) do c.buttons = c.buttons + 1 end
+    return c
+end
+
+-- For a test run only: hides every container frame we made (bar containers, measuring containers,
+-- the overlay containers, the swap-gate containers). Hide unregisters their events, so the
+-- template code stops running on them. One way: /reload brings them back. Container-fed bars and
+-- overlays stop updating. Not in combat (no Show / Hide there): returns false and does nothing.
+-- K.perfOff keeps our own code from placing, refreshing or showing them again.
+function K.PerfDisable()
+    if InCombatLockdown() then return false end
+    K.perfOff = true
+    for _, units in pairs(K.boxes) do
+        for _, box in pairs(units) do pcall(box.frame.Hide, box.frame) end
+    end
+    for _, fr in pairs(K.rowFrames) do
+        for _, cl in pairs(fr.clone) do pcall(cl.frame.Hide, cl.frame) end
+    end
+    for _, box in pairs(K.ovl) do pcall(box.frame.Hide, box.frame) end
+    for _, list in pairs(K.gates) do
+        for _, box in ipairs(list) do pcall(box.frame.Hide, box.frame) end
+    end
+    return true
+end
