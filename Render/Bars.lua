@@ -60,15 +60,39 @@ function Bar:SetActive(on)
 end
 
 -- the clock drives the time text (and the fill for plain times) each frame
+-- T-334: no garbage per call. The bar owns one clock table (its fields are written, never a
+-- new table) and one OnUpdate closure (made once, set again only after StopClock took it off).
+-- RunClock is the allocation-free form; StartClock(clock) copies a table the caller made.
+function Bar:RunClock(kind, obj, start, length, ends, expires)
+    local c = self.clockT
+    if not c then
+        c = {}
+        self.clockT = c
+    end
+    c.kind, c.obj, c.start, c.length, c.ends, c.expires = kind, obj, start, length, ends, expires
+    self.clock = c
+    if not self.tickSet then
+        local fn = self.tickFn
+        if not fn then
+            local o = self
+            fn = function() o:Tick() end
+            self.tickFn = fn
+        end
+        self.f:SetScript("OnUpdate", fn)
+        self.tickSet = true
+    end
+end
+
 function Bar:StartClock(clock)
-    self.clock = clock
-    local o = self
-    self.f:SetScript("OnUpdate", function() o:Tick() end)
+    self:RunClock(clock.kind, clock.obj, clock.start, clock.length, clock.ends, clock.expires)
 end
 
 function Bar:StopClock()
     self.clock = nil
-    self.f:SetScript("OnUpdate", nil)
+    if self.tickSet then
+        self.f:SetScript("OnUpdate", nil)
+        self.tickSet = false
+    end
 end
 
 function Bar:Tick()
@@ -247,17 +271,17 @@ function Bar:FeedCooldown(dur, start, length)
     if ok then
         self.cdPath = "duration object"
         -- the plain times ride along for the text, if the object won't give it
-        self:StartClock({ kind = "object", obj = dur, start = plain and start or nil, length = plain and length or nil })
+        self:RunClock("object", dur, plain and start or nil, plain and length or nil)
     elseif Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         self.cdPath = "plain times"
         fill:SetMinMaxValues(0, length)
-        self:StartClock({ kind = "elapsed", start = start, length = length })
+        self:RunClock("elapsed", nil, start, length)
     else
         -- nothing usable: an empty bar, the text from the object if it answers
         self.cdPath = "none (refused)"
         fill:SetMinMaxValues(0, 1)
         fill:SetValue(0)
-        self:StartClock({ kind = "object", obj = dur })
+        self:RunClock("object", dur)
     end
     self:Swipe(dur, start, length)
     self:Grey(true)
