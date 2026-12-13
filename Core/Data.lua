@@ -698,13 +698,11 @@ end
 -- style (My style: its sizes are this screen's already) or else the plain defaults scaled to this screen
 -- (NS.Looks.ScaleStyle), gets display = kind, and a resource group gets its own height / spacing and the
 -- name "Resources". The bars are rebuilt once, after the style is set (a spec that is not the current one
--- has nothing to rebuild), so the caller can select the group at once. Returns the new group's id.
-function NS.NewGroup(tag, kind, copyFrom)
-    kind = kind or "bars"
+-- has nothing to rebuild), so the caller can select the group at once. Returns the new group's id,
+-- or nil when making it failed (logged in NS.Error; callers select nothing then).
+local function MakeHeld(tag, kind, copyFrom)
     local resources = kind == "resources"
     local src = copyFrom and db().groups[copyFrom]
-    local held = NS.holdRebuild
-    NS.holdRebuild = true                      -- AddGroup would rebuild before the style below is set
     local gid, styled = NS.AddGroup(resources and "Resources" or nil, copyFrom, tag, resources, kind)
     if not src then
         local ok, err = pcall(function()
@@ -715,9 +713,17 @@ function NS.NewGroup(tag, kind, copyFrom)
                 st.height, st.spacing, st.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
             end
         end)
-        if not ok then NS.Error("newgroup", err) end
+        if not ok then NS.Error("newgroup", err) end      -- (the group exists: it keeps the style it has)
     end
-    NS.holdRebuild = held
+    return gid
+end
+
+function NS.NewGroup(tag, kind, copyFrom)
+    local held = NS.holdRebuild
+    NS.holdRebuild = true                      -- AddGroup would rebuild before the style is set
+    local ok, gid = pcall(MakeHeld, tag, kind or "bars", copyFrom)
+    NS.holdRebuild = held                      -- always put back, also after an error
+    if not ok then NS.Error("newgroup", gid) return nil end
     RebuildIfCurrent(tag)
     return gid
 end

@@ -2022,7 +2022,7 @@ end
 local function NewGroupOfKind(kind)
     -- (T-361: the core makes it, styled and built: NS.NewGroup in Core/Data.lua)
     local gid = NS.NewGroup(Spec(), kind)
-    O.SelectGroup(gid)
+    if gid then O.SelectGroup(gid) end
     return gid
 end
 
@@ -5965,7 +5965,8 @@ local function Build()
     local newGroup = UI.Button(side, "+ New group", (SIDE_W - 42) / 2, 24, function()
         local from = CurrentGroup()
         -- (a copy keeps its sizes; one from the defaults gets the screen's: NS.NewGroup in Core/Data.lua)
-        O.SelectGroup(NS.NewGroup(Spec(), "bars", from))
+        local gid = NS.NewGroup(Spec(), "bars", from)
+        if gid then O.SelectGroup(gid) end
     end)
     newGroup:SetPoint("BOTTOMLEFT", sep, "TOPLEFT", 4, 8)
     local addAura = UI.Button(side, "+ Add aura", (SIDE_W - 42) / 2, 24, function() O.ShowPage("add") end, "accent")
