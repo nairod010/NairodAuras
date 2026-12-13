@@ -531,15 +531,17 @@ local uncertainAt = 0       -- GetTime of the flush that last saw an uncertain e
 
 local function FollowWants(bar, now)
     if bar.cdWant then return true end
-    local at = bar.cdReadAt
-    if at and at >= uncertainAt then return false end
-    if C.state[bar] == "cooldown" then
-        -- a plain end that has come is read at once (what the sweep's Due does), whatever RUN_GAP says;
-        -- cdEnd is a plain number by construction (nil for a secret cooldown)
+    local running = C.state[bar] == "cooldown"
+    -- a plain end that has come is read at once (what the sweep's Due does), whatever RUN_GAP says and
+    -- even when the uncertain pass read the bar a moment ago (T-434); cdEnd is a plain number by
+    -- construction (nil for a secret cooldown)
+    if running then
         local e = bar.cdEnd
         if e and now >= e then return true end
-        if at and not bar.swapGate and now - at < RUN_GAP then return false end
     end
+    local at = bar.cdReadAt
+    if at and at >= uncertainAt then return false end
+    if running and at and not bar.swapGate and now - at < RUN_GAP then return false end
     return true
 end
 
