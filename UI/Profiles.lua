@@ -193,6 +193,15 @@ local function CleanStyle(st)
             if type(key) == "string" and key:find("%.texture$") and type(v) ~= "string" then out.res[key] = nil end
         end
     end
+    -- (T-302) on / off keys are booleans: the power bar, the cast bar's icon and its side
+    if type(out.res) == "table" and out.res["power.enabled"] ~= nil and type(out.res["power.enabled"]) ~= "boolean" then
+        out.res["power.enabled"] = nil
+    end
+    if type(out.cast) == "table" then
+        for _, key in ipairs({ "showIcon", "iconRight" }) do
+            if out.cast[key] ~= nil and type(out.cast[key]) ~= "boolean" then out.cast[key] = nil end
+        end
+    end
     if out.name and #out.name > 40 then out.name = nil end
     if not (out.from and FROM[out.from]) then out.from = "capture" end
     out.slots = {}

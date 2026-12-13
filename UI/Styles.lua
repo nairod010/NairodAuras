@@ -20,7 +20,8 @@
 --                                   -- ".textY" (-60..60), ".textPos", the mode ("power.text", "mana.text",
 --                                   -- "stagger.text", "souls.text", "salvo.text", "class.showText",
 --                                   -- "dominion.count"); cast also has width, showName / showTimer, nameX /
---                                   -- nameY / nameSide, timerX / timerY / timerSide
+--                                   -- nameY / nameSide, timerX / timerY / timerSide, showIcon / iconRight; and
+--                                   -- (T-302, optional) res["power.enabled"]: whether the power bar shows
 --     cast = { ... }, gcd = { ... },-- Looks KEYS.cast / KEYS.gcd
 --     castPlace, gcdOn,             -- "above" | "below" | "free" and a boolean (Layouts.SetCast), or nil
 --     castPos = { x, y },           -- (T-291, optional) with castPlace "free": the cast bar's centre from the top
@@ -116,7 +117,11 @@ for _, bar in ipairs(RES_BARS) do
     RES_TEXT[#RES_TEXT + 1] = bar .. ".textY"
     if RES_POS_BARS[bar] then RES_TEXT[#RES_TEXT + 1] = bar .. ".textPos" end
 end
-local CAST_EXTRA = { "width", "showName", "nameX", "nameY", "nameSide", "showTimer", "timerX", "timerY", "timerSide" }
+-- (T-302) also the cast bar's icon (on / off, and its side), and whether the power bar shows ("power.enabled",
+-- profile-wide, as the Resources page's "Show the power bar"; a style without it leaves the player's alone)
+local CAST_EXTRA = { "width", "showName", "nameX", "nameY", "nameSide", "showTimer", "timerX", "timerY", "timerSide",
+    "showIcon", "iconRight" }
+local RES_POWER_ON = { "power.enabled" }
 local EXTRA_H, EXTRA_W = {}, {}
 for _, key in ipairs(RES_HEIGHTS) do EXTRA_H[key] = true end
 for _, key in ipairs(RES_WIDTHS) do EXTRA_W[key] = true end
@@ -510,6 +515,7 @@ function S.Capture(tag)
     for _, key in ipairs(RES_TEXTURES) do resKeys[#resKeys + 1] = key end
     for _, key in ipairs(RES_WIDTHS) do resKeys[#resKeys + 1] = key end
     for _, key in ipairs(RES_TEXT) do resKeys[#resKeys + 1] = key end
+    for _, key in ipairs(RES_POWER_ON) do resKeys[#resKeys + 1] = key end
     style.res = ReadKeys(db and db.resources, resKeys, k)
     -- (T-300) no bar has a texture of its own: the shared one is for all of them (Apply then clears the
     -- player's own per-bar textures, as the style says)
@@ -769,6 +775,10 @@ local function DoApply(snap, style, tag, k)
         for _, key in ipairs(RES_TEXTURES) do NS.Looks.PathSet(NS.db.resources, key, nil) end
     end
     WriteBars(snap, NS.db.resources, resVals, k)
+    -- (T-302) a power bar switched on / off: the bars are laid out again before what hangs from them is
+    if type(resVals) == "table" and resVals["power.enabled"] ~= nil and NS.Resources then
+        Try(NS.Resources.Layout)
+    end
     WriteBars(snap, cb.cast, style.cast, k)
     WriteBars(snap, cb.gcd, style.gcd, k, true)
     for key, v in pairs(style.looks or {}) do

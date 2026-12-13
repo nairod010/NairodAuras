@@ -661,7 +661,9 @@ function SD.New(parent, opts)
             -- (T-291) a free cast bar at its spot from the top resource bar
             castPos = (work.castPlace == "free" and type(work.castPos) == "table") and work.castPos or nil,
             gcd = work.gcdOn == true,
-            bars = { power = true, cast = true, class = true },
+            -- (T-302) the power bar as the style says (res["power.enabled"], on when the style has none)
+            bars = { power = not (type(work.res) == "table" and work.res["power.enabled"] == false), cast = true,
+                class = true },
             k = k, maxScale = 1.3 * SESS.pct / 100, box = { w = layW, h = layH },
         }
         -- (T-298) the texts of the cast bar and of every resource bar as the style says (and draggable); the bars
@@ -2312,6 +2314,7 @@ function SD.New(parent, opts)
                 or "Block position: not set. Each player keeps their own place (drag a bar in the preview, or the screen map, to set it)."
         end, 30)
         local R = Rows(g, Tbl("res"), defaults.res)
+        R.Toggle("Show power bar", "power.enabled", true)
         R.Slider("Power bar height", "power.height", 2, 60, 14)
         R.Slider("Class resource height", "class.height", 2, 60, 10)
         R.Slider("Class segment gap", "class.gap", 0, 12, 1)
@@ -2454,6 +2457,8 @@ function SD.New(parent, opts)
         })
         R.Slider("Width", "width", 20, 800, 240)
         R.Slider("Height", "height", 2, 60, 20)
+        R.Toggle("Show icon", "showIcon", true)
+        R.Toggle("Icon on the right", "iconRight", false)
         R.Toggle("Show spell name", "showName", true)
         R.Toggle("Show cast time", "showTimer", true)
         R.Toggle("Class color", "classColor", false)

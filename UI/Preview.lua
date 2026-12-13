@@ -2784,14 +2784,70 @@ function Lay:Set(o)
             local cr = { x = castX, y = castY, w = P.castW, h = P.castH }
             local showName, showTimer = cast.showName ~= false, cast.showTimer ~= false
             local nside, tside = cast.nameSide or "LEFT", cast.timerSide or "RIGHT"
+            -- (T-302) the spell icon as Castbars.lua draws it: inside the border (size 0: a square the bar's
+            -- inner height, at the left or right, with a divider line) or its own square beside the bar.
+            -- iconL / iconR: how much of the bar's left / right inside it takes (the texts keep clear of it).
+            local iconL, iconR = 0, 0
+            if not cb.icon then
+                cb.icon = cb:CreateTexture(nil, "ARTWORK", nil, 2)
+                cb.iconDiv = cb:CreateTexture(nil, "ARTWORK", nil, 3)
+            end
+            cb.iconDiv:Hide()
+            if cast.showIcon ~= false then
+                local right = cast.iconRight == true
+                local inner = math.max(px, P.castH - 2 * crb)
+                local isz = tonumber(cast.iconSize) or 0
+                cb.icon:SetTexture((first and first.icon) or SAMPLE.icon)
+                cb.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                cb.icon:ClearAllPoints()
+                if isz <= 0 then
+                    local div = cast.iconDivider ~= false and crb or 0
+                    local off = inner + div
+                    cb.icon:SetSize(inner, inner)
+                    cb.icon:SetPoint(right and "TOPRIGHT" or "TOPLEFT", cb, right and "TOPRIGHT" or "TOPLEFT",
+                        right and -crb or crb, -crb)
+                    cb.bg:ClearAllPoints()
+                    cb.fill:ClearAllPoints()
+                    if right then
+                        cb.bg:SetPoint("TOPLEFT", crb, -crb)
+                        cb.bg:SetPoint("BOTTOMRIGHT", -(crb + off), crb)
+                        cb.fill:SetPoint("TOPLEFT", crb, -crb)
+                        cb.fill:SetPoint("BOTTOMLEFT", crb, crb)
+                    else
+                        cb.bg:SetPoint("TOPLEFT", crb + off, -crb)
+                        cb.bg:SetPoint("BOTTOMRIGHT", -crb, crb)
+                        cb.fill:SetPoint("TOPLEFT", crb + off, -crb)
+                        cb.fill:SetPoint("BOTTOMLEFT", crb + off, crb)
+                    end
+                    cb.fill:SetWidth(math.max(px, math.floor(math.max(px, innerW - off) * 0.5 / px + 0.5) * px))
+                    if div > 0 then
+                        local bc = cast.borderColor or { 0, 0, 0, 1 }
+                        cb.iconDiv:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 1)
+                        cb.iconDiv:ClearAllPoints()
+                        cb.iconDiv:SetPoint("TOPLEFT", cb, "TOPLEFT", right and (P.castW - crb - off) or (crb + inner), -crb)
+                        cb.iconDiv:SetSize(div, inner)
+                        cb.iconDiv:Show()
+                    end
+                    if right then iconR = off else iconL = off end
+                else
+                    local size = math.max(px, isz - 2 * crb)
+                    cb.icon:SetSize(size, size)
+                    if right then cb.icon:SetPoint("LEFT", cb, "RIGHT", crb + px, 0)
+                    else cb.icon:SetPoint("RIGHT", cb, "LEFT", -(crb + px), 0) end
+                end
+                cb.icon:Show()
+            else
+                cb.icon:Hide()
+            end
+            local function Side(side) return crb + (side == "LEFT" and iconL or (side == "RIGHT" and iconR or 0)) end
             -- the name stops short of the time, as Castbars.lua does
-            local room = math.max(10, P.castW - 2 * crb - 8 - ((showTimer and nside ~= "CENTER") and 40 or 0))
+            local room = math.max(10, P.castW - 2 * crb - iconL - iconR - 8 - ((showTimer and nside ~= "CENTER") and 40 or 0))
             SetFont(cb.left, cast.font, cast.nameSize or 11, cast.outline)
             cb.left:SetWordWrap(false)
             local nc = cast.nameColor or { 1, 1, 1, 1 }
             cb.left:SetTextColor(nc[1], nc[2], nc[3], nc[4] or 1)
             cb.left:SetText(nameText)
-            local bx, by, tw, th = PlaceBT(cb.left, cb, cr.w, cr.h, nside, Nudge(cast.nameX), Nudge(cast.nameY), crb)
+            local bx, by, tw, th = PlaceBT(cb.left, cb, cr.w, cr.h, nside, Nudge(cast.nameX), Nudge(cast.nameY), Side(nside))
             cb.left:SetWidth(room)
             cb.left:SetShown(showName)
             if showName then
@@ -2803,7 +2859,7 @@ function Lay:Set(o)
             local tc = cast.timerColor or { 1, 1, 1, 1 }
             cb.right:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
             cb.right:SetText("1.2")
-            local tx, ty, ttw, tth = PlaceBT(cb.right, cb, cr.w, cr.h, tside, Nudge(cast.timerX), Nudge(cast.timerY), crb)
+            local tx, ty, ttw, tth = PlaceBT(cb.right, cb, cr.w, cr.h, tside, Nudge(cast.timerX), Nudge(cast.timerY), Side(tside))
             cb.right:SetShown(showTimer)
             if showTimer then
                 btexts[#btexts + 1] = { bar = "cast", part = "time", x = cr.x + tx, y = cr.y + ty,
@@ -2816,6 +2872,7 @@ function Lay:Set(o)
             cb.left:Show()
             cb.right:Show()
         end
+        if not P.bt and cb.icon then cb.icon:Hide(); cb.iconDiv:Hide() end     -- (T-302: only the designer draws it)
         cb.sig = nil
     else
         cb:Hide()
