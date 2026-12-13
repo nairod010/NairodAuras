@@ -82,6 +82,9 @@ function Bar:RunClock(kind, obj, start, length, ends, expires)
     end
     c.kind, c.obj, c.start, c.length, c.ends, c.expires = kind, obj, start, length, ends, expires
     self.clock = c
+    self.textNext = 0                            -- a new clock writes its text on the first frame (Bar:Tick)
+    -- a replaced cooldown shows no text of its own: cleared once here, Bar:Tick never writes it
+    if self.hideOwnCooldown then self.time:SetText("") end
     if not self.tickSet then
         local fn = self.tickFn
         if not fn then
@@ -109,31 +112,33 @@ end
 function Bar:Tick()
     local c = self.clock
     if not c then return end
-    local s = S(self)
-    local showText = OwnTimeText(s, self) and self.time:IsShown()
-    -- replace: the spell's cooldown time is not written (the debuff's own time shows on the overlay)
-    if self.hideOwnCooldown then
-        showText = false
-        self.time:SetText("")
-    end
+    if self.tFmt == nil then self:TickCache() end
+    -- (T-396) the style is cached (TickCache) and the text is written about every 0.1 s: GetTime and plain
+    -- fields only, so a secret time never reaches the throttle. replace (hideOwnCooldown): the spell's
+    -- cooldown time is not written (cleared once by RunClock; the debuff's own time shows on the overlay)
+    local now = GetTime()
+    local showText = self.tShow and not self.hideOwnCooldown
+    local due = showText and now >= self.textNext
+    if due then self.textNext = now + 0.1 end
     if c.kind == "times" then
-        local left = c.expires - GetTime()
+        -- (plain expiry: its end is checked, and its Lua-driven fill moved, every frame)
+        local left = c.expires - now
         if left <= 0 then
             self:FeedIdle()
             return
         end
         self.fill:SetValue(left)
-        if showText then NS.SetTimeText(self.time, TimeFmt(s), left) end
+        if due then NS.SetTimeText(self.time, self.tFmt, left) end
     elseif c.kind == "elapsed" then
-        local done = GetTime() - c.start
+        local done = now - c.start
         if done >= c.length then
             self.fill:SetValue(c.length)
-            if showText then self.time:SetText("") end
+            if due then self.time:SetText("") end
             return
         end
         self.fill:SetValue(done)
-        if showText then NS.SetTimeText(self.time, TimeFmt(s), c.length - done) end
-    elseif c.kind == "object" and showText then
+        if due then NS.SetTimeText(self.time, self.tFmt, c.length - done) end
+    elseif c.kind == "object" and due then
         local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
         if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
             self:FeedIdle()
@@ -141,19 +146,19 @@ function Bar:Tick()
         end
         if ok and (issecret(left) or left ~= nil) then
             self.textPath = "duration object"
-            local okT = pcall(NS.SetTimeText, self.time, TimeFmt(s), left)
+            local okT = pcall(NS.SetTimeText, self.time, self.tFmt, left)
             if okT then return end
             self.textPath = "duration object (text refused)"
         end
         -- the object won't say (a secret one, to addon code): plain times
         if c.start and c.length then
-            local rest = c.length - (GetTime() - c.start)
+            local rest = c.length - (now - c.start)
             if c.ends and rest <= 0 then
                 self:FeedIdle()
                 return
             end
             self.textPath = "plain times"
-            NS.SetTimeText(self.time, TimeFmt(s), rest > 0 and rest or 0)
+            NS.SetTimeText(self.time, self.tFmt, rest > 0 and rest or 0)
         else
             self.textPath = ok and "none (no value)" or "none (refused)"
             self.time:SetText("")
@@ -824,7 +829,22 @@ function Bar:HidePips()
     if self.pips then for _, pip in ipairs(self.pips) do pip:Hide() end end
 end
 
+-- (T-396) what Bar:Tick needs of the style, read once per styling: the time format and whether the time
+-- text is shown. Every way a bar's style, group or text visibility changes ends in Bar:Style (Bind,
+-- BindPreview, D.StyleAll, the Preview's Restyle, D.StyleParts), which refreshes it. textNext (the next
+-- time the text may be written, plain GetTime() seconds) is reset too, so the text follows a restyle at once.
+function Bar:TickCache()
+    self.tFmt = TimeFmt(S(self))
+    self.tShow = OwnTimeText() and self.time:IsShown() and true or false
+    self.textNext = 0
+end
+
 function Bar:Style()
+    self:StyleNow()
+    self:TickCache()
+end
+
+function Bar:StyleNow()
     local s, f, cfg = S(self), self.f, self.cfg
     if s.display == "resources" then
         self:StyleResource(s)
