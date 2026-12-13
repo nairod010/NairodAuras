@@ -340,6 +340,13 @@ local AREAS = {
     { "kovlapply", "Containers.ApplyOverlays", function() return NS.Containers end, "ApplyOverlays" },
     { "ktints", "Containers.SetTints", function() return NS.Containers end, "SetTints" },
     -- (T-413) what Cooldowns.UpdateAll calls into (Bar methods are looked up on the class at call time)
+    -- (T-433) what Bar:Tick calls per tick, so its own time splits: the text write (NS.SetTimeText, looked up
+    -- at call time by Bar:Tick, also under its pcall), the end of a clock (FeedIdle -> SetActive) and a restyle
+    -- (TickCache). GetRemainingDuration is a C method on each duration object: it stays in Tick's own time.
+    { "settext", "NS.SetTimeText (time text write)", function() return NS end, "SetTimeText" },
+    { "bfeedidle", "Bar:FeedIdle", function() return NS.Display and NS.Display.Bar end, "FeedIdle" },
+    { "bsetactive", "Bar:SetActive", function() return NS.Display and NS.Display.Bar end, "SetActive" },
+    { "btickcache", "Bar:TickCache", function() return NS.Display and NS.Display.Bar end, "TickCache" },
     { "bfeedcd", "Bar:FeedCooldown", function() return NS.Display and NS.Display.Bar end, "FeedCooldown" },
     { "bfeedready", "Bar:FeedReady", function() return NS.Display and NS.Display.Bar end, "FeedReady" },
     { "bfeedtext", "Bar:FeedText", function() return NS.Display and NS.Display.Bar end, "FeedText" },
@@ -396,6 +403,8 @@ local T = {
     profOn = false, profSum = 0, profN = 0, profMin = nil, profMax = nil,
     -- (T-425) per sample: pending NS.wakes by name, and whether the Resources ticker exists
     wakeN = {}, wakeOrder = {}, tickerOn = 0,
+    -- (T-433) per sample: the running bars' clocks by kind / text path / time format (plain fields of our bars)
+    mixN = {}, mixOrder = {},
     -- (T-423) /mab perf start dispatch: alternating phases A (normal) / B (+ DUMMIES empty OnUpdates)
     dispatch = false, phase = nil, phaseEnd = 0, phaseStart = 0,
     ph = { A = { sum = 0, n = 0, phases = 0 }, B = { sum = 0, n = 0, phases = 0 } },
@@ -506,6 +515,31 @@ local function Sample()
         end
     end
     if NS.Resources and NS.Resources.pollTicker ~= nil then T.tickerOn = T.tickerOn + 1 end
+    -- (T-433) the running clocks (our own bars only: D.objs, plain fields we set; nothing read from the game)
+    local Dm = NS.Display
+    if Dm and type(Dm.objs) == "table" then
+        local function Add(label)
+            if T.mixN[label] == nil then
+                T.mixN[label] = 0
+                T.mixOrder[#T.mixOrder + 1] = label
+            end
+            T.mixN[label] = T.mixN[label] + 1
+        end
+        for _, o in ipairs(Dm.objs) do
+            local c = o.tickSet == true and o.clock
+            if type(c) == "table" then
+                local kind = type(c.kind) == "string" and c.kind or "?"
+                if not (o.tShow and not o.hideOwnCooldown) then
+                    Add(kind .. " (no text)")
+                elseif kind == "object" then
+                    Add("object: " .. (type(o.textPath) == "string" and o.textPath or "not yet written"))
+                else
+                    Add(kind .. (o.fillGame and " (game fill)" or " (Lua fill every frame)"))
+                end
+                Add("format " .. (type(o.tFmt) == "string" and o.tFmt or "?"))
+            end
+        end
+    end
     -- (T-423) the game profiler's recent average for the addon (ms per frame), plain only
     if T.profOn then
         local v = PMetric("RecentAverageTime")
@@ -642,6 +676,7 @@ local function StartTiming(mode)
     T.nextSample, T.samples, T.upSum, T.upMax, T.barSum, T.otherSum = 0, 0, 0, 0, 0, 0
     T.heapLast, T.heapGrow, T.heapMaxGrow, T.heapDrops, T.heapSecs, T.heapNow = nil, 0, 0, 0, 0, 0
     wipe(T.wakeN); wipe(T.wakeOrder); T.tickerOn = 0     -- (T-425)
+    wipe(T.mixN); wipe(T.mixOrder)                       -- (T-433)
     wipe(T.unreachable)
     for _, d in ipairs(DRIVERS) do
         if d[3] and type(d[2]()) ~= "table" then T.unreachable[#T.unreachable + 1] = d[1] end
@@ -848,6 +883,14 @@ local function PrintWindow(print, now)
             print("    wake-ups pending: none made (NS.NewWake not used by this build)")
         end
         print(string.format("    Resources ticker: on %.0f %% of samples", 100 * T.tickerOn / s))
+        -- (T-433) which clocks Bar:Tick runs: kind / text path, and the time formats (average bars per sample)
+        if #T.mixOrder > 0 then
+            local parts = {}
+            for _, label in ipairs(T.mixOrder) do
+                parts[#parts + 1] = string.format("%s %.1f", label, T.mixN[label] / s)
+            end
+            print("    running clocks (avg bars per sample): " .. table.concat(parts, ", "))
+        end
         if #T.unreachable > 0 then
             print("    not reachable, not counted (frame is a local in its file): " .. table.concat(T.unreachable, ", "))
         end
