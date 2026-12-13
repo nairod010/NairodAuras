@@ -264,7 +264,9 @@ function Bar:Tick()
             if self.textPath ~= "duration object (game text)" then self.textPath = "duration object (game text)" end
             if c.ends then
                 local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
-                if ok and Readable(left) and type(left) == "number" and left <= 0 then
+                if (ok and Readable(left) and type(left) == "number" and left <= 0)
+                    -- (T-440) the object refused or has no value: the plain stand-in ends it, as the plain path did
+                    or (not (ok and left ~= nil) and c.start and c.length and c.length - (now - c.start) <= 0) then
                     self.nextWork = HUGE
                     self:FeedIdle()
                     return
