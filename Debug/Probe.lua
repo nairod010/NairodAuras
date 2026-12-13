@@ -358,6 +358,8 @@ local DRIVERS = {
     { "conditions tick", function() return NS.Display and NS.Display.condFrame end, true },
     { "light layout flush", function() return NS.Display and NS.Display.lightFrame end, true },
     { "cast bar repark", function() return NS.Castbars and NS.Castbars.repark end, true },
+    -- (T-412) the one shared frame that ticks every bar (Render/Bars.lua)
+    { "bar driver", function() return NS.Display and NS.Display.barDriver end, true },
 }
 local SAMPLE_EVERY = 1
 local T = {
@@ -410,7 +412,13 @@ end
 local function Sample()
     local bars, other = 0, 0
     local D = NS.Display
-    if D and type(D.objs) == "table" then
+    -- (T-412) with the shared bar driver, D.RunningBars() is the number of bars it ticks (a plain number);
+    -- those bars are not scripts of their own, so they are shown apart and only the driver counts as a script
+    local shared = D and type(D.RunningBars) == "function"
+    if shared then
+        local ok, v = pcall(D.RunningBars)
+        if ok and type(v) == "number" and not issecret(v) then bars = v end
+    elseif D and type(D.objs) == "table" then
         for _, o in ipairs(D.objs) do
             if o.tickSet == true and Running(o.f) then bars = bars + 1 end
         end
@@ -418,7 +426,7 @@ local function Sample()
     for _, d in ipairs(DRIVERS) do
         if Running(d[2]()) then other = other + 1 end
     end
-    local n = bars + other
+    local n = shared and other or (bars + other)
     T.samples = T.samples + 1
     T.upSum, T.barSum, T.otherSum = T.upSum + n, T.barSum + bars, T.otherSum + other
     if n > T.upMax then T.upMax = n end
@@ -586,8 +594,9 @@ local function PrintWindow(print, now)
     -- (T-409) the once-a-second samples
     if T.samples > 0 then
         local s = T.samples
-        print(string.format("  OnUpdate scripts running (sampled each second, %d samples): avg %.1f, max %d per frame (bars %.1f, other drivers %.1f; the perf probe itself not counted)",
-            s, T.upSum / s, T.upMax, T.barSum / s, T.otherSum / s))
+        print(string.format("  OnUpdate scripts running (sampled each second, %d samples): avg %.1f, max %d per frame (drivers incl. the shared bar driver; the perf probe itself not counted)",
+            s, T.upSum / s, T.upMax))
+        print(string.format("    bars ticked by the driver: avg %.1f per frame", T.barSum / s))
         if #T.unreachable > 0 then
             print("    not reachable, not counted (frame is a local in its file): " .. table.concat(T.unreachable, ", "))
         end

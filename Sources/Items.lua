@@ -127,6 +127,7 @@ function I.UpdateAll(mode)
 end
 
 local ev = CreateFrame("Frame")
+I.frame = ev   -- (T-412) read by Debug/Probe.lua
 -- Item cooldowns: BAG_UPDATE_COOLDOWN is the item event; an equipped on-use item (a trinket) and
 -- the cooldown an item shares with others come with SPELL_UPDATE_COOLDOWN too, and nothing in
 -- the 12.2 documentation (only the generated API docs are at hand) says an item's cooldown never

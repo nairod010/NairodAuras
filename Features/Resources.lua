@@ -3332,6 +3332,7 @@ end)
 -- regen fill is read here, it moves between events.
 -- (T-401) the body is R.Poll, looked up each frame, so /mab perf start can time it (Debug/Probe.lua)
 local poll = CreateFrame("Frame")
+R.pollFrame = poll   -- (T-412) read by Debug/Probe.lua
 function R.Poll()
     if not NS.db then return end
     -- the text part is due about every TEXT_EVERY seconds (T-397), the fills every FILL_EVERY
