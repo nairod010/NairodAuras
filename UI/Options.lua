@@ -2020,18 +2020,8 @@ local function AuraCount(gid)
 end
 
 local function NewGroupOfKind(kind)
-    -- (T-267: "icons" / "bars" start from the default style, whose sizes are the screen's already)
-    local gid, styled = NS.AddGroup(nil, nil, Spec(), kind == "resources", kind)
-    local st = NS.StyleOf(gid)
-    NS.Edit(st, function(w)
-        if not styled then NS.Looks.ScaleStyle(w) end   -- from the defaults: the sizes of this screen
-        w.display = kind
-        if kind == "resources" then
-            w.height, w.spacing, w.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
-        end
-    end, "rebuild")
-    if kind == "resources" then NS.Set(NS.Group(gid), "name", "Resources", "none") end
-    NS.FlushSettings()      -- the group is built before it is selected and before the caller goes on (as the old Rebuild)
+    -- (T-361: the core makes it, styled and built: NS.NewGroup in Core/Data.lua)
+    local gid = NS.NewGroup(Spec(), kind)
     O.SelectGroup(gid)
     return gid
 end
@@ -5974,16 +5964,8 @@ local function Build()
     sep:SetHeight(1)
     local newGroup = UI.Button(side, "+ New group", (SIDE_W - 42) / 2, 24, function()
         local from = CurrentGroup()
-        local gid, styled = NS.AddGroup(nil, from, Spec(), nil, "bars")
-        -- a copy keeps its sizes; only a group from the defaults gets the screen's
-        -- (one from the default style has them already)
-        if not (from and NS.Group(from)) then
-            NS.Edit(NS.StyleOf(gid), function(w)
-                if not styled then NS.Looks.ScaleStyle(w) end
-            end, "rebuild")
-            NS.FlushSettings()      -- built before the group is selected (as the old Rebuild)
-        end
-        O.SelectGroup(gid)
+        -- (a copy keeps its sizes; one from the defaults gets the screen's: NS.NewGroup in Core/Data.lua)
+        O.SelectGroup(NS.NewGroup(Spec(), "bars", from))
     end)
     newGroup:SetPoint("BOTTOMLEFT", sep, "TOPLEFT", 4, 8)
     local addAura = UI.Button(side, "+ Add aura", (SIDE_W - 42) / 2, 24, function() O.ShowPage("add") end, "accent")
