@@ -1616,6 +1616,14 @@ end
 --     gcd = true,                   the GCD bar above the cast bar ("above" only), 10
 --                                high (Looks.GCDHeight), the look's GCD values;
 --     powerColor = {r, g, b},       default the power bar's blue;
+--     places = { main =, utility =, buffs =, tracked = },
+--                                   (opt-in, T-284) each nil (the row stays in the column)
+--                                   or { x =, y = }: the row's centre from the centre of
+--                                   the top resource bar (x right, y up, real UI units, the
+--                                   style's slot place with relTo "res"). The other rows keep
+--                                   their spots (the gap is not closed); the drawing grows
+--                                   so nothing is cut. "tracked" only with trackedAs = "bars".
+--                                   Ignored when no resource bar is drawn;
 --     box = { w =, h = },           the pane to fit in (default 510 x 290);
 --     k = number,                   the screen factor of the style's sizes (only
 --                                   with style = the player's own: the 150-420 limits
@@ -1624,6 +1632,10 @@ end
 --   lay:Set returns scale, w, h: the scale used (the largest that fits, at most
 --   maxScale, the sizes snapped to whole screen pixels at it) and the drawing's
 --   size in the box's units (scale applied).
+--   lay:Rects()                   -> rects, scale: after Set, the drawn rows { x, y, w, h } (main,
+--                                   utility, buffs, tracked; nil when not drawn) and the anchor bar
+--                                   (rects.anchor), from the top left of the lay frame's content,
+--                                   y down, in the box's units (scale applied)
 --   NS.Preview.LayoutSize(o)      -> w, h of the same drawing at scale 1
 ----------------------------------------------------------------------------
 
@@ -1631,8 +1643,11 @@ local Lay = {}
 Lay.__index = Lay
 
 local LAY = { maxScale = 1.3, buffs = 8, util = 8, per = 8, lines = 2, tracked = 3, barOffset = 60, extraMax = 6,
-    fitMin = 150, fitMax = 420, defaultBarW = 240 }          -- fitMin / fitMax / defaultBarW: as Layouts.lua Fit
+    fitMin = 150, fitMax = 420, defaultBarW = 240,           -- fitMin / fitMax / defaultBarW: as Layouts.lua Fit
+    -- the extra bars Resources.Stack() can return as the top one (o.places is measured from it)
+    anchorIds = { dominion = true, doomwinds = true, stagger = true, mana = true, souls = true, salvo = true } }
 local SAMPLE_N = { buffs = 4, main = 5, util = 3, tracked = 2 }
+local NOSHIFT = { x = 0, y = 0 }
 
 -- the class resource of the spec played: segments and colour, as the real class
 -- bar draws them (Resources.lua R.ClassSample); a spec without one: nil
@@ -1962,8 +1977,51 @@ local function Plan(o, S, f)
         P.tbX, P.tbBottom = right - P.tbW, bottom
         left, top = math.min(0, P.tbX), math.min(0, bottom - total)
     end
+
+    -- o.places (T-284, opt-in: the style designer): a row put somewhere by the player is drawn
+    -- at the centre of the top resource bar + { x, y } (x right, y up) instead of in the column.
+    -- The other rows keep their own spots (the gap is not closed). P.shift[key] = how far the
+    -- row moves from its spot; P.rects = every row's rectangle (before dx / dy), P.anchor the bar's.
+    local right, bottom = P.colW, colH
+    P.shift, P.rects = {}, {}
+    local anchor
+    for _, r in ipairs(P.xrows) do
+        if r.kind ~= "time" and r.e and LAY.anchorIds[r.e.id] then anchor = r; break end
+    end
+    anchor = anchor or P.rClass or P.rPower
+    if anchor then
+        P.anchor = { x = CenterX(P.barW), y = anchor.y, w = P.barW, h = anchor.h }
+    end
+    local places = type(o.places) == "table" and P.anchor and o.places or nil
+    local function Snap(v) return math.floor(v / px + 0.5) * px end
+    local function Put(key, row, w, h, curX, curY)
+        if not row or w <= 0 then return end
+        local p = places and places[key]
+        local x, y = curX, curY
+        if type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" then
+            local a = P.anchor
+            x = Snap(a.x + a.w / 2 + p.x - w / 2)
+            y = Snap(a.y + a.h / 2 - p.y - h / 2)
+            P.shift[key] = { x = x - curX, y = y - curY }
+        end
+        P.rects[key] = { x = x, y = y, w = w, h = h }
+    end
+    Put("main", P.rMain, mainW or 0, P.rMain and P.rMain.h or 0, CenterX(mainW or 0), P.rMain and P.rMain.y or 0)
+    Put("utility", P.rUtil, utilW, M.uh, CenterX(utilW), P.rUtil and P.rUtil.y or 0)
+    Put("buffs", P.rBuffs, buffsW, M.bh, CenterX(buffsW), P.rBuffs and P.rBuffs.y or 0)
+    if #tb > 0 then
+        local total = #tb * P.tbH + (#tb - 1) * P.tbGap
+        local x, y = P.tbX, P.tbBottom - total
+        Put("tracked", { y = y }, P.tbW, total, x, y)
+        local sh = P.shift.tracked
+        if sh then P.tbX, P.tbBottom = P.tbX + sh.x, P.tbBottom + sh.y end
+    end
+    for _, r in pairs(P.rects) do
+        left, top = math.min(left, r.x), math.min(top, r.y)
+        right, bottom = math.max(right, r.x + r.w), math.max(bottom, r.y + r.h)
+    end
     P.dx, P.dy = -left, -top
-    P.W, P.H = P.colW + P.dx, colH + P.dy
+    P.W, P.H = right + P.dx, bottom + P.dy
     return P
 end
 
@@ -2337,9 +2395,10 @@ function Lay:Set(o)
             local line = math.floor((i - 1) / LAY.per)
             local inLine = math.min(LAY.per, n - line * LAY.per)
             local k = (i - 1) % LAY.per
-            local x = P.dx + P.CenterX(M.RowW(inLine, iw)) + k * (iw + M.gap)
+            local sh = P.shift[kind == "util" and "utility" or kind] or NOSHIFT
+            local x = P.dx + P.CenterX(M.RowW(inLine, iw)) + k * (iw + M.gap) + sh.x
             -- (the room between lines is the buff row's alone: T-154)
-            local y = P.dy + row.y + line * (ih + M.gap + (kind == "buffs" and M.room or 0))
+            local y = P.dy + row.y + sh.y + line * (ih + M.gap + (kind == "buffs" and M.room or 0))
             local slot
             if kind == "buffs" then
                 slot = { aura = true, len = 14 + (i * 5) % 11, off = i * 2.3, stacks = i == 2 or i == 5 }
@@ -2591,9 +2650,27 @@ function Lay:Set(o)
         self.act[#self.act + 1] = b
     end
     for i = #P.tb + 1, #self.tbars do self.tbars[i]:Hide() end
+    -- the rows' rectangles for lay:Rects (content units: from the frame's top left, y down)
+    local rects = {}
+    for key, r in pairs(P.rects) do
+        rects[key] = { x = P.dx + r.x, y = P.dy + r.y, w = r.w, h = r.h }
+    end
+    local a = P.anchor
+    if a then rects.anchor = { x = P.dx + a.x, y = P.dy + a.y, w = a.w, h = a.h } end
+    self.rects = rects
     self.since = 1
     self:Tick(0)
     return scale, P.W * scale, P.H * scale
+end
+
+-- The drawn rows after Set: { main =, utility =, buffs =, tracked =, anchor = }, each { x, y, w, h }
+-- from the top left of the lay frame's content (y down) in the box's units, and the scale.
+function Lay:Rects()
+    local out, s = {}, self.scale or 1
+    for key, r in pairs(self.rects or {}) do
+        out[key] = { x = r.x * s, y = r.y * s, w = r.w * s, h = r.h * s }
+    end
+    return out, s
 end
 
 function Lay:Tick(dt)
