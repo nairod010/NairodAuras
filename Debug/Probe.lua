@@ -843,22 +843,20 @@ local function PrintWindow(print, now)
     print("  untimed: Blizzard's aura-container code on our containers (UNIT_AURA inside the template), OnUpdate dispatch, GC steps and other addons; AddonPulse minus the timed total is the rest")
 end
 
--- (T-423) Sources/Container.lua's K.PerfCounts, if this build has it: a table { player, playerGroups, target,
--- targetGroups, clones, overlaySlots, gates } or the same seven values in that order
+-- (T-423) Sources/Container.lua's K.PerfCounts (T-422), if this build has it: one table with cp / gp (player
+-- containers / groups), ct / gt (target), clones, cloneGroups, ovl (overlay slots), gates, buttons
 local function PrintContainerCounts(print)
     local K = NS.Containers
     if not (K and type(K.PerfCounts) == "function") then return end
-    local ok, a, b, c, d, e, f, g = pcall(K.PerfCounts)
+    local ok, t = pcall(K.PerfCounts)
     if not ok then
-        NS.Error("perf container counts", a)
+        NS.Error("perf container counts", t)
         return
     end
-    if type(a) == "table" then
-        a, b, c, d, e, f, g = a.player, a.playerGroups, a.target, a.targetGroups, a.clones, a.overlaySlots, a.gates
-    end
+    if type(t) ~= "table" then return end
     local function N(v) return (type(v) == "number" and not issecret(v)) and tostring(v) or "?" end
-    print(string.format("containers: player %s (groups %s), target %s (groups %s), clones %s, overlay slots %s, gates %s",
-        N(a), N(b), N(c), N(d), N(e), N(f), N(g)))
+    print(string.format("containers: player %s (groups %s), target %s (groups %s), clones %s (groups %s), overlay slots %s, gates %s, buttons %s",
+        N(t.cp), N(t.gp), N(t.ct), N(t.gt), N(t.clones), N(t.cloneGroups), N(t.ovl), N(t.gates), N(t.buttons)))
 end
 
 function NS.Perf()
