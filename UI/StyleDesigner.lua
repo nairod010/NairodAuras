@@ -87,14 +87,6 @@ local TEXT_OFF = { class = false, dominion = "none" }          -- (the others: "
 local function TextField(bar)
     return bar == "class" and "class.showText" or (bar == "dominion" and "dominion.count" or (bar .. ".text"))
 end
--- a scaled size's key: "souls.height" / "salvo.width" ... scale like "height" / "width" (the Styles keys scale at Apply)
-local function ScaleKey(key)
-    if type(key) ~= "string" then return key end
-    if NS.Looks.SCALED[key] then return key end
-    if key:find("%.height$") then return "height" end
-    if key:find("%.width$") then return "width" end
-    return key
-end
 
 local ROLE_ROW = {}                                            -- the same, the other way
 for row, role in pairs(ROW_ROLE) do ROLE_ROW[role] = row end
@@ -137,19 +129,7 @@ local function Stored(v, key)
     return v
 end
 
--- a table with its sizes scaled for the preview (a copy)
-local function ScaledCopy(t)
-    local L = Lib()
-    local out = {}
-    for key, v in pairs(t or {}) do
-        if type(v) == "table" then out[key] = Copy(v) else out[key] = Shown(v, ScaleKey(key)) end
-    end
-    return out
-end
-
-local function SizeOf(st)
-    return math.max(st.iconWidth or st.iconSize or 36, st.iconHeight or st.iconSize or 36)
-end
+local function SizeOf(st) return NS.Scale.IconSizeOf(st) end
 
 ----------------------------------------------------------------------------
 -- Starting points
@@ -607,46 +587,12 @@ function SD.New(parent, opts)
         local L, S = Lib(), Sty()
         local k = L.ScreenFactor()
         local by = S.SlotsByRole(work)
-        local function IconSt(slot)
-            local st = L.StyleFor("clean", "icons")
-            for key, v in pairs(slot.style or {}) do st[key] = Copy(v) end
-            for key in pairs(L.SCALED) do
-                if not key:find(".", 1, true) and type(st[key]) == "number" then st[key] = Shown(st[key], key) end
-            end
-            return st
-        end
-        local function BarSt(slot)
-            local st = L.StyleFor("clean", "bars")
-            for key, v in pairs(slot.style or {}) do st[key] = Copy(v) end
-            for key in pairs(L.SCALED) do
-                if not key:find(".", 1, true) and type(st[key]) == "number" then st[key] = Shown(st[key], key) end
-            end
-            return st
-        end
         local ess, utl, buf, trk = by.essential, by.utility, by.buffs, by.bars
-        local iconsOf = (ess and ess.display == "icons" and ess) or (utl and utl.display == "icons" and utl)
-            or (buf and buf.display == "icons" and buf) or nil
-        local si
-        if iconsOf then
-            si = IconSt(iconsOf)
-            if iconsOf == ess then
-                if utl and utl.display == "icons" then
-                    si.utilityStep = math.max(0, SizeOf(si) - SizeOf(IconSt(utl)))
-                end
-            elseif iconsOf == utl then
-                si.utilityStep = L.UtilityStep(k)
-                L.SetIconSize(si, SizeOf(si) + si.utilityStep)
-            end
-            if buf and buf.display == "icons" then
-                local b = IconSt(buf)
-                si.buffW, si.buffH = b.iconWidth or b.iconSize, b.iconHeight or b.iconSize
-            end
-        else
-            si = L.StyleFor("clean", "icons")
-        end
+        -- (T-380) the icons, bars and the res / cast / gcd values: the one mapping the welcome window uses too
+        -- (bare: only what the style holds; the preview itself falls back to the player's defaults)
+        local sty = NS.LookPicker.LayoutStyle(work, k, true)
         local o = {
-            style = { icons = si, bars = trk and BarSt(trk) or L.StyleFor("clean", "bars"),
-                res = ScaledCopy(work.res), cast = ScaledCopy(work.cast), gcd = ScaledCopy(work.gcd) },
+            style = sty,
             show = { main = ess ~= nil and ess.display == "icons", utility = utl ~= nil and utl.display == "icons",
                 buffs = buf ~= nil and buf.display == "icons", tracked = trk ~= nil },
             lists = cdm,                -- (an empty or missing list: the preview's own samples)
@@ -719,7 +665,7 @@ function SD.New(parent, opts)
                 if row then
                     local isIcons = s.display == "icons"
                     groups[#groups + 1] = { key = row, display = isIcons and "icons" or "bars",
-                        style = isIcons and IconSt(s) or BarSt(s), list = isIcons and icons or cdm.tracked,
+                        style = NS.LookPicker.SlotStyle(s, isIcons and "icons" or "bars", k), list = isIcons and icons or cdm.tracked,
                         place = PlaceEntry(s, row) }
                     grow[row] = GrowOf(s)
                 end
@@ -1321,7 +1267,7 @@ function SD.New(parent, opts)
         else
             w = math.max(40, math.min(800, Round(d.w0 + ddx)))
             local key = d.id .. ".height"
-            work.res[key] = Stored(hh, ScaleKey(key))
+            work.res[key] = Stored(hh, NS.LookPicker.ScaleKey(key))
             for _, bar in ipairs(RES_WIDTH_BARS) do work.res[bar .. ".width"] = Stored(w, "width") end
         end
         local label = ("%d x %d"):format(w, hh)
