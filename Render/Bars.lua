@@ -49,14 +49,25 @@ local function ShowFull(fill)
     fill:SetValue(1)
 end
 
+-- Does an ordinary bar (not a resource bar, not shown by the game's aura container) take a slot, if it is
+-- `active`? The one rule D.Layout shows bars by, and Bar:SetActive asks the same to see whether a flip of
+-- `active` can change anything (T-388).
+local function IdleShow(o, s, active)
+    return o.loaded and (D.preview or active or o.alwaysShow or not s.hideIdle) and true or false
+end
+
 function Bar:SetActive(on)
     if self.active == on then return end
     self.active = on
-    self.spark:SetShown(on and S(self).spark and not Icons(self))
+    local s = S(self)
+    self.spark:SetShown(on and s.spark and not Icons(self))
     -- options-window preview bars live outside the display's layout. A bar
     -- starting or ending changes who takes a slot, never where a group sits
-    -- (a group's box follows its loaded bars), so the light layout is enough.
-    if not self.preview then D.Layout(true) end
+    -- (a group's box follows its loaded bars), so the light layout is enough,
+    -- and only when the flip can change who is shown: a resource bar or a bar
+    -- the game's aura container shows does not depend on `active`.
+    if self.preview or self.resource or self.viaContainer then return end
+    if IdleShow(self, s, true) ~= IdleShow(self, s, false) then D.Layout(true) end
 end
 
 -- the clock drives the time text (and the fill for plain times) each frame
@@ -252,7 +263,7 @@ function Bar:FeedDuration(dur, interpolation, direction)
     if not ok then ShowFull(fill) end
     self.refused = nil
     self:Swipe(dur)
-    self:StartClock({ kind = "object", obj = dur, ends = self.feedingAura })
+    self:RunClock("object", dur, nil, nil, self.feedingAura)
     self:SetActive(true)
 end
 
@@ -302,11 +313,11 @@ function Bar:FeedTotem(dur, start, length)
     self.refused = nil
     if ok then
         self.cdPath = "duration object"
-        self:StartClock({ kind = "object", obj = dur, ends = true, start = plain and start or nil, length = plain and length or nil })
+        self:RunClock("object", dur, plain and start or nil, plain and length or nil, true)
     elseif plain then
         self.cdPath = "cast time + length"
         fill:SetMinMaxValues(0, length)
-        self:StartClock({ kind = "times", expires = start + length })
+        self:RunClock("times", nil, nil, nil, nil, start + length)
     else
         self.cdPath = "no timer (length unknown)"
         self:StopClock()
@@ -361,7 +372,7 @@ function Bar:FeedTimes(duration, expires)
     end
     self.fill:SetMinMaxValues(0, duration)
     self:Swipe(nil, expires - duration, duration)
-    self:StartClock({ kind = "times", expires = expires })
+    self:RunClock("times", nil, nil, nil, nil, expires)
     self:SetActive(true)
     self:Tick()
 end
@@ -1039,15 +1050,30 @@ local hold, layoutDue, placeDue = 0, false, false
 -- light = true: only who takes a slot (bars starting / ending); the groups are
 -- not placed again. Anything else (style, position, scale, preview, containers,
 -- a rebuild) asks for the full layout, which also places the groups.
-function D.Layout(light)
-    if hold > 0 then
-        layoutDue = true
-        if not light then placeDue = true end
-        return
-    end
+--
+-- (T-388) A light layout asked for outside a rebuild waits for the next OnUpdate of one frame (lightFrame)
+-- and runs once there, so many bars starting or ending in one frame cost one layout. WoW runs the
+-- OnUpdate scripts after the frame's events and before it draws. `now` (a rebuild's end) runs it at once;
+-- the full layout always does. lightDue / lightFull say what the waiting layout owes.
+local lightDue, lightFull, layoutBusy = false, false, false
+local placedT, slotsT, listPool = {}, {}, {}      -- (reused by every layout: emptied with wipe, never new tables)
+local lightFrame = CreateFrame("Frame")
+lightFrame:SetScript("OnUpdate", nil)
+local function FlushLight()
+    lightFrame:SetScript("OnUpdate", nil)
+    if not lightDue then return end
+    local full = lightFull
+    lightDue, lightFull = false, false
+    D.Layout(not full, true)
+end
+
+local function LayoutBody(light)
+    lightDue, lightFull = false, false           -- (this layout does what was owed)
     -- first who takes a slot in each group (centred icon rows need the count),
     -- then where each one goes
-    local placed = {}
+    local placed, slots = placedT, slotsT
+    wipe(placed)
+    wipe(slots)
     for _, o in ipairs(D.objs) do
         local s = S(o)
         local show
@@ -1059,15 +1085,20 @@ function D.Layout(light)
             -- the game's aura container shows these; ours are preview stand-ins
             show = o.loaded and D.preview
         else
-            show = o.loaded and (D.preview or o.active or o.alwaysShow or not s.hideIdle)
+            show = IdleShow(o, s, o.active)
         end
         o.f:SetShown(show)
         if D.groups[o.gid] and (show or not s.collapse) then
-            placed[o.gid] = placed[o.gid] or {}
-            table.insert(placed[o.gid], o)
+            local list = placed[o.gid]
+            if not list then
+                list = listPool[o.gid]
+                if not list then list = {} listPool[o.gid] = list end
+                wipe(list)
+                placed[o.gid] = list
+            end
+            list[#list + 1] = o
         end
     end
-    local slots = {}
     for gid, list in pairs(placed) do
         local G = D.groups[gid]
         local s = NS.StyleOf(gid)
@@ -1111,6 +1142,25 @@ function D.Layout(light)
     end
     -- the group boxes follow their content
     if not light then D.PlaceGroups() end
+end
+
+function D.Layout(light, now)
+    if hold > 0 then
+        layoutDue = true
+        if not light then placeDue = true end
+        return
+    end
+    if layoutBusy or (light and not now) then
+        -- already running (not re-entrant), or a light one that may wait for the frame's flush
+        lightDue = true
+        if not light then lightFull = true end
+        lightFrame:SetScript("OnUpdate", FlushLight)
+        return
+    end
+    layoutBusy = true
+    local ok, err = pcall(LayoutBody, light)
+    layoutBusy = false                           -- (also after an error: the next layout must run)
+    if not ok then error(err, 0) end
 end
 
 -- Sub-pixel alignment. Icon and bar sizes are whole screen pixels, but where a
@@ -1542,7 +1592,7 @@ local function ReleaseLayout()
     if hold > 0 then return false end
     local layout, place = layoutDue, placeDue
     layoutDue, placeDue = false, false
-    if layout then D.Layout(not place) elseif place then D.PlaceGroups() end
+    if layout then D.Layout(not place, true) elseif place then D.PlaceGroups() end
     return true
 end
 
