@@ -531,6 +531,56 @@ local function RunBuild(look, styleName)
 end
 G.RunBuild = RunBuild
 
+-- (T-360) "Keep my own look" (the welcome window's build): RunBuild calls this with the NEW group's live
+-- style. Copies every key of another spec's style (src; display stays) in place, then makes the sizes
+-- right for this kind of group with NS.Looks. Data only. info = { kind = the source group's kind
+-- ("utility" | "buffs" | ...), small = the source was a Utility group }.
+function G.CopyLook(style, src, key, info)
+    if not (style and src) then return end
+    local kind, small = info and info.kind, info and info.small
+    for k, v in pairs(src) do
+        if k ~= "display" then style[k] = type(v) == "table" and NS.CopyTable(v) or v end
+    end
+    -- The Buffs group's icons are smaller than the main ones (BuffSize). A Buffs group copied
+    -- from another spec's Buffs group (or a Utility group) keeps its size as it
+    -- is; from a main or plain icon group it becomes the smaller size; and a
+    -- main icon group copied from a Buffs group (nothing else to copy) grows back.
+    if key == "buffs" then
+        if kind == "utility" then
+            -- a Utility copy is a step too small: size from this spec's
+            -- Essential group (as Layouts does), else add the step back
+            local ess = NS.Layouts.CdmGroup("essential", NS.SpecKey())
+            local es = ess and NS.StyleOf(ess)
+            if es then
+                local w = es.iconWidth or es.iconSize or 36
+                local h = es.iconHeight or es.iconSize or 36
+                NS.Looks.SetIconSize(style, NS.Looks.BuffSize(math.max(w, h)))
+            else
+                NS.Looks.FromUtility(style)
+                NS.Looks.ToBuffs(style)
+            end
+        elseif kind ~= "buffs" then
+            NS.Looks.ToBuffs(style)
+        end
+    elseif key ~= "bars" and kind == "buffs" then
+        NS.Looks.FromBuffs(style)
+    elseif key == "essential" and kind == "utility" then
+        -- a main group copied from a Utility group (the other spec has
+        -- only that): the step back, so it is a main size
+        NS.Looks.FromUtility(style)
+    end
+    -- A Utility group copied from another spec's Utility group is already a
+    -- step smaller than that spec's Essential. Layouts takes the step off once
+    -- more when this spec has no Essential group to size it from (its own size
+    -- is the reference then): add the same step back (NS.Looks.FromUtility,
+    -- the step Layouts uses: 5 px, or round(5 * k) on a big screen, or the
+    -- held one) so the icons end up the same.
+    -- (the same test as Layouts uses: a group with no aura does not count)
+    if key == "utility" and small and NS.Layouts.CdmGroup("essential", NS.SpecKey()) == nil then
+        NS.Looks.FromUtility(style)
+    end
+end
+
 ----------------------------------------------------------------------------
 -- T-308: the quiet build. A spec with no bars, a default style set (and the tick in General > My style
 -- on) and a profile that already has auras: the spec is set up with that style without asking, and a

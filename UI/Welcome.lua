@@ -462,12 +462,6 @@ local function SourceStep()
     return nil
 end
 
--- does this spec have an Essential group? (Layouts sizes Utility from it)
-local function HasEssential()
-    -- the same test as Layouts uses: a group with no aura does not count
-    return NS.Layouts.CdmGroup("essential", NS.SpecKey()) ~= nil
-end
-
 -- groups exist, "Keep my own look": build what is ticked with the look you
 -- already have: a spec with no group of a kind takes it from your other specs
 local function KeepLook()
@@ -477,54 +471,13 @@ local function KeepLook()
         local style, isUtility, kind = OtherSpecStyle(card.key)
         sources[card.key], small[card.key], kinds[card.key] = style or false, isUtility == true, kind
     end
-    local function Copy(style, key)
-        local src = sources[key]
-        if not src then return end
-        for k, v in pairs(src) do
-            if k ~= "display" then style[k] = type(v) == "table" and NS.CopyTable(v) or v end
-        end
-        -- The Buffs group's icons are smaller than the main ones (BuffSize). A Buffs group copied
-        -- from another spec's Buffs group (or a Utility group) keeps its size as it
-        -- is; from a main or plain icon group it becomes the smaller size; and a
-        -- main icon group copied from a Buffs group (nothing else to copy) grows back.
-        if key == "buffs" then
-            if kinds[key] == "utility" then
-                -- a Utility copy is a step too small: size from this spec's
-                -- Essential group (as Layouts does), else add the step back
-                local ess = NS.Layouts.CdmGroup("essential", NS.SpecKey())
-                local es = ess and NS.StyleOf(ess)
-                if es then
-                    local w = es.iconWidth or es.iconSize or 36
-                    local h = es.iconHeight or es.iconSize or 36
-                    NS.Looks.SetIconSize(style, NS.Looks.BuffSize(math.max(w, h)))
-                else
-                    NS.Looks.FromUtility(style)
-                    NS.Looks.ToBuffs(style)
-                end
-            elseif kinds[key] ~= "buffs" then
-                NS.Looks.ToBuffs(style)
-            end
-        elseif key ~= "bars" and kinds[key] == "buffs" then
-            NS.Looks.FromBuffs(style)
-        elseif key == "essential" and kinds[key] == "utility" then
-            -- a main group copied from a Utility group (the other spec has
-            -- only that): the step back, so it is a main size
-            NS.Looks.FromUtility(style)
-        end
-        -- A Utility group copied from another spec's Utility group is already a
-        -- step smaller than that spec's Essential. Layouts takes the step off once
-        -- more when this spec has no Essential group to size it from (its own size
-        -- is the reference then): add the same step back (NS.Looks.FromUtility,
-        -- the step Layouts uses: 5 px, or round(5 * k) on a big screen, or the
-        -- held one) so the icons end up the same.
-        if key == "utility" and small[key] and not HasEssential() then
-            NS.Looks.FromUtility(style)
-        end
-    end
+    -- (T-360: the copy itself is the core's, G.CopyLook; RunBuild hands it the new group's live style)
     -- the copied sizes keep the step they have between Essential and Utility
     -- (Layouts Place and the add-back above both use the held step)
     NS.Looks.UseStep(SourceStep())
-    local okR, r = pcall(RunBuild, Copy)
+    local okR, r = pcall(RunBuild, function(style, key)
+        G.CopyLook(style, sources[key], key, { kind = kinds[key], small = small[key] })
+    end)
     NS.Looks.UseStep(nil)
     if not okR then
         G.SetBuilding(false)
