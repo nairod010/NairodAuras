@@ -518,8 +518,10 @@ end
 --   * a bar read at or after the last uncertain event (the named, charge and unanswered bars of that
 --     pass; bar.cdReadAt, a GetTime) already has the answer: skipped;
 --   * a bar that shows a cooldown (its start and length are secret in combat, so every read is a full
---     feed) is read at most once per RUN_GAP: a reset or cut that no event named shows up to RUN_GAP late
---     (it was up to 0.5 s). A swap-gated bar is always read (its replacement can come and go);
+--     feed) is read at most once per RUN_GAP, unless its plain end (bar.cdEnd) has come: then it is read
+--     at once. For a secret cooldown (no plain end) a reset, a cut or the natural end that no event
+--     named shows up to RUN_GAP late (it was up to 0.5 s): the one trade of this change, and RUN_GAP =
+--     0.5 gives the old latency back. A swap-gated bar is always read (its replacement can come and go);
 --   * every other bar (ready, or unanswered) is read: a cooldown shared with a spell just cast starts on
 --     it, and that must still show within 0.5 s. A ready bar's read is cheap: the signature skips its feed.
 -- Several uncertain events inside the 0.5 s window are one follow-up (one flag, one wake); the 4 s safety
@@ -531,7 +533,13 @@ local function FollowWants(bar, now)
     if bar.cdWant then return true end
     local at = bar.cdReadAt
     if at and at >= uncertainAt then return false end
-    if at and C.state[bar] == "cooldown" and not bar.swapGate and now - at < RUN_GAP then return false end
+    if C.state[bar] == "cooldown" then
+        -- a plain end that has come is read at once (what the sweep's Due does), whatever RUN_GAP says;
+        -- cdEnd is a plain number by construction (nil for a secret cooldown)
+        local e = bar.cdEnd
+        if e and now >= e then return true end
+        if at and not bar.swapGate and now - at < RUN_GAP then return false end
+    end
     return true
 end
 

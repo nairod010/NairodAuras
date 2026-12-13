@@ -257,6 +257,9 @@ function I.Sweep(now)
             if Due(bar, now) then due = true break end
         end
     end
-    if due then I.UpdateAll("sweep") end
+    if due then
+        I.causes.sweep = I.causes.sweep + 1
+        I.UpdateAll("sweep")
+    end
     if any then Wake():At(now + 0.5) end
 end
