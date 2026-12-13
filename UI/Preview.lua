@@ -2819,7 +2819,10 @@ function Lay:Set(o)
                         cb.fill:SetPoint("TOPLEFT", crb + off, -crb)
                         cb.fill:SetPoint("BOTTOMLEFT", crb + off, crb)
                     end
-                    cb.fill:SetWidth(math.max(px, math.floor(math.max(px, innerW - off) * 0.5 / px + 0.5) * px))
+                    -- (T-304) the fill's room is what the icon leaves: Tick grows it to innerW, so that is
+                    -- shortened too (else it ran past the bar's end, by the icon's width)
+                    cb.innerW = math.max(px, innerW - off)
+                    cb.fill:SetWidth(math.max(px, math.floor(cb.innerW * 0.5 / px + 0.5) * px))
                     if div > 0 then
                         local bc = cast.borderColor or { 0, 0, 0, 1 }
                         cb.iconDiv:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 1)
