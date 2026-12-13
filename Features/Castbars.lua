@@ -1077,6 +1077,7 @@ hidden:Hide()
 local origParent
 local blizzPending = false
 local repark = CreateFrame("Frame")
+CB.repark = repark   -- (T-412) read by Debug/Probe.lua
 repark:Hide()
 
 local function WantHidden()

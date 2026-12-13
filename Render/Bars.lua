@@ -102,6 +102,33 @@ end
 -- T-334: no garbage per call. The bar owns one clock table (its fields are written, never a
 -- new table) and one OnUpdate closure (made once, set again only after StopClock took it off).
 -- RunClock is the allocation-free form; StartClock(clock) copies a table the caller made.
+-- (T-408) One shared driver frame ticks every running bar (no OnUpdate script per bar). `running` is the
+-- list (swap-removed, never a new table per frame); a bar's nextWork is the GetTime() from which Bar:Tick has
+-- something to do (its plain end, its next text write, or every frame while its fill is moved in Lua), and
+-- driverNext the earliest of them all, so a frame where nothing is due costs one GetTime and one compare.
+-- Everything here is plain numbers; a secret time is only ever handed to the FontString inside Bar:Tick.
+local HUGE = math.huge
+local running, nRun, driverNext = {}, 0, 0
+function D.RunningBars() return nRun end         -- (T-411: /mab perf counts the running bars)
+local driver = CreateFrame("Frame")
+D.barDriver = driver                             -- (T-411: /mab perf reads whether its OnUpdate is on)
+local function DriverTick()
+    local now = GetTime()
+    if now < driverNext then return end
+    driverNext = HUGE
+    local m = HUGE
+    -- backwards: a Tick that idles its bar (StopClock) swaps the last one into its slot, which was done already
+    for i = nRun, 1, -1 do
+        local o = running[i]
+        if o then
+            if now >= o.nextWork then o:Tick() end
+            local nw = o.nextWork
+            if o.runIdx and nw < m then m = nw end
+        end
+    end
+    if driverNext == HUGE then driverNext = m end    -- (0 if a bar was fed or styled meanwhile: walk again)
+end
+
 function Bar:RunClock(kind, obj, start, length, ends, expires)
     local c = self.clockT
     if not c then
@@ -111,17 +138,15 @@ function Bar:RunClock(kind, obj, start, length, ends, expires)
     c.kind, c.obj, c.start, c.length, c.ends, c.expires = kind, obj, start, length, ends, expires
     self.clock = c
     self.textNext = 0                            -- a new clock writes its text on the first frame (Bar:Tick)
+    self.nextWork, driverNext = 0, 0
     -- a replaced cooldown shows no text of its own: cleared once here, Bar:Tick never writes it
     if self.hideOwnCooldown then self.time:SetText("") end
     if not self.tickSet then
-        local fn = self.tickFn
-        if not fn then
-            local o = self
-            fn = function() o:Tick() end
-            self.tickFn = fn
-        end
-        self.f:SetScript("OnUpdate", fn)
+        nRun = nRun + 1
+        running[nRun] = self
+        self.runIdx = nRun
         self.tickSet = true
+        if nRun == 1 then driver:SetScript("OnUpdate", DriverTick) end
     end
 end
 
@@ -132,8 +157,13 @@ end
 function Bar:StopClock()
     self.clock = nil
     if self.tickSet then
-        self.f:SetScript("OnUpdate", nil)
-        self.tickSet = false
+        local i, last = self.runIdx, running[nRun]
+        running[i] = last                        -- (swap-remove: the last bar takes the slot)
+        last.runIdx = i
+        running[nRun] = nil
+        nRun = nRun - 1
+        self.runIdx, self.tickSet = nil, false
+        if nRun == 0 then driver:SetScript("OnUpdate", nil) end
     end
 end
 
@@ -148,10 +178,26 @@ function Bar:Tick()
     local showText = self.tShow and not self.hideOwnCooldown
     local due = showText and now >= self.textNext
     if due then self.textNext = now + 0.1 end
-    if c.kind == "times" then
-        -- (plain expiry: its end is checked every frame; the fill is the game's (fillGame, T-405), else moved here)
+    -- (T-408) when this bar needs the driver again: a plain end (c.expires, or c.start + c.length, stored
+    -- plain by the feeds) and the next text write, or every frame while Lua moves its fill
+    local kind = c.kind
+    local nw
+    if kind == "object" then
+        nw = showText and self.textNext or HUGE
+    else
+        nw = kind == "times" and c.expires or (c.start + c.length)
+        if not self.fillGame then
+            nw = 0
+        elseif showText and self.textNext < nw then
+            nw = self.textNext
+        end
+    end
+    self.nextWork = nw
+    if kind == "times" then
+        -- (plain expiry: its end is checked when due; the fill is the game's (fillGame, T-405), else moved here)
         local left = c.expires - now
         if left <= 0 then
+            self.nextWork = HUGE                 -- (FeedIdle may leave the clock on: nothing more to do until a feed)
             self:FeedIdle()
             return
         end
@@ -161,7 +207,8 @@ function Bar:Tick()
         local done = now - c.start
         if done >= c.length then
             if not self.fillGame then self.fill:SetValue(c.length) end
-            if due then self.time:SetText("") end
+            if showText then self.time:SetText("") end
+            self.nextWork = HUGE                 -- (the clock stays, as before: nothing more to do until a feed)
             return
         end
         if not self.fillGame then self.fill:SetValue(done) end
@@ -169,6 +216,7 @@ function Bar:Tick()
     elseif c.kind == "object" and due then
         local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
         if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
+            self.nextWork = HUGE
             self:FeedIdle()
             return
         end
@@ -182,6 +230,7 @@ function Bar:Tick()
         if c.start and c.length then
             local rest = c.length - (now - c.start)
             if c.ends and rest <= 0 then
+                self.nextWork = HUGE
                 self:FeedIdle()
                 return
             end
@@ -908,6 +957,7 @@ function Bar:TickCache()
         self.tShow = OwnTimeText() and shown and true or false
     end
     self.textNext = 0
+    self.nextWork, driverNext = 0, 0             -- (T-408) the driver walks again: the text follows a restyle at once
 end
 
 function Bar:Style()
@@ -1149,6 +1199,7 @@ local hold, layoutDue, placeDue = 0, false, false
 local lightDue, lightFull, layoutBusy = false, false, false
 local placedT, slotsT, listPool = {}, {}, {}      -- (reused by every layout: emptied with wipe, never new tables)
 local lightFrame = CreateFrame("Frame")
+D.lightFrame = lightFrame                        -- (T-411: /mab perf)
 lightFrame:SetScript("OnUpdate", nil)
 local function FlushLight()
     lightFrame:SetScript("OnUpdate", nil)
@@ -1512,6 +1563,7 @@ end
 do
     local acc = 0
     local tick = CreateFrame("Frame")
+    D.condFrame = tick                           -- (T-411: /mab perf)
     tick:SetScript("OnUpdate", function(_, dt)
         acc = acc + dt
         if acc < 0.15 then return end
