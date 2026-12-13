@@ -43,7 +43,16 @@ local TEXT_NAME = { time = "Time text", stacks = "Stack count", name = "Name" }
 local function Round(v) return math.floor(v + 0.5) end
 local function Clamp60(v) return math.max(-60, math.min(60, v)) end     -- like the Text tab's sliders
 local SNAP, MOVE_MIN = 6, 3                                      -- px: snap distance; a drag starts after this
-local HINT = "Drag a row to place it. Places are used for new groups and for groups still where the setup put them."
+local HINT = "Drag a row to place it, its highlighted edge to change the way it grows, its corner to resize it. Right-click an empty spot or use + to add a group."
+
+-- T-293: the grow-direction edges and the resize corner of a group in the preview
+local GRIP_T, CORNER = 2, 8                                      -- the edge strip's thickness, the corner handle's size
+local ARROW_TEX = "Interface\\ChatFrame\\ChatFrameExpandArrow"   -- (points right)
+-- every style key a handle can change (all put back when a drag is cancelled)
+local GRIP_KEYS = { "growH", "growV", "grow", "perRow", "iconSize", "iconWidth", "iconHeight", "width", "height" }
+local GROW_TEXT = { RIGHT = "Grows right", LEFT = "Grows left", CENTER = "Grows from the center",
+    UP = "Grows up", DOWN = "Grows down" }
+local function Inside(x, y, w, h, mx, my) return mx >= x and mx <= x + w and my >= y and my <= y + h end
 
 local ROLE_ROW = {}                                            -- the same, the other way
 for row, role in pairs(ROW_ROLE) do ROLE_ROW[role] = row end
@@ -325,7 +334,10 @@ function SD.New(parent, opts)
     -- area is the page's width (W - 12) x layH: LAY_BASE_H (360) at 100 %, the "Preview size" slider
     -- scales it (and the largest scale of the drawing, maxScale 1.3 at 100 %).
     local PV_W, PV_TOP = W, -66
-    local layW = PV_W - 12
+    -- (T-291) a "screen map" in the right corner of the box: where the block of resource bars sits on the screen
+    local MAP_W, MAP_H = 160, 90
+    local layW = PV_W - 12 - MAP_W - 8
+    local RevealControls                    -- (defined with the controls, below)
     local layH = math.floor(LAY_BASE_H * SESS.pct / 100)
     local HEAD_H, STRIP_H, HINT_H = 16, 50, 22
     local PV_MAX_H = HEAD_H + math.floor(LAY_BASE_H * PCT_MAX / 100) + STRIP_H + 8     -- (the page is sized for the biggest)
@@ -337,6 +349,9 @@ function SD.New(parent, opts)
     UI.Text(pbox, "PREVIEW", 9, C.dim):SetPoint("TOPLEFT", 8, -6)
     local lay
     local hit                               -- the drag layer (below)
+    local drag                              -- the drag in progress (below): { key, kind, mx, my, rect, moved, ... }
+    local PaintPlus                         -- (T-292) the dashed "+" box under the last row (below)
+    local AddHere                           -- (T-292) add a group whose centre starts at a spot (after AddSlot)
     local strip = CreateFrame("Frame", nil, pbox)
     strip:SetPoint("BOTTOMLEFT", 6, 4)
     strip:SetSize(PV_W - 12, STRIP_H)
@@ -377,6 +392,72 @@ function SD.New(parent, opts)
     -- (from its top left), the scale of the drawing in the box and its size
     local pvRects, pvScale, pvW, pvH = {}, 1, 0, 0
     local pvTexts = {}                      -- (T-288) the texts' hit rectangles, the same units
+    local pvBars = {}                       -- (T-291) the bars' rectangles: cast, gcd, class, power, x1, x2, ...
+
+    -- T-291: the screen map. The block of resource bars as a small rectangle on a 160 x 90 screen; drag it to
+    -- set the style's resPos (snaps to the centre lines unless Shift is held).
+    local smap = CreateFrame("Frame", nil, pbox)
+    smap:SetPoint("TOPRIGHT", pbox, "TOPRIGHT", -6, -22)
+    smap:SetSize(MAP_W, MAP_H)
+    UI.Tex(smap, "BACKGROUND", { 0, 0, 0, 0.35 }):SetAllPoints()
+    UI.Outline(smap, C.line)
+    smap:EnableMouse(true)
+    local mapLbl = UI.Text(pbox, "SCREEN: the resource bars' place", 9, C.dim)
+    mapLbl:SetPoint("BOTTOMLEFT", smap, "TOPLEFT", 0, 3)
+    local mapV = UI.Tex(smap, "ARTWORK", { 1, 1, 1, 0.14 })
+    mapV:SetWidth(1)
+    mapV:SetPoint("TOP")
+    mapV:SetPoint("BOTTOM")
+    local mapH = UI.Tex(smap, "ARTWORK", { 1, 1, 1, 0.14 })
+    mapH:SetHeight(1)
+    mapH:SetPoint("LEFT")
+    mapH:SetPoint("RIGHT")
+    local sblock = CreateFrame("Frame", nil, smap)
+    sblock:SetFrameLevel(smap:GetFrameLevel() + 2)
+    UI.Tex(sblock, "BACKGROUND", C.accentSoft):SetAllPoints()
+    UI.Outline(sblock, C.accent)
+    local mapNote = UI.Text(pbox, "", 10, C.dim)
+    mapNote:SetPoint("TOPLEFT", smap, "BOTTOMLEFT", 0, -4)
+    mapNote:SetWidth(MAP_W)
+    mapNote:SetWordWrap(true)
+    local function MapScale() return MAP_W / math.max(1, UIParent:GetWidth()) end
+    -- the block's size in UI units: as wide as the bars, from the top of the highest to the bottom of the lowest
+    local function BlockSize()
+        local w, top, bot
+        for key, r in pairs(pvBars) do
+            if key ~= "cast" and key ~= "gcd" and pvScale > 0 then
+                w = math.max(w or 0, r.w / pvScale)
+                top, bot = math.min(top or r.y, r.y), math.max(bot or 0, r.y + r.h)
+            end
+        end
+        if not w then return 240, 24 end
+        return w, (bot - top) / pvScale
+    end
+    -- what the map shows: the drag, the style's own, the player's current one, else the default of the power bar
+    local function MapPos()
+        if drag and drag.resPos then return drag.resPos, true end
+        if work and type(work.resPos) == "table" then return work.resPos, true end
+        local S = Sty()
+        local live = S and S.ResPos and S.ResPos()
+        return live or { x = 0, y = -210 }, false
+    end
+    local function PaintMap()
+        if not work then return end
+        local p, set = MapPos()
+        local ms = MapScale()
+        local bw, bh = BlockSize()
+        local w, h = math.max(4, bw * ms), math.max(3, bh * ms)
+        sblock:ClearAllPoints()
+        sblock:SetPoint("CENTER", smap, "TOPLEFT", MAP_W / 2 + p.x * ms, -(MAP_H / 2 - p.y * ms))
+        sblock:SetSize(w, h)
+        sblock:SetAlpha(set and 1 or 0.45)
+        if not (drag and drag.kind == "map") then
+            mapV:SetVertexColor(1, 1, 1, 0.14)
+            mapH:SetVertexColor(1, 1, 1, 0.14)
+        end
+        mapNote:SetText(set and ("Block at X %d, Y %d"):format(Round(p.x), Round(p.y))
+            or "Not set: each player keeps their own place. Drag the block to set it.")
+    end
 
     -- T-282: the spec's real Cooldown Manager spells for the preview (names and icons from the catalog:
     -- not aura data). Read out of combat only: when the widget shows and when the spec changes, never on
@@ -534,6 +615,8 @@ function SD.New(parent, opts)
             lists = cdm,                -- (an empty or missing list: the preview's own samples)
             trackedAs = (trk and trk.display == "bars") and "bars" or "icons",
             castPlace = work.castPlace or "above",
+            -- (T-291) a free cast bar at its spot from the top resource bar
+            castPos = (work.castPlace == "free" and type(work.castPos) == "table") and work.castPos or nil,
             gcd = work.gcdOn == true,
             bars = { power = true, cast = true, class = true },
             k = k, maxScale = 1.3 * SESS.pct / 100, box = { w = layW, h = layH },
@@ -554,6 +637,19 @@ function SD.New(parent, opts)
         local places = {}
         for row, role in pairs(ROW_ROLE) do places[row] = PlaceEntry(by[role], row) end
         o.places = places
+        -- (T-293) how each row grows (the icons' growH / growV / perRow, the bars' grow): the preview draws
+        -- the items from that side. A style with icons in columns (iconFlow) is drawn as before.
+        local function GrowOf(slot)
+            local st, d = slot and slot.style or {}, NS.DEFAULTS.style
+            if st.iconFlow == "COLUMN" then return nil end
+            if slot.display == "icons" then
+                return { h = st.growH or d.growH or "RIGHT", v = st.growV or d.growV or "DOWN", per = st.perRow or d.perRow or 8 }
+            end
+            return { v = st.grow or d.grow or "DOWN" }
+        end
+        local grow = {}
+        for row, role in pairs(ROW_ROLE) do grow[row] = by[role] and GrowOf(by[role]) or nil end
+        o.grow = grow
         -- (T-288) the texts stand where the style's own text layout puts them; a style with none yet
         -- shows the player's current one (a copy: dragging a text starts the style's own from it)
         local own = type(work.looks) == "table" and work.looks.textLayout
@@ -571,6 +667,7 @@ function SD.New(parent, opts)
                     groups[#groups + 1] = { key = row, display = isIcons and "icons" or "bars",
                         style = isIcons and IconSt(s) or BarSt(s), list = isIcons and icons or cdm.tracked,
                         place = PlaceEntry(s, row) }
+                    grow[row] = GrowOf(s)
                 end
             end
             o.groups = groups
@@ -593,6 +690,7 @@ function SD.New(parent, opts)
         -- the rows' rectangles for the drag layer, from the layer's top left (the drawing is centred in it)
         wipe(pvRects)
         wipe(pvTexts)
+        wipe(pvBars)
         if ok then
             local rects, s = lay:Rects()
             pvScale = s
@@ -600,13 +698,19 @@ function SD.New(parent, opts)
             for key, r in pairs(rects) do
                 pvRects[key] = { x = ox + r.x, y = oy + r.y, w = r.w, h = r.h }
             end
+            for key, r in pairs((lay:BarRects())) do
+                pvBars[key] = { x = ox + r.x, y = oy + r.y, w = r.w, h = r.h }
+            end
             for _, t in ipairs((lay:TextRects())) do
                 pvTexts[#pvTexts + 1] = { row = t.row, kind = t.kind, key = t.key, x = ox + t.x, y = oy + t.y, w = t.w, h = t.h,
                     region = { x = ox + t.region.x, y = oy + t.region.y, w = t.region.w, h = t.region.h } }
             end
         end
+        local okM, errM = pcall(PaintMap)
+        if not okM then NS.Error("style designer", "map: " .. tostring(errM)) end
         local ok2, err2 = pcall(PaintChips)
         if not ok2 then NS.Error("style designer", "chips: " .. tostring(err2)) end
+        if PaintPlus then PaintPlus() end
     end
     do
         local since = 0
@@ -649,7 +753,44 @@ function SD.New(parent, opts)
     local guideH = UI.Tex(hit, "OVERLAY", C.accent)
     guideH:SetHeight(1)
     guideH:Hide()
-    local drag                                  -- { key, mx, my, rect, moved, ghost = { x, y, w, h } }
+
+    -- (T-293) the grow-direction edges and the resize corner: textures on a frame over the boxes, two sets
+    -- (the hovered group's and the picked one's), and a small label that follows the cursor while dragging
+    local gripF = CreateFrame("Frame", nil, hit)
+    gripF:SetAllPoints()
+    gripF:SetFrameLevel(hit:GetFrameLevel() + 3)
+    local function MakeGrip()
+        local g = {
+            h = UI.Tex(gripF, "OVERLAY", C.accent),          -- the edge strip a row grows from (left / right)
+            v = UI.Tex(gripF, "OVERLAY", C.accent),          -- (top / bottom)
+            m = UI.Tex(gripF, "OVERLAY", C.accent),          -- the centre marker (grows from the center)
+            c = UI.Tex(gripF, "OVERLAY", C.accent),          -- the resize corner
+            ah = gripF:CreateTexture(nil, "OVERLAY", nil, 1),
+            av = gripF:CreateTexture(nil, "OVERLAY", nil, 1),
+        }
+        for _, a in ipairs({ g.ah, g.av }) do
+            a:SetTexture(ARROW_TEX)
+            a:SetSize(10, 10)
+            a:SetVertexColor(unpack(C.accent))
+        end
+        for _, t in pairs(g) do t:Hide() end
+        return g
+    end
+    local grips = { MakeGrip(), MakeGrip() }
+    local gtip = CreateFrame("Frame", nil, hit)
+    gtip:SetFrameLevel(hit:GetFrameLevel() + 6)
+    gtip:SetSize(40, 18)
+    UI.Tex(gtip, "BACKGROUND", { 0, 0, 0, 0.85 }):SetAllPoints()
+    UI.Outline(gtip, C.accent)
+    local gtipText = UI.Text(gtip, "", 11, C.text)
+    gtipText:SetPoint("CENTER")
+    gtip:Hide()
+    local function HideGrips()
+        for _, g in ipairs(grips) do
+            for _, t in pairs(g) do t:Hide() end
+        end
+        gtip:Hide()
+    end
 
     local SlotFor = SlotOfRow                   -- (a row's slot: main or, T-287, an extra group)
     local function Cursor()
@@ -669,6 +810,26 @@ function SD.New(parent, opts)
         end
         return best
     end
+    -- T-291: the bars of the preview (cast, GCD, class, power, the extra resource rows): a click opens their
+    -- controls; the cast bar is dragged to a spot (free + castPos), any resource bar drags the whole block
+    local function BarAt(mx, my)
+        local best, bestArea
+        for key, r in pairs(pvBars) do
+            if mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h then
+                local area = r.w * r.h
+                if not bestArea or area < bestArea then best, bestArea = key, area end
+            end
+        end
+        return best
+    end
+    local function BarName(key)
+        if key == "cast" then return "Cast bar" end
+        if key == "gcd" then return "GCD bar" end
+        if key == "class" then return "Class resource" end
+        if key == "power" then return "Power bar" end
+        return "Resource bar"
+    end
+    local function BarKind(key) return key == "cast" and "cast" or (key == "gcd" and "gcd" or "res") end
     local function Put(f, x, y, w, h)
         f:ClearAllPoints()
         f:SetPoint("TOPLEFT", hit, "TOPLEFT", x, -y)
@@ -688,6 +849,7 @@ function SD.New(parent, opts)
     end
     local function Hide()
         hov:Hide(); ghost:Hide(); guideV:Hide(); guideH:Hide(); tvh:Hide(); tghost:Hide()
+        HideGrips()
         SetHint(nil)
     end
 
@@ -793,34 +955,256 @@ function SD.New(parent, opts)
         tvh:Hide()
     end
 
-    local function StopDrag(commit)
-        local d = drag
-        drag = nil
-        Hide()
-        KeysOn(false)
-        if d and d.text then EndText(d, commit) return end
-        if not d or not commit or not Free() or not work then return end
-        local slot = SlotFor(d.key)
-        if not slot then return end
-        if not d.moved then                       -- a click: pick that slot in the list
-            for i, s in ipairs(work.slots) do
-                if s == slot then sel = i; break end
-            end
+    -- T-291: the end of a drag that started on a bar or on the screen map. A click (no move) on a bar
+    -- opens its controls; a dragged cast bar becomes free at that spot; a dragged resource bar (or the
+    -- map's block) sets where the block of resource bars sits on the screen.
+    local function EndBar(d, commit)
+        needPaint = true
+        if not (commit and Free() and work) then return end
+        if d.kind ~= "map" and (not d.moved or d.kind == "gcd") then
+            part = BarKind(d.key)
+            sel = "res"
             UI.RefreshAll()
+            if RevealControls then RevealControls() end
             return
         end
-        local g, a = d.ghost, pvRects.anchor
-        if not g or pvScale <= 0 then return end
+        if not d.moved then return end
+        if d.kind == "cast" then
+            local g, a = d.ghost, pvRects.anchor
+            if not g or not a or pvScale <= 0 then
+                Say("The cast bar is placed from a resource bar, and none is shown.", true)
+                UI.RefreshAll()
+                return
+            end
+            work.castPlace = "free"
+            work.castPos = { x = Round(((g.x + g.w / 2) - (a.x + a.w / 2)) / pvScale),
+                y = Round(-((g.y + g.h / 2) - (a.y + a.h / 2)) / pvScale) }
+            Mark()
+            Say("Cast bar placed (free).")
+        elseif d.resPos then
+            work.resPos = { x = d.resPos.x, y = d.resPos.y }
+            Mark()
+            Say("Resource bars' place set. It moves the whole block, and every group that hangs from it.")
+        end
+        UI.RefreshAll()
+    end
+
+    ------------------------------------------------------------------------
+    -- (T-293) Grow edges and a resize corner on every group of the preview. The hovered group and the
+    -- picked one show a highlighted edge on the side they grow from (icons: left / right for growH, with a
+    -- centre marker for "from the center", and top / bottom for growV; bars: top / bottom for grow) with an
+    -- arrow the way it grows, and a small square at the bottom right corner. Dragging an edge sets the
+    -- direction (icons across: the left, middle and right third of the group; up / down: its top and bottom
+    -- half); dragging the corner resizes: icons change their size (Shift: icons per row), bars their width
+    -- and height. Everything writes the picked group's own style keys, the ones the controls show; Esc or a
+    -- right click puts them all back.
+    ------------------------------------------------------------------------
+    local hovGrip                               -- the row whose handles show because the cursor is on / near it
+    local function GripGeo(row)
+        local r, slot = pvRects[row], SlotFor(row)
+        local st = slot and slot.style
+        if not (r and type(st) == "table") or st.iconFlow == "COLUMN" then return nil end
+        local D = NS.DEFAULTS.style
+        local geo = { row = row, slot = slot, r = r, icons = slot.display == "icons" }
+        if geo.icons then
+            local h = st.growH or D.growH
+            geo.h = (h == "LEFT" or h == "CENTER") and h or "RIGHT"
+            geo.v = (st.growV or D.growV) == "UP" and "UP" or "DOWN"
+        else
+            geo.v = (st.grow or D.grow) == "UP" and "UP" or "DOWN"
+        end
+        return geo
+    end
+    -- which rows show their handles: the one being dragged, else the hovered one and the picked one
+    local function GripRows()
+        local out = {}
+        if drag then
+            if drag.grip then out[1] = drag.key end
+            return out
+        end
+        if hovGrip and pvRects[hovGrip] then out[#out + 1] = hovGrip end
+        local s = Slot()
+        local sr = s and RowOf(s)
+        if sr and sr ~= hovGrip and pvRects[sr] then out[#out + 1] = sr end
+        return out
+    end
+    -- "corner" | "h" | "v" when the point is on a handle of the group (the corner wins over the edges)
+    local function GripHit(geo, mx, my)
+        local r = geo.r
+        if Inside(r.x + r.w - 3, r.y + r.h - 3, CORNER + 2, CORNER + 2, mx, my) then return "corner" end
+        if geo.icons then
+            if geo.h == "CENTER" then
+                if Inside(r.x + r.w / 2 - 7, r.y - 7, 14, 12, mx, my) then return "h" end
+            else
+                local inset = math.min(8, r.h / 4)
+                local ex = geo.h == "RIGHT" and r.x + r.w or r.x
+                if Inside(ex - 4, r.y + inset, 8, r.h - 2 * inset, mx, my) then return "h" end
+            end
+        end
+        local inset = math.min(8, r.w / 4)
+        local ey = geo.v == "DOWN" and r.y + r.h or r.y
+        if Inside(r.x + inset, ey - 4, r.w - 2 * inset, 8, mx, my) then return "v" end
+        return nil
+    end
+    local function HandleAt(mx, my)
+        for _, row in ipairs(GripRows()) do
+            local geo = GripGeo(row)
+            local kind = geo and GripHit(geo, mx, my)
+            if kind then return { kind = kind, geo = geo } end
+        end
+        return nil
+    end
+    -- draws the handles of GripRows(); `hot` ({ kind, geo }) is the one under the cursor or being dragged
+    local function PaintGrips(hot)
+        local rows = GripRows()
+        for i, g in ipairs(grips) do
+            for _, t in pairs(g) do t:Hide() end
+            local geo = rows[i] and GripGeo(rows[i])
+            if geo then
+                local r = geo.r
+                local function Col(t, kind)
+                    local on = hot and hot.geo and hot.geo.row == geo.row and hot.kind == kind
+                    t:SetVertexColor(on and 1 or C.accent[1], on and 1 or C.accent[2], on and 1 or C.accent[3], 1)
+                end
+                local function At(t, x, y, w, h)
+                    t:ClearAllPoints()
+                    t:SetPoint("TOPLEFT", hit, "TOPLEFT", x, -y)
+                    t:SetSize(w, h)
+                    t:Show()
+                end
+                if geo.icons then
+                    if geo.h == "CENTER" then
+                        At(g.m, r.x + r.w / 2 - GRIP_T / 2, r.y - 5, GRIP_T, 9)
+                        Col(g.m, "h")
+                    else
+                        local right = geo.h == "RIGHT"
+                        At(g.h, right and (r.x + r.w - GRIP_T) or r.x, r.y, GRIP_T, r.h)
+                        Col(g.h, "h")
+                        At(g.ah, right and (r.x + r.w + 1) or (r.x - 11), r.y + r.h / 2 - 5, 10, 10)
+                        g.ah:SetRotation(right and 0 or math.pi)
+                        Col(g.ah, "h")
+                    end
+                end
+                local down = geo.v == "DOWN"
+                At(g.v, r.x, down and (r.y + r.h - GRIP_T) or r.y, r.w, GRIP_T)
+                Col(g.v, "v")
+                At(g.av, r.x + r.w / 2 - 5, down and (r.y + r.h + 1) or (r.y - 11), 10, 10)
+                g.av:SetRotation(down and -math.pi / 2 or math.pi / 2)
+                Col(g.av, "v")
+                At(g.c, r.x + r.w - 2, r.y + r.h - 2, CORNER, CORNER)
+                Col(g.c, "corner")
+            end
+        end
+    end
+    local function StartGrip(h, mx, my)
+        if pvScale <= 0 then return end
+        local geo = h.geo
+        local slot = geo.slot
+        local st, D = slot.style, NS.DEFAULTS.style
+        for i, s in ipairs(work.slots) do
+            if s == slot then sel = i; break end          -- (the controls follow the group)
+        end
+        local r = { x = geo.r.x, y = geo.r.y, w = geo.r.w, h = geo.r.h }
+        local d = { grip = h.kind, key = geo.row, slot = slot, st = st, icons = geo.icons, mx = mx, my = my, rect = r,
+            moved = false, wasDirty = dirty, old = {} }
+        for _, k in ipairs(GRIP_KEYS) do d.old[k] = st[k] end
+        if h.kind == "h" then
+            d.label = GROW_TEXT[geo.h]
+        elseif h.kind == "v" then
+            d.label = GROW_TEXT[geo.v]
+        elseif geo.icons then
+            d.size0 = Shown(SizeOf(st), "iconSize")
+            d.per0 = st.perRow or D.perRow or 8
+            d.iw = Shown(st.iconWidth or st.iconSize or 36, "iconWidth")
+            local ih = Shown(st.iconHeight or st.iconSize or 36, "iconHeight")
+            d.gap = Shown(st.iconSpacing or 4, "iconSpacing")
+            -- (how many icons across and lines down the group has now: a drag is shared out between them)
+            d.cols = math.max(1, Round((r.w / pvScale + d.gap) / math.max(1, d.iw + d.gap)))
+            d.lines = math.max(1, Round((r.h / pvScale + d.gap) / math.max(1, ih + d.gap)))
+        else
+            d.w0 = Shown(st.width or 220, "width")
+            d.h0 = Shown(st.height or 22, "height")
+            local gap = Shown(st.spacing or 2, "spacing")
+            d.n = math.max(1, Round((r.h / pvScale + gap) / math.max(1, d.h0 + gap)))
+        end
+        drag = d
+        KeysOn(true)
+    end
+    local function GripDragUpdate(d, mx, my)
+        local st = d.st
+        if not d.moved and (math.abs(mx - d.mx) >= MOVE_MIN or math.abs(my - d.my) >= MOVE_MIN) then d.moved = true end
+        local hot = { kind = d.grip, geo = GripGeo(d.key) }
+        PaintGrips(hot)
+        if not d.moved then return end
+        local r, label = d.rect, nil
+        if d.grip == "h" then
+            local t = (mx - r.x) / math.max(1, r.w)
+            local v = t < 1 / 3 and "LEFT" or (t > 2 / 3 and "RIGHT" or "CENTER")
+            label = GROW_TEXT[v]
+            if label ~= d.label then st.growH = v end
+        elseif d.grip == "v" then
+            local v = (my - r.y) < r.h / 2 and "UP" or "DOWN"
+            label = GROW_TEXT[v]
+            if label ~= d.label then
+                if d.icons then st.growV = v else st.grow = v end
+            end
+        else
+            for _, k in ipairs(GRIP_KEYS) do st[k] = d.old[k] end      -- (every update starts from the old values)
+            local ddx, ddy = (mx - d.mx) / pvScale, (my - d.my) / pvScale
+            if d.icons then
+                if IsShiftKeyDown() then                              -- icons per row, whole icons
+                    local per = math.max(1, math.min(20, d.per0 + Round(ddx / math.max(1, d.iw + d.gap))))
+                    st.perRow = per
+                    label = ("%d per row"):format(per)
+                else                                                  -- the icon size, in the proportions it has
+                    local delta = math.abs(ddx) >= math.abs(ddy) and ddx / d.cols or ddy / d.lines
+                    local size = math.max(12, math.min(128, Round(d.size0 + delta)))
+                    Lib().SetIconSize(st, Stored(size, "iconSize"))
+                    label = ("Icon size %d"):format(size)
+                end
+            else                                                      -- the bars' width and height (the sliders' limits)
+                local w = math.max(40, math.min(600, Round(d.w0 + ddx)))
+                local bh = math.max(4, math.min(60, Round(d.h0 + ddy / d.n)))
+                st.width, st.height = Stored(w, "width"), Stored(bh, "height")
+                label = ("%d x %d"):format(w, bh)
+            end
+        end
+        if label ~= d.label then
+            d.label = label
+            Mark()
+            UI.RefreshAll()
+        end
+        gtipText:SetText(label)
+        gtip:SetWidth(gtipText:GetStringWidth() + 14)
+        gtip:ClearAllPoints()
+        gtip:SetPoint("TOPLEFT", hit, "TOPLEFT", mx + 14, -(my + 16))
+        gtip:Show()
+        hov:Hide()
+    end
+    local function EndGrip(d, commit)
+        needPaint = true
+        if commit and Free() and work and d.moved then
+            Say(RowName(d.key) .. ": " .. tostring(d.label) .. ".")
+        elseif d.moved then                          -- Esc, a right click or combat: as it was
+            for _, k in ipairs(GRIP_KEYS) do d.st[k] = d.old[k] end
+            dirty = d.wasDirty
+        end
+        UI.RefreshAll()
+    end
+
+    -- Where a group's centre (cx, cy in the preview layer's units) is stored as its place: from the top
+    -- resource bar (T-284), with the T-286 fallback: Essential's centre (unless it is the group itself),
+    -- else the first other drawn row that doesn't hang from it; with no resource bar, from the fallback
+    -- directly. key: the group's row key. Returns false when there is nothing to measure from.
+    local function StorePlace(slot, key, cx, cy)
+        local a = pvRects.anchor
         -- (centre to centre from a rectangle, y up, UI units)
         local function Off(r)
-            return math.floor(((g.x + g.w / 2) - (r.x + r.w / 2)) / pvScale + 0.5),
-                math.floor(-((g.y + g.h / 2) - (r.y + r.h / 2)) / pvScale + 0.5)
+            return math.floor((cx - (r.x + r.w / 2)) / pvScale + 0.5), math.floor(-(cy - (r.y + r.h / 2)) / pvScale + 0.5)
         end
-        -- T-286: the fallback row: Essential (unless it is the dragged one), else the first other drawn
-        -- row of the style that doesn't hang from the dragged one
         local fb
-        local myRel = RelOfRow(d.key)
-        local function Hangs(s, hops)             -- does s hang (in the no-bar case) from the dragged slot?
+        local myRel = RelOfRow(key)
+        local function Hangs(s, hops)             -- does s hang (in the no-bar case) from this group?
             if not s or hops > 4 then return false end
             local st, p, base = PlaceState(s)
             local to, nextRow
@@ -835,7 +1219,7 @@ function SD.New(parent, opts)
             return Hangs(SlotOfRow(nextRow), hops + 1)
         end
         local function Usable(row)
-            local s = row ~= d.key and pvRects[row] and SlotFor(row) or nil
+            local s = row ~= key and pvRects[row] and SlotFor(row) or nil
             return s and not Hangs(s, 1) and row or nil
         end
         fb = Usable("main")
@@ -857,6 +1241,32 @@ function SD.New(parent, opts)
             local x, y = Off(pvRects[fb])
             slot.place = { point = "CENTER", relTo = RelOfRow(fb), relPoint = "CENTER", x = x, y = y }
         else
+            return false
+        end
+        return true
+    end
+
+    local function StopDrag(commit)
+        local d = drag
+        drag = nil
+        Hide()
+        KeysOn(false)
+        if d and d.grip then EndGrip(d, commit) return end
+        if d and d.text then EndText(d, commit) return end
+        if d and d.kind then EndBar(d, commit) return end
+        if not d or not commit or not Free() or not work then return end
+        local slot = SlotFor(d.key)
+        if not slot then return end
+        if not d.moved then                       -- a click: pick that slot in the list
+            for i, s in ipairs(work.slots) do
+                if s == slot then sel = i; break end
+            end
+            UI.RefreshAll()
+            return
+        end
+        local g = d.ghost
+        if not g or pvScale <= 0 then return end
+        if not StorePlace(slot, d.key, g.x + g.w / 2, g.y + g.h / 2) then
             Say("There is nothing to place it from yet.", true)
             UI.RefreshAll()
             return
@@ -909,6 +1319,7 @@ function SD.New(parent, opts)
         return x + (dx or 0), y + (dy or 0), vx, vy
     end
 
+    local MapDragUpdate                         -- (T-291, below)
     local function Update()
         if not (work and Free() and hit:IsVisible()) then
             if drag then StopDrag(false) end          -- (a text goes back as it was)
@@ -917,22 +1328,44 @@ function SD.New(parent, opts)
         end
         local mx, my = Cursor()
         if not mx then Hide() return end
+        if drag and drag.kind == "map" then
+            MapDragUpdate(drag)
+            return
+        end
+        if drag and drag.grip then
+            GripDragUpdate(drag, mx, my)
+            return
+        end
         if drag and drag.text then
+            HideGrips()
             TextDragUpdate(drag, mx, my)
             return
         end
         if drag then
+            HideGrips()
             if not drag.moved and (math.abs(mx - drag.mx) >= MOVE_MIN or math.abs(my - drag.my) >= MOVE_MIN) then
                 drag.moved = true
             end
-            if not drag.moved then return end
+            if not drag.moved or drag.kind == "gcd" then return end
             local r = drag.rect
             local x, y = r.x + (mx - drag.mx), r.y + (my - drag.my)
             local vx, vy
-            if not IsShiftKeyDown() then x, y, vx, vy = Snapped(drag.key, x, y, r.w, r.h) end
+            if drag.kind == "res" then
+                -- (T-291) the whole block moves: where it would sit on the screen, on the map too
+                local s0 = drag.start
+                local nx, ny = s0.x + (x - r.x) / pvScale, s0.y - (y - r.y) / pvScale
+                if not IsShiftKeyDown() then
+                    if math.abs(nx) <= 8 then nx = 0 end
+                    if math.abs(ny) <= 8 then ny = 0 end
+                end
+                drag.resPos = { x = Round(nx), y = Round(ny) }
+                PaintMap()
+            elseif not IsShiftKeyDown() then
+                x, y, vx, vy = Snapped(drag.key, x, y, r.w, r.h)
+            end
             drag.ghost = { x = x, y = y, w = r.w, h = r.h }
             Put(ghost, x, y, r.w, r.h)
-            ghost.label:SetText(RowName(drag.key))
+            ghost.label:SetText(drag.kind and BarName(drag.key) or RowName(drag.key))
             ghost:Show()
             hov:Hide()
             if vx then
@@ -951,6 +1384,24 @@ function SD.New(parent, opts)
             else
                 guideH:Hide()
             end
+            return
+        end
+        -- (T-293) the handles of the hovered and the picked group; one under the cursor lights up and wins
+        local over = RowAt(mx, my)
+        if over then
+            hovGrip = over
+        elseif hovGrip then
+            local hr = pvRects[hovGrip]
+            if not (hr and Inside(hr.x - 12, hr.y - 12, hr.w + 24, hr.h + 24, mx, my)) then hovGrip = nil end
+        end
+        local hg = HandleAt(mx, my)
+        PaintGrips(hg)
+        if hg then
+            tvh:Hide()
+            hov:Hide()
+            SetHint(hg.kind == "corner"
+                and "Drag the corner to resize. Shift: icons per row. Esc or a right click cancels."
+                or "Drag the edge to change the way it grows. Esc or a right click cancels.")
             return
         end
         -- (T-288) a text under the cursor wins over the row it stands on
@@ -972,23 +1423,176 @@ function SD.New(parent, opts)
             Put(hov, r.x, r.y, r.w, r.h)
             hov.label:SetText(RowName(row))
             hov:Show()
+            return
+        end
+        -- (T-291) a bar: its name, and what a click and a drag do
+        local bar = BarAt(mx, my)
+        if bar then
+            local r = pvBars[bar]
+            Put(hov, r.x, r.y, r.w, r.h)
+            hov.label:SetText(BarName(bar))
+            hov:Show()
+            SetHint(bar == "cast" and "Click to edit the cast bar. Drag it to place it (it becomes free)."
+                or (bar == "gcd" and "Click to edit the GCD bar."
+                or "Click to edit the resource bars. Drag to move the whole block, and everything that hangs from it."))
         else
             hov:Hide()
         end
     end
+    -- T-291: the screen map's drag (the block of resource bars): the cursor on the map, snapped to its centre lines
+    local function MapCursor()
+        local x, y = GetCursorPosition()
+        local s, l, t = smap:GetEffectiveScale(), smap:GetLeft(), smap:GetTop()
+        if not (x and y and s and s > 0 and l and t) then return nil end
+        return x / s - l, t - y / s
+    end
+    function MapDragUpdate(d)
+        local mx, my = MapCursor()
+        if not mx then return end
+        if not d.moved and (math.abs(mx - d.mx) >= MOVE_MIN or math.abs(my - d.my) >= MOVE_MIN) then d.moved = true end
+        if not d.moved then return end
+        local cx, cy = mx - d.gx, my - d.gy
+        local snapX, snapY = false, false
+        if not IsShiftKeyDown() then
+            if math.abs(cx - MAP_W / 2) <= SNAP then cx, snapX = MAP_W / 2, true end
+            if math.abs(cy - MAP_H / 2) <= SNAP then cy, snapY = MAP_H / 2, true end
+        end
+        local ms = MapScale()
+        d.resPos = { x = Round((cx - MAP_W / 2) / ms), y = Round(-(cy - MAP_H / 2) / ms) }
+        mapV:SetVertexColor(unpack(snapX and C.accent or { 1, 1, 1, 0.14 }))
+        mapH:SetVertexColor(unpack(snapY and C.accent or { 1, 1, 1, 0.14 }))
+        PaintMap()
+    end
     hit:SetScript("OnUpdate", Update)
-    hit:SetScript("OnMouseDown", function(_, button)
+
+    ------------------------------------------------------------------------
+    -- (T-292) Add a group right in the preview: a right click on an empty spot, or the dashed "+" box
+    -- under the last row, offers "Add icon group here" / "Add bar group here". The new group's centre
+    -- starts at that spot (a Custom place, like a drop).
+    ------------------------------------------------------------------------
+    local function OpenAddMenu(mx, my)
+        if not (work and Free()) then return end
+        UI.Menu(hit, function(menu)
+            if #work.slots >= MAX_SLOTS then
+                menu:CreateTitle("No room for more groups")     -- (the menu has no disabled entries)
+                return
+            end
+            menu:CreateButton("Add icon group here", function() AddHere("extraIcons", "icons", mx, my) end)
+            menu:CreateButton("Add bar group here", function() AddHere("extraBars", "bars", mx, my) end)
+        end, { cursor = true })
+    end
+    local PLUS_W, PLUS_H = 40, 22
+    local plus = CreateFrame("Button", nil, hit)
+    plus:SetSize(PLUS_W, PLUS_H)
+    plus:SetFrameLevel(hit:GetFrameLevel() + 2)
+    plus:Hide()
+    local plusDashes = {}
+    do
+        local function Seg(x, y, w, h)
+            local t = UI.Tex(plus, "BORDER", C.dim)
+            t:SetSize(w, h)
+            t:SetPoint("TOPLEFT", x, -y)
+            plusDashes[#plusDashes + 1] = t
+        end
+        local step = 4 + 3
+        for x = 0, PLUS_W - 1, step do
+            local w = math.min(4, PLUS_W - x)
+            Seg(x, 0, w, 1)
+            Seg(x, PLUS_H - 1, w, 1)
+        end
+        for y = 0, PLUS_H - 1, step do
+            local h = math.min(4, PLUS_H - y)
+            Seg(0, y, 1, h)
+            Seg(PLUS_W - 1, y, 1, h)
+        end
+    end
+    local plusGlyph = UI.Text(plus, "+", 14, C.dim)
+    plusGlyph:SetPoint("CENTER", 0, 0)
+    local function PlusColour(c)
+        for _, t in ipairs(plusDashes) do t:SetColorTexture(c[1], c[2], c[3], c[4] or 1) end
+        plusGlyph:SetTextColor(c[1], c[2], c[3], c[4] or 1)
+    end
+    plus:SetScript("OnEnter", function(self)
+        PlusColour(C.accent)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Add a group")
+        GameTooltip:Show()
+    end)
+    plus:SetScript("OnLeave", function()
+        PlusColour(C.dim)
+        GameTooltip:Hide()
+    end)
+    plus:SetScript("OnClick", function(self)
+        if not (work and Free()) then return end
+        OpenAddMenu(self.cx, self.cy)
+    end)
+    -- under the lowest drawn row, centred on the layout (inside the layer)
+    function PaintPlus()
+        if not (work and Free()) then plus:Hide() return end
+        local low = 0
+        for key, r in pairs(pvRects) do
+            if key ~= "anchor" then low = math.max(low, r.y + r.h) end
+        end
+        for _, r in pairs(pvBars) do low = math.max(low, r.y + r.h) end
+        local y = math.min(low + 8, layH - PLUS_H)
+        plus:ClearAllPoints()
+        plus:SetPoint("TOPLEFT", hit, "TOPLEFT", (layW - PLUS_W) / 2, -y)
+        plus.cx, plus.cy = layW / 2, y + PLUS_H / 2
+        plus:Show()
+    end
+
+    smap:SetScript("OnMouseDown", function(_, button)
         if not (work and Free()) then return end
         if button == "RightButton" then
             if drag then StopDrag(false) end
             return
         end
         if button ~= "LeftButton" or drag then return end
+        local mx, my = MapCursor()
+        if not mx then return end
+        local p, ms = MapPos(), MapScale()
+        local bw, bh = BlockSize()
+        local gx, gy = mx - (MAP_W / 2 + p.x * ms), my - (MAP_H / 2 - p.y * ms)
+        local outside = math.abs(gx) > math.max(4, bw * ms) / 2 or math.abs(gy) > math.max(3, bh * ms) / 2
+        if outside then gx, gy = 0, 0 end            -- (a click beside the block: it jumps to the cursor)
+        drag = { kind = "map", key = "res", mx = mx, my = my, gx = gx, gy = gy, moved = outside,
+            resPos = { x = p.x, y = p.y } }
+        KeysOn(true)
+    end)
+    smap:SetScript("OnMouseUp", function(_, button)
+        if button == "LeftButton" and drag and drag.kind == "map" then StopDrag(true) end
+    end)
+    hit:SetScript("OnMouseDown", function(_, button)
+        if not (work and Free()) then return end
+        if button == "RightButton" then
+            if drag then StopDrag(false) return end
+            -- (T-292) a right click on an empty spot: add a group there
+            local rx, ry = Cursor()
+            if rx and not (TextAt(rx, ry) or RowAt(rx, ry) or BarAt(rx, ry)) then OpenAddMenu(rx, ry) end
+            return
+        end
+        if button ~= "LeftButton" or drag then return end
         local mx, my = Cursor()
+        local grip = mx and HandleAt(mx, my)           -- (T-293) a handle wins over a row, a text and a bar
+        if grip then StartGrip(grip, mx, my) return end
         local text = mx and TextAt(mx, my)
         if text then StartText(text, mx, my) return end
         local row = mx and RowAt(mx, my)
-        if not row then return end
+        if not row then
+            -- (T-291) a bar: a click edits it, a drag places the cast bar / moves the block of resource bars
+            local bar = mx and BarAt(mx, my)
+            if bar then
+                local kind = BarKind(bar)
+                local start
+                if kind == "res" then
+                    local p = MapPos()
+                    start = { x = p.x, y = p.y }
+                end
+                drag = { key = bar, kind = kind, mx = mx, my = my, rect = pvBars[bar], moved = false, start = start }
+                KeysOn(true)
+            end
+            return
+        end
         drag = { key = row, mx = mx, my = my, rect = pvRects[row], moved = false }
         KeysOn(true)
     end)
@@ -1005,7 +1609,9 @@ function SD.New(parent, opts)
         end
     end)
     hit:SetScript("OnHide", function()
+        if drag and drag.grip then EndGrip(drag, false) end      -- (T-293) the values go back as they were
         drag = nil
+        hovGrip = nil
         Hide()
         KeysOn(false)
     end)
@@ -1126,6 +1732,27 @@ function SD.New(parent, opts)
         Mark()
         UI.RefreshAll()
     end
+    -- (T-292) add a group whose centre starts at (mx, my) in the preview layer; turns the extra groups on
+    AddHere = function(role, display, mx, my)
+        if not (work and Free()) or #work.slots >= MAX_SLOTS or not mx then return end
+        SESS.extras = true
+        if exTog and exTog.Refresh then exTog:Refresh() end
+        local n = #work.slots
+        AddSlot(role, display)
+        if #work.slots == n then return end
+        local slot = work.slots[#work.slots]
+        local cx, cy = mx, my
+        if not IsShiftKeyDown() and math.abs(cx - layW / 2) <= SNAP then cx = layW / 2 end
+        local row = RowOf(slot)
+        if row and pvScale > 0 and StorePlace(slot, row, cx, cy) then
+            Mark()
+            Say("Group added here. Drag it to move it.")
+        else
+            Say("Group added. There is nothing to place it from yet.", true)
+        end
+        needPaint = true
+        UI.RefreshAll()
+    end
     local function Has(role)
         for _, s in ipairs(work.slots) do if s.role == role then return true end end
         return false
@@ -1191,6 +1818,17 @@ function SD.New(parent, opts)
     local ctlHead = UI.Text(root, "", 13, C.text)
     ctlHead:SetPoint("TOPLEFT", 0, CY)
     local FORM_Y = CY - 24
+    -- T-291: a click on a bar of the preview picks its controls: scroll the page (the host's scroll
+    -- frame, found by walking up) so they are in view
+    function RevealControls()
+        local sf = page:GetParent()
+        while sf and not sf.SetVerticalScroll do sf = sf:GetParent() end
+        if not sf then return end
+        local top, at = page:GetTop(), ctlHead:GetTop()
+        if not (top and at) then return end
+        local max = sf:GetVerticalScrollRange() or 0
+        sf:SetVerticalScroll(math.max(0, math.min(max, top - at - 12)))
+    end
     local holders, forms = {}, {}
     local function Holder(id)
         local h = CreateFrame("Frame", nil, root)
@@ -1376,6 +2014,46 @@ function SD.New(parent, opts)
     local function Tbl(name) return function() return work and work[name] end end
     do
         local g = Holder("res")
+        -- (T-291) where the block of resource bars sits on the screen: the style's resPos, or nothing (each
+        -- player keeps their own); every group that hangs from the bars follows when the style is applied
+        local halfW, halfH = math.floor(UIParent:GetWidth() / 2), math.floor(UIParent:GetHeight() / 2)
+        local function SetRes(field, v)
+            if not (work and Free()) then return end
+            if type(work.resPos) ~= "table" then
+                local p = MapPos()
+                work.resPos = { x = p.x, y = p.y }
+            end
+            work.resPos[field] = v
+            Mark()
+        end
+        g:Row(function() return "Block position X" end, function(cell)
+            return UI.Slider(cell, -halfW, halfW, 1, function() return Round((MapPos()).x) end,
+                function(v) SetRes("x", v) end, 130)
+        end, function() return Free() and work ~= nil end)
+        g:Row(function() return "Block position Y" end, function(cell)
+            return UI.Slider(cell, -halfH, halfH, 1, function() return Round((MapPos()).y) end,
+                function(v) SetRes("y", v) end, 130)
+        end, function() return Free() and work ~= nil end)
+        g:Buttons({
+            { "Use my current position", function()
+                local S = Sty()
+                local p = S and S.ResPos and S.ResPos()
+                if p and work and Free() then
+                    work.resPos = { x = p.x, y = p.y }
+                    Mark()
+                else
+                    Say("There is no resource bar position to read here.", true)
+                end
+            end, function() return Free() and work ~= nil end, 190 },
+            { "Keep each player's own", function()
+                if work and Free() then work.resPos = nil; Mark() end
+            end, function() return Free() and work ~= nil and work.resPos ~= nil end, 170 },
+        })
+        g:Note(function()
+            return work and work.resPos
+                and "Block position: set. Applying the style moves the resource bars there, and every group that hangs from them."
+                or "Block position: not set. Each player keeps their own place (drag a bar in the preview, or the screen map, to set it)."
+        end, 30)
         local R = Rows(g, Tbl("res"), defaults.res)
         R.Slider("Power bar height", "power.height", 2, 60, 14)
         R.Slider("Class resource height", "class.height", 2, 60, 10)
@@ -1398,6 +2076,12 @@ function SD.New(parent, opts)
         W_.Drop("Where the cast bar goes", "castPlace", function()
             return { { "Above the resources", "above" }, { "Below the Utility row", "below" }, { "Free (drag it anywhere)", "free" } }
         end, "above", 220)
+        -- (T-291) a cast bar dragged in the preview is free at a spot from the resource bar; this clears it
+        g:Buttons({
+            { "Back to the automatic spot", function()
+                if work and Free() then work.castPos = nil; work.castPlace = "above"; Mark() end
+            end, function() return Free() and work ~= nil and work.castPlace == "free" and work.castPos ~= nil end, 200 },
+        })
         R.Slider("Height", "height", 2, 60, 20)
         R.Toggle("Class color", "classColor", false)
         R.Color("Color", "color", true, { 0.9, 0.73, 0.27, 1 })

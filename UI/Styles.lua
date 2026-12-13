@@ -14,6 +14,10 @@
 --                                   -- "doomwinds.", "dominion."): one look for every resource bar (T-273)
 --     cast = { ... }, gcd = { ... },-- Looks KEYS.cast / KEYS.gcd
 --     castPlace, gcdOn,             -- "above" | "below" | "free" and a boolean (Layouts.SetCast), or nil
+--     castPos = { x, y },           -- (T-291, optional) with castPlace "free": the cast bar's centre from the top
+--                                   -- resource bar's centre, y up, UI units (S.CastPos reads it from the profile)
+--     resPos = { x, y },            -- (T-291, optional) the base resource bar's centre from the screen's centre,
+--                                   -- UI units; nil: each player keeps their own place (S.ResPos reads it)
 --     looks = { textLayout, glowLook, pandemicLook },   -- copies, as Profiles.lua exports them; nil = leave
 --   }
 --   slot = {
@@ -400,6 +404,68 @@ local function CaptureSlots(tag, k)
     return slots
 end
 
+----------------------------------------------------------------------------
+-- T-291: where the cast bar and the block of resource bars sit
+--   style.castPos = { x, y }  with castPlace "free": the cast bar's centre from the top resource bar's
+--                             centre (y up, UI units; from Essential's group or the screen when no bar)
+--   style.resPos  = { x, y }  the base resource bar's centre from the screen's centre (UI units); the
+--                             other plain-placed bar (power, class) keeps its offset from it; nil = each
+--                             player keeps their own place
+-- Both optional: a style without them is applied exactly as before.
+----------------------------------------------------------------------------
+
+-- a plain place at the screen's centre (no frame, point CENTER): x, y, or nil
+local function CentreOf(p)
+    if type(p) ~= "table" or p.auto then return nil end
+    if (p.relTo ~= nil and p.relTo ~= "UIParent") or (p.point or "CENTER") ~= "CENTER"
+        or (p.relPoint or "CENTER") ~= "CENTER" then
+        return nil
+    end
+    if not (Plain(p.x or 0) and Plain(p.y or 0)) then return nil end
+    return p.x or 0, p.y or 0
+end
+
+-- the resource bars that are placed by themselves (not stacked on the one under them), the ones that are
+-- on now, lowest first: { { key, t = the bar's settings }, ... }
+local BASE_KEYS = { "power", "class" }
+local function BaseBars()
+    local out = {}
+    local R, res = NS.Resources, NS.db and NS.db.resources
+    if not (R and R.IsOn and type(res) == "table") then return out end
+    for _, key in ipairs(BASE_KEYS) do
+        local ok, on = pcall(R.IsOn, key)
+        if ok and on and type(res[key]) == "table" then out[#out + 1] = { key = key, t = res[key] } end
+    end
+    return out
+end
+
+-- the base resource bar's centre from the screen's, or nil (none on, or it hangs from something)
+function S.ResPos()
+    local base = BaseBars()[1]
+    if not base then return nil end
+    local x, y = CentreOf(base.t.pos)
+    if not x then
+        local d = NS.DEFAULTS and NS.DEFAULTS.resources and NS.DEFAULTS.resources[base.key]
+        if base.t.pos == nil and d then x, y = CentreOf(d.pos) end
+    end
+    if not x then return nil end
+    return { x = x, y = y }
+end
+
+-- the cast bar's offset from the top resource bar when it is a plain place hung there, or nil
+function S.CastPos()
+    local cb = NS.db and NS.db.castbars
+    local cast = cb and cb.cast
+    local p = cast and cast.pos
+    local top = NS.Resources and NS.Resources.Stack and NS.Resources.Stack()
+    if not (top and type(p) == "table" and not p.auto and p.relTo == top and p.point == "CENTER"
+        and (p.relPoint or "CENTER") == "CENTER" and Plain(p.x or 0) and Plain(p.y or 0)
+        and not cast.laid and not cast.toFree) then
+        return nil
+    end
+    return { x = p.x or 0, y = p.y or 0 }
+end
+
 function S.Capture(tag)
     local L = NS.Looks
     tag = tag or NS.SpecKey()
@@ -416,7 +482,13 @@ function S.Capture(tag)
     if NS.Layouts and NS.Layouts.CastState then
         local cs = NS.Layouts.CastState()
         if cs.castOn and cs.place then style.castPlace, style.gcdOn = cs.place, cs.gcdAuto == true end
+        -- (T-291) a cast bar kept at a spot from the resource bar is "free" with that spot
+        if cs.castOn and not cs.place then
+            local cp = S.CastPos()
+            if cp then style.castPlace, style.gcdOn, style.castPos = "free", false, cp end
+        end
     end
+    style.resPos = S.ResPos()
     local keys = (NS.Profiles and NS.Profiles.LOOK_KEYS) or LOOK_KEYS
     style.looks = {}
     for _, key in ipairs(keys) do
@@ -576,6 +648,58 @@ local function PlaceGroups(snap, tag, done)
     return gids
 end
 
+-- T-291: style.resPos puts the block of resource bars where the style says: the base bar there, the
+-- other plain-placed bar at its own offset from it. What was there is recorded first (snap.resPos).
+-- Only a style with a resPos does anything.
+local function ApplyResPos(snap, rp)
+    if type(rp) ~= "table" or not (Plain(rp.x) and Plain(rp.y)) then return end
+    local bars = BaseBars()
+    if #bars == 0 then return end
+    local D = NS.DEFAULTS and NS.DEFAULTS.resources
+    local function Def(key)
+        local d = D and D[key] and D[key].pos
+        return d and d.x or 0, d and d.y or 0
+    end
+    local bx, by = CentreOf(bars[1].t.pos)
+    if not bx then bx, by = Def(bars[1].key) end
+    snap.resPos = {}
+    for i, b in ipairs(bars) do
+        local ox, oy = 0, 0
+        if i > 1 then
+            local x, y = CentreOf(b.t.pos)
+            if not x then x, y = Def(b.key) end
+            ox, oy = x - bx, y - by
+        end
+        local set = { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = rp.x + ox, y = rp.y + oy }
+        snap.resPos[#snap.resPos + 1] = { t = b.t, old = b.t.pos, set = set }
+        b.t.pos = set
+    end
+    if NS.Resources then Try(NS.Resources.ApplyPositions) end
+end
+
+-- T-291: a free cast bar with style.castPos hangs from the top resource bar at that offset (Essential's
+-- group when no bar is shown, else the screen's centre). The cast bar's own keys are recorded first
+-- (snap.castPos) because Layouts.UndoCast only takes back a cast bar still at the screen's centre.
+local function ApplyCastPos(snap, style, tag, before)
+    local cp = style.castPos
+    if style.castPlace ~= "free" or type(cp) ~= "table" or not (Plain(cp.x) and Plain(cp.y)) then return end
+    local cast = NS.db.castbars and NS.db.castbars.cast
+    if type(cast) ~= "table" then return end
+    local rel = NS.Resources and NS.Resources.Stack and NS.Resources.Stack()
+    local pos
+    if rel then
+        pos = { point = "CENTER", relTo = rel, relPoint = "CENTER", x = cp.x, y = cp.y, box = true }
+        local U = NS.Unlock
+        if U and U.WouldLoop and U.WouldLoop("res:cast", rel) then pos = nil end
+    else
+        local g = NS.Layouts.CdmGroup and NS.Layouts.CdmGroup("essential", tag)
+        if g then pos = { point = "CENTER", relTo = "group:" .. g, relPoint = "CENTER", x = cp.x, y = cp.y, box = true } end
+    end
+    pos = pos or { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = cp.x, y = cp.y }
+    snap.castPos = { t = cast, old = before, set = pos }
+    cast.pos, cast.laid, cast.toFree = pos, nil, nil
+end
+
 local function Ready()
     if InCombatLockdown() then return false, "in combat" end
     if not (NS.db and NS.db.resources and NS.db.castbars) then return false, "not ready" end
@@ -598,6 +722,8 @@ local function DoApply(snap, style, tag, k)
         end
     end
     if NS.Layouts.SizeExtras then Try(NS.Layouts.SizeExtras, tag) end
+    -- (T-291) the block of resource bars where the style puts it, before the groups are laid out against it
+    ApplyResPos(snap, style.resPos)
     -- a group still exactly where a setup put it is laid out again for the new sizes (Layouts.Relay)
     snap.relay = NS.Layouts.Relay(tag)
     snap.fit = NS.Layouts.Refit(tag)
@@ -609,8 +735,12 @@ local function DoApply(snap, style, tag, k)
         if NS.Display and NS.Display.ApplyPositions then Try(NS.Display.ApplyPositions) end
     end
     if style.castPlace then
+        local cast0 = NS.db.castbars and NS.db.castbars.cast
+        local before = type(cast0) == "table" and { enabled = cast0.enabled, pos = cast0.pos, laid = cast0.laid,
+            toFree = cast0.toFree } or nil
         local okC, rec = pcall(NS.Layouts.SetCast, tag, style.castPlace, style.gcdOn)
         if okC then snap.cast = rec else NS.Error("styles", rec) end
+        if okC and before then Try(ApplyCastPos, snap, style, tag, before) end
     end
     Redraw()
     if snap.relay then NS.Layouts.Free(snap.relay.gids, { cast = snap.relay.cast ~= nil }) end
@@ -645,6 +775,11 @@ function S.Undo()
     local snap = snapshot
     snapshot = nil
     if snap.cast then Try(NS.Layouts.UndoCast, snap.cast) end
+    -- (T-291) the cast bar at its spot from the resource bar goes back (only while it is still the one we set)
+    local cp = snap.castPos
+    if cp and cp.t.pos == cp.set then
+        cp.t.enabled, cp.t.pos, cp.t.laid, cp.t.toFree = cp.old.enabled, cp.old.pos, cp.old.laid, cp.old.toFree
+    end
     -- (the places this Apply gave; the old tables were replaced, not changed, so they are as they were)
     for i = #snap.places, 1, -1 do
         local p = snap.places[i]
@@ -653,6 +788,12 @@ function S.Undo()
     NS.Layouts.UndoRelay(snap.relay)
     NS.Layouts.UndoSeparate(snap.stack)
     NS.Layouts.UndoFit(snap.fit)
+    -- (T-291) the resource bars the block position moved go back last: the fit and the separation
+    -- above put them back to where this Apply had them
+    for _, r in ipairs(snap.resPos or {}) do
+        if r.t.pos == r.set then r.t.pos = r.old end
+    end
+    if snap.resPos and NS.Resources then Try(NS.Resources.ApplyPositions) end
     for _, r in ipairs(snap.groups) do
         if NS.Group(r.gid) == r.g and r.g.style == r.style then
             for key in pairs(r.style) do r.style[key] = nil end

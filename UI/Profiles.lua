@@ -120,7 +120,8 @@ end
 -- header), values are plain (numbers that are real, strings, booleans, small tables), and a key that
 -- names a spell is dropped, so a style never carries one.
 local STYLE_TOP = { name = "string", from = "string", slots = "table", res = "table", cast = "table",
-    gcd = "table", castPlace = "string", gcdOn = "boolean", looks = "table" }
+    gcd = "table", castPlace = "string", gcdOn = "boolean", looks = "table",
+    castPos = "table", resPos = "table" }          -- (T-291: { x, y }, checked below)
 local SLOT_KEYS = { id = "string", role = "string", display = "string", style = "table", place = "table",
     sizeRule = "string", noBuild = "boolean" }       -- noBuild (T-278): a look for hand-made groups, not a group to create
 local FROM = { clean = true, compact = true, blank = true, capture = true }
@@ -163,6 +164,16 @@ local function CleanStyle(st)
         local v = st[key]
         if type(v) == want and key ~= "slots" and key ~= "looks" then out[key] = CleanValue(v, 1, budget) end
     end
+    -- (T-291) a spot is two real numbers and nothing else
+    for _, key in ipairs({ "castPos", "resPos" }) do
+        local p = out[key]
+        if type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" then
+            out[key] = { x = p.x, y = p.y }
+        else
+            out[key] = nil
+        end
+    end
+    if out.castPos and out.castPlace ~= "free" then out.castPos = nil end
     if out.name and #out.name > 40 then out.name = nil end
     if not (out.from and FROM[out.from]) then out.from = "capture" end
     out.slots = {}
