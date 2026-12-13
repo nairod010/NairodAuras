@@ -157,7 +157,7 @@ function Bar:UnbindText()
 end
 
 function Bar:BindText(obj)
-    if not self.tShow or self.hideOwnCooldown or obj == nil then
+    if not self.tShow or self.hideOwnCooldown or not (issecret(obj) or obj ~= nil) then
         self:UnbindText()
         return false
     end
@@ -266,7 +266,7 @@ function Bar:Tick()
                 local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
                 if (ok and Readable(left) and type(left) == "number" and left <= 0)
                     -- (T-440) the object refused or has no value: the plain stand-in ends it, as the plain path did
-                    or (not (ok and left ~= nil) and c.start and c.length and c.length - (now - c.start) <= 0) then
+                    or (not (ok and (issecret(left) or left ~= nil)) and c.start and c.length and c.length - (now - c.start) <= 0) then
                     self.nextWork = HUGE
                     self:FeedIdle()
                     return
