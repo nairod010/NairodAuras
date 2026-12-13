@@ -182,6 +182,20 @@ local hiding = false                             -- we are hiding it ourselves
 local building = false
 local HidePrompt = function() end                -- the "Set up this spec?" prompt (end of the file)
 
+-- T-327: the core reads flags, never this module: NS.guideState.shown (the window is on
+-- screen) and NS.previewWanted (its last screen shows sample timers; W.WantsPreview).
+-- Set from the places the window shows / hides / changes screen, and just before
+-- every UpdatePreview of the bars (PreviewNow).
+local function SyncFlags()
+    local shown = F ~= nil and F:IsShown() == true
+    if NS.guideState then NS.guideState.shown = shown end
+    NS.previewWanted = shown and state.step == 2
+end
+local function PreviewNow()
+    SyncFlags()
+    NS.Display.UpdatePreview()
+end
+
 local ev = CreateFrame("Frame")
 local EVENTS = { "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "CVAR_UPDATE",
     "COOLDOWN_VIEWER_DATA_LOADED", "COOLDOWN_VIEWER_TABLE_HOTFIXED", "TRAIT_CONFIG_UPDATED" }
@@ -315,7 +329,7 @@ local function OpenAdvanced()
         if active and not F:IsShown() then F:Show() end
         return
     end
-    NS.Display.UpdatePreview()
+    PreviewNow()
     W.WatchCooldownWindow()
 end
 
@@ -2290,6 +2304,7 @@ end
 -- redraw the current screen
 function W.Update()
     if not F then return end
+    SyncFlags()
     EnsureLists()
     if not state.partial then state.fresh = not HasAuras() end
     F.s1:SetShown(state.step == 1)
@@ -2317,7 +2332,7 @@ function W.Go(i)
     state.msg, state.stale, state.partial = i == 2 and state.keepMsg or nil, true, false
     state.keepMsg, state.resApplied = nil, false
     W.Update()
-    NS.Display.UpdatePreview()
+    PreviewNow()
 end
 
 -- (T-307) a click on the step bar: 1 Style, 2 What to show, 3 What next (only once reached)
@@ -2359,7 +2374,7 @@ local function Close()
     hiding = false
     active = false
     Listen(false)
-    NS.Display.UpdatePreview()
+    PreviewNow()
     FreeBuilt(false)                             -- a partial build left unfinished: nothing stays anchored
 end
 
@@ -2374,7 +2389,7 @@ local function GuideGone(how)
     resume = nil
     active = false
     Listen(false)
-    NS.Display.UpdatePreview()
+    PreviewNow()
     FreeBuilt(false)                             -- (a guide the game closes may come back: the groups are free all the same)
     local okKey, esc = pcall(IsKeyDown, "ESCAPE")
     if how == nil and (not okKey or esc) then
@@ -2550,10 +2565,10 @@ local function BuildWindow()
     F.skip:SetPoint("TOPRIGHT", F, "TOPLEFT", LEFT_W - 24, -(FOOT_Y - 6))
 
     -- any hide we didn't do ourselves is a "not finished" close
-    F:SetScript("OnHide", function() Dropped() NS.Display.UpdatePreview() end)
+    F:SetScript("OnHide", function() Dropped() PreviewNow() end)
     F:SetScript("OnShow", function()
         state.stale = true                       -- read the lists again when it shows
-        NS.Display.UpdatePreview()
+        PreviewNow()
         W.Update()
     end)
 end
@@ -2754,7 +2769,7 @@ ev:SetScript("OnEvent", function(_, event, arg1)
             resume, hiding = "combat", true
             F:Hide()
             hiding = false
-            NS.Display.UpdatePreview()
+            PreviewNow()
         elseif resume == "settings" or resume == "unlocked" or resume == "cdm" or resume == "cdmback" then
             resume = "combat"
         end
@@ -2821,6 +2836,10 @@ local PROMPT_POLL, PROMPT_TRIES, PROMPT_NOTHING = 0.5, 40, 3
 local prompt, promptSpec                         -- the frame, the spec it asks about
 local promptKind = "spec"                        -- "spec" (a spec change) or "profile" (T-163: a new / empty profile)
 local profileOffer = false                       -- the new-profile offer is showing and not answered
+local function SetOffer(v)                       -- (the core reads NS.guideState.offerShown)
+    profileOffer = v
+    if NS.guideState then NS.guideState.offerShown = v == true end
+end
 local lastSpec                                   -- the spec we saw last (nil: not known yet)
 local pending, pollToken, tries, nothing = nil, 0, 0, 0
 
@@ -2920,7 +2939,7 @@ local function BuildPrompt()
         return function()
             local key = promptSpec
             pending = nil
-            profileOffer = false                 -- (answered: nothing to bring back)
+            SetOffer(false)                      -- (answered: nothing to bring back)
             P:Hide()
             fn(key)
         end
@@ -2959,7 +2978,7 @@ local function BuildPrompt()
             -- the new-profile offer: gone when the profile is no longer due (auras, closed);
             -- hidden and brought back by the watch when a window or a fight comes in the way
             if not NS.WelcomeDue() then
-                profileOffer = false
+                SetOffer(false)
                 self:Hide()
             elseif WindowInTheWay() or InCombatLockdown() then
                 HidePrompt()
@@ -3191,7 +3210,7 @@ HidePrompt = function()
     -- loading screen): it was not answered, so the guide's watch offers it again when nothing
     -- is in the way (NS.MaybeOpenWelcome asks the same questions)
     if profileOffer then
-        profileOffer = false
+        SetOffer(false)
         NS.welcomeAutoTried = nil
         if NS.GuideWatch then NS.GuideWatch() end
     end
@@ -3206,7 +3225,7 @@ function W.OfferGuide()
     if profileOffer and prompt and prompt:IsShown() then return true end
     HidePrompt()                                 -- a spec-change prompt gives way: never two
     ShowPrompt(nil, "profile")
-    profileOffer = prompt ~= nil and prompt:IsShown()
+    SetOffer(prompt ~= nil and prompt:IsShown())
     if profileOffer then NS.welcomeAutoTried = true end   -- shown: the watch stops (HidePrompt re-arms)
     return profileOffer
 end

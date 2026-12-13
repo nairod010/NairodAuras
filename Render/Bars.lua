@@ -1585,9 +1585,9 @@ local function PreviewTick()
 end
 
 function D.UpdatePreview()
-    local want = (NS.Options and NS.Options.IsShown and NS.Options.IsShown()) or not NS.db.locked
+    local want = NS.optionsShown or not NS.db.locked
         -- the welcome window's last step shows the result with sample timers
-        or (NS.Welcome and NS.Welcome.WantsPreview and NS.Welcome.WantsPreview()) or false
+        or NS.previewWanted or false
     NS.Castbars.SetPreview(want)
     if NS.Resources.forceShow ~= want then
         NS.Resources.forceShow = want
@@ -1612,7 +1612,7 @@ end
 function D.SetLocked(on)
     if on then NS.Unlock.Exit() else NS.Unlock.Enter() end
     D.UpdatePreview()
-    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    NS.Fire("refresh")
 end
 
 -- A spell's look changed (talent, proc, pet, spec): re-read the icons of

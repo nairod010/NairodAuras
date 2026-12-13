@@ -148,7 +148,7 @@ local function Changed()
         T.cache = nil
         -- rebuild only when a bar's load result changed (a rebuild resets bars)
         if NS.Display and NS.Display.LoadChanged and NS.Display.LoadChanged() then NS.Display.Rebuild() end
-        if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+        NS.Fire("refresh")
     end)
 end
 

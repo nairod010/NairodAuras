@@ -5839,6 +5839,20 @@ end
 
 local function Build()
     win = CreateFrame("Frame", "MyAuraBarsOptions", UIParent)
+    -- NS.optionsShown follows our own Show / Hide calls (the core reads it, never NS.Options).
+    -- Not OnShow / OnHide: the game skips OnHide for a Hide() on a frame that is already
+    -- invisible (interface hidden with Alt-Z, then combat starts and hides it). Nothing may
+    -- call win:SetShown (the hooks would not see it).
+    hooksecurefunc(win, "Show", function() NS.optionsShown = true end)
+    -- (a hook runs after the OnShow / OnHide scripts, which set the flag themselves first, below;
+    -- the Hide hook also redraws the bars, because no OnHide ran for a Hide() on an invisible frame)
+    hooksecurefunc(win, "Hide", function()
+        -- (a normal Hide: OnHide already cleared the flag and redrew; only a flag still true needs it)
+        if NS.optionsShown then
+            NS.optionsShown = false
+            NS.Display.UpdatePreview()
+        end
+    end)
     win:SetSize(WIN_W, WIN_H)
     win:SetPoint("CENTER")
     win:SetFrameStrata("DIALOG")
@@ -6200,6 +6214,7 @@ local function Build()
     NS.Profiles.Toggle = function() O.Open("profiles") end
 
     win:SetScript("OnShow", function()
+        NS.optionsShown = true                   -- (first: UpdatePreview below reads it; the Show hook runs after this script)
         -- never both windows at once (the guide isn't finished by this)
         if NS.Welcome and NS.Welcome.Hide then NS.Welcome.Hide() end
         O.spec = NS.SpecKey()
@@ -6209,6 +6224,7 @@ local function Build()
         NS.Display.UpdatePreview()
     end)
     win:SetScript("OnHide", function()
+        NS.optionsShown = win:IsShown()          -- (still true when the interface was hidden, as O.IsShown said)
         NS.Display.UpdatePreview()
         -- really closed, not just hidden with the rest of the interface: the guide
         -- may come now if a new profile / switch / reset / delete made it due (NS.GuideMayBeDue)
@@ -6231,6 +6247,11 @@ function O.IsShown()
     return win ~= nil and win:IsShown()
 end
 
+-- what the core fires instead of calling us (Core.lua NS.Fire); function wrappers, so a
+-- later replacement of O.Refresh / O.ProfileChanged is still the one that runs
+NS.On("refresh", function() O.Refresh() end)
+NS.On("profileChanged", function() O.ProfileChanged() end)
+
 -- (the welcome window closes the options when it opens: never both at once)
 function O.Close()
     if win and win:IsShown() then win:Hide() end
@@ -6238,7 +6259,8 @@ end
 
 function O.Toggle()
     if not win then Build() end
-    win:SetShown(not win:IsShown())
+    -- (Show / Hide, not SetShown: the flag hooks below follow those two)
+    if win:IsShown() then win:Hide() else win:Show() end
 end
 
 -- open the window on a group's customisation (unlock mode's cog)
