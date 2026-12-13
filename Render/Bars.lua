@@ -264,12 +264,12 @@ function Bar:Tick()
                 end
             end
         else
-            step = (self.tFmt == "dec1" or self.tFmt == "mmss1") and 0.1 or 0.2
+            step = (self.tFmt == "dec1" or self.tFmt == "mmss1") and 0.1 or 0.25    -- (T-436: 0.25, was 0.2)
         end
         self.textNext = now + step
         self.nextWork = self.textNext
         if ok and (issecret(left) or left ~= nil) then
-            self.textPath = "duration object"
+            if self.textPath ~= "duration object" then self.textPath = "duration object" end
             local okT = pcall(NS.SetTimeText, self.time, self.tFmt, left)
             if okT then return end
             self.textPath = "duration object (text refused)"
@@ -340,10 +340,22 @@ function Bar:FeedIdle()
     self.refused = nil
     ClearTimer(self.fill)                        -- (an aura removed early: the game timer must not keep draining it)
     self.timerOn, self.fillGame = false, false
-    self.fill:SetMinMaxValues(0, 1)
-    self.fill:SetValue(0)
+    -- (T-436) a hidden fill (an icon, a resource bar) shows nothing: its range and value are not written;
+    -- TickCache writes them once if a restyle shows the fill again (fillSkipped)
+    if self.fill:IsShown() then
+        self.fillSkipped = nil
+        self.fill:SetMinMaxValues(0, 1)
+        self.fill:SetValue(0)
+    else
+        self.fillSkipped = true
+    end
     self.time:SetText("")
-    self.stk:SetText("")
+    -- the count is written empty once: only FeedIdle and the resource sample (stkEmpty = false there) write
+    -- it on a live bar; a preview bar's text is also set by the Preview panel, so it always clears
+    if self.preview or not self.stkEmpty then
+        self.stk:SetText("")
+        self.stkEmpty = true
+    end
     self:SetActive(false)
 end
 
@@ -863,6 +875,7 @@ function Bar:ResourceSample()
     end
     self.border:SetAlpha((on or not s.resHideMissing) and 1 or 0)
     self.stk:SetText(on and k or "")
+    self.stkEmpty = not on                       -- (T-436) see FeedIdle
     self.stk:SetShown(on and s.resShowCount ~= false)
 end
 
@@ -1015,6 +1028,12 @@ function Bar:TickCache()
     self.textNext = 0
     self.nextWork, driverNext = 0, 0             -- (T-408) the driver walks again: the text follows a restyle at once
     self.cdOn = nil                              -- (T-416) a restyle: the next cooldown feed applies grey, active and spark again
+    if self.fillSkipped and not self.active and self.fill:IsShown() then   -- (T-436) the fill is shown now: it was idle-skipped as hidden
+        self.fillSkipped = nil
+        ClearTimer(self.fill)
+        self.fill:SetMinMaxValues(0, 1)
+        self.fill:SetValue(0)
+    end
 end
 
 function Bar:Style()
