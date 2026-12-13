@@ -276,7 +276,7 @@ local function Restore(map)
         NS.Display.StyleAll()
         if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
     end
-    if (styled or #resized > 0) and NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    if styled or #resized > 0 then NS.Fire("refresh") end
     if U.SyncWidths then U.SyncWidths() end
     local L = NS.Layouts
     if L and L.StackChanged then L.StackChanged() end
@@ -729,7 +729,7 @@ function U.SetMatch(gid, on, adjust)
     if adjust ~= nil then g.match.adjust = adjust end
     U.SyncWidths()
     U.Refresh()
-    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    NS.Fire("refresh")
 end
 
 function U.Matching(gid)
@@ -829,7 +829,7 @@ function U.SetSize(gid, which, v)
     local L = NS.Layouts
     if L and L.StackChanged then L.StackChanged() end
     U.Refresh()
-    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    NS.Fire("refresh")
     return v
 end
 
@@ -924,6 +924,9 @@ function U.Enter()
         return
     end
     -- (the mover window opens the session: U.MoverEnter sets U.active, the lock and the snapshot)
+    -- the mover window comes with the options part: load it if it isn't there yet
+    -- (false in combat or when it can't load; one addon: it is always there)
+    if not U.MoverEnter then NS.EnsureOptions() end
     local f = U.MoverEnter
     if f then f() end
 end
@@ -952,7 +955,7 @@ function U.Exit()
     local close = U.MoverClose                   -- the window, picker, anchor lines and panel go
     if close then close() end
     NS.Display.UpdatePreview()
-    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    NS.Fire("refresh")
     for _, fn in ipairs(exitHooks) do xpcall(fn, geterrorhandler(), was == true) end
 end
 
