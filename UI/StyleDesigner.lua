@@ -1003,6 +1003,27 @@ function SD.New(parent, opts)
     -- down (as its sliders), a resource bar's 60 (as the Resources page).
     ------------------------------------------------------------------------
     local BX = {}                    -- (one local for these helpers: SD.New is near Lua's 200-locals limit)
+    -- (T-313) what a "Show text on" toggle shows for a style: its stored value, else what the preview draws
+    -- (the defaults: the class resource's text is off, the others on)
+    function BX.TextValue(res, key)
+        local v = type(res) == "table" and res[TextField(key)]
+        if v == nil then
+            if key == "class" then return false end
+            return TEXT_ON[key]
+        end
+        return v
+    end
+    -- the toggles show a value the style may not hold; Apply writes only keys the style has, so a save stores
+    -- every one the spec can show (the shown value: on, off or the stored mode)
+    function BX.FillText(copy)
+        if type(copy.res) ~= "table" then copy.res = {} end
+        for _, def in ipairs(TEXT_BARS) do
+            if TexBarHas(def.key) then
+                local f = TextField(def.key)
+                if copy.res[f] == nil then copy.res[f] = BX.TextValue(copy.res, def.key) end
+            end
+        end
+    end
     function BX.Label(t)
         if t.bar == "cast" then return t.part == "name" and "Spell name" or "Cast time" end
         for _, def in ipairs(TEXT_BARS) do
@@ -2402,8 +2423,7 @@ function SD.New(parent, opts)
                 lbl:SetPoint("LEFT", 0, 0)
                 lbl:SetWidth(112)
                 local tg = UI.Toggle(cell, function()
-                    local v = work and type(work.res) == "table" and work.res[TextField(def.key)]
-                    if v == nil then v = TEXT_ON[def.key] end
+                    local v = BX.TextValue(work and work.res, def.key)
                     return v ~= "none" and v ~= false
                 end, function(on)
                     if not (work and Free()) then return end
@@ -2505,6 +2525,7 @@ function SD.New(parent, opts)
         local S = Sty()
         local copy = Copy(work)
         copy.from = "capture"
+        BX.FillText(copy)
         local ok, why = S.Save(name, copy)
         if not ok then
             if why == "in combat" then Say(Why(why), true) else Say("Not saved: " .. tostring(why) .. ".", true) end
@@ -2566,6 +2587,7 @@ function SD.New(parent, opts)
             .. " and of the resource, cast and GCD bars. Groups you moved stay where they are.", "Apply", function()
             if InCombatLockdown() then Say(Why("in combat"), true) return end
             local copy = Copy(work)
+            BX.FillText(copy)                -- (T-313) what the toggles show is what Apply writes
             local ok, why = Sty().Apply(copy, tag)
             if ok then Say("Style applied.") else Say(Why(why), true) end
         end)

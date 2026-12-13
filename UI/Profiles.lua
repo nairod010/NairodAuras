@@ -197,6 +197,18 @@ local function CleanStyle(st)
     if type(out.res) == "table" and out.res["power.enabled"] ~= nil and type(out.res["power.enabled"]) ~= "boolean" then
         out.res["power.enabled"] = nil
     end
+    -- (T-313) a bar's text mode is a string; the class resource's text is a boolean
+    if type(out.res) == "table" then
+        for key, v in pairs(out.res) do
+            if type(key) == "string" then
+                if key == "class.showText" then
+                    if type(v) ~= "boolean" then out.res[key] = nil end
+                elseif (key:find("%.text$") or key == "dominion.count") and type(v) ~= "string" then
+                    out.res[key] = nil
+                end
+            end
+        end
+    end
     if type(out.cast) == "table" then
         for _, key in ipairs({ "showIcon", "iconRight" }) do
             if out.cast[key] ~= nil and type(out.cast[key]) ~= "boolean" then out.cast[key] = nil end
