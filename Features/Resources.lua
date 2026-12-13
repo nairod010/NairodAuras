@@ -1358,6 +1358,14 @@ local function SetPowerText(fs, mode, cur, pct, havePct)
     end
 end
 
+-- T-397: the number texts (power, mana, stagger, class count) are written at most every TEXT_EVERY
+-- seconds; the fills stay per frame so predicted regen is smooth. The poll works out textDue once
+-- per frame (GetTime against nextText: plain numbers, nothing is compared per value). textDue is
+-- true whenever the poll is not running, so every call from outside it (a layout, a spec change,
+-- a show, a tint refresh, an event) writes the text at once.
+local TEXT_EVERY = 0.1
+local textDue, nextText = true, 0
+
 -- A power fills a bar and its text: the power bar (the power the player has
 -- now) and the extra mana bar share this, so they look and smooth alike.
 -- cur / mx stay opaque: they only reach the bar and the text.
@@ -1379,6 +1387,7 @@ local function FillPower(F, cfg, pt, token)
     end
     UpdateLineColours(F, cur)
     FeedTints(F.key, 1, 0, mx, cur, s.smooth)
+    if not textDue then return end
     local mode = TextOf(pt, token, cfg.text)
     if mode == "none" then
         F.text:SetText("")
@@ -1515,7 +1524,7 @@ function R.UpdateStagger()
     -- the colour may be secret: only the plain flag is tested, never the colour
     local have, r, g, b, a = StaggerColor(cfg, st, mx)
     if have then sb:SetStatusBarColor(r, g, b, a) else sb:SetStatusBarColor(unpack(cfg.color)) end
-    SetStaggerText(F.text, cfg, st)
+    if textDue then SetStaggerText(F.text, cfg, st) end
 end
 
 -- The Doom Winds bar (the numbers come from DoomWinds.lua, all plain values; it
@@ -2180,7 +2189,7 @@ function R.UpdateClass()
     end
     UpdateLineColours(F, raw)
     -- the count: a secret number is fine to hand to the text as it is
-    if F.text:IsShown() then F.text:SetText(UnitPower("player", pt)) end
+    if textDue and F.text:IsShown() then F.text:SetText(UnitPower("player", pt)) end
 end
 
 ----------------------------------------------------------------------------
@@ -3286,6 +3295,14 @@ end)
 local poll = CreateFrame("Frame")
 poll:SetScript("OnUpdate", function()
     if not NS.db then return end
+    -- the text part is due about every TEXT_EVERY seconds (T-397); the fills run every frame
+    local now = GetTime()
+    if now >= nextText then
+        nextText = now + TEXT_EVERY
+        textDue = true
+    else
+        textDue = false
+    end
     local P, F = R.frames.power, R.frames.class
     local M, S = R.frames.mana, R.frames.stagger
     if M and M.anchor and M.anchor:IsShown() then R.UpdateMana() end
@@ -3298,6 +3315,7 @@ poll:SetScript("OnUpdate", function()
     end
     if P and P.anchor and P.anchor:IsShown() then R.UpdatePower() end
     if F and F.anchor and F.anchor:IsShown() and F.pt and F.pt ~= PT.Runes then R.UpdateClass() end
+    textDue = true      -- calls from outside the poll write the text at once
 end)
 
 function R.Init()

@@ -91,13 +91,20 @@ for _, e in ipairs({ "BAG_UPDATE_COOLDOWN", "BAG_UPDATE_DELAYED", "PLAYER_EQUIPM
     "SPELL_UPDATE_COOLDOWN", "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED" }) do
     if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then ev:RegisterEvent(e) end
 end
+-- T-397: events only mark the items dirty; one UpdateAll runs in the OnUpdate below on the same
+-- frame, however many events came (SPELL_UPDATE_COOLDOWN comes several times a second in combat)
+local dirty = false
 ev:SetScript("OnEvent", function()
-    if #I.bars > 0 then I.UpdateAll() end
+    dirty = true
 end)
 
 -- a cooldown ending raises no event of its own: check twice a second while one runs
 local elapsed = 0
 ev:SetScript("OnUpdate", function(_, dt)
+    if dirty then
+        dirty = false
+        if #I.bars > 0 then I.UpdateAll() end
+    end
     elapsed = elapsed + dt
     if elapsed < 0.5 then return end
     elapsed = 0

@@ -364,22 +364,32 @@ for _, e in ipairs({ "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "SPELLS_CH
         if e == "UNIT_PET" then ev:RegisterUnitEvent(e, "player") else ev:RegisterEvent(e) end
     end
 end
-local dirty = false      -- swap events: one update on the next frame
+-- T-397: every event only marks the bars dirty; the OnUpdate below runs one UpdateAll on the same
+-- frame (events come before OnUpdate), however many events came: ~9 passes a second in combat
+-- become at most one per frame. chargesSeen remembers a SPELL_UPDATE_CHARGES in the burst: the
+-- pass then runs with C.event = "SPELL_UPDATE_CHARGES" (CHARGES wins, see UpdateBar's two-charge
+-- rule), else C.event is nil. The old code ran one pass per event, in arrival order: with a
+-- COOLDOWN and a CHARGES event in one frame the final chargeFull was the CHARGES pass's in either
+-- order (after COOLDOWN-then-CHARGES it is 1; after CHARGES-then-COOLDOWN it stays 1 because the
+-- 0-hold needs chargeFull == 0), which is what one pass with event = CHARGES gives.
+local dirty = false
+local chargesSeen = false
 ev:SetScript("OnEvent", function(_, event)
-    if event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" or event == "SPELL_UPDATE_ICON" then
-        dirty = true
-    elseif #C.bars > 0 then
-        C.event = event
-        C.UpdateAll()
-        C.event = nil
-    end
+    dirty = true
+    if event == "SPELL_UPDATE_CHARGES" then chargesSeen = true end
 end)
 
 local elapsed = 0
 ev:SetScript("OnUpdate", function(_, dt)
     if dirty then
         dirty = false
-        if #C.bars > 0 then C.UpdateAll() end
+        local charges = chargesSeen
+        chargesSeen = false
+        if #C.bars > 0 then
+            C.event = charges and "SPELL_UPDATE_CHARGES" or nil
+            C.UpdateAll()
+            C.event = nil
+        end
     end
     elapsed = elapsed + dt
     if elapsed < 0.5 then return end
