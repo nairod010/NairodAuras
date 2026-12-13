@@ -156,6 +156,7 @@ end
 
 function Bar:StopClock()
     self.clock = nil
+    self.cdOn = nil                              -- (T-416) FeedIdle / FeedReady / FeedRange / Release: the next cooldown feed applies everything
     if self.tickSet then
         local i, last = self.runIdx, running[nRun]
         running[i] = last                        -- (swap-remove: the last bar takes the slot)
@@ -318,6 +319,7 @@ end
 function Bar:FeedValue(v)
     if not self.active then return end
     if Readable(v) and v == nil then return end
+    self.cdOn = nil                              -- (T-416)
     if self.timerOn then                         -- (after a timer feed: the plain value must take over)
         ClearTimer(self.fill)
         self.timerOn, self.fillGame = false, false
@@ -394,10 +396,17 @@ function Bar:FeedCooldown(dur, start, length)
         fill:SetValue(0)
         self:RunClock("object", dur)
     end
-    self:Swipe(dur, start, length)
+    self:Swipe(dur, start, length)               -- (every feed: the duration may have changed)
+    -- (T-416) a re-feed of a bar already shown this way (same path, grey on, active, spark set, nothing
+    -- restyled or fed otherwise since: cdOn) only refreshes the timer, the clock and the swipe above; the
+    -- driver ticks it next frame (RunClock resets its nextWork)
+    -- (ApplyGrey also reads `swapped`, which Cooldowns sets just before the feed: a change of it applies again)
+    if self.cdOn == self.cdPath and self.active == true and self.cdGrey == true
+        and self.cdOnSwap == (self.swapped == true) then return end
     self:Grey(true)
     self:SetActive(true)
     self.spark:SetShown(S(self).spark and not Icons(self))
+    self.cdOn, self.cdOnSwap = self.cdPath, self.swapped == true
     self:Tick()
 end
 
@@ -958,6 +967,7 @@ function Bar:TickCache()
     end
     self.textNext = 0
     self.nextWork, driverNext = 0, 0             -- (T-408) the driver walks again: the text follows a restyle at once
+    self.cdOn = nil                              -- (T-416) a restyle: the next cooldown feed applies grey, active and spark again
 end
 
 function Bar:Style()
