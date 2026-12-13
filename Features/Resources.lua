@@ -1376,12 +1376,9 @@ end
 -- poll. The poll works out textDue once per frame (GetTime against nextText: plain numbers, nothing
 -- is compared per value). textDue is true whenever the poll is not running, so every call from
 -- outside it (a layout, a spec change, a show, a tint refresh, an event) writes the text at once.
--- T-404: the poll fills at most every FILL_EVERY seconds (~30 Hz) and always when the text is due;
--- a power event sets nextFill = 0 for a fill in the same frame.
+-- T-426: the poll is a 30 Hz ticker (R.SyncPoll) that fills on every tick, only while a polled bar is shown.
 local TEXT_EVERY = 0.1
-local FILL_EVERY = 1 / 30
 local textDue, nextText = true, 0
-local nextFill = 0
 
 -- A power fills a bar and its text: the power bar (the power the player has
 -- now) and the extra mana bar share this, so they look and smooth alike.
@@ -1695,6 +1692,20 @@ local soulsDbg = { metaState = "?", darkState = "?", darkN = nil, whispState = "
     maxDark = nil, maxStar = nil, metaPlain = false, shown = "?", sure = true }
 local soulsDirty = false
 local soulsEv, soulsOn
+-- (T-426) the frame the one-frame souls redraw hangs on (see R.OnSoulsEvent); it is also the frame the
+-- Probe lists as the poll's (R.pollFrame). The poll itself is a 30 Hz C_Timer ticker, not a script here.
+local poll = CreateFrame("Frame")
+R.pollFrame = poll   -- (T-412) read by Debug/Probe.lua
+
+-- the one-frame OnUpdate: redraws the souls bar once, in the frame of the aura event (the OnUpdate
+-- runs after the event and before the draw), then removes itself. Nothing runs here between events.
+local function SoulsFlush()
+    poll:SetScript("OnUpdate", nil)
+    if soulsDirty then
+        soulsDirty = false
+        R.UpdateSouls()
+    end
+end
 
 -- One aura of the player: "none" (not there), "present" (+ its applications as a
 -- plain number, or nil when that is secret), "hidden" (the game hides this aura
@@ -1828,19 +1839,26 @@ function R.UpdateSouls()
     PaintSouls(F, cfg, S.value[meta], S.max[meta], meta, S.sure, DB().smooth)
 end
 
--- UNIT_AURA of the player, only while the bar is on
+-- UNIT_AURA of the player, only while the bar is on. (T-426) The handler is R.OnSoulsEvent, looked up
+-- at each event, so /mab perf can time it (Debug/Probe.lua). A change that concerns the bar arms the
+-- one-frame redraw above.
+function R.OnSoulsEvent(_, _, _, info)
+    local ok, yes = pcall(SoulsConcerns, info)
+    if not ok then
+        if NS.Error then NS.Error("Soul Fragments aura", yes) end
+        yes = true
+    end
+    if yes and not soulsDirty then
+        soulsDirty = true
+        poll:SetScript("OnUpdate", SoulsFlush)
+    end
+end
+
 function R.SoulsActive(on)
     if on then
         if not soulsEv then
             soulsEv = CreateFrame("Frame")
-            soulsEv:SetScript("OnEvent", function(_, _, _, info)
-                local ok, yes = pcall(SoulsConcerns, info)
-                if not ok then
-                    if NS.Error then NS.Error("Soul Fragments aura", yes) end
-                    yes = true
-                end
-                if yes then soulsDirty = true end
-            end)
+            soulsEv:SetScript("OnEvent", function(...) R.OnSoulsEvent(...) end)
         end
         if not soulsOn then
             soulsOn = true
@@ -3209,6 +3227,7 @@ function R.Layout()
     R.UpdateSouls()
     R.UpdateDoomWinds()
     R.UpdateDominion()
+    R.SyncPoll()    -- (T-426) the 30 Hz ticker follows what is shown
     if NS.Unlock.active then NS.Unlock.Refresh() end
 end
 
@@ -3246,6 +3265,7 @@ function R.ApplyShown()
     R.UpdateSouls()
     R.UpdateDoomWinds()
     R.UpdateDominion()
+    R.SyncPoll()    -- (T-426)
 end
 
 -- what a resource covers, for unlock mode
@@ -3297,14 +3317,15 @@ local CLASS_TOKEN = { SoulShards = "SOUL_SHARDS", ComboPoints = "COMBO_POINTS", 
     Chi = "CHI", ArcaneCharges = "ARCANE_CHARGES", Essence = "ESSENCE", Runes = "RUNES" }
 local tokenPt, tokenOfPt = nil, nil     -- the class pt the cached token belongs to
 
-ev:SetScript("OnEvent", function(_, event, unit, powerToken)
+-- (T-426) the handler is R.OnEvent, looked up at each event, so /mab perf can time it (Debug/Probe.lua)
+function R.OnEvent(_, event, unit, powerToken)
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
         -- T-404: the class points are whole numbers that change only with this event, so they
         -- are fed here and no longer every frame; any other power asks the poll for a fill now
         -- (the 30 Hz poll would catch it within 33 ms anyway). The token is compared only when
         -- it is a plain string; a secret or missing token feeds both, as before.
         local F = R.frames.class
-        local isClass, isOther = true, true
+        local isClass = true
         if F and F.pt and not issecret(powerToken) and type(powerToken) == "string" then
             if tokenPt ~= F.pt then
                 tokenPt = F.pt
@@ -3312,11 +3333,11 @@ ev:SetScript("OnEvent", function(_, event, unit, powerToken)
             end
             if tokenOfPt then
                 isClass = powerToken == tokenOfPt
-                isOther = not isClass
             end
         end
         if isClass and F and F.pt then R.UpdateClass() end
-        if isOther then nextFill = 0 end
+        -- (T-426) another power: the 30 Hz ticker fills it within 33 ms (it used to be asked for a
+        -- fill in this frame through nextFill)
     elseif event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_REGEN_DISABLED" then
         QueueShown()
     elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
@@ -3338,7 +3359,8 @@ ev:SetScript("OnEvent", function(_, event, unit, powerToken)
     else
         QueueLayout()
     end
-end)
+end
+ev:SetScript("OnEvent", function(...) R.OnEvent(...) end)
 
 -- About 30 times a second while a bar is shown (T-404; it was every frame): the
 -- game predicts regenerating power (energy, mana, focus, essence) between its
@@ -3349,11 +3371,11 @@ end)
 -- The class points are fed by their power event (above); only the essence
 -- regen fill is read here, it moves between events.
 -- (T-401) the body is R.Poll, looked up each frame, so /mab perf start can time it (Debug/Probe.lua)
-local poll = CreateFrame("Frame")
-R.pollFrame = poll   -- (T-412) read by Debug/Probe.lua
+-- (T-426) a C_Timer ticker (1/30 s) that runs only while a bar it fills is shown, not an OnUpdate on
+-- every frame. The Soul Fragments redraw is not here: its aura handler arms a one-frame OnUpdate on the
+-- poll frame (SoulsFlush). Every tick fills; the text part is due about every TEXT_EVERY seconds (T-397).
 function R.Poll()
     if not NS.db then return end
-    -- the text part is due about every TEXT_EVERY seconds (T-397), the fills every FILL_EVERY
     local now = GetTime()
     if now >= nextText then
         nextText = now + TEXT_EVERY
@@ -3361,24 +3383,45 @@ function R.Poll()
     else
         textDue = false
     end
-    -- Soul Fragments: one redraw at most per frame, after the auras changed
-    if soulsDirty then
-        soulsDirty = false
-        R.UpdateSouls()
-    end
-    if textDue or now >= nextFill then
-        nextFill = now + FILL_EVERY
-        local P, F = R.frames.power, R.frames.class
-        local M, S = R.frames.mana, R.frames.stagger
-        if M and M.anchor and M.anchor:IsShown() then R.UpdateMana() end
-        -- Stagger moves with each tick of the damage, not with an event of its own
-        if S and S.anchor and S.anchor:IsShown() then R.UpdateStagger() end
-        if P and P.anchor and P.anchor:IsShown() then R.UpdatePower() end
-        if F and F.regenAny and F.anchor and F.anchor:IsShown() then UpdateRegen(F) end
-    end
+    local P, F = R.frames.power, R.frames.class
+    local M, S = R.frames.mana, R.frames.stagger
+    if M and M.anchor and M.anchor:IsShown() then R.UpdateMana() end
+    -- Stagger moves with each tick of the damage, not with an event of its own
+    if S and S.anchor and S.anchor:IsShown() then R.UpdateStagger() end
+    if P and P.anchor and P.anchor:IsShown() then R.UpdatePower() end
+    if F and F.regenAny and F.anchor and F.anchor:IsShown() then UpdateRegen(F) end
     textDue = true      -- calls from outside the poll write the text at once
 end
-poll:SetScript("OnUpdate", function() R.Poll() end)
+
+-- the ticker's callback: made once; R.Poll is looked up at each tick (the Probe times it), and an error
+-- goes to NS.Error while the ticker goes on
+local function PollTick()
+    local ok, err = pcall(R.Poll)
+    if not ok and NS.Error then NS.Error("resources poll", err) end
+end
+
+-- is a bar that R.Poll fills shown now (the same tests as R.Poll)
+local function PollWanted()
+    local P, F = R.frames.power, R.frames.class
+    local M, S = R.frames.mana, R.frames.stagger
+    return (M and M.anchor and M.anchor:IsShown())
+        or (S and S.anchor and S.anchor:IsShown())
+        or (P and P.anchor and P.anchor:IsShown())
+        or (F and F.regenAny and F.anchor and F.anchor:IsShown())
+        or false
+end
+
+-- starts the ticker when a polled bar is shown, cancels it when none is; never two. Called where the
+-- shown state is decided (the end of R.Layout and R.ApplyShown).
+function R.SyncPoll()
+    if PollWanted() then
+        if not R.pollTicker then R.pollTicker = C_Timer.NewTicker(1 / 30, PollTick) end
+    elseif R.pollTicker then
+        R.pollTicker:Cancel()
+        R.pollTicker = nil
+        textDue = true      -- no poll: every call writes its text at once
+    end
+end
 
 function R.Init()
     -- new buff-colour slots start empty: fed once the container has configured them (T-203)
