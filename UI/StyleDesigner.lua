@@ -234,6 +234,33 @@ function SD.New(parent, opts)
     stripNote:SetPoint("TOPLEFT", 0, 0)
     local chips = {}
 
+    -- T-282: the spec's real Cooldown Manager spells for the preview (names and icons from the catalog:
+    -- not aura data). Read out of combat only: when the widget shows and when the spec changes, never on
+    -- a tick. An unreadable list (in combat, no Manager) keeps the last one; with none the preview draws its samples.
+    local cdm = {}                          -- { main =, utility =, buffs =, tracked = } lists of { name, icon }
+    local cdmStale = true
+    local CDM_KEYS = { main = "essential", utility = "utility", buffs = "buffs", tracked = "bars" }
+    local CDM_MAX = 16
+    local function ReadCdm()
+        if InCombatLockdown() or not (NS.Layouts and NS.Layouts.Entries) then return end
+        cdmStale = false
+        if NS.Catalog and NS.Catalog.Dirty then NS.Catalog.Dirty() end
+        for field, key in pairs(CDM_KEYS) do
+            local ok, list = pcall(NS.Layouts.Entries, key)
+            if ok and type(list) == "table" then
+                local items = {}
+                for _, e in ipairs(list) do
+                    if #items >= CDM_MAX then break end
+                    if type(e) == "table" then items[#items + 1] = { name = e.name, icon = e.icon } end
+                end
+                cdm[field] = items
+            end
+        end
+    end
+    local specEv = CreateFrame("Frame")
+    pcall(specEv.RegisterUnitEvent, specEv, "PLAYER_SPECIALIZATION_CHANGED", "player")
+    specEv:SetScript("OnEvent", function() cdmStale = true; needPaint = true end)
+
     local function ColorOf(c, d) return (type(c) == "table" and c) or d end
     -- the extra groups as small chips: a label, and sample icons or bars of their own style
     local function PaintChips()
@@ -272,7 +299,16 @@ function SD.New(parent, opts)
                         t.fill:ClearAllPoints()
                         t.fill:SetPoint("TOPLEFT", t.edge, "TOPLEFT", 1, -1)
                         t.fill:SetPoint("BOTTOMRIGHT", t.edge, "BOTTOMRIGHT", -1, 1)
-                        t.fill:SetTexture(134400)
+                        -- the i-th real icon (buffs, then Essential, then Utility); the question mark when none is known
+                        local icon
+                        local at = 0
+                        for _, field in ipairs({ "buffs", "main", "utility" }) do
+                            for _, e in ipairs(cdm[field] or {}) do
+                                at = at + 1
+                                if at == i then icon = e.icon end
+                            end
+                        end
+                        t.fill:SetTexture(icon or 134400)
                         t.fill:SetTexCoord(0.08, 0.92, 0.08, 0.92)
                         t.edge:Show()
                         t.fill:Show()
@@ -348,6 +384,7 @@ function SD.New(parent, opts)
                 res = ScaledCopy(work.res), cast = ScaledCopy(work.cast), gcd = ScaledCopy(work.gcd) },
             show = { main = ess ~= nil and ess.display == "icons", utility = utl ~= nil and utl.display == "icons",
                 buffs = buf ~= nil and buf.display == "icons", tracked = trk ~= nil },
+            lists = cdm,                -- (an empty or missing list: the preview's own samples)
             trackedAs = (trk and trk.display == "bars") and "bars" or "icons",
             castPlace = work.castPlace or "above",
             gcd = work.gcdOn == true,
@@ -360,6 +397,7 @@ function SD.New(parent, opts)
     function D:Paint()
         if not (work and root:IsVisible()) then return end
         needPaint = false
+        if cdmStale then ReadCdm() end          -- (out of combat only; in combat the last lists stay)
         if not lay then
             lay = NS.Preview.NewLayout(pbox)
             lay.frame:SetPoint("TOPLEFT", 6, -16)
@@ -376,7 +414,7 @@ function SD.New(parent, opts)
             since = since + dt
             if needPaint and since >= 0.05 then since = 0; D:Paint() end
         end)
-        root:SetScript("OnShow", function() needPaint = true end)
+        root:SetScript("OnShow", function() needPaint = true; cdmStale = true end)
     end
 
     ------------------------------------------------------------------------
