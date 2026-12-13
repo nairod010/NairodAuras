@@ -1832,11 +1832,7 @@ end
 -- window would not fit the screen (a small UI)
 local function FitScale()
     local want = NS.acct and NS.acct.optScale or 1
-    local h, w = F:GetHeight(), F:GetWidth()
-    local room = UIParent:GetHeight() - 80      -- the window sits 70 below the top
-    local s = math.min(want, room / math.max(1, h), (UIParent:GetWidth() - 40) / math.max(1, w))
-    s = math.max(0.5, s)
-    if math.abs(F:GetScale() - s) > 0.001 then F:SetScale(s) end
+    UI.FitWindow(F, want, { marginW = 40, marginH = 80 })   -- the window sits 70 below the top
 end
 
 -- redraw the current screen
