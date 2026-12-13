@@ -739,6 +739,21 @@ function U.Place(gid, side)
     U.Refresh()
 end
 
+-- (T-360) The mover's drag, every frame: writes the group's pos.x / pos.y in place (never replaces
+-- pos: the undo entries check it is the same table) and applies the places at once, because the
+-- mover reads the frames' rectangles right after. x, y are whole pixels already. Out of combat only
+-- (the movers pause in combat). Allocates nothing.
+function U.DragTo(gid, x, y)
+    if InCombatLockdown() then return false end
+    local g = Grp(gid)
+    local p = g and g.pos
+    if type(p) ~= "table" then return false end
+    NS.Set(p, "x", x, "none")
+    NS.Set(p, "y", y, "none")
+    ApplyAll()
+    return true
+end
+
 -- Typed X / Y (the selected mover's panel): whole pixels, either may be nil
 function U.SetXY(gid, x, y)
     local g = Grp(gid)

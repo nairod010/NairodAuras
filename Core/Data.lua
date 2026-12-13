@@ -692,6 +692,42 @@ function NS.AddGroup(name, copyFrom, tag, plain, display)
     return id, styled
 end
 
+-- (T-361) The options' one way to make a group by hand ("+ New group", "+ Make a ... group", "Debuffs on
+-- me"). kind: "bars" | "icons" | "resources" (nil: "bars"); copyFrom: a group to copy the look from (its
+-- sizes and display are kept as they are). With nothing to copy the new group starts from the default
+-- style (My style: its sizes are this screen's already) or else the plain defaults scaled to this screen
+-- (NS.Looks.ScaleStyle), gets display = kind, and a resource group gets its own height / spacing and the
+-- name "Resources". The bars are rebuilt once, after the style is set (a spec that is not the current one
+-- has nothing to rebuild), so the caller can select the group at once. Returns the new group's id,
+-- or nil when making it failed (logged in NS.Error; callers select nothing then).
+local function MakeHeld(tag, kind, copyFrom)
+    local resources = kind == "resources"
+    local src = copyFrom and db().groups[copyFrom]
+    local gid, styled = NS.AddGroup(resources and "Resources" or nil, copyFrom, tag, resources, kind)
+    if not src then
+        local ok, err = pcall(function()
+            local st = db().groups[gid].style
+            if not styled then NS.Looks.ScaleStyle(st) end    -- from the defaults: the sizes of this screen
+            st.display = kind
+            if resources then
+                st.height, st.spacing, st.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
+            end
+        end)
+        if not ok then NS.Error("newgroup", err) end      -- (the group exists: it keeps the style it has)
+    end
+    return gid
+end
+
+function NS.NewGroup(tag, kind, copyFrom)
+    local held = NS.holdRebuild
+    NS.holdRebuild = true                      -- AddGroup would rebuild before the style is set
+    local ok, gid = pcall(MakeHeld, tag, kind or "bars", copyFrom)
+    NS.holdRebuild = held                      -- always put back, also after an error
+    if not ok then NS.Error("newgroup", gid) return nil end
+    RebuildIfCurrent(tag)
+    return gid
+end
+
 -- A spec's last group can't go; its bars move to the spec's first group.
 -- (the last group can go too: its auras go with it)
 function NS.RemoveGroup(id, tag)

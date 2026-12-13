@@ -903,6 +903,34 @@ function Form:Finish()
     self.parent:SetHeight(-self.y + 12)
 end
 
+-- (T-355) the one window fit: the scale a window of w x h may have on this screen. want (default 1) is capped
+-- by the room left after marginW / marginH (0 = the whole screen), never below 0.5; step (e.g. 0.05) floors
+-- the cap to that step. UI.FitWindow sets it on the frame (only on a change) and, with keepOnScreen, keeps the
+-- frame's centre where it was, moved back inside the screen. Returns the scale.
+function UI.FitScale(w, h, want, marginW, marginH, step)
+    local fit = math.min((UIParent:GetWidth() - (marginW or 0)) / math.max(1, w),
+        (UIParent:GetHeight() - (marginH or 0)) / math.max(1, h))
+    if step then fit = math.floor(fit / step + 0.0001) * step end
+    return math.max(0.5, math.min(want or 1, fit))
+end
+
+function UI.FitWindow(frame, want, o)
+    o = o or {}
+    local s = UI.FitScale(o.w or frame:GetWidth(), o.h or frame:GetHeight(), want, o.marginW, o.marginH, o.step)
+    local old = frame:GetScale()
+    local cx, cy = frame:GetCenter()
+    if math.abs(old - s) > 0.001 then frame:SetScale(s) end
+    if o.keepOnScreen and cx and cy and old and old > 0 then
+        local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+        local hw, hh = frame:GetWidth() * s / 2, frame:GetHeight() * s / 2
+        local ux = math.max(hw, math.min(sw - hw, cx * old))
+        local uy = math.max(hh, math.min(sh - hh, cy * old))
+        frame:ClearAllPoints()
+        frame:SetPoint("CENTER", UIParent, "BOTTOMLEFT", ux / s, uy / s)
+    end
+    return s
+end
+
 -- scroll the form to a cell and flash it
 function UI.Reveal(entry)
     local cell = entry.cell

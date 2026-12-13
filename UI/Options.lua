@@ -50,12 +50,6 @@ local function CurrentGroup()
 end
 
 local function Style() return NS.StyleOf(CurrentGroup()) end
--- (a group matching its anchor's width re-fits after spacing / row changes)
-local function Restyle()
-    NS.Display.StyleAll()
-    if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
-    if NS.Unlock and NS.Unlock.QueueSync then NS.Unlock.QueueSync() end
-end
 -- What the Bar groups / Icon groups pages change: the selected group, or
 -- (O.editAll) every group of the spec shown that way.
 O.editAll = false
@@ -84,10 +78,12 @@ local function EditTargets()
 end
 local function OneGroup() return not (O.editAll and IsGroupPage(O.page)) end
 local function StyleGet(k) return function() return Style()[k] end end
-local function StyleSet(k)
+local function StyleSet(k, hint)
     return function(v)
-        for _, gid in ipairs(EditTargets()) do NS.StyleOf(gid)[k] = v end
-        Restyle()
+        local targets = EditTargets()
+        local styles = {}
+        for i = 1, #targets do styles[i] = NS.StyleOf(targets[i]) end
+        NS.SetEach(styles, k, v, hint or "style")
     end
 end
 
@@ -397,7 +393,7 @@ local rows, treeChild = {}, nil
 local drag = { from = nil }
 
 local function Folded()
-    NS.db.folded = NS.db.folded or {}
+    if not NS.db.folded then NS.Set(NS.db, "folded", {}, "none") end
     return NS.db.folded
 end
 
@@ -523,7 +519,7 @@ local function MakeRow(i)
     r.fold:SetScript("OnClick", function(self)
         local e = self:GetParent().entry
         local f = Folded()
-        f[e.gid] = not f[e.gid] or nil
+        NS.Set(f, e.gid, not f[e.gid] or nil, "none")
         UI.RefreshAll()
     end)
     r.del = CreateFrame("Button", nil, r)
@@ -654,30 +650,16 @@ end
 -- and refreshes the controls. The -/%/+ group in the top bar, the slider and Ctrl + mouse wheel use it.
 ----------------------------------------------------------------------------
 local SCALE_MIN, SCALE_MAX, SCALE_STEP = 0.5, 2.0, 0.05
-local function ScaleFit()
-    local fit = math.min(UIParent:GetWidth() / WIN_W, UIParent:GetHeight() / WIN_H)
-    return math.max(SCALE_MIN, math.floor(fit * 20 + 0.0001) / 20)
-end
 -- fromBuild: the saved value is only clamped to the range (a screen that fits less shows it smaller
 -- for now, without changing what was saved)
 function O.SetScale(v, fromBuild)
     v = tonumber(v) or 1
     v = math.max(SCALE_MIN, math.min(SCALE_MAX, math.floor(v * 20 + 0.5) / 20))
-    local shown = math.min(v, ScaleFit())
+    local shown = UI.FitScale(WIN_W, WIN_H, v, 0, 0, SCALE_STEP)
     if not fromBuild then v = shown end
-    NS.acct.optScale = v
+    NS.Set(NS.acct, "optScale", v, "none")
     if not win then return end
-    local old = win:GetScale()
-    local cx, cy = win:GetCenter()
-    win:SetScale(shown)
-    if cx and cy and old and old > 0 then
-        local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
-        local hw, hh = win:GetWidth() * shown / 2, win:GetHeight() * shown / 2
-        local ux = math.max(hw, math.min(sw - hw, cx * old))
-        local uy = math.max(hh, math.min(sh - hh, cy * old))
-        win:ClearAllPoints()
-        win:SetPoint("CENTER", UIParent, "BOTTOMLEFT", ux / shown, uy / shown)
-    end
+    UI.FitWindow(win, v, { w = WIN_W, h = WIN_H, step = SCALE_STEP, keepOnScreen = true })
     if win:IsShown() then UI.RefreshAll() end
 end
 -- Ctrl + wheel steps the scale by one notch
@@ -812,8 +794,7 @@ local function OwnLookRows(f, kind, label, enabled)
         return UI.Toggle(cell, Own, function(v)
             local c = Sel()
             if not c then return end
-            c[key] = v and NS.CopyTable(NS.db[key]) or nil
-            Restyle()
+            NS.Set(c, key, v and NS.CopyTable(NS.db[key]) or nil, "style")
         end)
     end, enabled, true)
     LookRows(f, function() local c = Sel(); return c and c[key] end, label,
@@ -867,23 +848,22 @@ local function BuildAuraPage()
     f:Section("Aura")
     f:Row("Enabled", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.enabled end,
-            function(v) local c = Sel(); if c then c.enabled = v; NS.Display.Rebuild() end end)
+            function(v) local c = Sel(); if c then NS.Set(c, "enabled", v, "rebuild") end end)
     end, HasSel)
     f:Row("Group", function(cell)
         return UI.Dropdown(cell, 160, GroupItems, function() local c = Sel(); return c and NS.GroupOf(c, Spec()) end,
             function(v)
                 local c = Sel()
                 if c and c.group ~= v then
-                    c.group = v
+                    NS.Set(c, "group", v, "rebuild")
                     O.group = v
-                    NS.Display.Rebuild()
                 end
             end)
     end, HasSel)
     f:Row("Custom name", function(cell)
         return UI.Edit(cell, 160, function() local c = Sel(); return c and c.label or "" end, function(v)
             local c = Sel()
-            if c and c.label ~= v then c.label = v; NS.Display.Rebuild() end
+            if c and c.label ~= v then NS.Set(c, "label", v, "rebuild") end
         end)
     end, HasSel)
     f:Row("All specs (shared)", function(cell)
@@ -897,7 +877,7 @@ local function BuildAuraPage()
     end
     f:Row("Follow the spell's current icon", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and not c.fixedIcon end,
-            function(v) local c = Sel(); if c then c.fixedIcon = (not v) or nil; NS.Display.Rebuild() end end)
+            function(v) local c = Sel(); if c then NS.Set(c, "fixedIcon", (not v) or nil, "rebuild") end end)
     end, CanFollow)
     f:Note(function()
         if not CanFollow() then return "Item bars show the item's own icon." end
@@ -919,16 +899,14 @@ local function BuildAuraPage()
         return UI.Slider(cell, 1, 20, 1, function() local c = Sel(); return c and NS.MaxStacks(c) or 1 end, function(v)
             local c = Sel()
             if c and c.maxStacks ~= v then
-                c.maxStacks = v
-                NS.Display.Rebuild()
-                if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
+                NS.Set(c, "maxStacks", v, "rebuild")
             end
         end, 130)
     end, SegmentsOK)
     f:Row("Use the game's maximum", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function()
             local c = Sel()
-            if c then c.maxStacks, c.autoMax = nil, nil; NS.Display.Rebuild() end
+            if c then NS.Edit(c, function(w) w.maxStacks, w.autoMax = nil, nil end, "rebuild") end
         end)
     end, SegmentsOK)
     f:Note(function()
@@ -957,10 +935,11 @@ local function BuildAuraPage()
                 local c = Sel()
                 if c then
                     -- a debuff on me comes from anyone: "Only mine" off; back to a buff/debuff of mine: on
-                    if v == "selfdebuff" and c.source ~= "selfdebuff" then c.mineOnly = false end
-                    if c.source == "selfdebuff" and v ~= "selfdebuff" then c.mineOnly = true end
-                    c.source = v
-                    NS.Display.Rebuild()
+                    NS.Edit(c, function(w)
+                        if v == "selfdebuff" and w.source ~= "selfdebuff" then w.mineOnly = false end
+                        if w.source == "selfdebuff" and v ~= "selfdebuff" then w.mineOnly = true end
+                        w.source = v
+                    end, "rebuild")
                     UI.RefreshAll()
                 end
             end)
@@ -973,14 +952,13 @@ local function BuildAuraPage()
             local c = Sel()
             local ids = ParseIDs(v)
             if c and #ids > 0 and table.concat(ids, ",") ~= table.concat(c.spellIDs or {}, ",") then
-                c.spellIDs = ids
-                NS.Display.Rebuild()
+                NS.Set(c, "spellIDs", ids, "rebuild")
             end
         end)
     end, AuraSource)
     f:Row("Only mine", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.mineOnly end,
-            function(v) local c = Sel(); if c then c.mineOnly = v; NS.Display.Rebuild() end end)
+            function(v) local c = Sel(); if c then NS.Set(c, "mineOnly", v, "rebuild") end end)
     end, AuraSource)
     -- whether the game lets addons see this debuff in combat (Auras.VisibleInCombat: nil = unknown)
     f:Note(function()
@@ -1009,9 +987,11 @@ local function BuildAuraPage()
             local extra = {}
             for i = 2, #ids do extra[#extra + 1] = ids[i] end
             local before = tostring(NS.Cooldowns.SpellOf(c)) .. "|" .. table.concat(c.cdIDs or {}, ",")
-            c.castID = ids[1]
-            c.cdIDs = #extra > 0 and extra or nil
-            if before ~= tostring(ids[1]) .. "|" .. table.concat(extra, ",") then NS.Display.Rebuild() end
+            local changed = before ~= tostring(ids[1]) .. "|" .. table.concat(extra, ",")
+            NS.Edit(c, function(w)
+                w.castID = ids[1]
+                w.cdIDs = #extra > 0 and extra or nil
+            end, changed and "rebuild" or "none")
         end)
     end, function() local c = Sel(); return c ~= nil and not c.charges and (c.source == "cooldown" or c.source == "totem") end)
     f:Row("Item ID", function(cell)
@@ -1022,10 +1002,11 @@ local function BuildAuraPage()
             local c = Sel()
             local id = tonumber((v or ""):match("%d+"))
             if c and id and id ~= c.itemID then
-                c.itemID = id
                 local e = NS.Catalog.FromItem(id)
-                if e then c.icon = e.icon; if (c.label or "") == "" then c.name = e.name end end
-                NS.Display.Rebuild()
+                NS.Edit(c, function(w)
+                    w.itemID = id
+                    if e then w.icon = e.icon; if (w.label or "") == "" then w.name = e.name end end
+                end, "rebuild")
             end
         end, true)
     end, function() local c = Sel(); return c ~= nil and c.source == "item" and not c.slot end)
@@ -1035,9 +1016,10 @@ local function BuildAuraPage()
         end, function() local c = Sel(); return c and c.slot or 0 end, function(v)
             local c = Sel()
             if not c then return end
-            c.slot = (v ~= 0) and v or nil
-            if c.slot then c.name = NS.Items.SLOTS[c.slot] end
-            NS.Display.Rebuild()
+            NS.Edit(c, function(w)
+                w.slot = (v ~= 0) and v or nil
+                if w.slot then w.name = NS.Items.SLOTS[w.slot] end
+            end, "rebuild")
         end)
     end, function() local c = Sel(); return c ~= nil and c.source == "item" end)
     f:Row("Summon length (s, 0 = learn it)", function(cell)
@@ -1048,7 +1030,7 @@ local function BuildAuraPage()
             local c = Sel()
             if not c then return end
             local n = tonumber(v)
-            c.totemDur = (n and n > 0) and n or nil
+            NS.Set(c, "totemDur", (n and n > 0) and n or nil, "none")
         end)
     end, function() local c = Sel(); return c ~= nil and c.source == "totem" end)
     f:Section("Copy")
@@ -1096,8 +1078,7 @@ local function BuildAuraPage()
             local c = Sel()
             if not c then return end
             root:CreateButton("|cffff8080No condition (always load)|r", function()
-                c.talent, c.talentName = nil, nil
-                NS.Display.Rebuild()
+                NS.Edit(c, function(w) w.talent, w.talentName = nil, nil end, "rebuild")
                 UI.RefreshAll()
             end)
             if not NS.IsCurrentSpec(Spec()) then
@@ -1109,8 +1090,7 @@ local function BuildAuraPage()
             if #talents == 0 then root:CreateTitle("No talents found") end
             for _, t in ipairs(talents) do
                 root:CreateButton(Icon(t.icon) .. " " .. t.name .. (t.taken and " |cff55ff55(taken)|r" or ""), function()
-                    c.talent, c.talentName = t.spellID, t.name
-                    NS.Display.Rebuild()
+                    NS.Edit(c, function(w) w.talent, w.talentName = t.spellID, t.name end, "rebuild")
                     UI.RefreshAll()
                 end)
             end
@@ -1125,9 +1105,10 @@ local function BuildAuraPage()
             if not c then return end
             local id = tonumber((v or ""):match("%d+"))
             if id ~= c.talent then
-                c.talent = id
-                c.talentName = id and NS.Catalog.SpellName(id) or nil
-                NS.Display.Rebuild()
+                NS.Edit(c, function(w)
+                    w.talent = id
+                    w.talentName = id and NS.Catalog.SpellName(id) or nil
+                end, "rebuild")
             end
         end)
     end, HasSel)
@@ -1153,9 +1134,11 @@ local function BuildAuraPage()
             end, function(v)
                 local c = Sel()
                 if not c then return end
-                c.greyIf = c.greyIf or {}
-                c.greyIf[key] = v or nil
-                if next(c.greyIf) == nil then c.greyIf = nil end
+                NS.Edit(c, function(w)
+                    w.greyIf = w.greyIf or {}
+                    w.greyIf[key] = v or nil
+                    if next(w.greyIf) == nil then w.greyIf = nil end
+                end, "none")
                 NS.Display.CheckConditions()
             end)
         end, Greyable)
@@ -1195,22 +1178,23 @@ local function BuildAuraPage()
         return UI.Toggle(cell, GreyGlowOn, function(v)
             local c = Sel()
             if not (c and GreyGlowAllowed()) then return end
-            if v then
-                local ids = {}
-                for i, id in ipairs(c.spellIDs) do ids[i] = id end
-                local g = c.glowAura or {}
-                g.ids, g.unit = ids, "target"
-                c.glowAura = g
-                c.showMissing = true
-                c.greyGlow = true
-            else
-                if c.greyGlow == true then
-                    c.showMissing = nil
-                    if OwnGlow(c) then c.glowAura = nil end
+            NS.Edit(c, function(w)
+                if v then
+                    local ids = {}
+                    for i, id in ipairs(w.spellIDs) do ids[i] = id end
+                    local g = w.glowAura or {}
+                    g.ids, g.unit = ids, "target"
+                    w.glowAura = g
+                    w.showMissing = true
+                    w.greyGlow = true
+                else
+                    if w.greyGlow == true then
+                        w.showMissing = nil
+                        if OwnGlow(w) then w.glowAura = nil end
+                    end
+                    w.greyGlow = nil
                 end
-                c.greyGlow = nil
-            end
-            NS.Display.Rebuild()
+            end, "rebuild")
             UI.RefreshAll()
         end)
     end, GreyGlowAllowed)
@@ -1221,7 +1205,7 @@ local function BuildAuraPage()
     f:Section("While missing")
     f:Row("Show while missing (greyed)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.showMissing end,
-            function(v) local c = Sel(); if c then c.showMissing = v or nil; NS.Display.Rebuild() end end)
+            function(v) local c = Sel(); if c then NS.Set(c, "showMissing", v or nil, "rebuild") end end)
     end, MissingAllowed)
     -- T-261: the selected aura's group shows icons (the gold swipe's pandemic is for icons only;
     -- rows are checked on every refresh, so they follow a change of the group's display)
@@ -1231,7 +1215,7 @@ local function BuildAuraPage()
     end
     f:Row("Pandemic effect", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.pandemic end,
-            function(v) local c = Sel(); if c then c.pandemic = v; Restyle() end end)
+            function(v) local c = Sel(); if c then NS.Set(c, "pandemic", v, "style") end end)
     end, AuraSource)
     -- the same own-look picker serves a cooldown icon whose debuff swipe plays the pandemic (T-189)
     OwnLookRows(f, "pandemic", "Pandemic", function()
@@ -1252,8 +1236,7 @@ local function BuildAuraPage()
             local c = Sel()
             if not c then return end
             root:CreateButton("|cffff8080None|r", function()
-                c.stackAura = nil
-                NS.Display.Rebuild()
+                NS.Set(c, "stackAura", nil, "rebuild")
                 UI.RefreshAll()
             end)
             local lists = NS.Catalog.Lists()
@@ -1262,8 +1245,7 @@ local function BuildAuraPage()
                     root:CreateButton(Icon(e.icon) .. " " .. e.name, function()
                         local ids = {}
                         for i, id in ipairs(e.spellIDs or { e.spellID }) do ids[i] = id end
-                        c.stackAura = { ids = ids, unit = e.harmful and "target" or "player" }
-                        NS.Display.Rebuild()
+                        NS.Set(c, "stackAura", { ids = ids, unit = e.harmful and "target" or "player" }, "rebuild")
                         UI.RefreshAll()
                     end)
                 end
@@ -1279,9 +1261,8 @@ local function BuildAuraPage()
             if not c then return end
             local ids = ParseIDs(v)
             local before = c.stackAura and table.concat(c.stackAura.ids or {}, ",") or ""
-            if #ids == 0 then c.stackAura = nil
-            else c.stackAura = { ids = ids, unit = c.stackAura and c.stackAura.unit or "player" } end
-            if before ~= table.concat(ids, ",") then NS.Display.Rebuild() end
+            NS.Set(c, "stackAura", (#ids > 0) and { ids = ids, unit = c.stackAura and c.stackAura.unit or "player" } or nil,
+                before ~= table.concat(ids, ",") and "rebuild" or "none")
         end)
     end, HasSel)
     f:Row("It is on", function(cell)
@@ -1290,14 +1271,13 @@ local function BuildAuraPage()
             function(v)
                 local c = Sel()
                 if c and c.stackAura and c.stackAura.unit ~= v then
-                    c.stackAura.unit = v
-                    NS.Display.Rebuild()
+                    NS.Set(c.stackAura, "unit", v, "rebuild")
                 end
             end)
     end, function() local c = Sel(); return c ~= nil and c.stackAura ~= nil end)
     f:Row("Big stack number (icons)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.bigStacks end,
-            function(v) local c = Sel(); if c then c.bigStacks = v or nil; Restyle() end end)
+            function(v) local c = Sel(); if c then NS.Set(c, "bigStacks", v or nil, "style") end end)
     end, function()
         local c = Sel()
         return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "icons"
@@ -1340,16 +1320,17 @@ local function BuildAuraPage()
                 if not c.buffSwipe then
                     local d = DebuffInfo(c)
                     if d then
-                        c.buffSwipe = { ids = d.ids, unit = "target", grey = (d.cooldown == false) or nil }
+                        NS.Set(c, "buffSwipe", { ids = d.ids, unit = "target", grey = (d.cooldown == false) or nil }, "rebuild")
                     else
-                        c.buffSwipe = { ids = SwipeIDsFor(c) }
+                        NS.Set(c, "buffSwipe", { ids = SwipeIDsFor(c) }, "rebuild")
                     end
+                else
+                    NS.Edit(c, function() end, "rebuild")      -- (already on: the redraw the old code did)
                 end
             else
                 -- off for good: the bar keeps debuffChecked, so no conversion brings it back
-                c.buffSwipe = nil
+                NS.Set(c, "buffSwipe", nil, "rebuild")
             end
-            NS.Display.Rebuild()
             UI.RefreshAll()
         end)
     end, SwipeAllowed)
@@ -1357,8 +1338,7 @@ local function BuildAuraPage()
     local function SetSwipeField(key, v)
         local c = Sel()
         if not (c and c.buffSwipe) then return end
-        c.buffSwipe[key] = v
-        NS.Display.Rebuild()
+        NS.Set(c.buffSwipe, key, v, "rebuild")
         UI.RefreshAll()
     end
     local function Replacing()
@@ -1409,8 +1389,7 @@ local function BuildAuraPage()
             local ids = ParseIDs(v)
             if #ids == 0 then ids = SwipeIDsFor(c) end
             if table.concat(ids, ",") ~= table.concat(c.buffSwipe.ids or {}, ",") then
-                c.buffSwipe.ids = ids
-                NS.Display.Rebuild()
+                NS.Set(c.buffSwipe, "ids", ids, "rebuild")
             end
         end)
     end, SwipeOn)
@@ -1429,11 +1408,13 @@ local function BuildAuraPage()
         local c = Sel()
         return c ~= nil and (not AuraSource() or c.showMissing == true)
     end
-    local function SetGlow(fields)
+    local function SetGlow(fields, hint)
         local c = Sel()
         if not c then return end
-        c.glowAura = c.glowAura or { ids = {}, unit = "player" }
-        for k, v in pairs(fields) do c.glowAura[k] = v end
+        NS.Edit(c, function(w)
+            w.glowAura = w.glowAura or { ids = {}, unit = "player" }
+            for k, v in pairs(fields) do w.glowAura[k] = v end
+        end, hint or "rebuild")
     end
     f:Section("Glow when another aura is up")
     f:Row("Glow while this aura is up", function(cell)
@@ -1445,8 +1426,7 @@ local function BuildAuraPage()
             local c = Sel()
             if not c then return end
             root:CreateButton("|cffff8080None|r", function()
-                c.glowAura = nil
-                NS.Display.Rebuild()
+                NS.Set(c, "glowAura", nil, "rebuild")
                 UI.RefreshAll()
             end)
             local lists = NS.Catalog.Lists()
@@ -1456,7 +1436,6 @@ local function BuildAuraPage()
                         local ids = {}
                         for i, id in ipairs(e.spellIDs or { e.spellID }) do ids[i] = id end
                         SetGlow({ ids = ids, unit = e.harmful and "target" or "player" })
-                        NS.Display.Rebuild()
                         UI.RefreshAll()
                     end)
                 end
@@ -1473,14 +1452,14 @@ local function BuildAuraPage()
             if not c then return end
             local ids = ParseIDs(v)
             local before = c.glowAura and table.concat(c.glowAura.ids or {}, ",") or ""
-            if #ids == 0 then c.glowAura = nil else SetGlow({ ids = ids }) end
-            if before ~= table.concat(ids, ",") then NS.Display.Rebuild() end
+            local hint = before ~= table.concat(ids, ",") and "rebuild" or "none"
+            if #ids == 0 then NS.Set(c, "glowAura", nil, hint) else SetGlow({ ids = ids }, hint) end
         end)
     end, GlowAllowed)
     f:Row("It is on ", function(cell)
         return UI.Dropdown(cell, 150, function() return { { "Me (a buff)", "player" }, { "My target", "target" } } end,
             function() local g = Glow(); return g and g.unit or "player" end,
-            function(v) SetGlow({ unit = v }); NS.Display.Rebuild() end)
+            function(v) SetGlow({ unit = v }) end)
     end, GlowOn)
     -- glowAura.swapOnly: only while the game shows another spell in this one's place
     -- (cooldown auras only). SetGlow merges fields, so a new trigger, other spell IDs
@@ -1494,8 +1473,7 @@ local function BuildAuraPage()
             function(v)
                 local c = Sel()
                 if not (c and c.glowAura) then return end
-                c.glowAura.swapOnly = v and true or nil
-                NS.Display.Rebuild()
+                NS.Set(c.glowAura, "swapOnly", v and true or nil, "rebuild")
             end)
     end, SwapGlowOn)
     f:Note(function()
@@ -1525,11 +1503,11 @@ local function BuildAuraPage()
     f:Section("Colour")
     f:Row("Own bar color", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.customColor end,
-            function(v) local c = Sel(); if c then c.customColor = v; Restyle() end end)
+            function(v) local c = Sel(); if c then NS.Set(c, "customColor", v, "style") end end)
     end, HasSel)
     f:Row("Color", function(cell)
         return UI.Swatch(cell, function() local c = Sel(); return c and c.color or { 1, 1, 1, 1 } end,
-            function(v) local c = Sel(); if c then c.color = v; Restyle() end end, false)
+            function(v) local c = Sel(); if c then NS.Set(c, "color", v, "style") end end, false)
     end, function() local c = Sel(); return c ~= nil and c.customColor end)
     f:Note(function() return "Size, textures, fonts and effects are set for the whole group: click the group in the list." end)
     f:Finish()
@@ -1938,8 +1916,7 @@ LookRows = function(f, T, label, gate, many)
     local function Set(k)
         return function(v)
             local list = many and many() or { T() }
-            for _, t in ipairs(list) do t[k] = v end
-            Restyle()
+            NS.SetEach(list, k, v, "style")
         end
     end
     local function Look() return L().style or "proc" end
@@ -1989,11 +1966,9 @@ end
 -- (T-153: the icon stack count above the icon leaves room for itself between the icon
 -- groups and what is above them: a change of where it sits, or of its Y nudge, lays the stack
 -- out again, once for a dragged slider and after a fight: Layouts.QueueStackChange)
-local function RoomChanged(kind, key)
-    if kind == "icons" and key == "stacks" and NS.Layouts and NS.Layouts.QueueStackChange then
-        local ok, err = pcall(NS.Layouts.QueueStackChange)
-        if not ok then NS.Error("options", err) end
-    end
+-- (T-358: the refresh hint of a write to that text: "text" = the style redraw and the stack room, else "style")
+local function RoomHint(kind, key)
+    return (kind == "icons" and key == "stacks") and "text" or "style"
 end
 -- T-233: the Text tab's position list of a kind ("bars" | "icons"), for the preview's anchor snap
 function O.TextSpots(kind)
@@ -2007,10 +1982,11 @@ function O.PreviewTextMove(kind, key, x, y, pos, done)
     local e = layout and layout[key]
     if not e then return end
     if not done and (e.x or 0) == x and (e.y or 0) == y and e.pos == pos then return end
-    e.x, e.y = x, y
-    if pos then e.pos = pos end
-    Restyle()
-    RoomChanged(kind, key)
+    -- (per frame while dragging: plain Sets, no closure)
+    local hint = RoomHint(kind, key)
+    NS.Set(e, "x", x, hint)
+    NS.Set(e, "y", y, hint)
+    if pos then NS.Set(e, "pos", pos, hint) end
     local now = GetTime()
     if done or now - (O.textDragAt or 0) >= 0.05 then
         O.textDragAt = now
@@ -2019,7 +1995,7 @@ function O.PreviewTextMove(kind, key, x, y, pos, done)
 end
 local function TextRows(f, kind, key, label, items)
     local function E() return NS.db.textLayout[kind][key] end
-    local function Set(field) return function(v) E()[field] = v; Restyle(); RoomChanged(kind, key) end end
+    local function Set(field) return function(v) NS.Set(E(), field, v, RoomHint(kind, key)) end end
     f:Row(label .. " position", Drop(items, function() return E().pos end, Set("pos"), 210), nil, true)
     f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, Set("x")))
     f:Row(label .. " Y offset", Slider(-60, 60, 1, function() return E().y or 0 end, Set("y")))
@@ -2044,17 +2020,9 @@ local function AuraCount(gid)
 end
 
 local function NewGroupOfKind(kind)
-    -- (T-267: "icons" / "bars" start from the default style, whose sizes are the screen's already)
-    local gid, styled = NS.AddGroup(nil, nil, Spec(), kind == "resources", kind)
-    local st = NS.StyleOf(gid)
-    if not styled then NS.Looks.ScaleStyle(st) end   -- from the defaults: the sizes of this screen
-    st.display = kind
-    if kind == "resources" then
-        st.height, st.spacing, st.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
-        NS.Group(gid).name = "Resources"
-    end
-    NS.Display.Rebuild()
-    O.SelectGroup(gid)
+    -- (T-361: the core makes it, styled and built: NS.NewGroup in Core/Data.lua)
+    local gid = NS.NewGroup(Spec(), kind)
+    if gid then O.SelectGroup(gid) end
     return gid
 end
 
@@ -2158,8 +2126,7 @@ local function GroupRows(f, kind)
             local g = NS.Group(CurrentGroup())
             v = v and v:match("^%s*(.-)%s*$") or ""
             if g and v ~= "" and v ~= g.name then
-                g.name = v
-                NS.Display.StyleAll()
+                NS.Set(g, "name", v, "style")
             end
         end)
     end, OneGroup)
@@ -2237,7 +2204,7 @@ local function GroupRows(f, kind)
                 if InCombatLockdown() then NS.Print("Make the group out of combat.") return end
                 local gid = NewGroupOfKind("icons")
                 local g = gid and NS.Group(gid)
-                if g then g.name = "Debuffs on me" end
+                if g then NS.Set(g, "name", "Debuffs on me", "none") end
                 if gid and NS.Containers then
                     NS.Containers.SetSelfDebuffs(gid, { boss = true, dispel = true, max = NS.Containers.SELF_DEFAULT_MAX })
                 end
@@ -2295,9 +2262,8 @@ local function GroupLookRows(f, kind, key, label)
     f:Row(function() return OneGroup() and "Own look for this group (else the default below)" or ("Own look for every " .. T.one) end,
         Toggle(Own, function(v)
             for _, gid in ipairs(EditTargets()) do
-                NS.StyleOf(gid)[key] = v and NS.CopyTable(Style()[key] or NS.db[key]) or nil
+                NS.Set(NS.StyleOf(gid), key, v and NS.CopyTable(Style()[key] or NS.db[key]) or nil, "style")
             end
-            Restyle()
         end), nil, true)
     LookRows(f, function() return Style()[key] end, label, Own, function()
         local out = {}
@@ -2400,10 +2366,11 @@ local function PandemicTab(f, kind)
     local function SetAll(v)
         local targets = {}
         for _, gid in ipairs(EditTargets()) do targets[gid] = true end
+        local cfgs = {}
         for _, cfg in ipairs(NS.BarList(Spec())) do
-            if targets[NS.GroupOf(cfg, Spec())] and (cfg.source == "target" or cfg.source == "player") then cfg.pandemic = v end
+            if targets[NS.GroupOf(cfg, Spec())] and (cfg.source == "target" or cfg.source == "player") then cfgs[#cfgs + 1] = cfg end
         end
-        Restyle()
+        NS.SetEach(cfgs, "pandemic", v, "style")
     end
     f:Buttons({
         { "Turn on for all", function() SetAll(true) end, function() local _, t = Auras(); return t > 0 end, 150, "accent" },
@@ -2441,24 +2408,23 @@ local function BuildDisplayPage(kind)
         local function Square(st) return st.iconWidth == nil and st.iconHeight == nil end
         local function SetSquare(on)
             for _, gid in ipairs(EditTargets()) do
-                local st = NS.StyleOf(gid)
-                local w, h = (st.iconWidth or st.iconSize), (st.iconHeight or st.iconSize)
-                if on then
-                    st.iconSize, st.iconWidth, st.iconHeight = w, nil, nil
-                else
-                    st.iconWidth, st.iconHeight = w, h
-                end
+                NS.Edit(NS.StyleOf(gid), function(w)
+                    local iw, ih = (w.iconWidth or w.iconSize), (w.iconHeight or w.iconSize)
+                    if on then
+                        w.iconSize, w.iconWidth, w.iconHeight = iw, nil, nil
+                    else
+                        w.iconWidth, w.iconHeight = iw, ih
+                    end
+                end, "style")
             end
-            Restyle()
             UI.RefreshAll()
         end
         local function SetSide(key)
             return function(v)
                 for _, gid in ipairs(EditTargets()) do
                     local st = NS.StyleOf(gid)
-                    if Square(st) then st.iconSize = v else st[key] = v end
+                    NS.Set(st, Square(st) and "iconSize" or key, v, "style")
                 end
-                Restyle()
                 UI.RefreshAll()
             end
         end
@@ -2475,13 +2441,13 @@ local function BuildDisplayPage(kind)
             function() return Cols() and "COLUMN" or "ROW" end,
             function(v)
                 for _, gid in ipairs(EditTargets()) do
-                    local st = NS.StyleOf(gid)
-                    st.iconFlow = v == "COLUMN" and "COLUMN" or nil
-                    -- keep the directions valid for the new layout
-                    if v == "COLUMN" and st.growH == "CENTER" then st.growH = "RIGHT" end
-                    if v ~= "COLUMN" and st.growV == "CENTER" then st.growV = "DOWN" end
+                    NS.Edit(NS.StyleOf(gid), function(w)
+                        w.iconFlow = v == "COLUMN" and "COLUMN" or nil
+                        -- keep the directions valid for the new layout
+                        if v == "COLUMN" and w.growH == "CENTER" then w.growH = "RIGHT" end
+                        if v ~= "COLUMN" and w.growV == "CENTER" then w.growV = "DOWN" end
+                    end, "style")
                 end
-                Restyle()
                 UI.RefreshAll()
             end, 200))
         f:Row("Icons per row / column", Slider(1, 20, 1, StyleGet("perRow"), StyleSet("perRow")))
@@ -2561,10 +2527,7 @@ local function BuildDisplayPage(kind)
     f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
     f:Section("Stacks")
     -- (an icon group's stack count above the icon: its size and whether it shows change the room)
-    local function RoomSet(k)
-        local set = StyleSet(k)
-        return function(v) set(v); RoomChanged(kind, "stacks") end
-    end
+    local function RoomSet(k) return StyleSet(k, RoomHint(kind, "stacks")) end
     f:Row("Show stacks", Toggle(StyleGet("showStacks"), RoomSet("showStacks")))
     f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, RoomSet(NS.StackSizeKey(kind))),
         function() return Style().showStacks end)
@@ -2581,7 +2544,7 @@ local function BuildDisplayPage(kind)
         f:Section("Where the texts sit")
         f:Note(function() return "One layout for every icon group." end)
         f:Row("Show the name on icons", Toggle(function() return NS.db.textLayout.icons.name.show == true end,
-            function(v) NS.db.textLayout.icons.name.show = v; Restyle() end), nil, true)
+            function(v) NS.Set(NS.db.textLayout.icons.name, "show", v, "style") end), nil, true)
         TextRows(f, "icons", "name", "Name", ICON_POS)
         TextRows(f, "icons", "time", "Duration", ICON_POS)
         TextRows(f, "icons", "stacks", "Stacks", ICON_POS)
@@ -2591,9 +2554,7 @@ local function BuildDisplayPage(kind)
     end
     f:Buttons({
         { "Reset text positions", function()
-            NS.db.textLayout[kind] = NS.CopyTable(NS.DEFAULTS.textLayout[kind])
-            Restyle()
-            RoomChanged(kind, "stacks")
+            NS.Set(NS.db.textLayout, kind, NS.CopyTable(NS.DEFAULTS.textLayout[kind]), RoomHint(kind, "stacks"))
         end, nil, 170 },
     })
     f:Finish()
@@ -2948,10 +2909,10 @@ local function BuildResourceSample(fr, W, edit)
     local txt = {}                     -- press / drag state; txt.at: the last slider refresh
     local watcher = CreateFrame("Frame")    -- its OnUpdate only runs while a button is held
     local function TextWrite(cfg, x, y, pos, done)
-        cfg.textX, cfg.textY = x, y
-        if pos then cfg.textPos = pos end
-        if NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
-        if NS.Unlock and NS.Unlock.QueueSync then pcall(NS.Unlock.QueueSync) end
+        -- (per frame while dragging: plain Sets; "res" = Resources.Layout + QueueSync, once a frame)
+        NS.Set(cfg, "textX", x, "res")
+        NS.Set(cfg, "textY", y, "res")
+        if pos then NS.Set(cfg, "textPos", pos, "res") end
         local now = GetTime()
         if done or now - (txt.at or 0) >= 0.05 then
             txt.at = now
@@ -3572,12 +3533,13 @@ local function BuildPowerPage()
     local p = NewPage("power", "Resources", "Your power bar and class resource (combo points, holy power, runes...).")
     local f, content = FormIn(p, "power", nil, 10, 20, FORM_W)
     local function R() return NS.db.resources end
-    -- groups matching a resource bar's width follow it
-    local function Re() NS.Resources.Layout(); NS.Unlock.QueueSync() end
+    -- (T-359: the writes below carry the "res" hint: Resources.Layout + QueueSync run once a frame in the core, so
+    -- groups matching a resource bar's width follow it; the samples on this page draw from the saved data, so
+    -- none needs the new layout in the same frame)
     local function Get(t, k) return function() return R()[t][k] end end
-    local function Set(t, k) return function(v) R()[t][k] = v; Re() end end
+    local function Set(t, k) return function(v) NS.Set(R()[t], k, v, "res") end end
     local function GetA(k) return function() return R()[k] end end
-    local function SetA(k) return function(v) R()[k] = v; Re() end end
+    local function SetA(k) return function(v) NS.Set(R(), k, v, "res") end end
     local function HasClass() return NS.Resources.ClassPower() ~= nil end
     -- T-297: a bar's own texture, under the shared one ("Texture (all bars)", in "Look (both bars)"): the
     -- first entry, "Same as all bars", is nil. It is saved in NS.db.resources[key].texture and redraws
@@ -3586,7 +3548,7 @@ local function BuildPowerPage()
         g:Row("Texture", function(cell)
             return UI.MediaPicker(cell, 300, "statusbar",
                 function() local t = R()[key]; return type(t) == "table" and t.texture or nil end,
-                function(v) local t = R()[key]; if type(t) == "table" then t.texture = v; Re() end end,
+                function(v) local t = R()[key]; if type(t) == "table" then NS.Set(t, "texture", v, "res") end end,
                 function() local t = R()[key]; return type(t) == "table" and t.color or { 0.55, 0.57, 0.62 } end,
                 "Same as all bars")
         end, on, true)
@@ -3692,11 +3654,12 @@ local function BuildPowerPage()
     end
     f:Block(26, function(fr)
         local b = UI.Button(fr, "Use it on every bar", 170, 24, function()
+            local list = {}
             for _, key in ipairs(BAR_KEYS) do
                 local t = R()[key]
-                if type(t) == "table" then t.texture = nil end
+                if type(t) == "table" then list[#list + 1] = t end
             end
-            Re()
+            NS.SetEach(list, "texture", nil, "res")
         end)
         b:SetPoint("TOPLEFT", 12, -1)
         UI.refreshers[#UI.refreshers + 1] = function()
@@ -3727,9 +3690,8 @@ local function BuildPowerPage()
     f:Buttons({
         { "Unlock to move them", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 170 },
         { "Reset positions", function()
-            R().power.pos = NS.CopyTable(NS.DEFAULTS.resources.power.pos)
-            R().class.pos = NS.CopyTable(NS.DEFAULTS.resources.class.pos)
-            Re()
+            NS.Set(R().power, "pos", NS.CopyTable(NS.DEFAULTS.resources.power.pos), "res")
+            NS.Set(R().class, "pos", NS.CopyTable(NS.DEFAULTS.resources.class.pos), "res")
         end, nil, 140 },
     })
 
@@ -3766,11 +3728,11 @@ local function BuildPowerPage()
         g.available = has
         local function T() return R()[key] end
         local function Get(k) return function() local t = T(); return t and t[k] end end
-        local function Set(k) return function(v) local t = T(); if t then t[k] = v; Re() end end end
+        local function Set(k, hint) return function(v) local t = T(); if t then NS.Set(t, k, v, hint or "res") end end end
         local function On() local t = T(); return t ~= nil and t.enabled == true and NS.Resources.SpecOn(key) end
         g:Section(title)
         g:Row("Show the " .. title .. " bar", Toggle(On, function(v)
-            if NS.Resources.SetBarOn then NS.Resources.SetBarOn(key, v == true, NS.SpecKey()); Re() end
+            if NS.Resources.SetBarOn then NS.Resources.SetBarOn(key, v == true, NS.SpecKey()); NS.Edit(R(), function() end, "res") end
         end))
         fill(g, Get, Set, On)
         g:Finish()
@@ -3781,14 +3743,7 @@ local function BuildPowerPage()
     -- it (cast bar, GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight
     -- (Layouts.QueueStackChange); a group the player moved is left alone
     local function QueuedSet(Set, key)
-        local set = Set(key)
-        return function(v)
-            set(v)
-            if NS.Layouts and NS.Layouts.QueueStackChange then
-                local ok, err = pcall(NS.Layouts.QueueStackChange)
-                if not ok then NS.Error("options", err) end
-            end
-        end
+        return Set(key, { "res", "stack" })
     end
     ExtraBlock("doomwinds", "Doom Winds", function()
         local R_ = NS.Resources
@@ -3918,8 +3873,10 @@ local function BuildPowerPage()
             local k = ClassKeyNow()
             if not (c and k) then return nil end
             if make then
-                if type(c.points) ~= "table" then c.points = {} end
-                if type(c.points[k]) ~= "table" then c.points[k] = {} end
+                NS.Edit(c, function(w)
+                    if type(w.points) ~= "table" then w.points = {} end
+                    if type(w.points[k]) ~= "table" then w.points[k] = {} end
+                end, "none")
             end
             return type(c.points) == "table" and c.points[k] or nil
         end
@@ -3933,34 +3890,43 @@ local function BuildPowerPage()
             return t and type(t[field]) == "table" and t[field] or {}
         end
         local function Item(key, i) return List(key)[i] end
-        local function Changed() Re(); UI.RefreshAll() end
+        -- (the writes below carry the "res" hint themselves: Resources.Layout runs once a frame in the core)
+        local function Changed() UI.RefreshAll() end
         local function Add(key, item)
             local t, field = Home(key, true)
             if not t then return end
-            if type(t[field]) ~= "table" then t[field] = {} end
-            t[field][#t[field] + 1] = item
+            NS.Edit(t, function(w)
+                if type(w[field]) ~= "table" then w[field] = {} end
+                w[field][#w[field] + 1] = item
+            end, "res")
             Changed()
         end
         local function Remove(key, i)
             local t, field = Home(key)
             if not (t and type(t[field]) == "table") then return end
-            table.remove(t[field], i)
-            if #t[field] == 0 then t[field] = nil end      -- empty stays nil
+            NS.Edit(t, function(w)
+                table.remove(w[field], i)
+                if #w[field] == 0 then w[field] = nil end      -- empty stays nil
+            end, "res")
             if key == "points" and next(t) == nil then
-                local c = R().class
-                c.points[ClassKeyNow()] = nil
-                if next(c.points) == nil then c.points = nil end
+                NS.Edit(R().class, function(w)
+                    w.points[ClassKeyNow()] = nil
+                    if next(w.points) == nil then w.points = nil end
+                end, "res")
             end
             Changed()
         end
         local function Move(key, i, d)
             local l = List(key)
             local j = i + d
-            if l[i] and l[j] then l[i], l[j] = l[j], l[i]; Changed() end
+            if l[i] and l[j] then
+                NS.Edit(l, function(w) w[i], w[j] = w[j], w[i] end, "res")
+                Changed()
+            end
         end
         local function SetField(key, i, field, v)
             local it = Item(key, i)
-            if it then it[field] = v; Re(); UI.RefreshAll() end
+            if it then NS.Set(it, field, v, "res"); UI.RefreshAll() end
         end
         local function Color(row, key, i, field)
             return UI.Swatch(row, function() local it = Item(key, i); return it and it[field] end,
@@ -3974,7 +3940,7 @@ local function BuildPowerPage()
                     local it = Item(key, i)
                     if not (n and it) then return end
                     if it.unit ~= "value" then n = math.max(0, math.min(100, n)) end
-                    if n ~= it.at then it.at = n; Re() end
+                    if n ~= it.at then NS.Set(it, "at", n, "res") end
                 end, true)
         end
         local function UnitDrop(row, key, i)
@@ -4087,11 +4053,10 @@ local function BuildPowerPage()
                         if not it then return end
                         if v then
                             local c = it.color or { 1, 1, 1, 0.8 }
-                            it.reached = { c[1], c[2], c[3], c[4] or 1 }
+                            NS.Set(it, "reached", { c[1], c[2], c[3], c[4] or 1 }, "res")
                         else
-                            it.reached = nil
+                            NS.Set(it, "reached", nil, "res")
                         end
-                        Re()
                     end)
                 reached:SetPoint("LEFT", 400, 0)
                 local rsw = Color(row, key, i, "reached"); rsw:SetPoint("LEFT", 444, 0)
@@ -4132,12 +4097,13 @@ local function BuildPowerPage()
         local function SubSet(sub, field, v, defaults)
             local t = PointsTbl(true)
             if not t then return end
-            if type(t[sub]) ~= "table" then t[sub] = {} end
-            for k, d in pairs(defaults or {}) do
-                if t[sub][k] == nil then t[sub][k] = { d[1], d[2], d[3], d[4] } end
-            end
-            t[sub][field] = v
-            Re()
+            NS.Edit(t, function(w)
+                if type(w[sub]) ~= "table" then w[sub] = {} end
+                for k, d in pairs(defaults or {}) do
+                    if w[sub][k] == nil then w[sub][k] = { d[1], d[2], d[3], d[4] } end
+                end
+                w[sub][field] = v
+            end, "res")
             UI.RefreshAll()
         end
         local WHICH = function()
@@ -4479,10 +4445,10 @@ local function BuildCastbarsPage()
     end
 
     local function DBc(k) return NS.db.castbars[k] end
-    local function Re() NS.Castbars.Layout(); NS.Unlock.QueueSync() end
     local function Mk(k)
         local function G(key) return function() return DBc(k)[key] end end
-        local function S(key) return function(v) DBc(k)[key] = v; Re() end end
+        -- ("cast" = Castbars.Layout + QueueSync, run once a frame by the core; the cast sample draws from the saved data)
+        local function S(key) return function(v) NS.Set(DBc(k), key, v, "cast") end end
         return G, S
     end
     local SIDES3 = function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end
@@ -4494,7 +4460,7 @@ local function BuildCastbarsPage()
     -- painted by Castbars.lua's sample functions (plain numbers), centred and scaled down to fit.
     -- Hover outlines a piece, a click goes to its section, and the cast bar's name and time can
     -- be dragged (nameX / nameY, timerX / timerY; Shift at release snaps the side; Esc restores).
-    -- Everything here is options window only: the real bars are touched only through Re().
+    -- Everything here is options window only: the real bars are touched only through the "cast" hint of NS.Set.
     ----------------------------------------------------------------------
     local CBm = NS.Castbars
     local pv = { objs = {}, hits = {}, tickHits = {}, t = 0, paintAcc = 0, styleAcc = 0 }
@@ -4533,9 +4499,9 @@ local function BuildCastbarsPage()
     -- the text drag (the same behaviour as the Resources sample's): live X / Y, Shift snaps the side
     local function TextWrite(d, x, y, side, done)
         local cfg = d.cfg
-        cfg[d.def.fx], cfg[d.def.fy] = x, y
-        if side then cfg[d.def.side] = side end
-        Re()
+        NS.Set(cfg, d.def.fx, x, "cast")
+        NS.Set(cfg, d.def.fy, y, "cast")
+        if side then NS.Set(cfg, d.def.side, side, "cast") end
         local now = GetTime()
         if done or now - (txt.at or 0) >= 0.05 then
             txt.at = now
@@ -4983,7 +4949,7 @@ local function BuildCastbarsPage()
         f:Row("Last tick color", Swatch(G("lastTickColor"), S("lastTickColor"), true), function() return On() and G("ticks")() and G("lastTick")() end)
         f:Row("Your tick counts (spellID=ticks, ...)", function(cell)
             return UI.Edit(cell, 220, function() return NS.Castbars.TicksToText(DBc("cast").tickCounts) end,
-                function(v) DBc("cast").tickCounts = NS.Castbars.TextToTicks(v); Re() end)
+                function(v) NS.Set(DBc("cast"), "tickCounts", NS.Castbars.TextToTicks(v), "cast") end)
         end, function() return On() and G("ticks")() end, true)
         f:Note(function() return "About 25 channels are built in, talents included (Castigation, Azure Celerity, Amplification, Quick Draw). Add or override one here as spellID=hits, e.g. 234153=6. Empowered spells always show their stages." end)
         f:Row("Where the global cooldown ends", Toggle(G("gcdLine"), S("gcdLine")), On)
@@ -4998,7 +4964,7 @@ local function BuildCastbarsPage()
         f:Buttons({
             { "Unlock to move it", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 150 },
             { "Reset position", function()
-                DBc("cast").pos = { auto = true }; Re()
+                NS.Set(DBc("cast"), "pos", { auto = true }, "cast")
             end, nil, 130 },
         })
         f:Finish()
@@ -5029,11 +4995,11 @@ local function BuildCastbarsPage()
         f:Buttons({
             { "Unlock to move it", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 150 },
             { "Reset position", function()
-                DBc("gcd").pos = NS.CopyTable(NS.DEFAULTS.castbars.gcd.pos); Re()
+                NS.Set(DBc("gcd"), "pos", NS.CopyTable(NS.DEFAULTS.castbars.gcd.pos), "cast")
             end, nil, 130 },
             -- (Reset can drop the bar on top of the icons: this puts it back above the cast bar)
             { "Above the cast bar", function()
-                DBc("gcd").pos = { auto = true }; Re()
+                NS.Set(DBc("gcd"), "pos", { auto = true }, "cast")
             end, nil, 150 },
         })
         f:Finish()
@@ -5432,7 +5398,7 @@ local function BuildStyleSection(f)
     -- T-308: with a default style set, a spec with no bars yet is set up with it by itself (a small message
     -- with Undo / Change...), instead of asking first
     f:Row("Set up new specs with it by themselves", Toggle(function() return NS.acct.styleAutoBuild ~= false end,
-        function(v) NS.acct.styleAutoBuild = v and nil or false end), function() return S.HasDefault() end)
+        function(v) NS.Set(NS.acct, "styleAutoBuild", v and nil or false, "none") end), function() return S.HasDefault() end)
 
     f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end))
     local function DoSave(name)
@@ -5601,7 +5567,7 @@ local function BuildGeneralPage()
     BuildStyleSection(f)
     f:Section("Blizzard")
     f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
-        function(v) NS.db.hideBlizzard = v; NS.Mirror.ApplyHide() end))
+        function(v) NS.Set(NS.db, "hideBlizzard", v, "blizz") end))
     f:Row("Cooldown Manager settings", function(cell)
         return UI.Button(cell, "Open", 80, 22, function()
             local cv = CooldownViewerSettings
@@ -5634,7 +5600,7 @@ local function BuildGeneralPage()
         function(v) O.SetScale(v) end))
     f:Row("Window font", function(cell)
         return UI.MediaPicker(cell, 220, "font", function() return NS.acct.uiFont or NS.Media.UI_FONT_DEFAULT end,
-            function(v) NS.acct.uiFont = v; O.fontChanged = true end)
+            function(v) NS.Set(NS.acct, "uiFont", v, "media"); O.fontChanged = true end)
     end)
     f:Note(function()
         return O.fontChanged and "|cffffd100The new window font shows after a /reload.|r"
@@ -5666,12 +5632,14 @@ local function BuildGeneralPage()
             elseif O.addKind == "font" and not NS.Media.FontWorks(path) then
                 O.addMsg = "|cffff8080That font doesn't load: check the path (and restart the game if the file is new).|r"
             else
-                NS.acct.customMedia = NS.acct.customMedia or {}
-                local list = NS.acct.customMedia[O.addKind] or {}
-                NS.acct.customMedia[O.addKind] = list
-                for i = #list, 1, -1 do if list[i][1] == name then table.remove(list, i) end end
-                list[#list + 1] = { name, path }
-                NS.Media.Changed()
+                NS.Edit(NS.acct, function(w)
+                    w.customMedia = w.customMedia or {}
+                    local list = w.customMedia[O.addKind] or {}
+                    w.customMedia[O.addKind] = list
+                    for i = #list, 1, -1 do if list[i][1] == name then table.remove(list, i) end end
+                    list[#list + 1] = { name, path }
+                end, "media")
+                NS.FlushSettings()      -- Media.Changed runs before the lists below are redrawn (as before)
                 O.addMsg = ("|cff55ff55Added %s.|r A texture that shows blank: check the path."):format(name)
                 O.addName, O.addPath = "", ""
             end
@@ -5691,8 +5659,8 @@ local function BuildGeneralPage()
                 for i, e in ipairs(list) do
                     any = true
                     root:CreateButton((kind == "font" and "Font: " or "Texture: ") .. e[1] .. "  |cff8a8f99" .. e[2] .. "|r", function()
-                        table.remove(list, i)
-                        NS.Media.Changed()
+                        NS.Edit(list, function(w) table.remove(w, i) end, "media")
+                        NS.FlushSettings()      -- Media.Changed runs before the redraw (as before)
                         UI.RefreshAll()
                     end)
                 end
@@ -5996,14 +5964,9 @@ local function Build()
     sep:SetHeight(1)
     local newGroup = UI.Button(side, "+ New group", (SIDE_W - 42) / 2, 24, function()
         local from = CurrentGroup()
-        local gid, styled = NS.AddGroup(nil, from, Spec(), nil, "bars")
-        -- a copy keeps its sizes; only a group from the defaults gets the screen's
-        -- (one from the default style has them already)
-        if not (from and NS.Group(from)) then
-            if not styled then NS.Looks.ScaleStyle(NS.StyleOf(gid)) end
-            NS.Display.Rebuild()
-        end
-        O.SelectGroup(gid)
+        -- (a copy keeps its sizes; one from the defaults gets the screen's: NS.NewGroup in Core/Data.lua)
+        local gid = NS.NewGroup(Spec(), "bars", from)
+        if gid then O.SelectGroup(gid) end
     end)
     newGroup:SetPoint("BOTTOMLEFT", sep, "TOPLEFT", 4, 8)
     local addAura = UI.Button(side, "+ Add aura", (SIDE_W - 42) / 2, 24, function() O.ShowPage("add") end, "accent")

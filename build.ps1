@@ -44,7 +44,10 @@
   listed; no file is listed twice or in two parts; markers are well formed;
   luac -p (Lua 5.1) on each .lua when a luac is on PATH; a warning for core
   lines that index a part's NS table (NS.Options.Open()) without a guard on
-  the same line (a rough regex: it lists file:line to look at, it never fails).
+  the same line (a rough regex: it lists file:line to look at, it never fails);
+  a settings-writes scan of the part files (writes to saved settings that do
+  not go through NS.Set / NS.SetEach / NS.Edit, Core/Settings.lua; an error,
+  file:line each, rules in the code below).
   A part's NS tables are not listed by hand: they are read from the part's own
   files, every line that starts with "NS.<Name> =" (UIKit's NS.UI, Options'
   NS.Options, ...), so the list follows the .toc markers and can't go stale.
@@ -369,11 +372,125 @@ if ($blockNames.Count -gt 0 -and $partApis.Count -eq 0) {
     $guardNote = "$hits unguarded line(s) (part tables: NS.$($partApis -join ', NS.'))"
 }
 
+# settings-writes scan (T-357, plan T-354): only the core writes MyAuraBarsDB (arch.ownership); the
+# part writes through NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua). A rough, line-based scan of
+# the part files (an error since T-360):
+#   1. a write to NS.db... / NS.acct... (assignment, table.insert / table.remove / tinsert / tremove / wipe);
+#   2. a write whose target starts with a getter call: Style().x = v, NS.StyleOf(gid)[k] = v, R()[t][k] = v;
+#   3. a write through a local bound to a getter or to NS.db / NS.acct (local c = Sel() ... c.x = v),
+#      or to a field of such a local (local e = layout and layout[key]); a loop variable over
+#      NS.BarList / NS.SharedBars counts too. The local's scope: the rest of its line, and the lines
+#      after it indented at least as deep (a local bound inside a one-line function: that line only);
+#   4. a line with "-- settings-ok: <reason>" is skipped (a frame table that shares a name).
+# The NS.Edit handle is named w and is never flagged: NS.Edit(t, function(w) w.x = 1 end, "res").
+# Strings and comments are blanked before matching; the files have no long brackets ([[ ]]).
+#   5. an NS.Looks mutator (ScaleStyle, SetIconSize, FromUtility, ToBuffs, FromBuffs) called on such a table.
+# A write target must start a statement (line start, ";", then, do, else, end or ")"), so a field of a
+# table constructor ({ x = e.pos, y = 1 }) is not one. Item counts only as Item(key, ...) (the
+# resource list editor's; the resource sample has an Item(i) of its own frames).
+$scanGetters = 'Style|Sel|R|RR|T|E|DBc|Cfg|Tbl|PointsTbl|Home|List|Item(?=\(\s*key\b)|Folded|Grp|NS\.StyleOf|NS\.Group|NS\.BarList|NS\.SharedBars|NS\.SpecData'
+$scanStart   = '(?<=(^|;|\bthen|\bdo|\belse|\bend|\))\s*)'
+$scanTarget  = '(\.[A-Za-z_]\w*|\[[^\]]*\])+'
+$scanMore    = '(\s*,\s*[A-Za-z_][\w\.]*(\[[^\]]*\])*)*\s*=(?!=)'
+$scanTblFn   = '\b(table\.insert|table\.remove|tinsert|tremove|wipe)\(\s*'
+$scanLooksFn = '\bNS\.Looks\.(ScaleStyle|SetIconSize|FromUtility|ToBuffs|FromBuffs)\(\s*'
+function Get-ScanCode([string]$line) {
+    # the line with string contents blanked and the comment cut off
+    $sb = New-Object System.Text.StringBuilder
+    $q = [char]0
+    for ($i = 0; $i -lt $line.Length; $i++) {
+        $c = $line[$i]
+        if ($q -ne [char]0) {
+            if ($c -eq '\') { $i++; continue }
+            if ($c -eq $q) { $q = [char]0; [void]$sb.Append($c) }
+            continue
+        }
+        if ($c -eq '"' -or $c -eq "'") { $q = $c; [void]$sb.Append($c); continue }
+        if ($c -eq '-' -and $i + 1 -lt $line.Length -and $line[$i + 1] -eq '-') { break }
+        [void]$sb.Append($c)
+    }
+    return $sb.ToString()
+}
+function Get-Indent([string]$line) { return ($line.Length - $line.TrimStart().Length) }
+$settingsHits = New-Object System.Collections.Generic.List[string]
+$settingsNote = 'skipped (no #@module blocks)'
+if ($blockNames.Count -gt 0) {
+    # (T-363) every variable here has a scan name of its own: this block runs in script scope, and a
+    # plain name ($all, $k, $p, $n, $m...) would overwrite the build's own (T-357 replaced $all, the
+    # file list of step 3, with the lines of the last scanned file, and every build crashed in Rel)
+    $scanFiles = @(foreach ($scanMod in $modules.Keys) { $modules[$scanMod].files })
+    if ($script:orphan) { foreach ($scanOrphan in $script:orphan.Keys) { $scanFiles += @($script:orphan[$scanOrphan]) } }
+    $rule1 = $scanStart + 'NS\.(db|acct)' + $scanTarget + $scanMore
+    $rule1t = '(' + $scanTblFn + '|' + $scanLooksFn + ')NS\.(db|acct)\b'
+    $rule2 = $scanStart + '(' + $scanGetters + ')\([^()]*(\([^()]*\)[^()]*)*\)' + $scanTarget + $scanMore
+    $rule2t = '(' + $scanTblFn + '|' + $scanLooksFn + ')(' + $scanGetters + ')\('
+    $bindRx = '\blocal\s+([A-Za-z_]\w*(\s*,\s*[A-Za-z_]\w*)*)\s*=\s*([^;]*)'
+    $loopRx = '\bfor\s+[A-Za-z_]\w*\s*,\s*([A-Za-z_]\w*)\s+in\s+i?pairs\(\s*(NS\.BarList|NS\.SharedBars)\('
+    $getterStart = '^\s*\(?\s*((' + $scanGetters + ')\(|NS\.(db|acct)\b)'
+    foreach ($scanFile in $scanFiles) {
+        if (-not $scanFile.ToLower().EndsWith('.lua')) { continue }
+        $scanPath = Join-Path $src $scanFile
+        if (-not (Test-Path -LiteralPath $scanPath -PathType Leaf)) { continue }
+        $scanLines = [IO.File]::ReadAllLines($scanPath)
+        $scanBound = @()                           # @{ name; indent; line; inline }
+        for ($scanNo = 0; $scanNo -lt $scanLines.Count; $scanNo++) {
+            $scanRaw = $scanLines[$scanNo]
+            $scanCode = Get-ScanCode $scanRaw
+            if (-not $scanCode.Trim()) { continue }
+            $scanInd = Get-Indent $scanRaw
+            # locals out of scope: a later line indented less than the binding, or any later line for an inline one
+            $scanBound = @($scanBound | Where-Object { $_.line -eq $scanNo -or (-not $_.inline -and $scanInd -ge $_.indent) })
+            if ($scanRaw -match '--\s*settings-ok:') { continue }
+            $scanHit = $null
+            if ($scanCode -match $rule1 -or $scanCode -match $rule1t) { $scanHit = 'NS.db / NS.acct' }
+            elseif ($scanCode -match $rule2 -or $scanCode -match $rule2t) { $scanHit = 'getter call' }
+            # new bindings on this line (a write later on the same line is caught below)
+            foreach ($scanBind in [regex]::Matches($scanCode, $bindRx)) {
+                $scanRhs = $scanBind.Groups[3].Value
+                $scanNames = @($scanBind.Groups[1].Value -split '\s*,\s*')
+                $scanIsGetter = $scanRhs -match $getterStart
+                if (-not $scanIsGetter) {
+                    # a field of a bound local: "local e = layout and layout[key]", "local g = c.glowAura or {}"
+                    foreach ($scanB in $scanBound) {
+                        $scanBx = [regex]::Escape($scanB.name)
+                        if ($scanRhs -match ('^\s*\(?\s*' + $scanBx + '(\s*[\.\[]|\s+and\s+' + $scanBx + '\s*[\.\[])')) { $scanIsGetter = $true; break }
+                    }
+                }
+                $scanInline = $scanCode.Substring(0, $scanBind.Index).Trim().Length -gt 0
+                foreach ($scanNm in $scanNames) {
+                    $scanBound = @($scanBound | Where-Object { $_.name -ne $scanNm })       # a new local hides an older one
+                    if ($scanIsGetter -and $scanNm -ne 'w' -and $scanNm -ne '_') {
+                        $scanBound += @{ name = $scanNm; indent = $scanInd; line = $scanNo; inline = $scanInline; at = $scanBind.Index }
+                    }
+                }
+            }
+            $scanLoop = [regex]::Match($scanCode, $loopRx)
+            if ($scanLoop.Success) { $scanBound += @{ name = $scanLoop.Groups[1].Value; indent = $scanInd + 1; line = $scanNo; inline = $false; at = $scanLoop.Index } }
+            if (-not $scanHit) {
+                foreach ($scanB in $scanBound) {
+                    $scanX = [regex]::Escape($scanB.name)
+                    $scanRx = $scanStart + $scanX + $scanTarget + $scanMore
+                    $scanRxt = '(' + $scanTblFn + '|' + $scanLooksFn + ')' + $scanX + '\b'
+                    $scanText = $scanCode
+                    if ($scanB.line -eq $scanNo) { $scanText = $scanCode.Substring($scanB.at) }       # only after the binding
+                    if ($scanText -match $scanRx -or $scanText -match $scanRxt) { $scanHit = "local $($scanB.name)"; break }
+                }
+            }
+            if ($scanHit) { $settingsHits.Add("${scanFile}:$($scanNo + 1) ($scanHit): $($scanRaw.Trim())") }
+        }
+    }
+    $settingsNote = "$($settingsHits.Count) direct saved-setting writes in the options part"
+    # (T-360) an error since the part writes through NS.Set / NS.SetEach / NS.Edit everywhere
+    if ($settingsHits.Count -gt 0) { $errors.Add("$($settingsHits.Count) direct saved-setting write(s) in the options part: use NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua), or add '-- settings-ok: <reason>' for a frame table") }
+}
+
 Write-Host "Check $Toc"
 Write-Host "  parts: core ($($coreFiles.Count) files)$(foreach ($m in $modules.Keys) { ", $m -> $($modules[$m].folder) ($($modules[$m].files.Count) files$(if ($modules[$m].lod) { ', LoadOnDemand' }))" })"
 Write-Host "  luac -p: $luacNote"
 Write-Host "  guard check: $guardNote"
+Write-Host "  settings writes: $settingsNote"
 foreach ($w in $warnings) { Write-Host "  warning: $w" -ForegroundColor Yellow }
+foreach ($h in $settingsHits) { Write-Host "  settings write: $h" -ForegroundColor Yellow }
 foreach ($e in $errors)   { Write-Host "  FAIL: $e" -ForegroundColor Red }
 if ($errors.Count -gt 0) { Write-Host "Check failed: $($errors.Count) problem(s)." -ForegroundColor Red; exit 1 }
 Write-Host "Check passed." -ForegroundColor Green
