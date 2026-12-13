@@ -330,24 +330,50 @@ end
 
 -- T-267: the place a style's slot gives a group, or nil (no slot, an automatic place, or a place
 -- that can't be worked out now: the caller uses PosFor). relTo: "screen", "res" (the top resource
--- bar), or the id of another slot, which is that list's group (only the four lists).
+-- bar), or the id of another slot, which is that slot's group: one of the four lists, or an extra
+-- group made from the style (its g.styleSlot, T-267; optional, nil on a group made by hand).
+-- T-286: a "res" place may carry p.alt = { relTo = slot id, x, y } (centre to centre, y up): used when
+-- no resource bar is shown (the spec has none), so the group hangs from Essential / another group.
+local MAIN_KEYS = { essential = true, utility = true, buffs = true, bars = true }
+local function SlotGroup(relTo, gid, key, tag)
+    if type(relTo) ~= "string" then return nil end
+    local other
+    if MAIN_KEYS[relTo] then
+        if relTo == key then return nil end
+        other = CdmGroup(relTo, tag)
+    else
+        for _, id in ipairs(NS.GroupIDs(tag)) do
+            local g = NS.Group(id)
+            if g and g.styleSlot == relTo then other = id; break end
+        end
+    end
+    if not other or other == gid then return nil end
+    -- (an anchor that hangs from this group would make a circle)
+    local og = NS.Group(other)
+    if og and type(og.pos) == "table" and og.pos.relTo == "group:" .. gid then return nil end
+    return other
+end
 local function SlotPos(slot, gid, key, tag)
     local p = slot and slot.place
     if type(p) ~= "table" or p.auto or not (Plain(p.x or 0) and Plain(p.y or 0)) then return nil end
     local rel
+    local pt, relPt, x, y = p.point or "CENTER", p.relPoint, p.x or 0, p.y or 0
     if p.relTo == "screen" then
         rel = "UIParent"
     elseif p.relTo == "res" then
         local top = NS.Resources and NS.Resources.Stack and NS.Resources.Stack()
         rel = top
+        local a = p.alt
+        if not rel and type(a) == "table" and Plain(a.x) and Plain(a.y) then
+            local other = SlotGroup(a.relTo, gid, key, tag)
+            if other then rel, pt, relPt, x, y = "group:" .. other, "CENTER", "CENTER", a.x, a.y end
+        end
     elseif type(p.relTo) == "string" then
-        local other = (p.relTo == "essential" or p.relTo == "utility" or p.relTo == "buffs" or p.relTo == "bars")
-            and p.relTo ~= key and CdmGroup(p.relTo, tag) or nil
-        rel = other and other ~= gid and ("group:" .. other) or nil
+        local other = SlotGroup(p.relTo, gid, key, tag)
+        rel = other and ("group:" .. other) or nil
     end
     if not rel then return nil end
-    local pt = p.point or "CENTER"
-    return { point = pt, relTo = rel, relPoint = p.relPoint or pt, x = p.x or 0, y = p.y or 0, box = true }
+    return { point = pt, relTo = rel, relPoint = relPt or pt, x = x, y = y, box = true }
 end
 L.SlotPos = function(slot, gid, key, tag) return SlotPos(slot, gid, key, tag) end
 

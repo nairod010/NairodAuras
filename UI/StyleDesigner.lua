@@ -39,28 +39,32 @@ local MAIN_SET = { essential = true, utility = true, buffs = true, bars = true }
 -- the preview's rows (Preview o.places keys) and the main slot roles they belong to
 local ROW_ROLE = { main = "essential", utility = "utility", buffs = "buffs", tracked = "bars" }
 local ROW_NAME = { main = "Essential", utility = "Utility", buffs = "Buffs", tracked = "Tracked bars" }
-local ROW_ORDER = { "tracked", "buffs", "utility", "main" }     -- the order a point is tested in
-local SNAP, MOVE_MIN = 6, 3                                       -- px: snap distance; a drag starts after this
+local TEXT_NAME = { time = "Time text", stacks = "Stack count", name = "Name" }
+local function Round(v) return math.floor(v + 0.5) end
+local function Clamp60(v) return math.max(-60, math.min(60, v)) end     -- like the Text tab's sliders
+local SNAP, MOVE_MIN = 6, 3                                      -- px: snap distance; a drag starts after this
 local HINT = "Drag a row to place it. Places are used for new groups and for groups still where the setup put them."
 
+local ROLE_ROW = {}                                            -- the same, the other way
+for row, role in pairs(ROW_ROLE) do ROLE_ROW[role] = row end
+
 -- How a slot's place reads: "auto" (none), "res" (centred on the top resource bar: drawn and
--- draggable here; returns the place too), "screen" (on screen or next to another slot: kept as
--- it is, drawn at the automatic spot until it is dragged) or "other" (on the resource bar with
--- other corners: the same).
-local function PlaceState(slot)
-    local p = slot and slot.place
-    if type(p) ~= "table" or p.auto then return "auto" end
-    if p.relTo == "res" then
-        local pt = p.point or "CENTER"
-        if pt == "CENTER" and (p.relPoint or pt) == "CENTER" and type(p.x) == "number" and type(p.y) == "number" then
-            return "res", p
-        end
-        return "other"
-    end
-    return "screen"
+-- draggable here; returns the place too; T-286: p.alt = { relTo = a main slot, x, y } is the fallback
+-- for a spec with no resource bar), "row" (centred on another main slot: a style dragged with no
+-- bar; drawn from that row), "screen" (on screen or next to an extra group: kept as it is, drawn at
+-- the automatic spot until it is dragged) or "other" (on a bar with other corners: the same).
+local function Centred(p)
+    local pt = p.point or "CENTER"
+    return pt == "CENTER" and (p.relPoint or pt) == "CENTER" and type(p.x) == "number" and type(p.y) == "number"
 end
-local PLACE_TEXT = { auto = "Automatic", res = "Custom (dragged)", screen = "Custom (on screen)",
-    other = "Custom (on screen)" }
+-- (PlaceState / AltRow / PlaceText are in SD.New: T-287 an extra group can be a row too, and which
+-- rows exist depends on the style being edited)
+
+-- the designer's own state for the session (not saved with a style): the preview size in % and
+-- whether the extra groups are drawn in the preview
+local SESS = { pct = 100, extras = false }
+local PCT_MIN, PCT_MAX = 70, 150
+local LAY_BASE_H = 360              -- the drawing area's height at 100 % (its width is the page's)
 
 local function Lib() return NS.Looks end
 local function Sty() return NS.Styles end
@@ -179,6 +183,77 @@ function SD.New(parent, opts)
     local function SlotStyle() local s = Slot(); return s and s.style or nil end
 
     ------------------------------------------------------------------------
+    -- The preview's rows (T-284, T-287). A row is one of the four main slots ("main", "utility", "buffs",
+    -- "tracked") or, with "Show extra groups in the preview" on, an extra group ("x:<slot id>"; a noBuild
+    -- slot only holds a look and is never a row). A place's relTo names a row: the main slot's role or
+    -- the extra slot's id.
+    ------------------------------------------------------------------------
+    local function RowOf(slot)
+        if type(slot) ~= "table" then return nil end
+        if MAIN_SET[slot.role] then return ROLE_ROW[slot.role] end
+        if (slot.role == "extraIcons" or slot.role == "extraBars") and not slot.noBuild and slot.id then
+            return "x:" .. tostring(slot.id)
+        end
+    end
+    local function SlotOfRow(row)
+        if not (work and type(row) == "string") then return nil end
+        if ROW_ROLE[row] then return Sty().SlotsByRole(work)[ROW_ROLE[row]] end
+        for _, s in ipairs(work.slots) do
+            if RowOf(s) == row and not MAIN_SET[s.role] then return s end
+        end
+    end
+    local function RowOfRel(rel)
+        if ROLE_ROW[rel] then return ROLE_ROW[rel] end
+        if type(rel) == "string" then
+            for _, s in ipairs(work and work.slots or {}) do
+                if s.id == rel and not MAIN_SET[s.role] and RowOf(s) then return RowOf(s) end
+            end
+        end
+    end
+    local function RelOfRow(row)
+        if ROW_ROLE[row] then return ROW_ROLE[row] end
+        local s = SlotOfRow(row)
+        return s and s.id
+    end
+    local function RowName(row)
+        if ROW_NAME[row] then return ROW_NAME[row] end
+        local s = SlotOfRow(row)
+        if not s then return "Group" end
+        return (ROLE_NAME[s.role] or s.role) .. " " .. (tostring(s.id or ""):gsub("^extra", ""))
+    end
+
+    -- How a slot's place reads: "auto" (none), "res" (centred on the top resource bar: drawn and
+    -- draggable here; returns the place too; T-286: p.alt = { relTo, x, y } is the fallback for a spec with
+    -- no resource bar), "row" (centred on another row: a style dragged with no bar; the row key is the
+    -- third value), "screen" (on screen or on a group that isn't a row: kept as it is, drawn at the
+    -- automatic spot until it is dragged) or "other" (on a bar with other corners: the same).
+    local function PlaceState(slot)
+        local p = slot and slot.place
+        if type(p) ~= "table" or p.auto then return "auto" end
+        if p.relTo == "res" then
+            return Centred(p) and "res" or "other", p
+        end
+        local row = RowOfRel(p.relTo)
+        if row then return Centred(p) and "row" or "other", p, row end
+        return "screen"
+    end
+    -- the fallback row of a "res" place (a row key), or nil
+    local function AltRow(p)
+        local a = type(p) == "table" and p.alt
+        if type(a) == "table" and type(a.x) == "number" and type(a.y) == "number" then return RowOfRel(a.relTo) end
+    end
+    local function PlaceText(slot)
+        local state, p, row = PlaceState(slot)
+        if state == "auto" then return "Automatic" end
+        if state == "res" then
+            local alt = AltRow(p)
+            return alt and ("Custom (from the resource bar; else from " .. RowName(alt) .. ")") or "Custom (dragged)"
+        end
+        if state == "row" then return "Custom (from " .. RowName(row) .. ")" end
+        return "Custom (on screen)"
+    end
+
+    ------------------------------------------------------------------------
     -- Loading
     ------------------------------------------------------------------------
     local function Take(style, name, label)
@@ -246,15 +321,22 @@ function SD.New(parent, opts)
     ------------------------------------------------------------------------
     -- Left: the live preview
     ------------------------------------------------------------------------
-    local PV_W, PV_H, PV_TOP = 430, 320, -34
+    -- T-287: the preview runs across the page (the list and the controls are under it). The drawing
+    -- area is the page's width (W - 12) x layH: LAY_BASE_H (360) at 100 %, the "Preview size" slider
+    -- scales it (and the largest scale of the drawing, maxScale 1.3 at 100 %).
+    local PV_W, PV_TOP = W, -66
+    local layW = PV_W - 12
+    local layH = math.floor(LAY_BASE_H * SESS.pct / 100)
+    local HEAD_H, STRIP_H, HINT_H = 16, 50, 22
+    local PV_MAX_H = HEAD_H + math.floor(LAY_BASE_H * PCT_MAX / 100) + STRIP_H + 8     -- (the page is sized for the biggest)
     local pbox = CreateFrame("Frame", nil, root)
     pbox:SetPoint("TOPLEFT", 0, PV_TOP)
-    pbox:SetSize(PV_W, PV_H)
+    pbox:SetSize(PV_W, HEAD_H + layH + STRIP_H + 8)
     UI.Tex(pbox, "BACKGROUND", C.field):SetAllPoints()
     UI.Outline(pbox, C.line)
     UI.Text(pbox, "PREVIEW", 9, C.dim):SetPoint("TOPLEFT", 8, -6)
     local lay
-    local LAY_H, STRIP_H = 246, 50
+    local hit                               -- the drag layer (below)
     local strip = CreateFrame("Frame", nil, pbox)
     strip:SetPoint("BOTTOMLEFT", 6, 4)
     strip:SetSize(PV_W - 12, STRIP_H)
@@ -266,9 +348,35 @@ function SD.New(parent, opts)
     hint:SetPoint("TOPLEFT", pbox, "BOTTOMLEFT", 2, -4)
     hint:SetWidth(PV_W - 4)
     hint:SetWordWrap(true)
+    local function ApplySize()
+        layH = math.floor(LAY_BASE_H * SESS.pct / 100)
+        pbox:SetHeight(HEAD_H + layH + STRIP_H + 8)
+        if lay then lay.frame:SetSize(layW, layH) end
+        if hit then hit:SetSize(layW, layH) end
+        needPaint = true
+    end
+    -- the two preview controls over it: the extra groups toggle and the size
+    local exTog = UI.Toggle(root, function() return SESS.extras end, function(v)
+        SESS.extras = v == true
+        needPaint = true
+    end)
+    exTog:SetPoint("TOPLEFT", 0, -36)
+    local exLbl = UI.Text(root, "Show extra groups in the preview", 12, C.text)
+    exLbl:SetPoint("LEFT", exTog, "RIGHT", 8, 0)
+    local szSl = UI.Slider(root, PCT_MIN, PCT_MAX, 5, function() return SESS.pct end, function(v)
+        SESS.pct = math.max(PCT_MIN, math.min(PCT_MAX, v))
+        ApplySize()
+    end, 170)
+    szSl:SetPoint("TOPRIGHT", root, "TOPRIGHT", 0, -34)
+    local szLbl = UI.Text(root, "Preview size (%)", 12, C.text)
+    szLbl:SetPoint("RIGHT", szSl, "LEFT", -10, 0)
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if root:IsVisible() then exTog:Refresh(); szSl:Refresh() end
+    end
     -- what the last paint drew, for the drag layer: the rows' rectangles in the layer's own units
     -- (from its top left), the scale of the drawing in the box and its size
     local pvRects, pvScale, pvW, pvH = {}, 1, 0, 0
+    local pvTexts = {}                      -- (T-288) the texts' hit rectangles, the same units
 
     -- T-282: the spec's real Cooldown Manager spells for the preview (names and icons from the catalog:
     -- not aura data). Read out of combat only: when the widget shows and when the spec changes, never on
@@ -300,6 +408,9 @@ function SD.New(parent, opts)
     local function ColorOf(c, d) return (type(c) == "table" and c) or d end
     -- the extra groups as small chips: a label, and sample icons or bars of their own style
     local function PaintChips()
+        -- (T-287: with the extra groups drawn in the preview the strip is not needed)
+        strip:SetShown(not SESS.extras)
+        if SESS.extras then return end
         local n = 0
         local x = 0
         for _, s in ipairs(work.slots) do
@@ -425,16 +536,45 @@ function SD.New(parent, opts)
             castPlace = work.castPlace or "above",
             gcd = work.gcdOn == true,
             bars = { power = true, cast = true, class = true },
-            k = k, maxScale = 1.3, box = { w = PV_W - 12, h = LAY_H },
+            k = k, maxScale = 1.3 * SESS.pct / 100, box = { w = layW, h = layH },
         }
         -- (T-284) a row with a place on the top resource bar is drawn there; any other place is kept
-        -- but drawn at the automatic spot
-        local places = {}
-        for row, role in pairs(ROW_ROLE) do
-            local state, p = PlaceState(by[role])
-            if state == "res" then places[row] = { x = p.x, y = p.y } end
+        -- but drawn at the automatic spot. (T-287) The place of a row of the preview: { x, y [, row, alt] }
+        local function PlaceEntry(slot, row)
+            local state, p, base = PlaceState(slot)
+            if state == "res" then
+                local e = { x = p.x, y = p.y }
+                local alt = AltRow(p)
+                if alt and alt ~= row then e.alt = { row = alt, x = p.alt.x, y = p.alt.y } end
+                return e
+            elseif state == "row" and base ~= row then
+                return { x = p.x, y = p.y, row = base }
+            end
         end
+        local places = {}
+        for row, role in pairs(ROW_ROLE) do places[row] = PlaceEntry(by[role], row) end
         o.places = places
+        -- (T-288) the texts stand where the style's own text layout puts them; a style with none yet
+        -- shows the player's current one (a copy: dragging a text starts the style's own from it)
+        local own = type(work.looks) == "table" and work.looks.textLayout
+        o.textLayout = type(own) == "table" and own or Copy(NS.db and NS.db.textLayout or NS.DEFAULTS.textLayout)
+        -- (T-287) the extra groups, in the order of the style: 4 sample icons or 2 bars of their own style
+        if SESS.extras then
+            local groups, icons = {}, {}
+            for _, field in ipairs({ "buffs", "main", "utility" }) do
+                for _, e in ipairs(cdm[field] or {}) do icons[#icons + 1] = e end
+            end
+            for _, s in ipairs(work.slots) do
+                local row = not MAIN_SET[s.role] and RowOf(s) or nil
+                if row then
+                    local isIcons = s.display == "icons"
+                    groups[#groups + 1] = { key = row, display = isIcons and "icons" or "bars",
+                        style = isIcons and IconSt(s) or BarSt(s), list = isIcons and icons or cdm.tracked,
+                        place = PlaceEntry(s, row) }
+                end
+            end
+            o.groups = groups
+        end
         local _, w, h = lay:Set(o)
         pvW, pvH = w or 0, h or 0
     end
@@ -446,18 +586,23 @@ function SD.New(parent, opts)
         if not lay then
             lay = NS.Preview.NewLayout(pbox)
             lay.frame:SetPoint("TOPLEFT", 6, -16)
-            lay.frame:SetSize(PV_W - 12, LAY_H)
+            lay.frame:SetSize(layW, layH)
         end
         local ok, err = pcall(LayoutCall)
         if not ok then NS.Error("style designer", "preview: " .. tostring(err)) end
         -- the rows' rectangles for the drag layer, from the layer's top left (the drawing is centred in it)
         wipe(pvRects)
+        wipe(pvTexts)
         if ok then
             local rects, s = lay:Rects()
             pvScale = s
-            local ox, oy = ((PV_W - 12) - pvW) / 2, (LAY_H - pvH) / 2
+            local ox, oy = (layW - pvW) / 2, (layH - pvH) / 2
             for key, r in pairs(rects) do
                 pvRects[key] = { x = ox + r.x, y = oy + r.y, w = r.w, h = r.h }
+            end
+            for _, t in ipairs((lay:TextRects())) do
+                pvTexts[#pvTexts + 1] = { row = t.row, kind = t.kind, key = t.key, x = ox + t.x, y = oy + t.y, w = t.w, h = t.h,
+                    region = { x = ox + t.region.x, y = oy + t.region.y, w = t.region.w, h = t.region.h } }
             end
         end
         local ok2, err2 = pcall(PaintChips)
@@ -479,10 +624,9 @@ function SD.New(parent, opts)
     -- centre and the style's spacing; Shift turns that off; Esc or a right click cancels. Nothing
     -- works in combat (the window is closed then anyway).
     ------------------------------------------------------------------------
-    local HIT_W = PV_W - 12
-    local hit = CreateFrame("Frame", nil, pbox)
+    hit = CreateFrame("Frame", nil, pbox)
     hit:SetPoint("TOPLEFT", 6, -16)
-    hit:SetSize(HIT_W, LAY_H)
+    hit:SetSize(layW, layH)
     hit:SetFrameLevel(pbox:GetFrameLevel() + 20)
     hit:EnableMouse(true)
     local function Box(color, fillColor)
@@ -497,6 +641,8 @@ function SD.New(parent, opts)
     end
     local hov = Box(C.accentMid)
     local ghost = Box(C.accent, C.accentSoft)
+    local tvh = Box({ 1, 0.82, 0.2, 0.9 })                -- (T-288) the text under the cursor
+    local tghost = Box({ 1, 0.82, 0.2, 1 }, { 1, 0.82, 0.2, 0.15 })   -- the text being dragged
     local guideV = UI.Tex(hit, "OVERLAY", C.accent)
     guideV:SetWidth(1)
     guideV:Hide()
@@ -505,9 +651,7 @@ function SD.New(parent, opts)
     guideH:Hide()
     local drag                                  -- { key, mx, my, rect, moved, ghost = { x, y, w, h } }
 
-    local function SlotFor(row)
-        return work and Sty() and Sty().SlotsByRole(work)[ROW_ROLE[row]] or nil
-    end
+    local SlotFor = SlotOfRow                   -- (a row's slot: main or, T-287, an extra group)
     local function Cursor()
         local x, y = GetCursorPosition()
         local s, l, t = hit:GetEffectiveScale(), hit:GetLeft(), hit:GetTop()
@@ -515,10 +659,15 @@ function SD.New(parent, opts)
         return x / s - l, t - y / s
     end
     local function RowAt(mx, my)
-        for _, row in ipairs(ROW_ORDER) do
-            local r = pvRects[row]
-            if r and mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h and SlotFor(row) then return row end
+        -- (the smallest rectangle under the point wins: a small group over a big one)
+        local best, bestArea
+        for row, r in pairs(pvRects) do
+            if row ~= "anchor" and mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h and SlotFor(row) then
+                local area = r.w * r.h
+                if not bestArea or area < bestArea then best, bestArea = row, area end
+            end
         end
+        return best
     end
     local function Put(f, x, y, w, h)
         f:ClearAllPoints()
@@ -530,14 +679,126 @@ function SD.New(parent, opts)
         hit:EnableKeyboard(on)
         if on then hit:SetPropagateKeyboardInput(true) end
     end
-    local function Hide()
-        hov:Hide(); ghost:Hide(); guideV:Hide(); guideH:Hide()
+    local hintShown = false                       -- (the hint under the preview shows the text note)
+    local function SetHint(text)
+        local want = text ~= nil
+        if want == hintShown and not want then return end
+        hintShown = want
+        hint:SetText(text or HINT)
     end
+    local function Hide()
+        hov:Hide(); ghost:Hide(); guideV:Hide(); guideH:Hide(); tvh:Hide(); tghost:Hide()
+        SetHint(nil)
+    end
+
+    -- T-288: dragging a text edits work.looks.textLayout[kind][key] (pos, x, y) and nothing else: the
+    -- player's NS.db.textLayout is only read (a style with none of its own starts from a copy of it)
+    local function EnsureTL()
+        if type(work.looks) ~= "table" then work.looks = {} end
+        if type(work.looks.textLayout) ~= "table" then
+            work.looks.textLayout = Copy(NS.db and NS.db.textLayout or NS.DEFAULTS.textLayout)
+            return work.looks.textLayout, true
+        end
+        return work.looks.textLayout, false
+    end
+    local function TextEntryOf(kind, key)
+        local own = type(work.looks) == "table" and work.looks.textLayout
+        local L = type(own) == "table" and own or (NS.db and NS.db.textLayout)
+        local k = type(L) == "table" and L[kind]
+        return type(k) == "table" and k[key] or nil
+    end
+    local function TextAt(mx, my)
+        local best, bestArea
+        for _, t in ipairs(pvTexts) do
+            if mx >= t.x and mx <= t.x + t.w and my >= t.y and my <= t.y + t.h then
+                local area = t.w * t.h
+                if not bestArea or area < bestArea then best, bestArea = t, area end
+            end
+        end
+        return best
+    end
+    -- the spot of the Text tab's list nearest the cursor (a position value), by where each would put the text
+    local function NearestSpot(d, mx, my)
+        local O = NS.Options
+        if not (O and O.TextSpots and NS.Preview and NS.Preview.SpotCentre) then return nil end
+        local ok, items = pcall(O.TextSpots, d.kind)
+        if not (ok and type(items) == "table") then return nil end
+        local best, bd
+        for _, it in ipairs(items) do
+            local value = it[2]
+            if type(value) == "string" then
+                local cx, cy = NS.Preview.SpotCentre(d.region, value, d.rect.w, d.rect.h)
+                local dist = (cx - mx) ^ 2 + (cy - my) ^ 2
+                if not bd or dist < bd then best, bd = value, dist end
+            end
+        end
+        return best
+    end
+    local function EndText(d, commit)
+        needPaint = true
+        if not (commit and Free() and work) then
+            if d.entry then                       -- Esc, a right click, or combat: as it was
+                d.entry.x, d.entry.y, d.entry.pos = d.ox, d.oy, d.opos
+                if d.created and type(work.looks) == "table" then work.looks.textLayout = nil end
+                dirty = d.wasDirty
+            end
+            UI.RefreshAll()
+            return
+        end
+        if IsShiftKeyDown() then                   -- the anchor snaps to the nearest spot of the list, x and y 0
+            local mx, my = Cursor()
+            local value = mx and NearestSpot(d, mx, my)
+            if value then
+                if not d.entry then
+                    local L, created = EnsureTL()
+                    d.created, d.wasDirty, d.entry = created, dirty, L[d.kind] and L[d.kind][d.key]
+                end
+                if d.entry then
+                    d.entry.pos, d.entry.x, d.entry.y = value, 0, 0
+                    Mark()
+                end
+            end
+        end
+        UI.RefreshAll()
+    end
+    local function StartText(t, mx, my)
+        local e = TextEntryOf(t.kind, t.key)
+        if not e then return end
+        drag = { text = true, kind = t.kind, key = t.key, mx = mx, my = my, rect = t, region = t.region,
+            ox = e.x or 0, oy = e.y or 0, opos = e.pos, x = e.x or 0, y = e.y or 0, moved = false }
+        KeysOn(true)
+    end
+    local function TextDragUpdate(d, mx, my)
+        if not d.moved and (math.abs(mx - d.mx) >= MOVE_MIN or math.abs(my - d.my) >= MOVE_MIN) then d.moved = true end
+        if d.moved and pvScale > 0 then
+            local nx = Clamp60(Round(d.ox + (mx - d.mx) / pvScale))
+            local ny = Clamp60(Round(d.oy - (my - d.my) / pvScale))
+            if nx ~= d.x or ny ~= d.y then
+                d.x, d.y = nx, ny
+                local L, created = EnsureTL()
+                if not d.entry then
+                    d.created, d.wasDirty, d.entry = created, dirty, L[d.kind] and L[d.kind][d.key]
+                end
+                if d.entry then
+                    d.entry.x, d.entry.y = nx, ny
+                    Mark()
+                end
+            end
+        end
+        local r = d.rect
+        Put(tghost, r.x + (d.x - d.ox) * pvScale, r.y - (d.y - d.oy) * pvScale, r.w, r.h)
+        local snap = IsShiftKeyDown() and NearestSpot(d, mx, my)
+        tghost.label:SetText(snap and ("Snap: " .. snap) or ("X %d, Y %d"):format(d.x, d.y))
+        tghost:Show()
+        tvh:Hide()
+    end
+
     local function StopDrag(commit)
         local d = drag
         drag = nil
         Hide()
         KeysOn(false)
+        if d and d.text then EndText(d, commit) return end
         if not d or not commit or not Free() or not work then return end
         local slot = SlotFor(d.key)
         if not slot then return end
@@ -549,13 +810,59 @@ function SD.New(parent, opts)
             return
         end
         local g, a = d.ghost, pvRects.anchor
-        if not g or not a or pvScale <= 0 then return end
-        local dx = ((g.x + g.w / 2) - (a.x + a.w / 2)) / pvScale
-        local dy = -((g.y + g.h / 2) - (a.y + a.h / 2)) / pvScale
-        slot.place = { point = "CENTER", relTo = "res", relPoint = "CENTER",
-            x = math.floor(dx + 0.5), y = math.floor(dy + 0.5) }
+        if not g or pvScale <= 0 then return end
+        -- (centre to centre from a rectangle, y up, UI units)
+        local function Off(r)
+            return math.floor(((g.x + g.w / 2) - (r.x + r.w / 2)) / pvScale + 0.5),
+                math.floor(-((g.y + g.h / 2) - (r.y + r.h / 2)) / pvScale + 0.5)
+        end
+        -- T-286: the fallback row: Essential (unless it is the dragged one), else the first other drawn
+        -- row of the style that doesn't hang from the dragged one
+        local fb
+        local myRel = RelOfRow(d.key)
+        local function Hangs(s, hops)             -- does s hang (in the no-bar case) from the dragged slot?
+            if not s or hops > 4 then return false end
+            local st, p, base = PlaceState(s)
+            local to, nextRow
+            if st == "row" then
+                to, nextRow = p.relTo, base
+            elseif st == "res" then
+                nextRow = AltRow(p)
+                to = nextRow and p.alt.relTo
+            end
+            if not to then return false end
+            if to == myRel then return true end
+            return Hangs(SlotOfRow(nextRow), hops + 1)
+        end
+        local function Usable(row)
+            local s = row ~= d.key and pvRects[row] and SlotFor(row) or nil
+            return s and not Hangs(s, 1) and row or nil
+        end
+        fb = Usable("main")
+        if not fb then
+            for _, s in ipairs(work.slots) do
+                local row = RowOf(s)
+                if row and SlotFor(row) == s and Usable(row) then fb = row; break end
+            end
+        end
+        if a then
+            local x, y = Off(a)
+            slot.place = { point = "CENTER", relTo = "res", relPoint = "CENTER", x = x, y = y }
+            if fb then
+                local ax, ay = Off(pvRects[fb])
+                slot.place.alt = { relTo = RelOfRow(fb), x = ax, y = ay }
+            end
+        elseif fb then
+            -- (no resource bar in the preview: the place hangs from the fallback row directly)
+            local x, y = Off(pvRects[fb])
+            slot.place = { point = "CENTER", relTo = RelOfRow(fb), relPoint = "CENTER", x = x, y = y }
+        else
+            Say("There is nothing to place it from yet.", true)
+            UI.RefreshAll()
+            return
+        end
         Mark()
-        Say((ROW_NAME[d.key] or "The row") .. " placed.")
+        Say(RowName(d.key) .. " placed.")
         UI.RefreshAll()
     end
 
@@ -582,8 +889,8 @@ function SD.New(parent, opts)
         local tx, ty = {}, {}
         local a = pvRects.anchor
         if a then tx[#tx + 1] = { v = a.x + a.w / 2 } end
-        for _, row in ipairs(ROW_ORDER) do
-            local r = row ~= key and pvRects[row] or nil
+        for row, r in pairs(pvRects) do
+            if row == key or row == "anchor" then r = nil end
             if r then
                 tx[#tx + 1] = { v = r.x }
                 tx[#tx + 1] = { v = r.x + r.w / 2 }
@@ -604,12 +911,16 @@ function SD.New(parent, opts)
 
     local function Update()
         if not (work and Free() and hit:IsVisible()) then
-            if drag then drag = nil; KeysOn(false) end
+            if drag then StopDrag(false) end          -- (a text goes back as it was)
             Hide()
             return
         end
         local mx, my = Cursor()
         if not mx then Hide() return end
+        if drag and drag.text then
+            TextDragUpdate(drag, mx, my)
+            return
+        end
         if drag then
             if not drag.moved and (math.abs(mx - drag.mx) >= MOVE_MIN or math.abs(my - drag.my) >= MOVE_MIN) then
                 drag.moved = true
@@ -621,7 +932,7 @@ function SD.New(parent, opts)
             if not IsShiftKeyDown() then x, y, vx, vy = Snapped(drag.key, x, y, r.w, r.h) end
             drag.ghost = { x = x, y = y, w = r.w, h = r.h }
             Put(ghost, x, y, r.w, r.h)
-            ghost.label:SetText(ROW_NAME[drag.key] or "")
+            ghost.label:SetText(RowName(drag.key))
             ghost:Show()
             hov:Hide()
             if vx then
@@ -642,11 +953,24 @@ function SD.New(parent, opts)
             end
             return
         end
-        local row = pvRects.anchor and RowAt(mx, my) or nil
+        -- (T-288) a text under the cursor wins over the row it stands on
+        local text = TextAt(mx, my)
+        if text then
+            Put(tvh, text.x, text.y, text.w, text.h)
+            tvh.label:SetText(TEXT_NAME[text.key] or text.key)
+            tvh:Show()
+            hov:Hide()
+            SetHint(("Text positions are shared by every %s group, as on the Text tab: moving this moves them all."):format(
+                text.kind == "icons" and "icon" or "bar"))
+            return
+        end
+        tvh:Hide()
+        SetHint(nil)
+        local row = RowAt(mx, my)
         if row then
             local r = pvRects[row]
             Put(hov, r.x, r.y, r.w, r.h)
-            hov.label:SetText(ROW_NAME[row])
+            hov.label:SetText(RowName(row))
             hov:Show()
         else
             hov:Hide()
@@ -659,8 +983,10 @@ function SD.New(parent, opts)
             if drag then StopDrag(false) end
             return
         end
-        if button ~= "LeftButton" or drag or not pvRects.anchor then return end
+        if button ~= "LeftButton" or drag then return end
         local mx, my = Cursor()
+        local text = mx and TextAt(mx, my)
+        if text then StartText(text, mx, my) return end
         local row = mx and RowAt(mx, my)
         if not row then return end
         drag = { key = row, mx = mx, my = my, rect = pvRects[row], moved = false }
@@ -687,12 +1013,19 @@ function SD.New(parent, opts)
     ------------------------------------------------------------------------
     -- Right: the slot list
     ------------------------------------------------------------------------
-    local LX, LW = 446, W - 446
+    -- T-287: everything from here down lives in `below`, a frame hung under the preview, so the page
+    -- follows the preview's size. (`root` is `below` from here on; `page` is the widget's own frame.)
+    local page = root
+    local below = CreateFrame("Frame", nil, page)
+    below:SetPoint("TOPLEFT", pbox, "BOTTOMLEFT", 0, -HINT_H)
+    below:SetSize(W, 10)
+    local root = below
+    local LX, LW, LTOP = 0, 380, 0
     local head = UI.Text(root, "Groups in this style", 12, C.text)
-    head:SetPoint("TOPLEFT", LX, PV_TOP - 2)
-    local ROWS, ROW_H = 9, 24
+    head:SetPoint("TOPLEFT", LX, LTOP - 2)
+    local ROWS, ROW_H = 6, 24
     local listFrame = CreateFrame("Frame", nil, root)
-    listFrame:SetPoint("TOPLEFT", LX, PV_TOP - 22)
+    listFrame:SetPoint("TOPLEFT", LX, LTOP - 22)
     listFrame:SetSize(LW, ROWS * ROW_H)
     UI.Tex(listFrame, "BACKGROUND", C.field):SetAllPoints()
     UI.Outline(listFrame, C.line)
@@ -726,7 +1059,7 @@ function SD.New(parent, opts)
     end)
     -- the pseudo row, always under the list
     local resRow = RowButton(root, 0)
-    resRow:SetPoint("TOPLEFT", LX + 0, PV_TOP - 22 - ROWS * ROW_H - 4)
+    resRow:SetPoint("TOPLEFT", LX + 0, LTOP - 22 - ROWS * ROW_H - 4)
     UI.Outline(resRow, C.line)
     resRow.name:SetText("Resource, cast and GCD bars")
     resRow.kind:SetText("bars")
@@ -803,10 +1136,11 @@ function SD.New(parent, opts)
         return out
     end
 
-    local BY = PV_TOP - 22 - ROWS * ROW_H - 4 - ROW_H - 8
+    -- (the buttons stand in a block to the right of the list, level with its top)
+    local BX, BY = LX + LW + 16, LTOP - 22
     local function Btn(text, x, y, w, onClick, enabled, style)
         local b = UI.Button(root, text, w, 24, function() if Free() then onClick() end end, style)
-        b:SetPoint("TOPLEFT", LX + x, y)
+        b:SetPoint("TOPLEFT", BX + x, y)
         UI.refreshers[#UI.refreshers + 1] = function()
             if root:IsVisible() then b:Enable(Free() and (not enabled or enabled())) end
         end
@@ -823,7 +1157,7 @@ function SD.New(parent, opts)
             end)
         end
     end)
-    addRole:SetPoint("TOPLEFT", LX + 232, BY)
+    addRole:SetPoint("TOPLEFT", BX + 232, BY)
     UI.refreshers[#UI.refreshers + 1] = function()
         if root:IsVisible() then addRole:Enable(Free() and work ~= nil and #MissingRoles() > 0 and #work.slots < MAX_SLOTS) end
     end
@@ -853,7 +1187,7 @@ function SD.New(parent, opts)
     ------------------------------------------------------------------------
     -- Below: the controls of the picked slot (one form per kind of thing; the right one is shown)
     ------------------------------------------------------------------------
-    local CY = PV_TOP - PV_H - 36           -- (room for the hint under the preview)
+    local CY = LTOP - 22 - ROWS * ROW_H - 4 - ROW_H - 18       -- (under the list and its bars row)
     local ctlHead = UI.Text(root, "", 13, C.text)
     ctlHead:SetPoint("TOPLEFT", 0, CY)
     local FORM_Y = CY - 24
@@ -948,7 +1282,7 @@ function SD.New(parent, opts)
     local function PlaceRow(g)
         g:Row(function()
             local s = Slot()
-            return "Place: " .. (s and PLACE_TEXT[PlaceState(s)] or "")
+            return "Place: " .. (s and PlaceText(s) or "")
         end, function(cell)
             return UI.Button(cell, "Reset to automatic", 150, 24, function()
                 local s = Slot()
@@ -959,14 +1293,32 @@ function SD.New(parent, opts)
             end)
         end, function()
             local s = Slot()
-            return Free() and s ~= nil and MAIN_SET[s.role] == true and PlaceState(s) ~= "auto"
+            return Free() and s ~= nil and RowOf(s) ~= nil and PlaceState(s) ~= "auto"
         end, true)
+    end
+
+    -- (T-288) where the time, count and name texts stand: the style's own layout (looks.textLayout, dragged
+    -- in the preview), or, while it has none, the player's current one
+    local function TextsRow(g)
+        g:Row(function()
+            local own = work and type(work.looks) == "table" and type(work.looks.textLayout) == "table"
+            return own and "Texts: from this style" or "Texts: from my current setup"
+        end, function(cell)
+            return UI.Button(cell, "Use my current texts", 170, 24, function()
+                if not (work and Free() and NS.db and type(NS.db.textLayout) == "table") then return end
+                if type(work.looks) ~= "table" then work.looks = {} end
+                work.looks.textLayout = Copy(NS.db.textLayout)
+                Mark()
+                UI.RefreshAll()
+            end)
+        end, function() return Free() and work ~= nil end, true)
     end
 
     -- icons
     do
         local g = Holder("icons")
         PlaceRow(g)
+        TextsRow(g)
         local R, On, Val = Rows(g, SlotStyle, defaults.icons)
         -- the icon size keeps the proportions of a group with its own width / height (Looks.SetIconSize)
         g:Row(function() return "Icon size" end, function(cell)
@@ -998,6 +1350,7 @@ function SD.New(parent, opts)
     do
         local g = Holder("bars")
         PlaceRow(g)
+        TextsRow(g)
         local R = Rows(g, SlotStyle, defaults.bars)
         R.Slider("Width", "width", 40, 600, 220)
         R.Slider("Height", "height", 4, 60, 22)
@@ -1183,8 +1536,10 @@ function SD.New(parent, opts)
     end
 
     root:SetHeight(-(BOT - 96))
-    D.height = -(BOT - 96)
-    root:HookScript("OnShow", function()
+    -- (the page is as tall as it is with the preview at its biggest, so the host never clips it)
+    D.height = -PV_TOP + PV_MAX_H + HINT_H + -(BOT - 96)
+    page:SetHeight(D.height)
+    page:HookScript("OnShow", function()
         if not work then Load("current") end
     end)
     -- the first start (the host shows the widget after creating it; a hidden host loads on first show)

@@ -413,8 +413,10 @@ end
 -- nudge). Returns the entry (a position of the player's own comes back unchanged) and
 -- whether it stands above the icon.
 local INSIDE = { ABOVE = "TOP", ABOVELEFT = "TOPLEFT", ABOVERIGHT = "TOPRIGHT" }
-function NS.StackEntry(gid)
-    local tl = NS.db and NS.db.textLayout and NS.db.textLayout.icons
+-- layout (optional, T-288): a text layout table to read instead of the profile's (the style designer's
+-- preview draws a style's own); nil = the profile's, as always
+function NS.StackEntry(gid, layout)
+    local tl = (layout or (NS.db and NS.db.textLayout)) and (layout or NS.db.textLayout).icons
     local e = tl and tl.stacks
     if type(e) ~= "table" then e = NS.DEFAULTS.textLayout.icons.stacks end
     local pos = type(e.pos) == "string" and e.pos or "CENTER"
@@ -449,9 +451,9 @@ end
 --     the time box (centred, the time's size tall), at least 8;
 --   a position the player set that isn't ABOVE*: both as they are.
 -- Returns the time size and the stack size.
-function NS.IconTextSizes(s, gid, ih)
+function NS.IconTextSizes(s, gid, ih, layout)
     local fsz, ssz = NS.FontSize(s, "icons"), NS.StackSize(s, "icons")
-    local tl = NS.db and NS.db.textLayout and NS.db.textLayout.icons
+    local tl = (layout or (NS.db and NS.db.textLayout)) and (layout or NS.db.textLayout).icons
     local e = tl and tl.stacks
     if type(e) ~= "table" or type(e.pos) ~= "string" or e.pos:sub(1, 5) ~= "ABOVE" or s.showStacks == false then
         return fsz, ssz
@@ -475,9 +477,9 @@ end
 -- placed above the icon (ABOVE*).
 -- (display nil: a look's icon style, which has none; f: the frame whose pixel size counts;
 -- gid: the group, or true for a preview's buff row)
-function NS.StackRoom(s, f, gid)
+function NS.StackRoom(s, f, gid, layout)
     if not s or (s.display ~= nil and s.display ~= "icons") or s.showStacks == false then return 0 end
-    local e, above = NS.StackEntry(gid)
+    local e, above = NS.StackEntry(gid, layout)
     if not above then return 0 end
     local px = NS.PixelSize(f or UIParent)
     -- the count's height, the 2 px PlaceText lifts it, one pixel, the nudge
