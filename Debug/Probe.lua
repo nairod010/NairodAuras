@@ -346,6 +346,20 @@ local AREAS = {
     { "bfeedch", "Bar:FeedCharges", function() return NS.Display and NS.Display.Bar end, "FeedCharges" },
     { "bgrey", "Bar:ApplyGrey", function() return NS.Display and NS.Display.Bar end, "ApplyGrey" },
     { "kgate", "Containers.GateBar", function() return NS.Containers end, "GateBar" },
+    -- (T-425) pass 8: every event handler and the on-demand flush / sweep / tick bodies, as table entries
+    -- (an entry a build doesn't have yet is skipped at start: no record, no line)
+    { "cdev", "Cooldowns.OnEvent", function() return NS.Cooldowns end, "OnEvent" },
+    { "cdflush", "Cooldowns.Flush", function() return NS.Cooldowns end, "Flush" },
+    { "cdsweep", "Cooldowns.Sweep", function() return NS.Cooldowns end, "Sweep" },
+    { "itev", "Items.OnEvent", function() return NS.Items end, "OnEvent" },
+    { "itflush", "Items.Flush", function() return NS.Items end, "Flush" },
+    { "itsweep", "Items.Sweep", function() return NS.Items end, "Sweep" },
+    { "totev", "Totems.OnEvent", function() return NS.Totems end, "OnEvent" },
+    { "rev", "Resources.OnEvent", function() return NS.Resources end, "OnEvent" },
+    { "rsouls", "Resources.OnSoulsEvent", function() return NS.Resources end, "OnSoulsEvent" },
+    { "cbev", "Castbars.OnEvent", function() return NS.Castbars end, "OnEvent" },
+    { "dcond", "Display.CondTick", function() return NS.Display end, "CondTick" },
+    { "dicon", "Display.OnIconEvent", function() return NS.Display end, "OnIconEvent" },
     { "mxalpha", "Mirror viewer SetAlpha hook", function() return NS.Mirror end, "OnViewerAlpha" },
     { "mxhide", "Mirror.ApplyHide", function() return NS.Mirror end, "ApplyHide" },
 }
@@ -380,6 +394,8 @@ local T = {
     unreachable = {},
     -- (T-423) the game profiler's RecentAverageTime for the addon, once a second (plain numbers only)
     profOn = false, profSum = 0, profN = 0, profMin = nil, profMax = nil,
+    -- (T-425) per sample: pending NS.wakes by name, and whether the Resources ticker exists
+    wakeN = {}, wakeOrder = {}, tickerOn = 0,
     -- (T-423) /mab perf start dispatch: alternating phases A (normal) / B (+ DUMMIES empty OnUpdates)
     dispatch = false, phase = nil, phaseEnd = 0, phaseStart = 0,
     ph = { A = { sum = 0, n = 0, phases = 0 }, B = { sum = 0, n = 0, phases = 0 } },
@@ -477,6 +493,19 @@ local function Sample()
         end
     end
     T.heapLast, T.heapNow = kb, kb
+    -- (T-425) the on-demand wake-ups (Core NS.NewWake): which are pending now; the Resources poll ticker
+    local wakes = NS.wakes
+    if type(wakes) == "table" then
+        for _, w in ipairs(wakes) do
+            local name = tostring(w.name)
+            if T.wakeN[name] == nil then
+                T.wakeN[name] = 0
+                T.wakeOrder[#T.wakeOrder + 1] = name
+            end
+            if w.due then T.wakeN[name] = T.wakeN[name] + 1 end
+        end
+    end
+    if NS.Resources and NS.Resources.pollTicker ~= nil then T.tickerOn = T.tickerOn + 1 end
     -- (T-423) the game profiler's recent average for the addon (ms per frame), plain only
     if T.profOn then
         local v = PMetric("RecentAverageTime")
@@ -612,6 +641,7 @@ local function StartTiming(mode)
     T.depth, T.frameSum, T.frames, T.worst, T.over05, T.over1, T.outer, T.unbalanced = 0, 0, 0, 0, 0, 0, 0, 0
     T.nextSample, T.samples, T.upSum, T.upMax, T.barSum, T.otherSum = 0, 0, 0, 0, 0, 0
     T.heapLast, T.heapGrow, T.heapMaxGrow, T.heapDrops, T.heapSecs, T.heapNow = nil, 0, 0, 0, 0, 0
+    wipe(T.wakeN); wipe(T.wakeOrder); T.tickerOn = 0     -- (T-425)
     wipe(T.unreachable)
     for _, d in ipairs(DRIVERS) do
         if d[3] and type(d[2]()) ~= "table" then T.unreachable[#T.unreachable + 1] = d[1] end
@@ -805,6 +835,19 @@ local function PrintWindow(print, now)
         print(string.format("  OnUpdate scripts running (sampled each second, %d samples): avg %.1f, max %d per frame (drivers incl. the shared bar driver; the perf probe itself not counted)",
             s, T.upSum / s, T.upMax))
         print(string.format("    bars ticked by the driver: avg %.1f per frame", T.barSum / s))
+        -- (T-425) the on-demand wake-ups (not OnUpdate scripts: one C_Timer call when due)
+        if #T.wakeOrder > 0 then
+            local parts, total = {}, 0
+            for _, name in ipairs(T.wakeOrder) do
+                local n = T.wakeN[name] / s
+                total = total + n
+                parts[#parts + 1] = string.format("%s %.2f", name, n)
+            end
+            print(string.format("    wake-ups pending: avg %.2f per sample (%s)", total, table.concat(parts, ", ")))
+        else
+            print("    wake-ups pending: none made (NS.NewWake not used by this build)")
+        end
+        print(string.format("    Resources ticker: on %.0f %% of samples", 100 * T.tickerOn / s))
         if #T.unreachable > 0 then
             print("    not reachable, not counted (frame is a local in its file): " .. table.concat(T.unreachable, ", "))
         end

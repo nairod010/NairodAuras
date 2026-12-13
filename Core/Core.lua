@@ -23,6 +23,52 @@ function NS.Error(where, err)
     end
 end
 
+-- (T-425) A wake: one call of fn(now) at a GetTime time, through C_Timer (no OnUpdate between).
+--   local w = NS.NewWake(name, fn)
+--   w:At(t)   fn(now) once, when GetTime() >= t (t is an absolute GetTime). The earliest pending time
+--             wins: an At later than the pending due does nothing.
+--   w:Stop()  drops the pending call.
+--   w.due     the pending time, or nil (read-only for callers).
+-- One stable Fire closure per wake; an arm is one C_Timer.After with it (no closure or table per arm).
+-- An earlier arm that was superseded or stopped still fires: Fire ignores it (now < due - 0.001, or
+-- no due; w.armed counts the arms in flight, so an early last one arms again). due is cleared before fn runs, so fn may arm again; fn runs under pcall and an error
+-- goes to NS.Error("wake " .. name). Plain numbers only (GetTime). NS.wakes lists every wake (Probe).
+NS.wakes = {}
+local function Arm(self, t)
+    self.armed = self.armed + 1
+    local delay = t - GetTime()
+    C_Timer.After(delay > 0 and delay or 0, self.fire)
+end
+local function WakeAt(self, t)
+    local d = self.due
+    if d and d <= t then return end
+    self.due = t
+    Arm(self, t)
+end
+local function WakeStop(self)
+    self.due = nil
+end
+function NS.NewWake(name, fn)
+    local w = { name = name, fn = fn, due = nil, armed = 0, At = WakeAt, Stop = WakeStop }
+    w.fire = function()
+        w.armed = w.armed - 1
+        local d = w.due
+        if not d then return end
+        local now = GetTime()
+        if now < d - 0.001 then
+            -- a stale arm (a later At was superseded by an earlier one); if it was the last one in
+            -- flight (C_Timer came early), arm again so the pending call is never lost
+            if w.armed <= 0 then Arm(w, d) end
+            return
+        end
+        w.due = nil
+        local ok, err = pcall(w.fn, now)
+        if not ok then NS.Error("wake " .. tostring(w.name), err) end
+    end
+    NS.wakes[#NS.wakes + 1] = w
+    return w
+end
+
 -- T-327: the seams between this core and the options part (UI/*.lua, later a
 -- LoadOnDemand addon). The core never calls NS.Options / NS.Welcome / NS.Probe
 -- directly: it fires events the part listens to, reads flags the part sets, and
