@@ -303,6 +303,33 @@ function NS.CopyTable(t)
     return c
 end
 
+-- Deep copy of a table; anything else (nil, a number, a string, a boolean) comes back as it
+-- is, so it can copy a value that may or may not be a table. NS.CopyTable wants a table.
+function NS.Copy(v)
+    if type(v) == "table" then return NS.CopyTable(v) end
+    return v
+end
+
+-- a plain list (1..n) copied one level deep
+function NS.CopyList(t)
+    local out = {}
+    for i, v in ipairs(t) do out[i] = v end
+    return out
+end
+
+-- are two values equal, tables compared by content (same keys, equal values), deep
+function NS.SameTable(a, b)
+    if type(a) ~= type(b) then return false end
+    if type(a) ~= "table" then return a == b end
+    for k, v in pairs(a) do
+        if not NS.SameTable(v, b[k]) then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
 ----------------------------------------------------------------------------
 -- Profiles
 --   MyAuraBarsDB = {

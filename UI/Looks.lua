@@ -217,10 +217,7 @@ end
 -- Writing values (tables are always copied: a look's colour is never shared)
 ----------------------------------------------------------------------------
 
-local function Copy(v)
-    if type(v) == "table" then return NS.CopyTable(v) end
-    return v
-end
+local Copy = NS.Copy
 
 -- "power.height" -> t.power.height; reads and writes through the path
 local function Split(path)

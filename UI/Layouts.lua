@@ -1800,17 +1800,7 @@ local function MakeExtraGroup(key, tag, opts)
     return id
 end
 
-local function CopyList(t)
-    local out = {}
-    for i, v in ipairs(t) do out[i] = v end
-    return out
-end
-
-local function SameList(a, b)
-    if #a ~= #b then return false end
-    for i = 1, #a do if a[i] ~= b[i] then return false end end
-    return true
-end
+local CopyList, SameList = NS.CopyList, NS.SameTable
 
 -- Sets the extra resources of the spec being played (out of combat). picks: a list of
 -- { choice = an entry of Resources.Choices(), on = true | false }, only the rows the

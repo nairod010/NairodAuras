@@ -119,10 +119,7 @@ local LAY_BASE_H = 360              -- the drawing area's height at 100 % (its w
 
 local function Lib() return NS.Looks end
 local function Sty() return NS.Styles end
-local function Copy(v)
-    if type(v) ~= "table" then return v end
-    return NS.CopyTable(v)
-end
+local Copy = NS.Copy
 local function Free() return not InCombatLockdown() end
 
 -- the values the screen shows for a stored (k = 1) one, and back
