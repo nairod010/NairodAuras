@@ -70,7 +70,11 @@ local MAIN = { essential = true, utility = true, buffs = true, bars = true }
 local ROLES = { essential = true, utility = true, buffs = true, bars = true, extraIcons = true, extraBars = true }
 local LOOK_KEYS = { "textLayout", "glowLook", "pandemicLook" }   -- the same as Profiles.lua
 
-local function Copy(t) return NS.CopyTable(t) end
+-- a copy of a table; a plain value (string, number, boolean, nil) comes back as it is
+local function Copy(v)
+    if type(v) ~= "table" then return v end
+    return NS.CopyTable(v)
+end
 local function Plain(v) return type(v) == "number" and not (issecretvalue and issecretvalue(v)) end
 local function LooksLib() return NS.Looks end
 
@@ -504,15 +508,9 @@ local function Ready()
     return true
 end
 
-function S.Apply(arg, tag)
-    local ok, why = Ready()
-    if not ok then return false, why end
-    local style = type(arg) == "string" and S.Get(arg) or arg
-    if not Valid(style) then return false, "unknown style" end
-    local L = NS.Looks
-    tag = tag or NS.SpecKey()
-    local k = L.ScreenFactor()
-    local snap = { db = NS.db, tag = tag, groups = {}, bars = {}, places = {}, looks = {} }
+-- the writes of S.Apply: every change is recorded in snap before it is made, so S.Undo can
+-- take back whatever was done when one of the steps fails
+local function DoApply(snap, style, tag, k)
     local slots = S.SlotsByRole(style)
     local done = RestyleGroups(snap, tag, slots, k, S.PRESETS[style.from] ~= nil)
     local cb = NS.db.castbars
@@ -540,9 +538,24 @@ function S.Apply(arg, tag)
         local okC, rec = pcall(NS.Layouts.SetCast, tag, style.castPlace, style.gcdOn)
         if okC then snap.cast = rec else NS.Error("styles", rec) end
     end
-    snapshot = snap
     Redraw()
     if snap.relay then NS.Layouts.Free(snap.relay.gids, { cast = snap.relay.cast ~= nil }) end
+end
+
+function S.Apply(arg, tag)
+    local ok, why = Ready()
+    if not ok then return false, why end
+    local style = type(arg) == "string" and S.Get(arg) or arg
+    if not Valid(style) then return false, "unknown style" end
+    tag = tag or NS.SpecKey()
+    local snap = { db = NS.db, tag = tag, groups = {}, bars = {}, places = {}, looks = {} }
+    snapshot = snap                              -- (stored first: a failing step is taken back below)
+    local okA, err = pcall(DoApply, snap, style, tag, NS.Looks.ScreenFactor())
+    if not okA then
+        NS.Error("styles", err)
+        S.Undo()                                 -- what was changed so far goes back
+        return false, "something went wrong; nothing was changed"
+    end
     return true
 end
 
