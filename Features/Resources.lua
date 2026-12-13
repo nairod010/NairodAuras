@@ -2869,7 +2869,7 @@ function R.Init()
                 R.Layout()
                 return true
             end,
-            options = function() NS.Options.Open("power") end,
+            options = function() NS.OpenOptions("power") end,
         })
     end
     QueueLayout()

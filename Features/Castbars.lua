@@ -1237,7 +1237,7 @@ function CB.Init()
             end,
             shown = function() return DB()[key].enabled == true end,
             apply = CB.ApplyPositions,
-            options = function() NS.Options.Open("castbars") end,
+            options = function() NS.OpenOptions("castbars") end,
             match = function() return DB()[key].match end,
             setMatch = function(m) DB()[key].match = m end,
             setWidth = function(w)

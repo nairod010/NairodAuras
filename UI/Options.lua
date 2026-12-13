@@ -6200,6 +6200,7 @@ local function Build()
     NS.Profiles.Toggle = function() O.Open("profiles") end
 
     win:SetScript("OnShow", function()
+        NS.optionsShown = true                   -- (the core reads the flag, never NS.Options)
         -- never both windows at once (the guide isn't finished by this)
         if NS.Welcome and NS.Welcome.Hide then NS.Welcome.Hide() end
         O.spec = NS.SpecKey()
@@ -6209,6 +6210,7 @@ local function Build()
         NS.Display.UpdatePreview()
     end)
     win:SetScript("OnHide", function()
+        NS.optionsShown = win:IsShown()
         NS.Display.UpdatePreview()
         -- really closed, not just hidden with the rest of the interface: the guide
         -- may come now if a new profile / switch / reset / delete made it due (NS.GuideMayBeDue)
@@ -6230,6 +6232,11 @@ end
 function O.IsShown()
     return win ~= nil and win:IsShown()
 end
+
+-- what the core fires instead of calling us (Core.lua NS.Fire); function wrappers, so a
+-- later replacement of O.Refresh / O.ProfileChanged is still the one that runs
+NS.On("refresh", function() O.Refresh() end)
+NS.On("profileChanged", function() O.ProfileChanged() end)
 
 -- (the welcome window closes the options when it opens: never both at once)
 function O.Close()
