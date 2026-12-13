@@ -123,7 +123,8 @@ local RES_POWER_ON = { "power.enabled" }
 local EXTRA_H, EXTRA_W = {}, {}
 for _, key in ipairs(RES_HEIGHTS) do EXTRA_H[key] = true end
 for _, key in ipairs(RES_WIDTHS) do EXTRA_W[key] = true end
-local function IsScaledKey(key) return NS.Looks.SCALED[key] or EXTRA_H[key] or EXTRA_W[key] end
+local Scale = NS.Scale                             -- (T-340) the size maths are core (Core/Scale.lua), not Looks
+local function IsScaledKey(key) return Scale.SCALED[key] or EXTRA_H[key] or EXTRA_W[key] end
 local function CapKey(key)                                                       -- (the slider's top value)
     if EXTRA_W[key] then return "width" end
     return EXTRA_H[key] and "power.height" or key
@@ -166,7 +167,8 @@ end
 -- Place: icons grow from the centre, Essential and Utility go down 8 to a row, Buffs go up, the bars
 -- go up; icon groups count the way the game does (mmss). tweak(icons, bars) lets a preset change them.
 local function PresetFrom(lookId, name, tweak)
-    local look = LooksLib().Get(lookId)
+    local lib = LooksLib()
+    local look = lib and lib.Get and lib.Get(lookId)
     if not look then return nil end                -- (the look was taken out of Looks.LIST: no such preset)
     local d = look.data
     local icons, bars = Copy(d.icons), Copy(d.bars)
@@ -329,16 +331,15 @@ end
 -- the ones today's build gives a new list; a group that exists, or one made by hand, keeps its own)
 local LAYOUT = { grow = true, growH = true, growV = true, perRow = true, timeFormat = true }
 function S.WriteSlot(style, slot, k, noLayout)
-    local L = LooksLib()
     for key, v in pairs(slot.style) do
         if not (noLayout and LAYOUT[key]) then
             if type(v) == "table" then v = Copy(v) end
-            if L.SCALED[key] then v = L.Scaled(v, k, key) end
+            if Scale.SCALED[key] then v = Scale.Scaled(v, k, key) end
             style[key] = v
         end
     end
     -- the Buffs icons follow the main size, the way a build without a style sizes them
-    if slot.sizeRule == "buffs" then L.SetIconSize(style, L.BuffSize(style.iconSize or 36)) end
+    if slot.sizeRule == "buffs" then Scale.SetIconSize(style, Scale.BuffSize(style.iconSize or 36)) end
 end
 
 -- the default style's first slot of a display (extra slot first, else the main role)
@@ -356,15 +357,15 @@ local function SlotFor(style, display)
 end
 
 function S.GroupStyle(display)
-    if InCombatLockdown() or not NS.Looks or not S.HasDefault() then return nil end
+    if InCombatLockdown() or not Scale or not S.HasDefault() then return nil end
     display = display == "icons" and "icons" or "bars"
     local ok, style = pcall(S.Default)
     if not ok or not Valid(style) then return nil end
     local slot = SlotFor(style, display)
     if not slot then return nil end
     local out = Copy(NS.DEFAULTS.style)
-    NS.Looks.ScaleStyle(out)
-    S.WriteSlot(out, slot, NS.Looks.ScreenFactor(), S.PRESETS[style.from] ~= nil)
+    Scale.ScaleStyle(out)
+    S.WriteSlot(out, slot, Scale.ScreenFactor(),S.PRESETS[style.from] ~= nil)
     out.display = slot.display
     return out
 end
@@ -380,11 +381,10 @@ end
 
 -- the keys of a bars table as a flat, copied, k = 1 table
 local function ReadKeys(t, keys, k)
-    local L = NS.Looks
     local out = {}
     if type(t) ~= "table" then return out end
     for _, key in ipairs(keys) do
-        local v = L.PathGet(t, key)
+        local v = Scale.PathGet(t, key)
         if type(v) == "table" then v = Copy(v) end
         if v ~= nil then out[key] = Unscaled(v, k, key) end
     end
@@ -408,7 +408,6 @@ end
 
 -- the slots: the first group of each list (g.cdmList), then the groups made by hand
 local function CaptureSlots(tag, k)
-    local L = NS.Looks
     local slots, idOf, groups, extras, seenRole, seenHand = {}, {}, {}, 0, {}, {}
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local g = NS.Group(gid)
@@ -426,7 +425,7 @@ local function CaptureSlots(tag, k)
             end
             if role then
                 local style = Copy(st)
-                for key in pairs(L.SCALED) do
+                for key in pairs(Scale.SCALED) do
                     if not key:find(".", 1, true) then style[key] = Unscaled(style[key], k, key) end
                 end
                 slots[#slots + 1] = { id = id, role = role, display = st.display, style = style, noBuild = noBuild }
@@ -504,7 +503,7 @@ end
 function S.Capture(tag)
     local L = NS.Looks
     tag = tag or NS.SpecKey()
-    local k = L.ScreenFactor()
+    local k = Scale.ScreenFactor()
     local style = { name = nil, from = "capture", slots = CaptureSlots(tag, k) }
     local db = NS.db
     local resKeys = {}
@@ -560,27 +559,25 @@ end
 
 local function Redraw()
     if NS.Display and NS.Display.built then Try(NS.Display.StyleAll) end
-    if NS.Preview then Try(NS.Preview.RestyleAll) end
+    if NS.Preview and NS.Preview.RestyleAll then Try(NS.Preview.RestyleAll) end
     if NS.Resources then Try(NS.Resources.Layout) end
     if NS.Castbars then Try(NS.Castbars.Layout) end
     if NS.Unlock then Try(NS.Unlock.QueueSync) end
-    if NS.UI then Try(NS.UI.RefreshAll) end
+    NS.Fire("refresh")                           -- (T-340) the options window redraws itself, if it is open
 end
 
 -- the values of keys in t, to put back (a false stays false)
 local function SaveKeys(t, keys)
-    local L = NS.Looks
     local rec = { t = t, keys = keys, vals = {}, had = {} }
     for _, key in ipairs(keys) do
-        local v = L.PathGet(t, key)
+        local v = Scale.PathGet(t, key)
         if v ~= nil then rec.had[key] = true; rec.vals[key] = Copy(v) end
     end
     return rec
 end
 local function RestoreKeys(rec)
-    local L = NS.Looks
     for _, key in ipairs(rec.keys) do
-        if rec.had[key] then L.PathSet(rec.t, key, Copy(rec.vals[key])) else L.PathSet(rec.t, key, nil) end
+        if rec.had[key] then Scale.PathSet(rec.t, key, Copy(rec.vals[key])) else Scale.PathSet(rec.t, key, nil) end
     end
 end
 
@@ -594,7 +591,6 @@ end
 -- flat values (a style's res / cast / gcd) onto one of the profile's tables
 local function WriteBars(snap, t, values, k, gcd)
     if type(t) ~= "table" or type(values) ~= "table" then return end
-    local L = NS.Looks
     local keys = KeysOf(values)
     -- a vertical GCD bar: "height" is its length, which a style never changes
     if gcd and t.orientation ~= nil and t.orientation ~= "HORIZONTAL" then
@@ -606,11 +602,11 @@ local function WriteBars(snap, t, values, k, gcd)
     for _, key in ipairs(keys) do
         local v = values[key]
         if type(v) == "table" then v = Copy(v) end
-        if IsScaledKey(key) then v = L.Scaled(v, k, CapKey(key)) end
-        L.PathSet(t, key, v)
+        if IsScaledKey(key) then v = Scale.Scaled(v, k, CapKey(key)) end
+        Scale.PathSet(t, key, v)
     end
     if gcd and type(t.pos) == "table" and t.pos.auto and (t.orientation == nil or t.orientation == "HORIZONTAL") then
-        t.height = L.GCDHeight(k)
+        t.height = Scale.GCDHeight(k)
     end
 end
 
@@ -634,7 +630,7 @@ local function RestyleExtra(snap, g, gid, slots, style, k)
     for _, key in ipairs(keys) do
         local v = Copy(src[key])
         if v ~= nil then
-            if L.SCALED[key] then v = L.Scaled(v, k, key) end
+            if Scale.SCALED[key] then v = Scale.Scaled(v, k, key) end
             g.style[key] = v
         end
     end
@@ -655,7 +651,6 @@ end
 
 -- the style of every group of the spec that has a slot for its role
 local function RestyleGroups(snap, tag, slots, k, noLayout, style)
-    local L = NS.Looks
     local essential, utilities, done = nil, {}, {}
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local g = NS.Group(gid)
@@ -675,7 +670,7 @@ local function RestyleGroups(snap, tag, slots, k, noLayout, style)
     end
     for _, st in ipairs(utilities) do
         local slot = slots.utility
-        if slot and slot.sizeRule == "utility" then L.UtilitySize(st, essential) end
+        if slot and slot.sizeRule == "utility" then Scale.UtilitySize(st, essential) end
     end
     return done
 end
@@ -770,7 +765,7 @@ local function DoApply(snap, style, tag, k)
         resVals.textureAll = nil
         for _, key in ipairs(RES_TEXTURES) do resVals[key] = nil end
         snap.bars[#snap.bars + 1] = SaveKeys(NS.db.resources, RES_TEXTURES)
-        for _, key in ipairs(RES_TEXTURES) do NS.Looks.PathSet(NS.db.resources, key, nil) end
+        for _, key in ipairs(RES_TEXTURES) do Scale.PathSet(NS.db.resources, key, nil) end
     end
     WriteBars(snap, NS.db.resources, resVals, k)
     -- (T-302) a power bar switched on / off: the bars are laid out again before what hangs from them is
@@ -818,7 +813,7 @@ function S.Apply(arg, tag)
     tag = tag or NS.SpecKey()
     local snap = { db = NS.db, tag = tag, groups = {}, bars = {}, places = {}, looks = {} }
     snapshot = snap                              -- (stored first: a failing step is taken back below)
-    local okA, err = pcall(DoApply, snap, style, tag, NS.Looks.ScreenFactor())
+    local okA, err = pcall(DoApply, snap, style, tag, Scale.ScreenFactor())
     if not okA then
         NS.Error("styles", err)
         S.Undo()                                 -- what was changed so far goes back

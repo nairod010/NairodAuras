@@ -317,7 +317,7 @@ end
 -- k = 1, round(5 * k) on a big screen (Looks.lua). Used by Place and by a style's Utility slot.
 local function UtilityStyleSize(st, tag, gid)
     local above = CdmGroup("essential", tag)
-    local step = NS.Looks.UtilityStep()
+    local step = NS.Scale.UtilityStep()
     local ref = above and above ~= gid and NS.StyleOf(above) or st
     local w = (ref.iconWidth or ref.iconSize or 36)
     local h = (ref.iconHeight or ref.iconSize or 36)
@@ -473,7 +473,7 @@ local function MakeRaw(key, name, chosen, tag, opts)
     -- a group that starts from the defaults gets the sizes of the screen (a
     -- look, applied below, writes its own); one that copies another keeps that
     -- group's sizes: no scaling twice
-    if last == nil or slot then NS.Looks.ScaleStyle(style) end
+    if last == nil or slot then NS.Scale.ScaleStyle(style) end
     if slot then last = nil end                  -- (no copy: none of the copy rules below)
     -- The Buffs group's icons are smaller than the main ones (Looks.lua BuffSize):
     -- from the defaults, or a copy of a main / hand-made icon group, they shrink
@@ -490,13 +490,13 @@ local function MakeRaw(key, name, chosen, tag, opts)
             if es then
                 local w = es.iconWidth or es.iconSize or 36
                 local h = es.iconHeight or es.iconSize or 36
-                NS.Looks.SetIconSize(style, NS.Looks.BuffSize(math.max(w, h)))
+                NS.Scale.SetIconSize(style, NS.Scale.BuffSize(math.max(w, h)))
             else
-                NS.Looks.FromUtility(style)
-                NS.Looks.ToBuffs(style)
+                NS.Scale.FromUtility(style)
+                NS.Scale.ToBuffs(style)
             end
         elseif last == nil or kind ~= "buffs" then
-            NS.Looks.ToBuffs(style)
+            NS.Scale.ToBuffs(style)
         end
     elseif key == "essential" or key == "utility" then
         -- and the other way: a main or Utility group that copies the Buffs group
@@ -506,9 +506,9 @@ local function MakeRaw(key, name, chosen, tag, opts)
         -- step too small); so does a Utility group with no Essential to be
         -- sized from (Place takes the step off its own size)
         if kind == "buffs" then
-            NS.Looks.FromBuffs(style)
+            NS.Scale.FromBuffs(style)
         elseif kind == "utility" and (key == "essential" or not CdmGroup("essential", tag)) then
-            NS.Looks.FromUtility(style)
+            NS.Scale.FromUtility(style)
         end
     end
     style.display = display
@@ -517,7 +517,7 @@ local function MakeRaw(key, name, chosen, tag, opts)
     if display == "icons" and last == nil then style.timeFormat = "mmss" end
     NS.Group(id).cdmList = key
     if slot then
-        NS.Styles.WriteSlot(style, slot, NS.Looks.ScreenFactor())
+        NS.Styles.WriteSlot(style, slot, NS.Scale.ScreenFactor())
         style.display = display
     else
         ApplyLook(style, key, id, opts)
@@ -1639,7 +1639,7 @@ function L.SetCast(tag, place, gcdOn)
             g.pos = { auto = true }
             if g.orientation == nil or g.orientation == "HORIZONTAL" then
                 g.width = cast.width
-                g.height = NS.Looks.GCDHeight()
+                g.height = NS.Scale.GCDHeight()
             end
         elseif st.gcdAuto and (place ~= "above" or gcdOn == false) then
             g.enabled = false
@@ -1782,7 +1782,7 @@ local function MakeExtraGroup(key, tag, opts)
     local info = EXTRA[key]
     local id = NS.AddGroup(info.name, nil, tag, true)       -- (true: the plain defaults, not the default style)
     local g, style = NS.Group(id), NS.StyleOf(id)
-    NS.Looks.ScaleStyle(style)
+    NS.Scale.ScaleStyle(style)
     style.display = info.display
     style.grow = "UP"
     g.cdmList = key
@@ -2085,7 +2085,7 @@ local function FitIcons(tag, fit)
     if iw < 12 or math.abs(k - 1) > FIT_CHANGE then return end
     local px = NS.PixelSize(UIParent)
     local size = math.floor(math.max(lay.iw, lay.ih) * k / px + 0.5) * px
-    local Lk = NS.Looks
+    local Lk = NS.Scale
     if not (Lk and Lk.SetIconSize and Lk.UtilitySize) then return end
     Lk.SetIconSize(s, size)
     for _, gid in ipairs(NS.GroupIDs(tag)) do
@@ -2113,7 +2113,7 @@ function L.Fit(tag, first, copied)
     rec.cls = StackClass(fit)
     -- k: the screen factor now; a record made with another one is outdated (the
     -- sizes just picked win: this spec's main row decides, nothing is pulled back)
-    local k = NS.Looks.ScreenFactor()
+    local k = NS.Scale.ScreenFactor()
     if copied and fit then k = fit.k or 1 end
     local newK = k ~= 1 and k or nil
     local sameK = fit == nil or (fit.k or 1) == k
@@ -2131,9 +2131,9 @@ function L.Fit(tag, first, copied)
     local soulsLooked = false
     if fit and sameK and not first and not fit.def and fit.spec ~= nil and fit.spec ~= spec and Plain(fit.w) then
         -- (copied sizes keep the Utility step of the record's own factor)
-        if copied then NS.Looks.UseStep(NS.Looks.UtilityStep(k)) end
+        if copied then NS.Scale.UseStep(NS.Scale.UtilityStep(k)) end
         local okI, fitted = pcall(FitIcons, tag, fit)
-        if copied then NS.Looks.UseStep(nil) end
+        if copied then NS.Scale.UseStep(nil) end
         if not okI then geterrorhandler()(fitted) elseif fitted then rec.icons = true end
         newW, newSpec = fit.w, fit.spec
     else
@@ -2156,7 +2156,7 @@ function L.Fit(tag, first, copied)
                 -- default width get the default times k (they would look thin
                 -- next to the scaled texts)
                 byDefault = true
-                newW, newSpec = NS.Looks.Scaled(NS.DEFAULTS.resources.power.width, k, "width"), spec
+                newW, newSpec = NS.Scale.Scaled(NS.DEFAULTS.resources.power.width, k, "width"), spec
                 newDef = true       -- a width from the default: never a model for icons (barFit.def)
             elseif fit and Plain(fit.w) then
                 -- an older record (another factor), no usable row, factor 1 now:
@@ -2172,7 +2172,7 @@ function L.Fit(tag, first, copied)
                 local sect, dsect = NS.db[bk[1]], NS.DEFAULTS[bk[1]]
                 local t = type(sect) == "table" and sect[bk[2]] or nil
                 local def = type(dsect) == "table" and type(dsect[bk[2]]) == "table" and dsect[bk[2]].width or nil
-                local want = def and (W or NS.Looks.Scaled(def, k, "width")) or nil
+                local want = def and (W or NS.Scale.Scaled(def, k, "width")) or nil
                 if def and bk[2] == "souls" and type(t) == "table" and Plain(t.width) then soulsLooked = true end
                 if def and type(t) == "table" and Plain(t.width) and t.width ~= want
                     and (t.width == def or (not byDefault and fit and fit.w and t.width == fit.w)) then
@@ -2183,7 +2183,7 @@ function L.Fit(tag, first, copied)
             -- the extra resource groups are as wide as the bars (the same rule: only a
             -- width that is the default or the one the setup gave)
             local defW = NS.DEFAULTS.resources.power.width
-            local wantW = W or NS.Looks.Scaled(defW, k, "width")
+            local wantW = W or NS.Scale.Scaled(defW, k, "width")
             for _, key in ipairs(EXTRA_ORDER) do
                 for _, gid in ipairs(NS.GroupIDs(tag)) do
                     local g = NS.Group(gid)
@@ -2311,8 +2311,8 @@ local function MakeExtras(opts, tag, res)
             local name = slot.role == "extraIcons" and "Extra icons" or "Extra bars"
             local id = NS.AddGroup(name, nil, tag, true)
             local style = NS.StyleOf(id)
-            NS.Looks.ScaleStyle(style)
-            NS.Styles.WriteSlot(style, slot, NS.Looks.ScreenFactor())
+            NS.Scale.ScaleStyle(style)
+            NS.Styles.WriteSlot(style, slot, NS.Scale.ScreenFactor())
             style.display = slot.display
             local g = NS.Group(id)
             g.styleSlot = slot.id
