@@ -440,7 +440,10 @@ end
 -- the colour of the class fill(s)
 local function ColourClassFill(F, r, g, b, a)
     -- (r, g, b, a may be secret colours from a curve: only handed to the bar)
-    for _, sb in ipairs(ClassFills(F)) do sb:SetStatusBarColor(r, g, b, a or 1) end
+    -- the real bar's list is worked out by R.Layout (F.fills; this runs every frame); a sample has
+    -- none and asks for it
+    local fills = F.fills or ClassFills(F)
+    for i = 1, #fills do fills[i]:SetStatusBarColor(r, g, b, a or 1) end
 end
 
 ----------------------------------------------------------------------------
@@ -2066,15 +2069,23 @@ function R.UpdateDominion()
 end
 
 local runeTicker
+-- T-389: the six entries and their order are file-level and refilled in place (UpdateRunes runs
+-- on every rune event and every 0.05 s while one recharges); the rune state colours are worked
+-- out by R.Layout (every settings change comes through it), not per call
+local runeEntries, runeOrder = {}, {}
+for i = 1, 6 do runeEntries[i] = { left = 0 } end
+local runeCols
+
 local function UpdateRunes(F)
     local s, now = DB(), GetTime()
     local r, g, b = ClassColor(PT.Runes)
     if not s.class.colorByType then r, g, b = unpack(s.class.color) end
     -- ready runes first, then the soonest back (as the game's own rune bar)
-    local order, recharging = {}, false
+    local order, recharging = runeOrder, false
     for i = 1, 6 do
         local start, dur, ready = GetRuneCooldown(i)
-        local e = { start = start, dur = dur, ready = ready }
+        local e = runeEntries[i]
+        e.start, e.dur, e.ready = start, dur, ready
         if Plain(start) and Plain(dur) and Plain(ready) then
             e.left = ready and 0 or (start + dur - now)
         else
@@ -2082,9 +2093,18 @@ local function UpdateRunes(F)
         end
         order[i] = e
     end
-    pcall(table.sort, order, function(a, c) return a.left < c.left end)
+    -- insertion sort by time left (e.left is always a plain number; ties keep the rune order)
+    for i = 2, 6 do
+        local e = order[i]
+        local j = i - 1
+        while j >= 1 and order[j].left > e.left do
+            order[j + 1] = order[j]
+            j = j - 1
+        end
+        order[j + 1] = e
+    end
     -- colours by state (T-210): ready / recharging / the soonest one back
-    local rc = R.RuneColours()
+    local rc = runeCols
     local soonestDone = false
     for i = 1, 6 do
         local seg, e = F.segs[i], order[i]
@@ -3024,8 +3044,11 @@ end
 -- the T-250 names (Options calls them for the extra bars)
 R.NewExtraSample, R.StyleExtraSample, R.PaintExtraSample = R.NewSample, R.StyleSample, R.PaintSample
 
+local shownQueued = false      -- T-389: a deferred R.ApplyShown is waiting (a full layout clears it)
+
 function R.Layout()
     if not NS.db then return end
+    shownQueued = false        -- this layout shows and hides everything itself
     local s = DB()
     local show = Wanted()
 
@@ -3046,6 +3069,7 @@ function R.Layout()
     local F = BuildClass()
     local pt = R.ClassPower()
     F.pt = pt
+    runeCols = R.RuneColours()      -- T-389: read by UpdateRunes
     local cOn = s.class.enabled and R.SpecOn("class") and show and pt ~= nil
     if pt then
         local n, mod = Segments(pt)
@@ -3074,12 +3098,14 @@ function R.Layout()
         end
         -- buff colours: one tint bar over the one bar, or one over each segment
         local fills = ClassFills(F)
+        F.fills = fills
         BuildTints("class", s.class, F.anchor, fills, cOn and true or false)
         -- per-point colours, charged points, essence regen (T-210)
         F.cOn = cOn and true or false
         local okP, errP = pcall(LayoutPoints, F, s.class, pt, n, mod, W, bpx, px)
         if not okP and NS.Error then NS.Error("class points", errP) end
     else
+        F.fills = nil
         PrepAmount("class", nil, nil, 1, { 1, 1, 1, 1 })
         HideLines(F)
         BuildTints("class", nil)
@@ -3143,6 +3169,42 @@ function R.Layout()
     if NS.Unlock.active then NS.Unlock.Refresh() end
 end
 
+-- T-389: only the visibility part of R.Layout, for the events that change nothing else (target
+-- change, combat start): Wanted() and each bar's IsOn decide what is shown; the bars, curves,
+-- anchors and tints are not rebuilt, and the sizes are the settings' (UNIT_MAXPOWER and the
+-- settings queue their own full layout). Callers in an event handler must defer it a frame
+-- (QueueShown below): InCombatLockdown() is still false inside PLAYER_REGEN_DISABLED.
+function R.ApplyShown()
+    if not NS.db then return end
+    local s = DB()
+    local show = Wanted()
+    local P, F = R.frames.power, R.frames.class
+    local pOn = (s.power.enabled and R.SpecOn("power") and show) and true or false
+    if P then P.anchor:SetShown(pOn) end
+    local cOn = (F and s.class.enabled and R.SpecOn("class") and show and F.pt ~= nil) and true or false
+    if F then F.anchor:SetShown(cOn) end
+    -- the extra bars: only the ones that are on are drawn (R.Layout hid the others)
+    for _, key in ipairs(ORDER) do
+        if key ~= "power" and key ~= "class" then
+            local E = R.frames[key]
+            if E and IsOn(key) then E.anchor:SetShown(show) end
+        end
+    end
+    ShowTints("power", pOn)
+    ShowTints("mana", IsOn("mana") and show and true or false)
+    ShowTints("salvo", IsOn("salvo") and show and true or false)
+    ShowTints("class", cOn)
+    ShowTints("classpt", cOn)
+    -- a bar that was hidden has not been fed: the same updates as the end of R.Layout
+    R.UpdatePower()
+    R.UpdateClass()
+    R.UpdateMana()
+    R.UpdateStagger()
+    R.UpdateSouls()
+    R.UpdateDoomWinds()
+    R.UpdateDominion()
+end
+
 -- what a resource covers, for unlock mode
 function R.Extent(key)
     local s = DB()[key]
@@ -3173,11 +3235,28 @@ local function QueueLayout()
 end
 R.QueueLayout = QueueLayout
 
+-- T-389: target change and combat start only change what is shown. One prebuilt callback and a flag
+-- (no closure per event), deferred a frame like QueueLayout: InCombatLockdown() (Wanted) is still
+-- false inside PLAYER_REGEN_DISABLED. A full layout that runs first clears the flag.
+local function RunShown()
+    if not shownQueued then return end
+    shownQueued = false
+    R.ApplyShown()
+end
+local function QueueShown()
+    if shownQueued then return end
+    shownQueued = true
+    C_Timer.After(0, RunShown)
+end
+
 ev:SetScript("OnEvent", function(_, event, unit, powerToken)
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
-        R.UpdatePower()
-        R.UpdateClass()
-        R.UpdateMana()
+        -- the poll below feeds the shown power, mana and (non-rune) class bars every frame; the
+        -- rune bar is the one it skips
+        local F = R.frames.class
+        if F and F.pt == PT.Runes then R.UpdateClass() end
+    elseif event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_REGEN_DISABLED" then
+        QueueShown()
     elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
         R.UpdateStagger()
     elseif event == "UNIT_MAXPOWER" then
