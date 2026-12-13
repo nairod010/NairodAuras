@@ -400,11 +400,13 @@ function Bar:FeedCooldown(dur, start, length)
     -- (T-416) a re-feed of a bar already shown this way (same path, grey on, active, spark set, nothing
     -- restyled or fed otherwise since: cdOn) only refreshes the timer, the clock and the swipe above; the
     -- driver ticks it next frame (RunClock resets its nextWork)
-    if self.cdOn == self.cdPath and self.active == true and self.cdGrey == true then return end
+    -- (ApplyGrey also reads `swapped`, which Cooldowns sets just before the feed: a change of it applies again)
+    if self.cdOn == self.cdPath and self.active == true and self.cdGrey == true
+        and self.cdOnSwap == (self.swapped == true) then return end
     self:Grey(true)
     self:SetActive(true)
     self.spark:SetShown(S(self).spark and not Icons(self))
-    self.cdOn = self.cdPath
+    self.cdOn, self.cdOnSwap = self.cdPath, self.swapped == true
     self:Tick()
 end
 
