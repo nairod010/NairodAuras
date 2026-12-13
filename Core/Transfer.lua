@@ -397,7 +397,7 @@ local function ApplySpec(tag, data, mode, sharedUIDs)
     end
     local map = {}
     for i, g in ipairs(data.groups or {}) do
-        local gid = NS.NewGroup(g.name or ("Group " .. i), g.pos, g.style)
+        local gid = NS.NewGroupRecord(g.name or ("Group " .. i), g.pos, g.style)
         local made = NS.db.groups[gid]
         if made then
             made.disabled = g.disabled
