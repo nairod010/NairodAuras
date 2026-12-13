@@ -2044,10 +2044,10 @@ function SD.New(parent, opts)
     end
 
     -- (the buttons stand in a block to the right of the list, level with its top)
-    local BX, BY = LX + LW + 16, LTOP - 22
+    local BTN_X, BY = LX + LW + 16, LTOP - 22
     local function Btn(text, x, y, w, onClick, enabled, style)
         local b = UI.Button(root, text, w, 24, function() if Free() then onClick() end end, style)
-        b:SetPoint("TOPLEFT", BX + x, y)
+        b:SetPoint("TOPLEFT", BTN_X + x, y)
         UI.refreshers[#UI.refreshers + 1] = function()
             if root:IsVisible() then b:Enable(Free() and (not enabled or enabled())) end
         end
@@ -2064,7 +2064,7 @@ function SD.New(parent, opts)
             end)
         end
     end)
-    addRole:SetPoint("TOPLEFT", BX + 232, BY)
+    addRole:SetPoint("TOPLEFT", BTN_X + 232, BY)
     UI.refreshers[#UI.refreshers + 1] = function()
         if root:IsVisible() then addRole:Enable(Free() and work ~= nil and #MissingRoles() > 0 and #work.slots < MAX_SLOTS) end
     end
