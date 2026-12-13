@@ -328,12 +328,47 @@ local AREAS = {
     { "cast", "Cast bar tick", function() return NS.Castbars end, "CastTick" },
     { "gcd", "GCD bar tick", function() return NS.Castbars end, "GCDTick" },
     { "gcdstart", "Castbars.StartGCD", function() return NS.Castbars end, "StartGCD" },
+    -- (T-409) the event and hook handlers that were not timed: each frame script / hook calls the table
+    -- entry at call time (Auras.lua, Container.lua, Mirror.lua), so swapping the entry times it
+    { "aev", "Auras events (UNIT_AURA, target)", function() return NS.Auras end, "OnEvent" },
+    { "kev", "Containers events", function() return NS.Containers end, "OnEvent" },
+    { "kovlev", "Containers overlay events", function() return NS.Containers end, "OnOverlayEvent" },
+    { "kicon", "Containers icon SetTexture hook", function() return NS.Containers end, "OnIconTexture" },
+    { "kapply", "Containers.Apply", function() return NS.Containers end, "Apply" },
+    { "kstyleall", "Containers.StyleAll", function() return NS.Containers end, "StyleAll" },
+    { "krelayout", "Containers.Relayout", function() return NS.Containers end, "Relayout" },
+    { "kovlapply", "Containers.ApplyOverlays", function() return NS.Containers end, "ApplyOverlays" },
+    { "ktints", "Containers.SetTints", function() return NS.Containers end, "SetTints" },
+    { "mxalpha", "Mirror viewer SetAlpha hook", function() return NS.Mirror end, "OnViewerAlpha" },
+    { "mxhide", "Mirror.ApplyHide", function() return NS.Mirror end, "ApplyHide" },
 }
+
+-- (T-409) The addon's OnUpdate drivers, counted once a second while the window is open (nothing
+-- hooked: GetScript and IsVisible on our own frames). A driver runs this frame when a script is set
+-- and the frame is visible; a secret IsVisible is not counted. Bar frames are counted apart. The
+-- getters read optional fields: a driver whose frame is a local in its file shows as "not reachable"
+-- until its owner exposes it under that name.
+local DRIVERS = {
+    { "cast bar", function() local CB = NS.Castbars; return CB and CB.cast and CB.cast.driver end },
+    { "GCD bar", function() local CB = NS.Castbars; return CB and CB.gcd and CB.gcd.anchor end },
+    -- (third field: the frame is a local in its file; nil means "not reachable", not "not built yet")
+    { "Resources poll", function() return NS.Resources and NS.Resources.pollFrame end, true },
+    { "Cooldowns sweep", function() return NS.Cooldowns and NS.Cooldowns.frame end, true },
+    { "Items sweep", function() return NS.Items and NS.Items.frame end, true },
+    { "conditions tick", function() return NS.Display and NS.Display.condFrame end, true },
+    { "light layout flush", function() return NS.Display and NS.Display.lightFrame end, true },
+    { "cast bar repark", function() return NS.Castbars and NS.Castbars.repark end, true },
+}
+local SAMPLE_EVERY = 1
 local T = {
     on = false, swapped = {},                    -- swapped: { tbl, name, orig, wrapper } per installed area
     rec = {},                                    -- key -> { label, ms, own, n, max, over }
     depth = 0, t0 = {}, kids = {},               -- the nesting stack (numbers only)
     frameSum = 0, frames = 0, worst = 0, over05 = 0, over1 = 0, outer = 0, unbalanced = 0, cost = 0,
+    -- (T-409) the once-a-second samples: OnUpdate drivers and the Lua heap (plain numbers only)
+    nextSample = 0, samples = 0, upSum = 0, upMax = 0, barSum = 0, otherSum = 0,
+    heapLast = nil, heapGrow = 0, heapMaxGrow = 0, heapDrops = 0, heapSecs = 0, heapNow = 0,
+    unreachable = {},
 }
 local dps = debugprofilestop
 
@@ -364,9 +399,51 @@ local function Timed(a, orig)
     end
 end
 
+-- (T-409) does f's OnUpdate run now: a script set and the frame visible (a secret answer is not counted)
+local function Running(f)
+    if type(f) ~= "table" or not f.GetScript or not f:GetScript("OnUpdate") then return false end
+    local v = f:IsVisible()
+    return not issecret(v) and v == true
+end
+
+-- (T-409) one sample: the running OnUpdate drivers (bars apart) and the Lua heap's change since the last
+local function Sample()
+    local bars, other = 0, 0
+    local D = NS.Display
+    if D and type(D.objs) == "table" then
+        for _, o in ipairs(D.objs) do
+            if o.tickSet == true and Running(o.f) then bars = bars + 1 end
+        end
+    end
+    for _, d in ipairs(DRIVERS) do
+        if Running(d[2]()) then other = other + 1 end
+    end
+    local n = bars + other
+    T.samples = T.samples + 1
+    T.upSum, T.barSum, T.otherSum = T.upSum + n, T.barSum + bars, T.otherSum + other
+    if n > T.upMax then T.upMax = n end
+    local kb = collectgarbage("count")
+    if T.heapLast then
+        local d = kb - T.heapLast
+        T.heapSecs = T.heapSecs + 1
+        if d >= 0 then
+            T.heapGrow = T.heapGrow + d
+            if d > T.heapMaxGrow then T.heapMaxGrow = d end
+        else
+            T.heapDrops = T.heapDrops + 1
+        end
+    end
+    T.heapLast, T.heapNow = kb, kb
+end
+
 -- once a frame while the window is open: the frame count and the outermost time of the last frame
 local probe = CreateFrame("Frame")
 local function ProbeTick()
+    local now = GetTime()
+    if now >= T.nextSample then
+        T.nextSample = now + SAMPLE_EVERY
+        Sample()
+    end
     T.frames = T.frames + 1
     if T.depth ~= 0 then                         -- an error left a call open: start the stack again
         T.unbalanced = T.unbalanced + 1
@@ -401,6 +478,12 @@ local function StartTiming()
     if not dps then return end
     wipe(T.rec)
     T.depth, T.frameSum, T.frames, T.worst, T.over05, T.over1, T.outer, T.unbalanced = 0, 0, 0, 0, 0, 0, 0, 0
+    T.nextSample, T.samples, T.upSum, T.upMax, T.barSum, T.otherSum = 0, 0, 0, 0, 0, 0
+    T.heapLast, T.heapGrow, T.heapMaxGrow, T.heapDrops, T.heapSecs, T.heapNow = nil, 0, 0, 0, 0, 0
+    wipe(T.unreachable)
+    for _, d in ipairs(DRIVERS) do
+        if d[3] and type(d[2]()) ~= "table" then T.unreachable[#T.unreachable + 1] = d[1] end
+    end
     T.cost = TimerCost()
     for _, area in ipairs(AREAS) do
         local tbl = area[3]()
@@ -500,6 +583,20 @@ local function PrintWindow(print, now)
         T.outer / frames, T.worst, T.over05, T.over1))
     print(string.format("  timer cost: ~%.2f us per timed call, ~%.4f ms/frame of the numbers above%s",
         T.cost * 1000, T.cost * calls / frames, T.unbalanced > 0 and string.format(" (%d frames reset after an error)", T.unbalanced) or ""))
+    -- (T-409) the once-a-second samples
+    if T.samples > 0 then
+        local s = T.samples
+        print(string.format("  OnUpdate scripts running (sampled each second, %d samples): avg %.1f, max %d per frame (bars %.1f, other drivers %.1f; the perf probe itself not counted)",
+            s, T.upSum / s, T.upMax, T.barSum / s, T.otherSum / s))
+        if #T.unreachable > 0 then
+            print("    not reachable, not counted (frame is a local in its file): " .. table.concat(T.unreachable, ", "))
+        end
+    end
+    if T.heapSecs > 0 then
+        print(string.format("  Lua heap, all addons (collectgarbage count): +%.1f KB/s net growth, max +%.0f KB in one second, %d of %d seconds with a net drop (the collector ran); now %.1f MB",
+            T.heapGrow / T.heapSecs, T.heapMaxGrow, T.heapDrops, T.heapSecs, T.heapNow / 1024))
+    end
+    print("  untimed: Blizzard's aura-container code on our containers (UNIT_AURA inside the template), OnUpdate dispatch, GC steps and other addons; AddonPulse minus the timed total is the rest")
 end
 
 function NS.Perf()

@@ -1863,7 +1863,9 @@ ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("ADDON_RESTRICTION_STATE_CHANGED") then
     ev:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
 end
-ev:SetScript("OnEvent", function(_, event, isLogin, isReload)
+-- (T-409) the handlers below are K.OnEvent / K.OnOverlayEvent / K.OnIconTexture, looked up at each call,
+-- so /mab perf start can time them (Debug/Probe.lua)
+function K.OnEvent(_, event, isLogin, isReload)
     if event == "PLAYER_ENTERING_WORLD" then
         -- once per session: the first world entry (login or /reload), not zoning
         if (isLogin or isReload) and not K.relayoutScheduled then
@@ -1877,7 +1879,8 @@ ev:SetScript("OnEvent", function(_, event, isLogin, isReload)
     else
         RunPending()
     end
-end)
+end
+ev:SetScript("OnEvent", function(...) K.OnEvent(...) end)
 
 -- and, while something waits out of combat (a key or an encounter keeps
 -- the buttons locked), try again every 10 seconds
@@ -2110,11 +2113,13 @@ function K.MirrorIcon(src, dst)
     K.mirrorOf[dst] = src
     K.iconMirror[src] = dst
     if iconHooked[src] then return end
-    local ok = pcall(hooksecurefunc, src, "SetTexture", function(self, tex)
-        local m = K.iconMirror[self]
-        if m then pcall(m.SetTexture, m, tex) end
-    end)
+    local ok = pcall(hooksecurefunc, src, "SetTexture", function(self, tex) K.OnIconTexture(self, tex) end)
     if ok then iconHooked[src] = true end
+end
+-- the SetTexture hook's body (T-409: a table entry, so the Probe can time it); tex is only handed on
+function K.OnIconTexture(self, tex)
+    local m = K.iconMirror[self]
+    if m then pcall(m.SetTexture, m, tex) end
 end
 
 -- The buff-up swipe of a cooldown icon (T-178): while the spell's buff is on you,
@@ -2776,7 +2781,7 @@ end
 local ovlEvents = CreateFrame("Frame")
 ovlEvents:RegisterEvent("PLAYER_TARGET_CHANGED")
 ovlEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
-ovlEvents:SetScript("OnEvent", function(_, event)
+function K.OnOverlayEvent(_, event)
     if event == "PLAYER_TARGET_CHANGED" then
         local box = K.ovl.target
         if box then pcall(box.frame.UpdateAllAuras, box.frame) end
@@ -2786,4 +2791,5 @@ ovlEvents:SetScript("OnEvent", function(_, event)
     elseif K.ovlPending then
         K.ApplyOverlays(K.ovlPending)
     end
-end)
+end
+ovlEvents:SetScript("OnEvent", function(...) K.OnOverlayEvent(...) end)

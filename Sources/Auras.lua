@@ -312,7 +312,8 @@ end
 local ev = CreateFrame("Frame")
 ev:RegisterUnitEvent("UNIT_AURA", "target", "player")
 ev:RegisterEvent("PLAYER_TARGET_CHANGED")
-ev:SetScript("OnEvent", function(_, event, unit)
+-- (T-409) the handler is A.OnEvent, looked up at each event, so /mab perf start can time it (Debug/Probe.lua)
+function A.OnEvent(_, event, unit)
     if event == "PLAYER_TARGET_CHANGED" then
         A.Update("target")
         Recheck("target")
@@ -325,4 +326,5 @@ ev:SetScript("OnEvent", function(_, event, unit)
         A.Update(unit)
         Recheck(unit)
     end
-end)
+end
+ev:SetScript("OnEvent", function(...) A.OnEvent(...) end)
