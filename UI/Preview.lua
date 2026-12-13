@@ -2391,9 +2391,18 @@ end
 
 -- the sample text of a resource bar by its mode (nil: the text is off): the same strings the Resources
 -- page's sample uses ("85", "3", "62%", "12.3K", "32 / 50", "12 / 30")
+-- (T-372) the card texts come from the owner, Resources.SampleText, so they read like the real bars
+-- ("85  85%"): { value, max } of each bar's sample; the fixed strings below stay as the fallback
+local RES_SAMPLE_AMOUNT = { power = { 85, 100 }, mana = { 31000, 50000 }, stagger = { 12300, 32400 },
+    souls = { 32, 50 }, salvo = { 12, 30 } }
 local function ResSample(key, mode)
     if key == "class" then return mode == true and "3" or nil end
     if mode == "none" then return nil end
+    local R_, amount = NS.Resources, RES_SAMPLE_AMOUNT[key]
+    if amount and R_ and R_.SampleText then
+        local ok, txt = pcall(R_.SampleText, key, amount[1], amount[2], { text = mode })
+        if ok and type(txt) == "string" and txt ~= "" then return txt end
+    end
     if key == "power" then
         if mode == "percent" then return "85%" elseif mode == "both" then return "85 (85%)" end
         return "85"
