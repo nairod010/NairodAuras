@@ -30,6 +30,7 @@ local function Icons(o) return S(o).display == "icons" end
 
 local Bar = {}
 Bar.__index = Bar
+D.Bar = Bar     -- (T-401) the class table: /mab perf start times Bar.Tick through it (Debug/Probe.lua)
 
 -- the format for our own time texts ("blizzard" falls back to whole seconds)
 local function TimeFmt(s)
@@ -44,9 +45,36 @@ local function OwnTimeText()
     return true
 end
 
+-- (T-405) a fill the game drives (SetTimerDuration) keeps running over SetValue / SetMinMaxValues until the
+-- timer is cleared: every plain write to the fill clears it first
+local function ClearTimer(fill)
+    if type(fill.ClearTimerDuration) == "function" then pcall(fill.ClearTimerDuration, fill) end
+end
+
 local function ShowFull(fill)
+    ClearTimer(fill)
     fill:SetMinMaxValues(0, 1)
     fill:SetValue(1)
+end
+
+-- (T-405) A plain timer (start and length are plain numbers, checked by the feed) run by the game: one
+-- duration object per bar, made once and set again from the plain start and length, then
+-- SetTimerDuration on the fill, so Bar:Tick moves nothing per frame. remaining = the fill drains
+-- (RemainingTime), else it fills up (ElapsedTime). Returns false when the game refuses it (no
+-- C_DurationUtil, SetTimerDuration or setter): the feed then falls back to Bar:Tick's per-frame SetValue.
+local function PlainFill(self, remaining, start, length)
+    local DU, fill = C_DurationUtil, self.fill
+    if not (DU and DU.CreateDuration and type(fill.SetTimerDuration) == "function") then return false end
+    local d = self.plainDur
+    if not d then
+        d = DU.CreateDuration()
+        self.plainDur = d
+    end
+    if type(d.SetTimeFromStart) ~= "function" or not pcall(d.SetTimeFromStart, d, start, length) then return false end
+    local I, T = Enum.StatusBarInterpolation, Enum.StatusBarTimerDirection
+    local ok = pcall(fill.SetTimerDuration, fill, d, I and I.Immediate, T and (remaining and T.RemainingTime or T.ElapsedTime))
+    if ok then self.timerOn = true end
+    return ok
 end
 
 -- Does an ordinary bar (not a resource bar, not shown by the game's aura container) take a slot, if it is
@@ -121,22 +149,22 @@ function Bar:Tick()
     local due = showText and now >= self.textNext
     if due then self.textNext = now + 0.1 end
     if c.kind == "times" then
-        -- (plain expiry: its end is checked, and its Lua-driven fill moved, every frame)
+        -- (plain expiry: its end is checked every frame; the fill is the game's (fillGame, T-405), else moved here)
         local left = c.expires - now
         if left <= 0 then
             self:FeedIdle()
             return
         end
-        self.fill:SetValue(left)
+        if not self.fillGame then self.fill:SetValue(left) end
         if due then NS.SetTimeText(self.time, self.tFmt, left) end
     elseif c.kind == "elapsed" then
         local done = now - c.start
         if done >= c.length then
-            self.fill:SetValue(c.length)
+            if not self.fillGame then self.fill:SetValue(c.length) end
             if due then self.time:SetText("") end
             return
         end
-        self.fill:SetValue(done)
+        if not self.fillGame then self.fill:SetValue(done) end
         if due then NS.SetTimeText(self.time, self.tFmt, c.length - done) end
     elseif c.kind == "object" and due then
         local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
@@ -213,6 +241,8 @@ function Bar:FeedIdle()
     self:Grey(false)
     self:StopClock()
     self.refused = nil
+    ClearTimer(self.fill)                        -- (an aura removed early: the game timer must not keep draining it)
+    self.timerOn, self.fillGame = false, false
     self.fill:SetMinMaxValues(0, 1)
     self.fill:SetValue(0)
     self.time:SetText("")
@@ -229,6 +259,8 @@ function Bar:FeedRange(lo, hi)
         return
     end
     self:StopClock()
+    ClearTimer(self.fill)
+    self.timerOn, self.fillGame = false, false
     self.refused = not pcall(self.fill.SetMinMaxValues, self.fill, lo, hi)
     if self.refused then ShowFull(self.fill) end
     self:SetActive(true)
@@ -237,6 +269,10 @@ end
 function Bar:FeedValue(v)
     if not self.active then return end
     if Readable(v) and v == nil then return end
+    if self.timerOn then                         -- (after a timer feed: the plain value must take over)
+        ClearTimer(self.fill)
+        self.timerOn, self.fillGame = false, false
+    end
     if not self.refused and not pcall(self.fill.SetValue, self.fill, v) then
         self.refused = true
         ShowFull(self.fill)
@@ -265,7 +301,8 @@ function Bar:FeedDuration(dur, interpolation, direction)
         ok = pcall(fill.SetTimerDuration, fill, dur, interpolation, direction)
         if not ok then ok = pcall(fill.SetTimerDuration, fill, dur) end
     end
-    if not ok then ShowFull(fill) end
+    if not ok then ShowFull(fill) else self.timerOn = true end
+    self.fillGame = false
     self.refused = nil
     self:Swipe(dur)
     self:RunClock("object", dur, nil, nil, self.feedingAura)
@@ -286,15 +323,24 @@ function Bar:FeedCooldown(dur, start, length)
     local plain = Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0
     if ok then
         self.cdPath = "duration object"
+        self.timerOn, self.fillGame = true, false
         -- the plain times ride along for the text, if the object won't give it
         self:RunClock("object", dur, plain and start or nil, plain and length or nil)
     elseif Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         self.cdPath = "plain times"
-        fill:SetMinMaxValues(0, length)
+        -- the game fills it from our plain times; refused: Bar:Tick sets the value each frame
+        self.fillGame = PlainFill(self, false, start, length)
+        if not self.fillGame then
+            ClearTimer(fill)                     -- (an earlier timer must not keep running under the Lua fill)
+            self.timerOn = false
+            fill:SetMinMaxValues(0, length)
+        end
         self:RunClock("elapsed", nil, start, length)
     else
         -- nothing usable: an empty bar, the text from the object if it answers
         self.cdPath = "none (refused)"
+        ClearTimer(fill)
+        self.timerOn, self.fillGame = false, false
         fill:SetMinMaxValues(0, 1)
         fill:SetValue(0)
         self:RunClock("object", dur)
@@ -318,15 +364,22 @@ function Bar:FeedTotem(dur, start, length)
     self.refused = nil
     if ok then
         self.cdPath = "duration object"
+        self.timerOn, self.fillGame = true, false
         self:RunClock("object", dur, plain and start or nil, plain and length or nil, true)
     elseif plain then
         self.cdPath = "cast time + length"
-        fill:SetMinMaxValues(0, length)
+        self.fillGame = PlainFill(self, true, start, length)
+        if not self.fillGame then
+            ClearTimer(fill)
+            self.timerOn = false
+            fill:SetMinMaxValues(0, length)
+        end
         self:RunClock("times", nil, nil, nil, nil, start + length)
     else
         self.cdPath = "no timer (length unknown)"
         self:StopClock()
         ShowFull(fill)
+        self.timerOn, self.fillGame = false, false
         self.time:SetText("")
     end
     self:Swipe(dur, plain and start or nil, plain and length or nil)
@@ -338,7 +391,8 @@ end
 -- ready cooldown stays on screen whatever the group's hide setting.
 function Bar:FeedReady()
     self:StopClock()
-    if type(self.fill.ClearTimerDuration) == "function" then pcall(self.fill.ClearTimerDuration, self.fill) end
+    ClearTimer(self.fill)
+    self.timerOn, self.fillGame = false, false
     self.fill:SetMinMaxValues(0, 1)
     self.fill:SetValue(1)
     self.ready = true
@@ -364,6 +418,7 @@ function Bar:FeedTimes(duration, expires)
     if not (Readable(duration) and Readable(expires)) or type(duration) ~= "number" or type(expires) ~= "number" then
         self:StopClock()
         ShowFull(self.fill)
+        self.timerOn, self.fillGame = false, false
         self.time:SetText("")
         self:SetActive(true)
         return
@@ -371,11 +426,18 @@ function Bar:FeedTimes(duration, expires)
     if duration <= 0 then
         self:StopClock()
         ShowFull(self.fill)
+        self.timerOn, self.fillGame = false, false
         self.time:SetText("")
         self:SetActive(true)
         return
     end
-    self.fill:SetMinMaxValues(0, duration)
+    -- (the game drains it from our plain times; refused: Bar:Tick sets the value each frame)
+    self.fillGame = PlainFill(self, true, expires - duration, duration)
+    if not self.fillGame then
+        ClearTimer(self.fill)
+        self.timerOn = false
+        self.fill:SetMinMaxValues(0, duration)
+    end
     self:Swipe(nil, expires - duration, duration)
     self:RunClock("times", nil, nil, nil, nil, expires)
     self:SetActive(true)
