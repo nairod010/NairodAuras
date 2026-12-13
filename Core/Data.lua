@@ -1191,7 +1191,7 @@ end
 -- For import / export (Profiles.lua)
 ----------------------------------------------------------------------------
 
-NS.NewGroup = NewGroup
+NS.NewGroupRecord = NewGroup      -- (name, pos, style): the data of a group only (profile import); NS.NewGroup is the options' maker
 NS.PlainCopy = PlainCopy
 NS.ClassData = ClassData
 
