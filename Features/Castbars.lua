@@ -522,12 +522,18 @@ local function TimeText(left)
     SetTime(C, DB().cast, left, C.total)
 end
 
+-- T-404: the timer text shows tenths, so it is written about every TEXT_EVERY seconds (GetTime
+-- against C.textNext, plain numbers; CB.Start resets C.textNext so a new cast writes at once). The
+-- fill, the empower stage and the end check stay per frame so the bar moves smoothly.
+local TEXT_EVERY = 0.1
 local rangeElapsed = 0
 local function OnUpdate(_, dt)
     if not C.active then return end
     local s = DB().cast
+    local now = GetTime()
+    local textDue = now >= (C.textNext or 0)
+    if textDue then C.textNext = now + TEXT_EVERY end
     if C.plain then
-        local now = GetTime()
         local done = now - C.start
         if C.kind == "channel" then
             C.sb:SetValue(math.max(0, C.total - done))
@@ -540,9 +546,10 @@ local function OnUpdate(_, dt)
             if st ~= C.stage then C.stage = st; CB.Repaint() end
         end
         local left = C.total - done
-        TimeText(C.craftEnd and (C.craftEnd - now) or left)
+        if textDue then TimeText(C.craftEnd and (C.craftEnd - now) or left) end
         if left <= -0.25 and C.kind ~= "empower" then CB.Stop(true) return end
-    elseif s.showTimer and C.obj then
+    elseif textDue and s.showTimer and C.obj then
+        -- secret times: the value goes to the text as it is (no compare, no arithmetic)
         local ok, left = pcall(C.obj.GetRemainingDuration, C.obj)
         if ok and (issecret(left) or left ~= nil) then pcall(C.time.SetFormattedText, C.time, "%.1f", left) end
     end
@@ -665,6 +672,7 @@ function CB.Start(kind)
     CB.Repaint()
     C.anchor:Show()
     Driver():SetScript("OnUpdate", CastDriver)
+    C.textNext = 0      -- T-404: the first tick writes the text
     OnUpdate(nil, 0)
 end
 
@@ -801,9 +809,14 @@ end
 -- asking at most every GCD_POLL seconds (GetTime only).
 local GCD_POLL = 0.1
 
+-- T-404: the range is set only when the plain duration changes (G.mmDur; anything else that sets
+-- the bar's range clears it)
 local function GCDValue(start, dur)
     local done = GetTime() - start
-    G.sb:SetMinMaxValues(0, dur)
+    if G.mmDur ~= dur then
+        G.mmDur = dur
+        G.sb:SetMinMaxValues(0, dur)
+    end
     G.sb:SetValue(DB().gcd.deplete and math.max(0, dur - done) or math.min(dur, done))
 end
 
@@ -816,6 +829,11 @@ local function GCDTick()
         end
     elseif G.nextRead and now < G.nextRead then
         return
+    end
+    if G.restart then
+        -- T-404: a GCD event came while secret times were throttled: start over now (one read)
+        G.restart, G.nextRead, G.startedAt = false, nil, nil
+        return CB.StartGCD()
     end
     G.nextRead = now + GCD_POLL
     local active, info = GCDInfo()
@@ -856,6 +874,7 @@ function CB.UpdateGCD()
     end
     if CB.preview and not G.active then
         G.sb:SetMinMaxValues(0, 1)
+        G.mmDur = nil
         G.sb:SetValue(0.6)
         G.anchor:Show()
         return
@@ -865,6 +884,7 @@ function CB.UpdateGCD()
         return
     end
     G.sb:SetMinMaxValues(0, 1)
+    G.mmDur = nil
     G.sb:SetValue(s.deplete and 0 or 0)
     G.spark:Hide()
     G.anchor:SetShown(s.alwaysShow == true)
@@ -874,8 +894,25 @@ function CB.StartGCD()
     local s = DB().gcd
     if not s.enabled then return end
     BuildGCD()
+    -- T-404: UNIT_SPELLCAST_SUCCEEDED and SPELL_UPDATE_COOLDOWN come ~20 times a second, often
+    -- several in one frame. No repeat work for the same GCD:
+    --  * once a GCD has started this frame, later calls in the frame stop here (GetTime, plain);
+    --  * secret times while one runs: no read before GCD_POLL (T-390 limit); G.restart asks the
+    --    tick to start over at its next read, so a GCD that began meanwhile is not missed;
+    --  * plain times: the read is compared with G.start / G.dur, only when every value is plain.
+    local now = GetTime()
+    if G.active and G.startedAt == now then return end
+    if G.active and not G.plain and G.nextRead and now < G.nextRead then
+        G.restart = true
+        return
+    end
     local active, info = GCDInfo()
     if not active then return end
+    if G.active and G.plain and G.start and G.dur and Num(info.startTime) and Num(info.duration)
+        and info.startTime == G.start and info.duration == G.dur then
+        return      -- the same GCD, already running
+    end
+    G.startedAt, G.restart, G.mmDur = now, false, nil
     G.active = true
     G.plain = Num(info.startTime) and Num(info.duration)
     -- the one read keeps the plain times for the tick (T-390)
