@@ -1,23 +1,25 @@
--- LookPicker: the grid of six look cards (3 x 2) shared by the welcome window's
--- "Pick a look" step and the General page. Each card draws the look live
--- (NS.Preview.NewCard) as a small copy of the standard layout (buff icons,
--- resource bar, main icons, utility icons) with the same real spells of your
--- spec on all six, so only the look differs, and shows its name and one line.
--- One click selects. Reads from the look: icons (NS.Looks.StyleFor(id, "icons"):
--- iconSize, iconSpacing, iconZoom, border*, font, outline, iconFontSize,
--- iconStackSize, iconDesaturate) and res (NS.Looks.Get(id).data.res: texture,
--- bgTexture, bgColor, border*, font, fontSize, outline, "power.height").
---   local pk = NS.LookPicker.New(parent, { cardW = n, previewH = n, cols = 3,
---                                          gap = 12, selected = id | false,
---                                          onSelect = function(id) end })
+-- LookPicker (T-306: style cards): a grid of cards shared by the General page (and, from d2, the welcome
+-- window's first step). A card is a STYLE (UI/Styles.lua): the two presets Clean and Compact, then the saved
+-- styles by name, and (opts.own) a "Keep my own look" card drawn from the player's current setup
+-- (NS.Styles.Capture). Each card draws its style live (NS.Preview.NewCard) as a small copy of the standard
+-- layout (buff icons, resource bar, main icons, utility icons) with the same real spells of your spec on
+-- all of them, so only the style differs, and shows its name and one line. One click selects. A card
+-- reads from its style: the Essential slot's icon style (else the first icon slot; sizes scaled at the
+-- screen factor, as the Style designer does) and the res values (flat keys, on top of Clean's).
+-- Keys: "clean" | "compact" | "s:<saved name>" | "own". Pages of cols x rows cards (6) when there are more.
+--   local pk = NS.LookPicker.New(parent, { cardW = n, previewH = n, cols = 3, rows = 2, gap = 12,
+--                                          selected = key | false, own = true | nil,
+--                                          onSelect = function(key) end })
 --   pk.frame, pk.width, pk.height    place it with pk.frame:SetPoint(...)
---   pk:SetSelected(id) / pk:GetSelected()
+--   pk:SetSelected(key) / pk:GetSelected()      (SetSelected turns to the card's page)
 --   pk:Refresh()      draw the cards: call when it shows, when the scale of
 --                     its window changes and after pk:Invalidate(). It does
---                     nothing while hidden and nothing when nothing changed.
---   pk:Invalidate()   the spec, talents or the Manager's data changed: read
---                     the sample spells again at the next Refresh (it also
---                     does that by itself each time the grid is shown)
+--                     nothing while hidden and nothing when nothing changed. A style saved or
+--                     deleted since is noticed here.
+--   pk:Invalidate()   the spec, talents or the Manager's data changed: read the sample spells and the
+--                     styles again at the next Refresh (it also does that each time the grid is shown)
+--   NS.LookPicker.StyleFor(key)      the style table of a card key (a copy), or nil
+--   NS.LookPicker.CardInput(style)   -> the icon style and the res table a card is drawn from
 -- Nothing is saved and no group is needed. Only names and icons from the
 -- catalog are used; in combat (the lists can't be read) it draws samples.
 local ADDON, NS = ...
@@ -64,12 +66,101 @@ function P.ReadEntries()
     return out, table.concat(sig, "|")
 end
 
+local DESC_H = 30                       -- two lines of the one-line text
+local NAV_H = 26                        -- the page buttons under the grid (kept free when there is one page)
+local PRESETS = { "clean", "compact" }
+
+-- the icon style a card draws: Clean's complete style with the style's Essential slot (else its first
+-- icon slot) on top, sizes scaled at the screen factor like the Style designer's preview
+local function IconStyleOf(style)
+    local L, S = NS.Looks, NS.Styles
+    local slot = S.SlotsByRole(style).essential
+    if not slot then
+        for _, s in ipairs(style.slots or {}) do
+            if type(s) == "table" and s.display == "icons" and type(s.style) == "table" then slot = s break end
+        end
+    end
+    local st = L.StyleFor("clean", "icons")
+    if not (slot and type(slot.style) == "table") then return st end
+    local k = L.ScreenFactor()
+    for key, v in pairs(slot.style) do
+        if type(v) == "table" then
+            st[key] = NS.CopyTable(v)
+        elseif type(v) == "number" and L.SCALED[key] then
+            st[key] = L.Scaled(v, k, key)
+        else
+            st[key] = v
+        end
+    end
+    st.display = "icons"
+    return st
+end
+
+-- the resource values a card draws: Clean's, then the style's own keys
+local function ResOf(style)
+    local base = NS.Looks.Get("clean")
+    local res = base and NS.CopyTable(base.data.res) or {}
+    if type(style.res) == "table" then
+        for key, v in pairs(style.res) do
+            if type(v) == "table" then res[key] = NS.CopyTable(v) else res[key] = v end
+        end
+    end
+    return res
+end
+
+function P.CardInput(style) return IconStyleOf(style), ResOf(style) end
+
+-- the style a card key stands for (a copy), or nil
+function P.StyleFor(key)
+    local S = NS.Styles
+    if not (S and type(key) == "string") then return nil end
+    if key == "own" then
+        local ok, st = pcall(S.Capture, NS.SpecKey())
+        return ok and st or nil
+    end
+    local name = key:match("^s:(.+)$")
+    if name then return S.Get(name) end
+    if S.PRESETS[key] then return S.Preset(key) end
+    return nil
+end
+
+-- the cards, in order: presets, saved styles by name, then (o.own) the player's own look
+function P.Items(o)
+    local S = NS.Styles
+    local items = {}
+    if not S then return items end
+    local function Add(key, name, desc, style)
+        if type(style) ~= "table" then return end
+        local ok, icons, res = pcall(P.CardInput, style)
+        if ok then items[#items + 1] = { key = key, name = name, desc = desc, icons = icons, res = res } end
+    end
+    for _, id in ipairs(PRESETS) do
+        local st = S.Preset(id)
+        local look = NS.Looks.Get(id)
+        if st then Add(id, st.name or id, look and look.desc or "", st) end
+    end
+    for _, e in ipairs(S.List()) do
+        if not e.preset then Add("s:" .. e.name, e.name, "Saved style", S.Get(e.name)) end
+    end
+    if o and o.own then Add("own", "Keep my own look", "Your current look, as it is now.", P.StyleFor("own")) end
+    return items
+end
+
+-- what the list of cards depends on, cheaply: the saved names
+local function ListSig(own)
+    local S = NS.Styles
+    local t = { own and "own" or "-" }
+    if S then for _, e in ipairs(S.List()) do t[#t + 1] = e.name end end
+    return table.concat(t, "\n")
+end
+
 function P.New(parent, o)
-    -- o.selected: a look id, false for none at first, nil for the default look
+    -- o.selected: a card key, false for none at first, nil for "clean"
     local sel = o.selected
-    if sel == nil then sel = NS.Looks.DEFAULT end
-    local self = setmetatable({ cards = {}, onSelect = o.onSelect, selected = sel or nil }, Picker)
-    local cols, gap, cardW = o.cols or 3, o.gap or 12, o.cardW
+    if sel == nil then sel = "clean" end
+    local self = setmetatable({ cards = {}, onSelect = o.onSelect, selected = sel or nil, own = o.own == true, page = 1 }, Picker)
+    local cols, rows, gap, cardW = o.cols or 3, o.rows or 2, o.gap or 12, o.cardW
+    self.cols, self.rows, self.perPage = cols, rows, cols * rows
     self.boxW, self.boxH = cardW - 2 * PAD, o.previewH or 96
     local f = CreateFrame("Frame", nil, parent)
     self.frame = f
@@ -81,10 +172,12 @@ function P.New(parent, o)
         self:Refresh()
     end)
 
-    local descH = 0
-    for i, look in ipairs(NS.Looks.LIST) do
+    local cardH = PAD + self.boxH + 6 + 18 + DESC_H + PAD
+    for i = 1, self.perPage do
         local b = CreateFrame("Button", nil, f)
-        b:SetWidth(cardW)
+        b:SetSize(cardW, cardH)
+        local row, col = math.floor((i - 1) / cols), (i - 1) % cols
+        b:SetPoint("TOPLEFT", f, "TOPLEFT", col * (cardW + gap), -row * (cardH + gap))
         b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.04 })
         b.bg:SetAllPoints()
         b.outline = UI.Outline(b, C.edge)
@@ -92,71 +185,117 @@ function P.New(parent, o)
         b.card = NS.Preview.NewCard(b)
         b.card.frame:SetPoint("TOPLEFT", b, "TOPLEFT", PAD, -PAD)
         b.card.frame:SetSize(self.boxW, self.boxH)
-        b.name = UI.Text(b, look.name, 13, C.text)
+        b.name = UI.Text(b, "", 13, C.text)
         b.name:SetPoint("TOPLEFT", PAD, -(PAD + self.boxH + 6))
         b.name:SetWidth(cardW - 2 * PAD)
-        b.desc = UI.Text(b, look.desc, 11, C.dim)
+        b.name:SetWordWrap(false)
+        b.desc = UI.Text(b, "", 11, C.dim)
         b.desc:SetWordWrap(true)
         b.desc:SetJustifyV("TOP")
         b.desc:SetWidth(cardW - 2 * PAD)
+        b.desc:SetHeight(DESC_H)
         b.desc:SetPoint("TOPLEFT", PAD, -(PAD + self.boxH + 6 + 18))
-        descH = math.max(descH, math.ceil(b.desc:GetStringHeight()) + 1)
-        b.id = look.id
-        b:SetScript("OnClick", function() self:Select(look.id, true) end)
+        b:SetScript("OnClick", function() if b.key then self:Select(b.key, true) end end)
+        b:Hide()
         self.cards[i] = b
     end
-    local cardH = PAD + self.boxH + 6 + 18 + descH + PAD
-    for i, b in ipairs(self.cards) do
-        local row, col = math.floor((i - 1) / cols), (i - 1) % cols
-        b:SetHeight(cardH)
-        b:SetPoint("TOPLEFT", f, "TOPLEFT", col * (cardW + gap), -row * (cardH + gap))
-    end
-    local rows = math.ceil(#self.cards / cols)
     self.width = cols * cardW + (cols - 1) * gap
-    self.height = rows * cardH + (rows - 1) * gap
+    self.height = rows * cardH + (rows - 1) * gap + NAV_H
     f:SetSize(self.width, self.height)
+    -- the page buttons
+    local navY = -(rows * (cardH + gap) - gap + 4)
+    self.prev = UI.Button(f, "<", 30, 22, function() self:Turn(-1) end)
+    self.prev:SetPoint("TOPLEFT", f, "TOPLEFT", 0, navY)
+    self.next = UI.Button(f, ">", 30, 22, function() self:Turn(1) end)
+    self.next:SetPoint("LEFT", self.prev, "RIGHT", 6, 0)
+    self.pageText = UI.Text(f, "", 11, C.dim)
+    self.pageText:SetPoint("LEFT", self.next, "RIGHT", 8, 0)
+    self.prev:Hide()
+    self.next:Hide()
     self:SetSelected(self.selected)
     return self
 end
 
-function Picker:SetSelected(id)
-    self.selected = id
+function Picker:ApplySelection()
     for _, b in ipairs(self.cards) do
-        local on = b.id == id
+        local on = b.key ~= nil and b.key == self.selected
         b.outline(on and C.accent or C.edge)
         b.bg:SetVertexColor(1, 1, 1, on and 0.08 or 0.04)
     end
 end
 
-function Picker:GetSelected() return self.selected end
-
-function Picker:Select(id, user)
-    self:SetSelected(id)
-    if user and self.onSelect then self.onSelect(id) end
+-- picks a card (and turns to its page); false / nil picks none
+function Picker:SetSelected(key)
+    self.selected = key or nil
+    if key and self.items then
+        for i, item in ipairs(self.items) do
+            if item.key == key then
+                local page = math.floor((i - 1) / self.perPage) + 1
+                if page ~= self.page then self.page = page; self.sig = nil; self:Refresh() end
+                break
+            end
+        end
+    end
+    self:ApplySelection()
 end
 
--- read the sample spells again at the next Refresh (which draws the cards
--- again only when they or the scale differ from the last time)
+function Picker:GetSelected() return self.selected end
+
+function Picker:Select(key, user)
+    self:SetSelected(key)
+    if user and self.onSelect then self.onSelect(key) end
+end
+
+function Picker:Turn(by)
+    self.page = self.page + by
+    self.sig = nil
+    self:Refresh()
+end
+
+-- read the sample spells and the styles again at the next Refresh (which draws the cards
+-- again only when they, the page or the scale differ from the last time)
 function Picker:Invalidate()
     self.entries = nil
+    self.items = nil
+    self.sig = nil
 end
 
 function Picker:Refresh()
     if not self.frame:IsVisible() then return end
     if not self.entries then self.entries, self.entrySig = P.ReadEntries() end
+    local listSig = ListSig(self.own)
+    if listSig ~= self.listSig then self.listSig = listSig; self.items = nil end
+    if not self.items then
+        self.items = P.Items(self)
+        self.sig = nil
+    end
+    local n = #self.items
+    local pages = math.max(1, math.ceil(n / self.perPage))
+    self.page = math.max(1, math.min(pages, self.page))
     -- the cards snap to whole screen pixels: draw again when the scale changes
-    local sig = tostring(self.frame:GetEffectiveScale()) .. "|" .. self.entrySig
+    local sig = tostring(self.frame:GetEffectiveScale()) .. "|" .. self.entrySig .. "|" .. self.page .. "|" .. n
     if sig == self.sig then return end
     self.sig = sig
-    -- the card draws the standard layout with the look's icon style and its
-    -- resource values (NS.Looks.Get(id).data.res)
-    local styles = {}
+    -- one scale for all the cards, so a small style stays smaller than a big one
+    local scale = NS.Preview.CardScale(self.items, self.boxW, self.boxH)
     for i, b in ipairs(self.cards) do
-        local look = NS.Looks.Get(b.id)
-        styles[i] = { icons = NS.Looks.StyleFor(b.id, "icons"), res = look and look.data.res or {} }
+        local item = self.items[(self.page - 1) * self.perPage + i]
+        if item then
+            b.key = item.key
+            b.name:SetText(item.name)
+            b.desc:SetText(item.desc or "")
+            b:Show()
+            local ok, err = pcall(b.card.Set, b.card, { icons = item.icons, res = item.res, entries = self.entries, scale = scale })
+            if not ok and NS.Error then NS.Error("lookpicker", err) end
+        else
+            b.key = nil
+            b:Hide()
+        end
     end
-    local scale = NS.Preview.CardScale(styles, self.boxW, self.boxH)
-    for i, b in ipairs(self.cards) do
-        b.card:Set({ icons = styles[i].icons, res = styles[i].res, entries = self.entries, scale = scale })
-    end
+    self.prev:SetShown(pages > 1)
+    self.next:SetShown(pages > 1)
+    self.prev:Enable(self.page > 1)
+    self.next:Enable(self.page < pages)
+    self.pageText:SetText(pages > 1 and ("%d / %d"):format(self.page, pages) or "")
+    self:ApplySelection()
 end

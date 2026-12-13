@@ -9,22 +9,30 @@
 --     class  classes[tag]    the "all specs" auras of a class
 --     spec   specs[tag]      the spec's groups (in order) and its auras
 --
--- An export holds one of three things:
+-- An export holds one of four things:
 --   spec     one spec's groups and auras ("all specs" auras written as its own)
 --   class    every spec of the class, the shared auras once
 --   profile  a whole profile: every class and spec in it, and its looks
+--   style    (T-274) a My Style (UI/Styles.lua): { addon, v = 3, kind = "style", style = {...} }.
+--            No spells in it: it works on every class. Importing one never touches the profile:
+--            it is kept as a saved style (NS.Styles.Save) and may become the default for new groups.
 -- Spec and class exports may carry the shared looks too (looks = {...}).
 -- Encoding: Blizzard's own (CBOR, deflated, Base64 via C_EncodingUtil),
--- behind a "!MAB:1!" prefix. Version 2 added looks and whole profiles;
--- version 1 strings still import.
+-- behind a "!MAB:1!" prefix. Version 2 added looks and whole profiles; version 3 added styles.
+-- spec / class / profile strings are still written as version 2 (their shape didn't change), so
+-- older addon versions read them; only a style string is version 3 (an older version says it
+-- was made by a newer one). Version 1, 2 and 3 strings all import.
 local ADDON, NS = ...
 
 local P = {}
 NS.Profiles = P
 
 P.PREFIX = "!MAB:1!"
-local VERSION = 2
+local VERSION = 3          -- the newest version read
+local DATA_V = 2           -- what spec / class / profile exports are written as
+local STYLE_V = 3          -- what a style export is written as
 local LOOK_KEYS = { "textLayout", "glowLook", "pandemicLook" }
+P.LOOK_KEYS = LOOK_KEYS                          -- (UI/Styles.lua keeps the same looks in a style)
 
 local function ClassID() return select(3, UnitClass("player")) end
 local function ClassName(id)
@@ -65,7 +73,7 @@ function P.BuildSpec(tag, withLooks)
     local groups, index = ExportGroups(tag)
     local bars = {}
     for _, cfg in ipairs(NS.BarList(tag)) do bars[#bars + 1] = ExportBar(cfg, index) end
-    return { addon = "MyAuraBars", v = VERSION, kind = "spec", class = ClassID(),
+    return { addon = "MyAuraBars", v = DATA_V, kind = "spec", class = ClassID(),
         spec = SpecIndex(tag), specName = NS.SpecName(tag), groups = groups, bars = bars,
         looks = withLooks and Looks() or nil }
 end
@@ -93,7 +101,7 @@ function P.BuildClass(withLooks)
         end
         specs[#specs + 1] = { spec = SpecIndex(s.tag), specName = s.name, groups = groups, bars = bars }
     end
-    return { addon = "MyAuraBars", v = VERSION, kind = "class", class = ClassID(), shared = shared, specs = specs,
+    return { addon = "MyAuraBars", v = DATA_V, kind = "class", class = ClassID(), shared = shared, specs = specs,
         looks = withLooks and Looks() or nil }
 end
 
@@ -101,7 +109,155 @@ end
 function P.BuildProfile()
     local data = NS.CopyTable(NS.db)
     data.locked = nil
-    return { addon = "MyAuraBars", v = VERSION, kind = "profile", name = NS.ProfileName(), data = data }
+    return { addon = "MyAuraBars", v = DATA_V, kind = "profile", name = NS.ProfileName(), data = data }
+end
+
+----------------------------------------------------------------------------
+-- Styles (T-274)
+----------------------------------------------------------------------------
+
+-- A style string comes from anywhere: only the fields of the style shape are kept (UI/Styles.lua
+-- header), values are plain (numbers that are real, strings, booleans, small tables), and a key that
+-- names a spell is dropped, so a style never carries one.
+local STYLE_TOP = { name = "string", from = "string", slots = "table", res = "table", cast = "table",
+    gcd = "table", castPlace = "string", gcdOn = "boolean", looks = "table",
+    castPos = "table", resPos = "table" }          -- (T-291: { x, y }, checked below)
+local SLOT_KEYS = { id = "string", role = "string", display = "string", style = "table", place = "table",
+    sizeRule = "string", noBuild = "boolean" }       -- noBuild (T-278): a look for hand-made groups, not a group to create
+local FROM = { clean = true, compact = true, blank = true, capture = true }
+local SPELL_KEYS = { ids = true, spell = true, spellID = true, spellId = true, spells = true, glowAura = true,
+    stackAura = true, buffSwipe = true }
+local MAX_SLOTS, MAX_NODES, MAX_DEPTH = 24, 3000, 8
+
+local function CleanValue(v, depth, budget)
+    local tv = type(v)
+    if tv == "number" then
+        if v ~= v or v == math.huge or v == -math.huge then return nil end
+        return v
+    elseif tv == "string" then
+        return #v <= 200 and v or nil
+    elseif tv == "boolean" then
+        return v
+    elseif tv == "table" then
+        if depth > MAX_DEPTH then return nil end
+        local out = {}
+        for k, x in pairs(v) do
+            budget.n = budget.n + 1
+            if budget.n > MAX_NODES then return nil end
+            if (type(k) == "string" and not SPELL_KEYS[k] and #k <= 60) or type(k) == "number" then
+                local c = CleanValue(x, depth + 1, budget)
+                if c ~= nil then out[k] = c end
+            end
+        end
+        return out
+    end
+    return nil
+end
+
+-- a clean copy of a style table, or nil when it isn't a usable style
+local function CleanStyle(st)
+    local S = NS.Styles
+    if not (S and S.Valid and type(st) == "table" and type(st.slots) == "table") then return nil end
+    local budget = { n = 0 }
+    local out = {}
+    for key, want in pairs(STYLE_TOP) do
+        local v = st[key]
+        if type(v) == want and key ~= "slots" and key ~= "looks" then out[key] = CleanValue(v, 1, budget) end
+    end
+    -- (T-291) a spot is two real numbers and nothing else
+    for _, key in ipairs({ "castPos", "resPos" }) do
+        local p = out[key]
+        if type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" then
+            out[key] = { x = p.x, y = p.y }
+        else
+            out[key] = nil
+        end
+    end
+    if out.castPos and out.castPlace ~= "free" then out.castPos = nil end
+    -- (T-298) a text's nudge (a bar's textX / textY, the cast bar's name / time) is a number, kept in -100..100
+    for _, name in ipairs({ "res", "cast" }) do
+        local t = out[name]
+        if type(t) == "table" then
+            for key, v in pairs(t) do
+                if type(key) == "string" and (key:find("text[XY]$") or key == "nameX" or key == "nameY"
+                    or key == "timerX" or key == "timerY") then
+                    t[key] = type(v) == "number" and math.max(-100, math.min(100, v)) or nil
+                end
+            end
+        end
+    end
+    -- (T-297) a bar's own texture is a name: a string, nothing else
+    if type(out.res) == "table" then
+        if out.res.textureAll ~= nil then out.res.textureAll = out.res.textureAll == true or nil end      -- (T-300)
+        for key, v in pairs(out.res) do
+            if type(key) == "string" and key:find("%.texture$") and type(v) ~= "string" then out.res[key] = nil end
+        end
+    end
+    -- (T-302) on / off keys are booleans: the power bar, the cast bar's icon and its side
+    if type(out.res) == "table" and out.res["power.enabled"] ~= nil and type(out.res["power.enabled"]) ~= "boolean" then
+        out.res["power.enabled"] = nil
+    end
+    -- (T-313) a bar's text mode is a string; the class resource's text is a boolean
+    if type(out.res) == "table" then
+        for key, v in pairs(out.res) do
+            if type(key) == "string" then
+                if key == "class.showText" then
+                    if type(v) ~= "boolean" then out.res[key] = nil end
+                elseif (key:find("%.text$") or key == "dominion.count") and type(v) ~= "string" then
+                    out.res[key] = nil
+                end
+            end
+        end
+    end
+    if type(out.cast) == "table" then
+        for _, key in ipairs({ "showIcon", "iconRight" }) do
+            if out.cast[key] ~= nil and type(out.cast[key]) ~= "boolean" then out.cast[key] = nil end
+        end
+    end
+    if out.name and #out.name > 40 then out.name = nil end
+    if not (out.from and FROM[out.from]) then out.from = "capture" end
+    out.slots = {}
+    for _, slot in ipairs(st.slots) do
+        if #out.slots >= MAX_SLOTS then break end
+        if type(slot) == "table" then
+            local c = {}
+            for key, want in pairs(SLOT_KEYS) do
+                if type(slot[key]) == want then c[key] = CleanValue(slot[key], 2, budget) end
+            end
+            out.slots[#out.slots + 1] = c
+        end
+    end
+    if type(st.looks) == "table" then
+        local looks = {}
+        for _, key in ipairs(LOOK_KEYS) do
+            if type(st.looks[key]) == "table" then looks[key] = CleanValue(st.looks[key], 2, budget) end
+        end
+        out.looks = looks
+    end
+    if budget.n > MAX_NODES or not S.Valid(out) then return nil end
+    return out
+end
+
+-- an export of a style: a saved one by name (a preset gives a copy named "<Name> copy"), or with
+-- no name this spec's setup as it is now. Returns the payload, or nil and why.
+function P.BuildStyle(name)
+    local S = NS.Styles
+    if not S then return nil, "Styles aren't available." end
+    local style
+    if name then
+        style = S.Get(name)
+        if not style then return nil, ("There is no style called \"%s\"."):format(tostring(name)) end
+        if S.PRESETS[tostring(name):lower()] then
+            style.name = (name:sub(1, 1):upper() .. name:sub(2)) .. " copy"
+        end
+    else
+        style = S.Capture(NS.SpecKey())
+        if not style then return nil, "This spec's setup couldn't be read." end
+        style.name = style.name or "My style"
+    end
+    local clean = CleanStyle(style)
+    if not clean then return nil, "The style couldn't be prepared." end
+    return { addon = "MyAuraBars", v = STYLE_V, kind = "style", style = clean }
 end
 
 function P.Encode(payload)
@@ -127,6 +283,15 @@ function P.Decode(text)
     if not ok or type(t) ~= "table" then return nil, "The string is damaged or incomplete: copy it again, all of it." end
     if t.addon ~= "MyAuraBars" or type(t.v) ~= "number" or t.v > VERSION then
         return nil, "It was made by a newer version of NairodCDM: update the addon."
+    end
+    if t.kind == "style" then
+        -- (version 3 and up only; no class: a style works on every class)
+        if t.v < 3 then return nil, "Unknown kind of export." end
+        local clean = CleanStyle(t.style)
+        if not clean then
+            return nil, "The string holds a style that can't be used: it is damaged, or not a style. Copy it again, all of it."
+        end
+        return { addon = "MyAuraBars", v = t.v, kind = "style", style = clean }
     end
     if t.kind == "profile" then
         if type(t.data) ~= "table" then return nil, "The string is damaged." end
@@ -165,6 +330,15 @@ function P.HasLooks(t) return t.kind == "profile" or type(t.looks) == "table" en
 
 -- { title, detail } describing an export
 function P.Summary(t)
+    if t.kind == "style" then
+        local icons, bars = 0, 0
+        for _, slot in ipairs(t.style.slots or {}) do
+            if slot.display == "icons" then icons = icons + 1 else bars = bars + 1 end
+        end
+        return ("A style: %s"):format(t.style.name or "unnamed"),
+            ("%d icon group%s  ·  %d bar group%s  ·  no spells: works on every class"):format(
+                icons, icons == 1 and "" or "s", bars, bars == 1 and "" or "s")
+    end
     local specs, groups, bars = Count(t)
     local title
     if t.kind == "spec" then
@@ -184,6 +358,14 @@ end
 
 -- a name for a new profile made from an import, not taken yet
 function P.SuggestName(t)
+    if t.kind == "style" then
+        -- the style's own name (it replaces a saved style of that name only after a question);
+        -- a preset's name and "none" can't be saved
+        local n = t.style.name or "Imported style"
+        local low = n:lower()
+        if low == "none" or (NS.Styles and NS.Styles.PRESETS and NS.Styles.PRESETS[low]) then n = n .. " copy" end
+        return n:sub(1, 40)
+    end
     local base
     if t.kind == "profile" then base = t.name or "Imported"
     elseif t.kind == "spec" then base = (t.specName or "Spec") .. " import"
@@ -286,6 +468,17 @@ end
 -- Returns true, what happened; or false, why not.
 function P.Import(t, opts)
     if InCombatLockdown() then return false, "Not in combat." end
+    if t.kind == "style" then
+        -- a style never touches the profile: it is kept as a saved style, and may become the default
+        -- for new groups (opts.name, opts.default)
+        local S = NS.Styles
+        if not S then return false, "Styles aren't available." end
+        local name = opts.name and opts.name:match("^%s*(.-)%s*$") or ""
+        local ok, why = S.Save(name, t.style)
+        if not ok then return false, ("Not saved: %s."):format(tostring(why)) end
+        if opts.default then S.SetDefault(name) end
+        return true, ("Style \"%s\" saved%s."):format(name, opts.default and " and used for new groups" or "")
+    end
     local target = opts.target
     if target == "new" then
         local name = opts.name and opts.name:match("^%s*(.-)%s*$") or ""

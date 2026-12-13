@@ -280,7 +280,11 @@ end
 -- save without a profiles table does not move it into the profile. Whether the
 -- welcome window is due now comes from the profile: NS.WelcomeDue, below.
 local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
-    welcome = true }
+    welcome = true,
+    -- T-267 (UI/Styles.lua): the saved styles, the name of the default one, and the version of that data
+    styles = true, defaultStyle = true, styleVersion = true,
+    -- T-308: false = a new spec is not set up by itself with the default style (absent = on, once a default is set)
+    styleAutoBuild = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
@@ -390,6 +394,13 @@ local function LoadStore()
     if type(root.minimap) ~= "table" then root.minimap = {} end
     if type(root.minimap.angle) ~= "number" then root.minimap.angle = 225 end
     root.minimap.hide = root.minimap.hide == true
+    -- T-267: the account's styles (UI/Styles.lua). defaultStyle nil = the Clean preset. The profile
+    -- data version (DEFAULTS.version) is not touched: nothing in a profile holds a style.
+    if type(root.styles) ~= "table" then root.styles = {} end
+    if type(root.defaultStyle) ~= "string" then root.defaultStyle = nil end
+    root.styleVersion = root.styleVersion or 1
+    -- T-308: only an explicit false means anything (a new key: nothing to migrate, an old save has none)
+    if root.styleAutoBuild ~= false then root.styleAutoBuild = nil end
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
     for _, prof in pairs(root.profiles) do
@@ -888,8 +899,15 @@ end)
 SLASH_MYAURABARS1 = "/mab"
 SLASH_MYAURABARS2 = "/myaurabars"
 SlashCmdList.MYAURABARS = function(msg)
+    local raw = msg or ""                        -- (a style's name keeps its capitals)
     msg = (msg or ""):lower():match("^%s*(.-)%s*$")
-    if msg == "lock" then
+    if msg == "style" or msg:find("^style%s") then
+        -- T-267: /mab style [list | save | apply | default | delete | undo] <name> (UI/Styles.lua)
+        if NS.Styles and NS.Styles.Command then
+            local ok, err = pcall(NS.Styles.Command, (raw:match("^%s*%S+%s*(.-)%s*$")))
+            if not ok then NS.Error("styles", err) end
+        end
+    elseif msg == "lock" then
         NS.Display.SetLocked(true)
     elseif msg == "unlock" then
         NS.Display.SetLocked(false)

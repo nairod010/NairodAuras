@@ -223,6 +223,7 @@ end
 function O.ProfileChanged()
     O.group, O.selected = nil, nil
     O.lookMsg = ""
+    O.styleMsg = ""
     if O.page == "aura" or O.page == "group" then O.page = "group" end
     O.Refresh()
 end
@@ -256,7 +257,8 @@ end
 
 -- the search index must list every setting: build whatever is still missing,
 -- then put the entries back in page order (the order the pages used to be built in)
-local PAGE_RANK = { castbars = 1, bars = 2, icons = 3, resources = 4, power = 5, aura = 6, add = 7, profiles = 8, general = 9 }
+local PAGE_RANK = { castbars = 1, bars = 2, icons = 3, resources = 4, power = 5, aura = 6, add = 7, profiles = 8, general = 9,
+    styledesigner = 10 }
 local function EnsureAllPages()
     if next(builders) == nil then return end
     for id in pairs(PAGE_RANK) do EnsurePage(id) end
@@ -2053,9 +2055,10 @@ local function AuraCount(gid)
 end
 
 local function NewGroupOfKind(kind)
-    local gid = NS.AddGroup(nil, nil, Spec())
+    -- (T-267: "icons" / "bars" start from the default style, whose sizes are the screen's already)
+    local gid, styled = NS.AddGroup(nil, nil, Spec(), kind == "resources", kind)
     local st = NS.StyleOf(gid)
-    NS.Looks.ScaleStyle(st)                  -- from the defaults: the sizes of this screen
+    if not styled then NS.Looks.ScaleStyle(st) end   -- from the defaults: the sizes of this screen
     st.display = kind
     if kind == "resources" then
         st.height, st.spacing, st.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
@@ -3593,6 +3596,18 @@ local function BuildPowerPage()
     local function GetA(k) return function() return R()[k] end end
     local function SetA(k) return function(v) R()[k] = v; Re() end end
     local function HasClass() return NS.Resources.ClassPower() ~= nil end
+    -- T-297: a bar's own texture, under the shared one ("Texture (all bars)", in "Look (both bars)"): the
+    -- first entry, "Same as all bars", is nil. It is saved in NS.db.resources[key].texture and redraws
+    -- the bars like the shared one does (Resources.TextureOf, where there is one, reads it).
+    local function BarTexture(g, key, on)
+        g:Row("Texture", function(cell)
+            return UI.MediaPicker(cell, 300, "statusbar",
+                function() local t = R()[key]; return type(t) == "table" and t.texture or nil end,
+                function(v) local t = R()[key]; if type(t) == "table" then t.texture = v; Re() end end,
+                function() local t = R()[key]; return type(t) == "table" and t.color or { 0.55, 0.57, 0.62 } end,
+                "Same as all bars")
+        end, on, true)
+    end
 
     -- T-204: the live sample (bar picked in the editors at the end of the page: resEdit.sel)
     local resEdit = { sel = "power" }
@@ -3629,6 +3644,7 @@ local function BuildPowerPage()
     f:Row("Text Y offset", Slider(-60, 60, 1, function() return R().power.textY or 0 end, Set("power", "textY")), PowerText)
     f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
     f:Row("Color", Swatch(Get("power", "color"), Set("power", "color"), true), function() return PowerOn() and not R().power.colorByType end)
+    BarTexture(f, "power", PowerOn)
 
     f:Section("Class resource")
     f:Row("Show the class resource", Toggle(Get("class", "enabled"), Set("class", "enabled")))
@@ -3664,6 +3680,7 @@ local function BuildPowerPage()
     f:Row("Count size", Slider(6, 32, 1, function() return R().class.fontSize or R().fontSize end, Set("class", "fontSize")), ClassText)
     f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn)
     f:Row("Color", Swatch(Get("class", "color"), Set("class", "color"), true), function() return ClassOn() and not R().class.colorByType end)
+    BarTexture(f, "class", ClassOn)
 
     f:Section("Per spec")
     f:Note(function() return "Turn either bar off for some specs. The switches above turn it off for all of them." end)
@@ -3677,9 +3694,32 @@ local function BuildPowerPage()
     end
 
     f:Section("Look (both bars)")
-    f:Row("Fill texture", function(cell)
+    f:Row("Texture (all bars)", function(cell)
         return UI.MediaPicker(cell, 300, "statusbar", GetA("texture"), SetA("texture"), function() return R().power.color end)
     end, nil, true)
+    -- T-300: shown only while some bar has a texture of its own (power, class, mana, stagger, souls, salvo,
+    -- Doom Winds, Dominion): one click puts them all back under the shared texture
+    local BAR_KEYS = { "power", "class", "mana", "stagger", "souls", "salvo", "doomwinds", "dominion" }
+    local function AnyOwnTexture()
+        for _, key in ipairs(BAR_KEYS) do
+            local t = R()[key]
+            if type(t) == "table" and t.texture ~= nil then return true end
+        end
+        return false
+    end
+    f:Block(26, function(fr)
+        local b = UI.Button(fr, "Use it on every bar", 170, 24, function()
+            for _, key in ipairs(BAR_KEYS) do
+                local t = R()[key]
+                if type(t) == "table" then t.texture = nil end
+            end
+            Re()
+        end)
+        b:SetPoint("TOPLEFT", 12, -1)
+        UI.refreshers[#UI.refreshers + 1] = function()
+            if fr:IsVisible() then b:SetShown(AnyOwnTexture()) end
+        end
+    end)
     f:Row("Background texture", function(cell)
         return UI.MediaPicker(cell, 300, "statusbar", GetA("bgTexture"), SetA("bgTexture"), function() return { 0.55, 0.57, 0.62 } end)
     end, nil, true)
@@ -3775,6 +3815,7 @@ local function BuildPowerPage()
         g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
         g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
         g:Row("Color when due", Swatch(Get("colorDue"), Set("colorDue"), true), On)
+        BarTexture(g, "doomwinds", On)
         -- T-253: the numbers' nudge (also dragged in the sample at the top)
         g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On)
         g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On)
@@ -3808,6 +3849,7 @@ local function BuildPowerPage()
         g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On)
         g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On)
         g:Row("Portal timer color", Swatch(Get("colorTimer"), Set("colorTimer"), true), On)
+        BarTexture(g, "dominion", On)
         g:Note(function()
             return "Summoned = all the demons that came since your last Tyrant, active = those still out. \"Portal timer only\" shows one bar: the portal's seconds on the left, the demons summoned on the right."
         end, 30)
@@ -3832,6 +3874,7 @@ local function BuildPowerPage()
         g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
         g:Row("Color when ready", Swatch(Get("colorReady"), Set("colorReady"), true), On)
         g:Row("Color for Collapsing Star", Swatch(Get("colorStar"), Set("colorStar"), true), On)
+        BarTexture(g, "souls", On)
         g:Note(function()
             return "The bar fills until Void Metamorphosis can be used. During Metamorphosis it shows the souls towards Collapsing Star."
         end, 30)
@@ -3852,6 +3895,7 @@ local function BuildPowerPage()
         g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), HasText)
         g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), HasText)
         g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        BarTexture(g, "salvo", On)
         g:Note(function()
             local R_ = NS.Resources
             local mx = R_ and R_.SalvoMax and R_.SalvoMax() or 30
@@ -5086,7 +5130,7 @@ local function BuildProfilesPage()
     -- Share: export / import, one at a time
     ------------------------------------------------------------------------
     f:Section("Share: export / import")
-    local share = { mode = "export", what = "spec", looks = true }
+    local share = { mode = "export", what = "spec", looks = true, style = "current" }
     local panes = {}
     local tabs = {}
     f:Block(34, function(fr, w)
@@ -5131,11 +5175,14 @@ local function BuildProfilesPage()
     local function ClassLabel() return NS.Profiles.ClassName(select(3, UnitClass("player"))) end
     local function MakeExport()
         local P = NS.Profiles
-        local payload
+        local payload, perr
         if share.what == "spec" then payload = P.BuildSpec(Spec(), share.looks)
         elseif share.what == "class" then payload = P.BuildClass(share.looks)
+        elseif share.what == "style" then
+            payload, perr = P.BuildStyle(share.style ~= "current" and share.style or nil)
         else payload = P.BuildProfile() end
-        local text, err = P.Encode(payload)
+        local text, err
+        if payload then text, err = P.Encode(payload) else err = perr end
         if not text then
             exInfo = "|cffff6060Export failed: " .. tostring(err) .. "|r"
             exArea.eb:SetText("")
@@ -5153,11 +5200,34 @@ local function BuildProfilesPage()
                 { "This spec: " .. NS.SpecName(Spec()), "spec" },
                 { "Every " .. ClassLabel() .. " spec", "class" },
                 { "The whole profile (\"" .. NS.ProfileName() .. "\", every class)", "profile" },
+                { "A style (no spells: works on every class)", "style" },
             }
         end, function() return share.what end, function(v) share.what = v; exInfo = ""; exArea.eb:SetText("") end)
     end, nil, true)
+    -- T-274: which style: my current setup, a saved style, or a copy of a built-in one
+    ef:Row("Which style", function(cell)
+        return UI.Dropdown(cell, 280, function()
+            local out = { { "My current setup (this spec)", "current" } }
+            if NS.Styles then
+                for _, e in ipairs(NS.Styles.List()) do
+                    out[#out + 1] = { e.preset and (e.name:sub(1, 1):upper() .. e.name:sub(2) .. " (copy of the built-in)") or e.name, e.name }
+                end
+            end
+            return out
+        end, function() return share.style end, function(v) share.style = v; exInfo = ""; exArea.eb:SetText("") end)
+    end, function() return share.what == "style" end, true)
     ef:Row("Include the shared looks (text layout, glows)", Toggle(function() return share.what == "profile" or share.looks end,
-        function(v) share.looks = v; exInfo = ""; exArea.eb:SetText("") end), function() return share.what ~= "profile" end, true)
+        function(v) share.looks = v; exInfo = ""; exArea.eb:SetText("") end),
+        function() return share.what ~= "profile" and share.what ~= "style" end, true)
+    -- T-274: the General page's "Share..." sends a style here
+    UI.refreshers[#UI.refreshers + 1] = function()
+        local want = O.pendingShare
+        if not want or not f.parent:IsVisible() then return end
+        O.pendingShare = nil
+        share.mode, share.what, share.style = "export", "style", want
+        for id, pane in pairs(panes) do pane:SetShown(id == "export") end      -- (shown before the string is selected)
+        MakeExport()
+    end
     ef:Buttons({
         { "Create export string", MakeExport, nil, 190, "accent" },
         { "Select all", function()
@@ -5178,7 +5248,7 @@ local function BuildProfilesPage()
 
     -- Import ---------------------------------------------------------------
     local imf = Pane("import")
-    local imp = { target = "new", name = "", tag = nil, looks = true }
+    local imp = { target = "new", name = "", tag = nil, looks = true, default = true }
     local parsed, why
     local inArea
     local function Parse()
@@ -5188,6 +5258,7 @@ local function BuildProfilesPage()
             imp.name = NS.Profiles.SuggestName(parsed)
             if parsed.kind == "profile" and imp.target == "add" then imp.target = "new" end
             imp.looks = true
+            imp.default = true
         end
         UI.RefreshAll()
     end
@@ -5235,6 +5306,13 @@ local function BuildProfilesPage()
         end
     end)
     local function Ready() return parsed ~= nil end
+    local function IsStyle() return parsed ~= nil and parsed.kind == "style" end
+    -- T-274: a style string is kept as a saved style (nothing in the profile changes)
+    imf:Row("Style name", function(cell)
+        return UI.Edit(cell, 220, function() return imp.name end, function(v) imp.name = v or "" end)
+    end, IsStyle, true)
+    imf:Row("Use it for new groups", Toggle(function() return imp.default end, function(v) imp.default = v == true end),
+        IsStyle, true)
     imf:Row("Import into", function(cell)
         return UI.Dropdown(cell, 300, function()
             local out = { { "A new profile (safest: nothing of yours changes)", "new" } }
@@ -5244,10 +5322,10 @@ local function BuildProfilesPage()
             out[#out + 1] = { "This profile: replace what it covers", "replace" }
             return out
         end, function() return imp.target end, function(v) imp.target = v end)
-    end, Ready, true)
+    end, function() return Ready() and not IsStyle() end, true)
     imf:Row("New profile's name", function(cell)
         return UI.Edit(cell, 220, function() return imp.name end, function(v) imp.name = v or "" end)
-    end, function() return Ready() and imp.target == "new" end, true)
+    end, function() return Ready() and not IsStyle() and imp.target == "new" end, true)
     imf:Row("Into spec", function(cell)
         return UI.Dropdown(cell, 220, function()
             local out = {}
@@ -5260,6 +5338,9 @@ local function BuildProfilesPage()
         function() return Ready() and parsed.kind ~= "profile" and type(parsed.looks) == "table" end, true)
     imf:Note(function()
         if not parsed then return "" end
+        if parsed.kind == "style" then
+            return "The style is saved on this account. Your profile and groups don't change: apply it later under General > My style."
+        end
         if imp.target == "new" then
             return "A new profile is made with it and this character switches to it. Your current profile stays as it is: switch back any time above."
         elseif imp.target == "add" then
@@ -5274,7 +5355,32 @@ local function BuildProfilesPage()
     imf:Buttons({
         { "Import", function()
             if not parsed then return end
-            local opts = { target = imp.target, name = imp.name, tag = imp.tag or Spec(), looks = imp.looks }
+            local opts = { target = imp.target, name = imp.name, tag = imp.tag or Spec(), looks = imp.looks,
+                default = imp.default }
+            if parsed.kind == "style" then
+                -- (the name of a saved style asks first; presets and "none" are refused by Save)
+                local name, exists = (imp.name or ""):match("^%s*(.-)%s*$"), false
+                if NS.Styles then
+                    for _, e in ipairs(NS.Styles.List()) do
+                        if not e.preset and e.name == name then exists = true end
+                    end
+                end
+                local function GoStyle()
+                    local ok, msg = NS.Profiles.Import(parsed, opts)
+                    NS.Print(msg)
+                    if ok then
+                        inArea.eb:SetText("")
+                        parsed, why = nil, nil
+                        UI.RefreshAll()
+                    end
+                end
+                if exists then
+                    Confirm("Replace style?", "A style called \"" .. name .. "\" exists. Replace it with the imported one?", GoStyle, "Replace")
+                else
+                    GoStyle()
+                end
+                return
+            end
             local function Go()
                 local ok, msg = NS.Profiles.Import(parsed, opts)
                 NS.Print(msg)
@@ -5299,72 +5405,206 @@ local function BuildProfilesPage()
     f:Finish()
 end
 
--- "Ready-made looks": the six live cards (the welcome window's grid), then
--- "Use this look" (after a question) and "Undo". Built with the page, on its
--- first view. Nothing says which look is "current": it isn't saved.
-local function BuildLooksSection(f)
-    if not (NS.Looks and NS.LookPicker) then return end
-    -- the one short line under the buttons (O.lookMsg: cleared when the page is
-    -- left and when the profile changes, O.ProfileChanged)
-    O.lookMsg = ""
-    local picker
+-- "My style" (T-270): the account's saved styles (UI/Styles.lua, NS.Styles). Which style new groups
+-- start from, save this spec's setup as a style, and apply / undo / delete one. Out of combat only.
+-- Nothing is saved here that Styles.lua doesn't already keep (no new saved keys).
+local function BuildStyleSection(f)
+    local S = NS.Styles
+    if not S then return end
+    O.styleMsg = ""
     local function Say(text, bad)
-        O.lookMsg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
+        O.styleMsg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
     end
     local function Why(why)
         if why == "in combat" then return "Not in combat. Try again when it ends." end
         if why == "the profile changed" then return "The profile changed since, so there is nothing to put back." end
         return "Couldn't do that now (" .. tostring(why) .. ")."
     end
-    local function NoGroups() return #NS.GroupIDs(Spec()) == 0 end
-
-    f:Section("Ready-made looks")
-    f:Note(function() return "Click a look, then use it for this spec's groups and for the resource, cast and GCD bars." end, 18)
-    f:NewLine()
-    picker = NS.LookPicker.New(f.parent, {
-        cols = 3, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = false,
-        onSelect = function() O.lookMsg = ""; UI.RefreshAll() end,
-    })
-    -- leaving the page (or closing the window) clears the line
-    picker.frame:HookScript("OnHide", function() O.lookMsg = "" end)
-    picker.frame:SetPoint("TOPLEFT", f.parent, "TOPLEFT", 0, f.y)
-    f.y = f.y - picker.height - 10
-    -- the sample spells come from the played spec: read them again when it changes
-    local seen = NS.SpecKey()
-    UI.refreshers[#UI.refreshers + 1] = function()
-        if not picker.frame:IsVisible() then return end
-        local now = NS.SpecKey()
-        if now ~= seen then seen = now; picker:Invalidate() end
-        picker:Refresh()
+    local function Label(e)
+        if e.preset then return e.name:sub(1, 1):upper() .. e.name:sub(2) .. " (built-in)" end
+        return e.name
     end
+    local sel                                   -- the style picked in the "Style" row (nil: Clean)
+    local function Sel()
+        for _, e in ipairs(S.List()) do if e.name == sel then return e end end
+        sel = nil
+        return S.List()[1]
+    end
+    local makeDefault = true                    -- the tick of the save button
 
+    f:Section("My style")
+    f:Row("New groups start from", Drop(function()
+        local out = { { "None (as before)", "none" } }
+        for _, e in ipairs(S.List()) do out[#out + 1] = { Label(e), e.name } end
+        return out
+    end, function() return S.DefaultName() or "none" end, function(v)
+        if InCombatLockdown() then Say(Why("in combat"), true) return end
+        local ok, why = S.SetDefault(v)
+        if ok then Say(v == "none" and "New groups start as before." or "New groups start from this style.")
+        else Say(Why(why), true) end
+    end, 220))
+    f:Note(function()
+        return "Groups you make from now on (Cooldown Manager lists, + New group) start from this style. Groups you already have don't change."
+    end, 30)
+    -- T-308: with a default style set, a spec with no bars yet is set up with it by itself (a small message
+    -- with Undo / Change...), instead of asking first
+    f:Row("Set up new specs with it by themselves", Toggle(function() return NS.acct.styleAutoBuild ~= false end,
+        function(v) NS.acct.styleAutoBuild = v and nil or false end), function() return S.HasDefault() end)
+
+    f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end))
+    local function DoSave(name)
+        if InCombatLockdown() then Say(Why("in combat"), true) return end
+        local style = S.Capture(Spec())
+        if not style then Say("Couldn't read this spec's setup.", true) return end
+        local ok, why = S.Save(name, style)
+        if not ok then
+            if why == "in combat" then Say(Why(why), true) else Say("Not saved: " .. tostring(why) .. ".", true) end
+            return
+        end
+        local clean = name:match("^%s*(.-)%s*$")
+        sel = clean
+        if makeDefault then S.SetDefault(clean) end
+        Say(("Style \"%s\" saved%s."):format(clean, makeDefault and " and used for new groups" or ""))
+    end
     f:Buttons({
-        { "Use this look", function()
-            local id = picker:GetSelected()
-            if not id then return end
+        { "Save this spec's setup as a style...", function()
             if InCombatLockdown() then Say(Why("in combat"), true) return end
-            local tag = Spec()
-            local text = NoGroups()
-                and "This spec has no groups yet, so only the resource, cast and GCD bars of the whole profile change (fonts, textures, colours and sizes). Positions stay."
-                or ("This replaces the look (fonts, textures, colours and sizes) of all groups of " .. NS.SpecName(tag)
-                    .. " and of the resource, cast and GCD bars of the whole profile. Spells and positions stay.")
-            Confirm("Use this look?", text, function()
+            UI.Dialog({
+                owner = win,
+                title = "Save style",
+                text = "Name for this style (this spec's groups, the resource, cast and GCD bars and the looks):",
+                edit = "",
+                accept = "Save",
+                onAccept = function(name)
+                    name = (name or ""):match("^%s*(.-)%s*$")
+                    if name == "" then return false, "Type a name." end
+                    local exists = false
+                    for _, e in ipairs(S.List()) do
+                        if not e.preset and e.name == name then exists = true end
+                    end
+                    if exists then
+                        -- (asked after this dialog has closed: it is one reused frame)
+                        C_Timer.After(0, function()
+                            Confirm("Replace style?", "A style called \"" .. name .. "\" exists. Replace it with this spec's setup?",
+                                function() DoSave(name) end, "Replace")
+                        end)
+                        return
+                    end
+                    DoSave(name)
+                    UI.RefreshAll()
+                end,
+            })
+        end, nil, 240, "accent" },
+    })
+
+    -- (T-306) the styles as live cards (Clean, Compact, then the saved ones): a click picks the style the
+    -- buttons below act on. The old "Ready-made looks" cards are gone; this is the one place.
+    local function CardKey()
+        local e = Sel()
+        if not e then return "clean" end
+        return e.preset and e.name or ("s:" .. e.name)
+    end
+    local picker
+    if NS.LookPicker then
+        f:NewLine()
+        picker = NS.LookPicker.New(f.parent, {
+            cols = 3, rows = 2, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = "clean",
+            onSelect = function(key)
+                sel = key:match("^s:(.+)$") or key
+                O.styleMsg = ""
+                UI.RefreshAll()
+            end,
+        })
+        picker.frame:SetPoint("TOPLEFT", f.parent, "TOPLEFT", 0, f.y)
+        f.y = f.y - picker.height - 10
+        local seen = NS.SpecKey()
+        UI.refreshers[#UI.refreshers + 1] = function()
+            if not picker.frame:IsVisible() then return end
+            local now = NS.SpecKey()
+            if now ~= seen then seen = now; picker:Invalidate() end     -- (the sample spells follow the spec)
+            picker:Refresh()
+            picker:SetSelected(CardKey())                                -- (after a delete or a save)
+        end
+    else
+        f:Row("Style", Drop(function()
+            local out = {}
+            for _, e in ipairs(S.List()) do out[#out + 1] = { Label(e), e.name } end
+            return out
+        end, function() local e = Sel(); return e and e.name end, function(v) sel = v end, 220))
+    end
+    f:Buttons({
+        { "Apply to this spec", function()
+            local e = Sel()
+            if not e then return end
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            local tag, name = Spec(), e.name
+            Confirm("Apply this style?", "This replaces the look of all groups of " .. NS.SpecName(tag)
+                .. " and of the resource, cast and GCD bars. Groups you moved stay where they are.", function()
                 if InCombatLockdown() then Say(Why("in combat"), true) return end
-                local ok, why = NS.Looks.Apply(id, tag)
-                if ok then Say("Look applied.") else Say(Why(why), true) end
-            end, "Use this look")
-        end, function() return picker:GetSelected() ~= nil end, 150, "accent" },
+                local ok, why = S.Apply(name, tag)
+                if ok then Say("Style applied.") else Say(Why(why), true) end
+            end, "Apply")
+        end, nil, 150, "accent" },
         { "Undo", function()
-            local ok, why = NS.Looks.Undo()
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            local ok, why = S.Undo()
             if ok then Say("Put back.") else Say(Why(why), true) end
-        end, function() return NS.Looks.CanUndo() end, 90 },
+        end, function() return S.CanUndo() end, 90 },
+        { "Delete", function()
+            local e = Sel()
+            if not (e and not e.preset) then return end
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            local name = e.name
+            Confirm("Delete this style?", "Delete the style \"" .. name .. "\"? Groups already made from it keep their look."
+                .. (S.DefaultName() == name and " New groups will start as before." or ""), function()
+                if InCombatLockdown() then Say(Why("in combat"), true) return end
+                if S.Delete(name) then sel = nil; Say("Style deleted.") else Say(Why("not deleted"), true) end
+            end, "Delete")
+        end, function() local e = Sel(); return e ~= nil and not e.preset end, 90 },
+        -- T-277: open it in the style designer (a built-in one as a copy to change)
+        { "Design...", function()
+            local e = Sel()
+            if not e then return end
+            O.designerLoad = e.name
+            O.ShowPage("styledesigner")
+        end, function() return Sel() ~= nil and not InCombatLockdown() end, 90 },
+        -- T-274: the Profiles page's export box, with this style in it (a built-in one as a copy)
+        { "Share...", function()
+            local e = Sel()
+            if not e then return end
+            O.pendingShare = e.name
+            O.ShowPage("profiles")
+        end, function() return Sel() ~= nil and not InCombatLockdown() end, 90 },
     })
     f:Note(function()
-        local t = "Undo puts back the look from before, including look settings you changed since, and only until the next /reload."
-        if NoGroups() then t = t .. " This spec has no groups: only the resource, cast and GCD bars change." end
-        return t
+        return "Built-in styles: a later version may change them; a style you saved never changes by itself. Share... makes an export string (no spells: it works on every class); import one on the Profiles page."
     end, 30)
-    f:Note(function() return O.lookMsg end, 18)
+    f:Note(function() return O.styleMsg end, 18)
+    -- leaving the page clears the line
+    f.parent:HookScript("OnHide", function() O.styleMsg = "" end)
+end
+
+-- T-277: the style designer page (UI/StyleDesigner.lua hosts the widget). O.designerLoad = a saved
+-- style's name to open in it (the General page's "Design..." button); the page loads it on its next refresh.
+local function BuildDesignerPage()
+    local p = NewPage("styledesigner", "Style designer",
+        "Design a style: pick a starting point, change its groups, save it. Nothing changes until you save or apply it.")
+    if not NS.StyleDesigner then return end
+    local sf, content = UI.ScrollBody(p, FORM_W)
+    CtrlWheel(sf)
+    sf:SetPoint("TOPLEFT", 20, -10)
+    sf:SetPoint("BOTTOMRIGHT", -28, 8)
+    local d = NS.StyleDesigner.New(content, { width = FORM_W, spec = Spec, owner = win })
+    d.frame:SetPoint("TOPLEFT", 0, 0)
+    content:SetHeight(d.height + 10)
+    O.designer = d
+    UI.refreshers[#UI.refreshers + 1] = function()
+        local want = O.designerLoad
+        if want and p:IsVisible() then
+            O.designerLoad = nil
+            d:Load("s:" .. want)
+        end
+    end
 end
 
 local function BuildGeneralPage()
@@ -5375,7 +5615,7 @@ local function BuildGeneralPage()
     f:Row("Reset group positions", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.MYAURABARS("reset") end)
     end)
-    BuildLooksSection(f)
+    BuildStyleSection(f)
     f:Section("Blizzard")
     f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
         function(v) NS.db.hideBlizzard = v; NS.Mirror.ApplyHide() end))
@@ -5489,7 +5729,7 @@ end
 ----------------------------------------------------------------------------
 
 local PAGE_NAMES = { bars = "Bar groups", icons = "Icon groups", resources = "Resource groups", power = "Resources", castbars = "Cast bars",
-    aura = "Aura", add = "Add aura", profiles = "Profiles", general = "General" }
+    aura = "Aura", add = "Add aura", profiles = "Profiles", general = "General", styledesigner = "Style designer" }
 local TAB_NAMES = { layout = "Layout", appearance = "Appearance", text = "Text", effects = "Effects",
     general = "General", load = "Load", stacks = "Stacks & effects", look = "Look", bars = "Bars", icons = "Icons", pandemic = "Pandemic", procs = "Procs" }
 
@@ -5673,8 +5913,10 @@ local function Build()
     -- bottom: new group / add aura, then Profiles and General
     local general = NavButton(side, "General", 136243, function() O.ShowPage("general") end)
     general:SetPoint("BOTTOMLEFT", 0, 10)
+    local designer = NavButton(side, "Style designer", "Interface\\Icons\\Trade_Engraving", function() O.ShowPage("styledesigner") end)
+    designer:SetPoint("BOTTOMLEFT", general, "TOPLEFT", 0, 0)
     local profiles = NavButton(side, "Profiles", 133743, function() O.ShowPage("profiles") end)
-    profiles:SetPoint("BOTTOMLEFT", general, "TOPLEFT", 0, 0)
+    profiles:SetPoint("BOTTOMLEFT", designer, "TOPLEFT", 0, 0)
     -- Bar groups / Icon groups, each with a small drawn sign instead of an icon
     local function Glyph(b, icons)
         b.icon:SetTexture(nil)
@@ -5757,10 +5999,11 @@ local function Build()
     sep:SetHeight(1)
     local newGroup = UI.Button(side, "+ New group", (SIDE_W - 42) / 2, 24, function()
         local from = CurrentGroup()
-        local gid = NS.AddGroup(nil, from, Spec())
+        local gid, styled = NS.AddGroup(nil, from, Spec(), nil, "bars")
         -- a copy keeps its sizes; only a group from the defaults gets the screen's
+        -- (one from the default style has them already)
         if not (from and NS.Group(from)) then
-            NS.Looks.ScaleStyle(NS.StyleOf(gid))
+            if not styled then NS.Looks.ScaleStyle(NS.StyleOf(gid)) end
             NS.Display.Rebuild()
         end
         O.SelectGroup(gid)
@@ -5921,6 +6164,7 @@ local function Build()
     builders.add = BuildAddPage
     builders.profiles = BuildProfilesPage
     builders.general = BuildGeneralPage
+    builders.styledesigner = BuildDesignerPage
 
     UI.onRefresh = function()
         if not win:IsShown() then return end
@@ -5948,6 +6192,7 @@ local function Build()
         powerNav.sel:SetShown(O.page == "power"); powerNav.bar:SetShown(O.page == "power")
         castNav.sel:SetShown(O.page == "castbars"); castNav.bar:SetShown(O.page == "castbars")
         general.sel:SetShown(O.page == "general"); general.bar:SetShown(O.page == "general")
+        designer.sel:SetShown(O.page == "styledesigner"); designer.bar:SetShown(O.page == "styledesigner")
         RefreshTree()
     end
 

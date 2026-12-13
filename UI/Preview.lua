@@ -1271,7 +1271,7 @@ local ROW_N = { buffs = 2, main = 5, util = 3 }
 -- the pixel grid and the icon sizes of an icon style in the units of frame f
 -- (shared by the cards and the big layout): px, Whole(v), Snap(v), b (the icon
 -- border), gap, iw / ih (main icons), uw / uh (Utility: 5 px smaller), RowW(n, iw)
-local function Base(si, f)
+local function Base(si, f, tl)
     local px = NS.PixelSize(f)
     local function Whole(v) return math.floor(v / px + 0.5) * px end
     local b = si.border and math.max(0, math.floor((si.borderSize or 1) + 0.5)) * px or 0
@@ -1281,7 +1281,8 @@ local function Base(si, f)
     M.iw, M.ih = Snap(w), Snap(h)
     -- T-153: the stack count sits above its icon: the space the rows leave for it
     -- (the buff row's alone: the main and Utility counts are inside their icons, T-154)
-    M.room = NS.StackRoom(si, f, true)
+    M.tl = tl                           -- T-288: a text layout of its own (the style designer), else nil
+    M.room = NS.StackRoom(si, f, true, tl)
     -- a look's sizes are the unscaled ones (5 px less for Utility); the
     -- player's own style brings its real step (si.utilityStep, Welcome.lua OwnStyle)
     local step = si.utilityStep or 5
@@ -1447,14 +1448,17 @@ local function StyleIcon(f, si, M, w, h, e, fsz, ssz, aura)
     f.icon:SetTexCoord(NS.IconCoords(si, w, h))
     -- (T-155: the sizes drawn follow where the count stands, exactly as Render/Bars.lua does:
     -- fsz / ssz are the settings)
-    local tsz, ssz2 = NS.IconTextSizes(si, aura == true and true or nil, h)
+    local tsz, ssz2 = NS.IconTextSizes(si, aura == true and true or nil, h, M.tl)
     SetFont(f.time, si.font, tsz, si.outline)
     SetFont(f.stk, si.font, ssz2, si.outline)
+    -- T-288: with a text layout of its own (M.tl) the time stands where that layout puts it too
+    local tle = M.tl and M.tl.icons and M.tl.icons.time
+    if type(tle) == "table" then NS.Display.PlaceText(f.time, f.icon, tle) end
     -- the count where the Text tab puts it (above the icon: on the outer frame, so its
     -- right edge is the border's, as Render/Bars.lua StyleIcon does)
     -- (T-154: only the buff row, an aura group, has it above; the main and Utility icons get
     -- the same corner inside the icon)
-    local e, above = NS.StackEntry(aura == true and true or nil)
+    local e, above = NS.StackEntry(aura == true and true or nil, M.tl)
     NS.Display.PlaceText(f.stk, above and f or f.icon, e)
     f.stk:SetShown(si.showStacks ~= false)
     f.state = nil                      -- drawn again by the next tick
@@ -1616,6 +1620,49 @@ end
 --     gcd = true,                   the GCD bar above the cast bar ("above" only), 10
 --                                high (Looks.GCDHeight), the look's GCD values;
 --     powerColor = {r, g, b},       default the power bar's blue;
+--     places = { main =, utility =, buffs =, tracked = },
+--                                   (opt-in, T-284) each nil (the row stays in the column)
+--                                   or { x =, y = }: the row's centre from the centre of
+--                                   the top resource bar (x right, y up, real UI units, the
+--                                   style's slot place with relTo "res"). The other rows keep
+--                                   their spots (the gap is not closed); the drawing grows
+--                                   so nothing is cut. "tracked" only with trackedAs = "bars".
+--                                   T-286: an entry may also have row = "main" | "utility" | "buffs" |
+--                                   "tracked" (hang from that drawn row's centre instead of the bar) and
+--                                   alt = { row =, x =, y = } (used when no resource bar is drawn).
+--                                   With no bar and no usable row / alt the row stays in the column;
+--     groups = { { key =, display = "icons" | "bars", style =, list =, place = }, ... },
+--                                   (opt-in, T-287) the player's extra groups, at most 8: 4 sample icons
+--                                   (the icon style `style`) or 2 sample bars (the bar style) each, named
+--                                   from `list` ({ name, icon } entries, may be empty). A group with no
+--                                   place goes one under the other below the column; `place` is like
+--                                   an o.places entry ({ x, y [, row, alt] }). Each is in lay:Rects()
+--                                   under its key;
+--     grow = { main = { h =, v =, per = }, utility =, buffs =, tracked = { v = }, [group key] = { ... } },
+--                                   (opt-in, T-293) how each row grows: h "RIGHT" (starts at the left) |
+--                                   "LEFT" (starts at the right) | "CENTER" (as always), v "DOWN" | "UP"
+--                                   (first line / first bar at the top | at the bottom), per = icons per
+--                                   line (main and the extra icon groups wrap there). Without it every
+--                                   row is drawn as it always was;
+--     castIcon = true,              (opt-in, T-311: the welcome window) the cast bar's spell icon, from the cast
+--                                   values (showIcon, iconRight, iconSize 0 = inside with a divider / > 0 = beside
+--                                   the bar, iconDivider): the fill and the name keep clear of it. barTexts draws it
+--                                   too. Without either no icon is drawn (cards, Options);
+--     barTexts = true,              (opt-in, T-298: the style designer) the cast bar's name and time and each resource
+--                                   bar's text stand as the style says (the style's cast values: showName,
+--                                   nameSide / nameX / nameY, showTimer...; the res values "<bar>.text", ".textPos",
+--                                   ".textX", ".textY", "class.showText", "dominion.count"), a bar with its text off
+--                                   draws none, lay:BarTextRects() lists them for dragging. Also honours barW =
+--                                   every resource bar's width, castW = the cast bar's (UI units), and the style's
+--                                   own heights for the Soul Fragments, Arcane Salvo and Dominion bars;
+--     castPos = { x =, y = },       (opt-in, T-291) with castPlace "free": the cast bar's centre from the top
+--                                   resource bar's centre (x right, y up, UI units) instead of by itself at
+--                                   the top with the note; the GCD bar is not drawn for a free cast bar;
+--     textLayout = { icons ={ time =, stacks =, name = }, bars = { ... } },
+--                                   (opt-in, T-288) the time, count and name texts of the icons and
+--                                   bars stand where THIS layout puts them ({ pos, x, y } entries, the
+--                                   shape of NS.db.textLayout) instead of where the profile's does:
+--                                   a style's own texts in the style designer. nil: as always;
 --     box = { w =, h = },           the pane to fit in (default 510 x 290);
 --     k = number,                   the screen factor of the style's sizes (only
 --                                   with style = the player's own: the 150-420 limits
@@ -1624,6 +1671,16 @@ end
 --   lay:Set returns scale, w, h: the scale used (the largest that fits, at most
 --   maxScale, the sizes snapped to whole screen pixels at it) and the drawing's
 --   size in the box's units (scale applied).
+--   lay:Rects()                   -> rects, scale: after Set, the drawn rows { x, y, w, h } (main,
+--                                   utility, buffs, tracked; nil when not drawn) and the anchor bar
+--                                   (rects.anchor), from the top left of the lay frame's content,
+--                                   y down, in the box's units (scale applied)
+--   lay:BarRects()                -> rects, scale: after Set, the drawn bars { cast, gcd, class, power, x1.. } (T-291)
+--   lay:TextRects()            -> list, scale: with o.textLayout, a sample of each row's texts:
+--                                   { row, kind = "icons" | "bars", key = "time" | "stacks" | "name",
+--                                   x, y, w, h, region = { x, y, w, h } (what it hangs on) }, as lay:Rects
+--   NS.Preview.TextBox(entry, region, w, h) / NS.Preview.SpotCentre(region, value, w, h): where a text
+--                                   of a layout entry (or of the position list's `value`) stands
 --   NS.Preview.LayoutSize(o)      -> w, h of the same drawing at scale 1
 ----------------------------------------------------------------------------
 
@@ -1631,8 +1688,12 @@ local Lay = {}
 Lay.__index = Lay
 
 local LAY = { maxScale = 1.3, buffs = 8, util = 8, per = 8, lines = 2, tracked = 3, barOffset = 60, extraMax = 6,
-    fitMin = 150, fitMax = 420, defaultBarW = 240 }          -- fitMin / fitMax / defaultBarW: as Layouts.lua Fit
+    fitMin = 150, fitMax = 420, defaultBarW = 240,           -- fitMin / fitMax / defaultBarW: as Layouts.lua Fit
+    -- the extra bars Resources.Stack() can return as the top one (o.places is measured from it)
+    anchorIds = { dominion = true, doomwinds = true, stagger = true, mana = true, souls = true, salvo = true },
+    groupMax = 8, groupIcons = 4, groupBars = 2 }          -- o.groups: at most 8, 4 sample icons or 2 bars each
 local SAMPLE_N = { buffs = 4, main = 5, util = 3, tracked = 2 }
+local NOSHIFT = { x = 0, y = 0 }
 
 -- the class resource of the spec played: segments and colour, as the real class
 -- bar draws them (Resources.lua R.ClassSample); a spec without one: nil
@@ -1770,7 +1831,7 @@ end
 -- y from the top of the drawing), and the drawing's size.
 local function Plan(o, S, f)
     local si, sb, res, cast = S.icons, S.bars, S.res, S.cast
-    local M = Base(si, f)
+    local M = Base(si, f, type(o.textLayout) == "table" and o.textLayout or nil)
     local px, Whole, RowW = M.px, M.Whole, M.RowW
     local show, lists = o.show or {}, o.lists or {}
     local asBars = o.trackedAs == "bars"
@@ -1787,6 +1848,14 @@ local function Plan(o, S, f)
     end
     local function Samples(n) local t = {} for i = 1, n do t[i] = false end return t end
 
+    -- T-293 (opt-in, o.grow): the rows grow as the style says; the main row wraps at its own icons per row
+    local grow = type(o.grow) == "table" and o.grow or nil
+    local perMain = LAY.per
+    if grow and type(grow.main) == "table" and type(grow.main.per) == "number" then
+        perMain = math.max(1, math.min(20, math.floor(grow.main.per)))
+    end
+    P.grow, P.perMain = grow, perMain
+
     local buffsOn, trackedOn = show.buffs ~= false, show.tracked ~= false
     local buffs = {}
     if buffsOn then for _, e in ipairs(Pick(lists.buffs, LAY.buffs)) do buffs[#buffs + 1] = e end end
@@ -1798,7 +1867,7 @@ local function Plan(o, S, f)
     if #buffs == 0 and (buffsOn or (trackedOn and not asBars)) then buffs = Samples(SAMPLE_N.buffs) end
     local main, util, tb = {}, {}, {}
     if show.main ~= false then
-        main = Pick(lists.main, LAY.per * LAY.lines)
+        main = Pick(lists.main, perMain * LAY.lines)
         if #main == 0 then main = Samples(SAMPLE_N.main) end
     end
     if show.utility ~= false then
@@ -1812,13 +1881,19 @@ local function Plan(o, S, f)
     P.buffs, P.main, P.util, P.tb = buffs, main, util, tb
 
     -- the bars are as wide as the first main row (150-420), else the default
-    local line1 = math.min(LAY.per, #main)
+    local line1 = math.min(perMain, #main)
     local mainW = line1 > 0 and RowW(line1, M.iw) or nil
     P.barW = Whole(LAY.defaultBarW)
     -- (the limits follow the screen factor like Layouts.lua Fit: the player's own
     -- style has scaled sizes, o.k; a look is drawn unscaled, so 1)
     local fk = type(o.k) == "number" and o.k >= 1 and o.k or 1
     if mainW and mainW >= LAY.fitMin * fk and mainW <= LAY.fitMax * fk then P.barW = mainW end
+    -- T-298 (opt-in, o.barTexts: the style designer): the style's own widths. o.barW: every resource bar's
+    -- (and the GCD bar's); o.castW: the cast bar's. Without them the widths are as always.
+    P.bt = o.barTexts == true
+    P.ci = o.castIcon == true                    -- (T-311) the cast bar's spell icon, as the cast values say
+    if P.bt and type(o.barW) == "number" and o.barW > 0 then P.barW = Whole(o.barW) end
+    P.castW = (P.bt and type(o.castW) == "number" and o.castW > 0) and Whole(o.castW) or P.barW
 
     local function Height(s, v, default)
         local b = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) * px or 0
@@ -1854,7 +1929,13 @@ local function Plan(o, S, f)
     P.castPlace = castPlace
     local y = 0
     local function Row(key, h) P[key] = { y = y, h = h }; y = y + h + px end
-    if castPlace == "free" then
+    -- T-291 (opt-in, o.castPos = { x, y }): a free cast bar at a spot from the top resource bar's centre
+    -- instead of by itself at the top with the note; it is placed with the rows below (P.castX, P.rCast.y)
+    if castPlace == "free" and type(o.castPos) == "table" and type(o.castPos.x) == "number"
+        and type(o.castPos.y) == "number" then
+        P.castFreeAt = true
+        P.rCast = { y = 0, h = P.castH }
+    elseif castPlace == "free" then
         Row("rFree", Whole(12))                       -- the note "drag it anywhere"
         y = y + Whole(2)
         Row("rCast", P.castH)
@@ -1900,7 +1981,7 @@ local function Plan(o, S, f)
         if xdom then
             local gap = DominionVal(res, "gap", 3)
             local bp = res.border and res.borderSize or 0
-            local segsH = DominionVal(res, "height", 12)
+            local segsH = P.bt and Dim(res, "dominion.height", "dominion", "height", 12) or DominionVal(res, "height", 12)
             local timerH = DominionVal(res, "timerHeight", 4)
             local R_ = NS.Resources
             -- "demons" (segments and the strip) or "timer" (the one bar): the entry's own (the
@@ -1921,13 +2002,18 @@ local function Plan(o, S, f)
         if xstag then XRow("bar", xstag, Height(res, Dim(res, "stagger.height", "stagger", "height", 10), 10)) end
         if xmana then XRow("bar", xmana, Height(res, Dim(res, "mana.height", "mana", "height", 10), 10)) end
         -- (Soul Fragments: right above the power bar, below the other extra bars: Resources.lua's order)
-        if xsouls then XRow("bar", xsouls, Height(res, SoulsVal(res, "height", 12), 12)) end
+        -- (T-298: the style designer draws the style's own heights, not the player's)
+        if xsouls then
+            XRow("bar", xsouls, Height(res, P.bt and Dim(res, "souls.height", "souls", "height", 12) or SoulsVal(res, "height", 12), 12))
+        end
         -- (Arcane Salvo: the same place, right above the class resource: Resources.lua's order)
-        if xsalvo then XRow("bar", xsalvo, Height(res, SalvoVal(res, "height", 12), 12)) end
+        if xsalvo then
+            XRow("bar", xsalvo, Height(res, P.bt and Dim(res, "salvo.height", "salvo", "height", 12) or SalvoVal(res, "height", 12), 12))
+        end
     end
     if P.cls then Row("rClass", P.cls.H) end
     if on.power then Row("rPower", P.powerH) end
-    local lines = math.min(LAY.lines, math.ceil(#main / LAY.per))
+    local lines = math.min(LAY.lines, math.ceil(#main / perMain))
     if #main > 0 then Row("rMain", lines * M.ih + (lines - 1) * M.gap) end
     if #util > 0 then Row("rUtil", M.uh) end
     if castPlace == "below" then Row("rCast", P.castH) end
@@ -1936,7 +2022,7 @@ local function Plan(o, S, f)
     local utilW = #util > 0 and RowW(#util, M.uw) or 0
     -- the bars' width only counts while one of them is drawn
     local barsDrawn = P.rCast or P.rClass or P.rPower or P.rGcd or #P.xrows > 0
-    P.colW = math.max(barsDrawn and P.barW or 0, buffsW, mainW or 0, utilW)
+    P.colW = math.max(barsDrawn and math.max(P.barW, P.rCast and P.castW or 0) or 0, buffsW, mainW or 0, utilW)
     if P.colW <= 0 then P.colW = P.barW end
     local function CenterX(w) return math.floor((P.colW - w) / (2 * px)) * px end
     P.CenterX = CenterX
@@ -1962,8 +2048,123 @@ local function Plan(o, S, f)
         P.tbX, P.tbBottom = right - P.tbW, bottom
         left, top = math.min(0, P.tbX), math.min(0, bottom - total)
     end
+
+    -- o.places (T-284, opt-in: the style designer): a row put somewhere by the player is drawn
+    -- at the centre of the top resource bar + { x, y } (x right, y up) instead of in the column.
+    -- The other rows keep their own spots (the gap is not closed). P.shift[key] = how far the
+    -- row moves from its spot; P.rects = every row's rectangle (before dx / dy), P.anchor the bar's.
+    local right, bottom = P.colW, colH
+    P.shift, P.rects = {}, {}
+    local anchor
+    for _, r in ipairs(P.xrows) do
+        if r.kind ~= "time" and r.e and LAY.anchorIds[r.e.id] then anchor = r; break end
+    end
+    anchor = anchor or P.rClass or P.rPower
+    if anchor then
+        P.anchor = { x = CenterX(P.barW), y = anchor.y, w = P.barW, h = anchor.h }
+    end
+    -- T-286: a place may hang from another drawn row instead of the bar: places[key].row (a row key),
+    -- or, when no resource bar is drawn, places[key].alt = { row =, x =, y = } (the style's fallback)
+    local places = type(o.places) == "table" and o.places or nil
+    if P.castFreeAt then                          -- (T-291) the free cast bar is placed like a row
+        local pl = {}
+        for k, v in pairs(places or {}) do pl[k] = v end
+        pl.cast = { x = o.castPos.x, y = o.castPos.y }
+        places = pl
+    end
+    local function Snap(v) return math.floor(v / px + 0.5) * px end
+    local auto = {}                               -- every drawn row at its own spot in the column
+    local function Reg(key, row, w, h, curX, curY)
+        if row and w > 0 then auto[key] = { w = w, h = h, x = curX, y = curY } end
+    end
+    Reg("main", P.rMain, mainW or 0, P.rMain and P.rMain.h or 0, CenterX(mainW or 0), P.rMain and P.rMain.y or 0)
+    Reg("utility", P.rUtil, utilW, M.uh, CenterX(utilW), P.rUtil and P.rUtil.y or 0)
+    Reg("buffs", P.rBuffs, buffsW, M.bh, CenterX(buffsW), P.rBuffs and P.rBuffs.y or 0)
+    if #tb > 0 then
+        local total = #tb * P.tbH + (#tb - 1) * P.tbGap
+        Reg("tracked", true, P.tbW, total, P.tbX, P.tbBottom - total)
+    end
+    if P.castFreeAt then Reg("cast", P.rCast, P.castW, P.castH, CenterX(P.castW), -(P.castH + Whole(10))) end
+    -- T-287 (opt-in, o.groups): the player's extra groups, 4 sample icons or 2 sample bars each in
+    -- their own style, one under the other below the column unless they have a place
+    P.groups = {}
+    if type(o.groups) == "table" then
+        local nextY = colH + Whole(16)
+        for _, gd in ipairs(o.groups) do
+            if #P.groups >= LAY.groupMax then break end
+            if type(gd) == "table" and type(gd.key) == "string" and type(gd.style) == "table" then
+                local g = { key = gd.key, display = gd.display == "bars" and "bars" or "icons", style = gd.style,
+                    list = Pick(gd.list, 4), place = gd.place }
+                g.gr = grow and type(grow[g.key]) == "table" and grow[g.key] or nil       -- (T-293)
+                if g.display == "icons" then
+                    g.M = Base(gd.style, f, M.tl)
+                    g.n, g.iw, g.ih = LAY.groupIcons, g.M.iw, g.M.ih
+                    g.per = g.n
+                    if g.gr and type(g.gr.per) == "number" then g.per = math.max(1, math.min(g.n, math.floor(g.gr.per))) end
+                    local glines = math.ceil(g.n / g.per)
+                    g.w, g.h = g.M.RowW(math.min(g.per, g.n), g.iw), glines * g.ih + (glines - 1) * g.M.gap
+                else
+                    g.n = LAY.groupBars
+                    g.bw = Whole(gd.style.width or 220)
+                    g.bh = Height(gd.style, gd.style.height, 22)
+                    g.bgap = math.floor((gd.style.spacing or 0) + 0.5) * px
+                    g.w, g.h = g.bw, g.n * g.bh + (g.n - 1) * g.bgap
+                end
+                Reg(g.key, true, g.w, g.h, CenterX(g.w), nextY)
+                nextY = nextY + g.h + Whole(10)
+                P.groups[#P.groups + 1] = g
+            end
+        end
+    end
+    -- the rectangle of a row: its spot, or its place from the base it hangs from (a row that
+    -- hangs from a row that hangs back, or from one that is not drawn, stays at its spot)
+    local function Final(key, seen)
+        if P.rects[key] then return P.rects[key] end
+        local a = auto[key]
+        if not a then return nil end
+        local p = places and places[key]
+        if not p then
+            for _, g in ipairs(P.groups) do
+                if g.key == key then p = g.place; break end
+            end
+        end
+        local x, y = a.x, a.y
+        if type(p) == "table" and not seen[key] then
+            seen[key] = true
+            local base, ox, oy
+            if type(p.x) == "number" and type(p.y) == "number" then
+                if p.row and p.row ~= key and auto[p.row] then
+                    base, ox, oy = Final(p.row, seen), p.x, p.y
+                elseif not p.row and P.anchor then
+                    base, ox, oy = P.anchor, p.x, p.y
+                end
+            end
+            local al = p.alt
+            if not base and not p.row and not P.anchor and type(al) == "table" and al.row ~= key and auto[al.row]
+                and type(al.x) == "number" and type(al.y) == "number" then
+                base, ox, oy = Final(al.row, seen), al.x, al.y
+            end
+            if base then
+                x = Snap(base.x + base.w / 2 + ox - a.w / 2)
+                y = Snap(base.y + base.h / 2 - oy - a.h / 2)
+                P.shift[key] = { x = x - a.x, y = y - a.y }
+            end
+        end
+        P.rects[key] = { x = x, y = y, w = a.w, h = a.h }
+        return P.rects[key]
+    end
+    for key in pairs(auto) do Final(key, {}) end
+    if P.castFreeAt and P.rects.cast then P.rCast.y, P.castX = P.rects.cast.y, P.rects.cast.x end
+    do
+        local sh = P.shift.tracked
+        if sh then P.tbX, P.tbBottom = P.tbX + sh.x, P.tbBottom + sh.y end
+    end
+    for _, r in pairs(P.rects) do
+        left, top = math.min(left, r.x), math.min(top, r.y)
+        right, bottom = math.max(right, r.x + r.w), math.max(bottom, r.y + r.h)
+    end
     P.dx, P.dy = -left, -top
-    P.W, P.H = P.colW + P.dx, colH + P.dy
+    P.W, P.H = right + P.dx, bottom + P.dy
     return P
 end
 
@@ -1974,7 +2175,7 @@ function PV.LayoutSize(o)
 end
 
 function PV.NewLayout(parent)
-    local self = setmetatable({ icons = {}, tbars = {}, act = {} }, Lay)
+    local self = setmetatable({ icons = {}, tbars = {}, gbars = {}, act = {} }, Lay)
     local f = CreateFrame("Frame", nil, parent)
     self.frame = f
     self.content = CreateFrame("Frame", nil, f)
@@ -2010,6 +2211,22 @@ end
 -- k: how many are lit, default 60 %)
 -- charge: the spell's charges: k are full and the next one fills up (recharging); Lay:Tick
 -- moves it (segs.charge)
+-- T-297: a resource bar's own texture (the style's res["key.texture"], or res[key].texture), else the shared
+-- res.texture. Nothing but a style from the style designer has one, so the welcome window and the look cards
+-- draw as always. ResFor: the same values with that texture (res itself when the bar has none of its own).
+local function ResTex(res, key)
+    if type(key) ~= "string" then return res.texture end
+    local v = res[key .. ".texture"]
+    if v == nil and type(res[key]) == "table" then v = res[key].texture end
+    if type(v) == "string" and v ~= "" then return v end
+    return res.texture
+end
+local function ResFor(res, key)
+    local tex = ResTex(res, key)
+    if tex == res.texture then return res end
+    return setmetatable({ texture = tex }, { __index = res })
+end
+
 local function StyleSegs(segs, c, barW, res, px, k, charge)
     local bp = res.border and math.max(0, math.floor((res.borderSize or 1) + 0.5)) * px or 0
     segs.charge = nil
@@ -2075,6 +2292,131 @@ local function BarText(fs, name, size, outline, side, px, width)
     if width then fs:SetWidth(width) end
 end
 
+-- T-298 (the style designer, o.barTexts): a text of a sample bar placed as the real bars do (Resources.lua,
+-- Castbars.lua PlaceText): pos LEFT | RIGHT | CENTER (4 in from the edge, `inset` more for a border), ABOVE,
+-- OUTLEFT, OUTRIGHT; dx, dy the nudge (y up). The text has its font and string already. Returns the box it
+-- covers from the bar's top left (y down): x, y, w, h.
+local function PlaceBT(fs, bar, bw, bh, pos, dx, dy, inset)
+    local tw, th = fs:GetStringWidth(), fs:GetStringHeight()
+    if not (type(tw) == "number" and tw > 0) then tw = 12 end
+    if not (type(th) == "number" and th > 0) then th = 12 end
+    fs:ClearAllPoints()
+    fs:SetWidth(0)
+    local x, y = bw / 2 + dx - tw / 2, bh / 2 - dy - th / 2
+    if pos == "LEFT" then
+        fs:SetPoint("LEFT", bar, "LEFT", 4 + inset + dx, dy)
+        fs:SetJustifyH("LEFT")
+        x = 4 + inset + dx
+    elseif pos == "RIGHT" then
+        fs:SetPoint("RIGHT", bar, "RIGHT", -(4 + inset) + dx, dy)
+        fs:SetJustifyH("RIGHT")
+        x = bw - 4 - inset + dx - tw
+    elseif pos == "ABOVE" then
+        fs:SetPoint("BOTTOM", bar, "TOP", dx, 3 + dy)
+        fs:SetJustifyH("CENTER")
+        y = -(3 + dy) - th
+    elseif pos == "OUTRIGHT" then
+        fs:SetPoint("LEFT", bar, "RIGHT", 4 + dx, dy)
+        fs:SetJustifyH("LEFT")
+        x = bw + 4 + dx
+    elseif pos == "OUTLEFT" then
+        fs:SetPoint("RIGHT", bar, "LEFT", -4 + dx, dy)
+        fs:SetJustifyH("RIGHT")
+        x = -4 + dx - tw
+    else
+        fs:SetPoint("CENTER", bar, "CENTER", dx, dy)
+        fs:SetJustifyH("CENTER")
+    end
+    return x, y, tw, th
+end
+
+-- (T-302 / T-311) the cast bar's spell icon as Castbars.lua draws it: inside the border (iconSize 0: a
+-- square the bar's inner height, left or right, with a divider line) or its own square beside the bar.
+-- cb: the sample cast bar (StyleBar has just set its bg and fill), crb the border, innerW StyleBar's inner
+-- width, iconTex the spell's icon. An inside icon shortens cb.innerW and the fill and bg start (or end)
+-- after the icon and divider, so the animated fill never leaves the bar (T-304). Returns iconL, iconR: how
+-- much of the bar's left / right inside the icon takes (the texts keep clear of it). Called only by the
+-- drawings that ask for it (o.barTexts, o.castIcon); the others hide cb.icon.
+local function CastIcon(cb, cast, castW, castH, px, crb, innerW, iconTex)
+    local iconL, iconR = 0, 0
+    if not cb.icon then
+        cb.icon = cb:CreateTexture(nil, "ARTWORK", nil, 2)
+        cb.iconDiv = cb:CreateTexture(nil, "ARTWORK", nil, 3)
+    end
+    cb.iconDiv:Hide()
+    if cast.showIcon == false then
+        cb.icon:Hide()
+        return 0, 0
+    end
+    local right = cast.iconRight == true
+    local inner = math.max(px, castH - 2 * crb)
+    local isz = tonumber(cast.iconSize) or 0
+    cb.icon:SetTexture(iconTex or SAMPLE.icon)
+    cb.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    cb.icon:ClearAllPoints()
+    if isz <= 0 then
+        local div = cast.iconDivider ~= false and crb or 0
+        local off = inner + div
+        cb.icon:SetSize(inner, inner)
+        cb.icon:SetPoint(right and "TOPRIGHT" or "TOPLEFT", cb, right and "TOPRIGHT" or "TOPLEFT",
+            right and -crb or crb, -crb)
+        cb.bg:ClearAllPoints()
+        cb.fill:ClearAllPoints()
+        if right then
+            cb.bg:SetPoint("TOPLEFT", crb, -crb)
+            cb.bg:SetPoint("BOTTOMRIGHT", -(crb + off), crb)
+            cb.fill:SetPoint("TOPLEFT", crb, -crb)
+            cb.fill:SetPoint("BOTTOMLEFT", crb, crb)
+        else
+            cb.bg:SetPoint("TOPLEFT", crb + off, -crb)
+            cb.bg:SetPoint("BOTTOMRIGHT", -crb, crb)
+            cb.fill:SetPoint("TOPLEFT", crb + off, -crb)
+            cb.fill:SetPoint("BOTTOMLEFT", crb + off, crb)
+        end
+        -- (T-304) the fill's room is what the icon leaves: Tick grows it to innerW, so that is shortened too
+        cb.innerW = math.max(px, innerW - off)
+        cb.fill:SetWidth(math.max(px, math.floor(cb.innerW * 0.5 / px + 0.5) * px))
+        if div > 0 then
+            local bc = cast.borderColor or { 0, 0, 0, 1 }
+            cb.iconDiv:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 1)
+            cb.iconDiv:ClearAllPoints()
+            cb.iconDiv:SetPoint("TOPLEFT", cb, "TOPLEFT", right and (castW - crb - off) or (crb + inner), -crb)
+            cb.iconDiv:SetSize(div, inner)
+            cb.iconDiv:Show()
+        end
+        if right then iconR = off else iconL = off end
+    else
+        local size = math.max(px, isz - 2 * crb)
+        cb.icon:SetSize(size, size)
+        if right then cb.icon:SetPoint("LEFT", cb, "RIGHT", crb + px, 0)
+        else cb.icon:SetPoint("RIGHT", cb, "LEFT", -(crb + px), 0) end
+    end
+    cb.icon:Show()
+    return iconL, iconR
+end
+
+-- the sample text of a resource bar by its mode (nil: the text is off): the same strings the Resources
+-- page's sample uses ("85", "3", "62%", "12.3K", "32 / 50", "12 / 30")
+local function ResSample(key, mode)
+    if key == "class" then return mode == true and "3" or nil end
+    if mode == "none" then return nil end
+    if key == "power" then
+        if mode == "percent" then return "85%" elseif mode == "both" then return "85 (85%)" end
+        return "85"
+    elseif key == "mana" then
+        if mode == "value" then return "31K" elseif mode == "both" then return "31K (62%)" end
+        return "62%"
+    elseif key == "stagger" then
+        if mode == "percent" then return "38%" elseif mode == "both" then return "12.3K (38%)" end
+        return "12.3K"
+    elseif key == "souls" then
+        return mode == "value" and "32" or "32 / 50"
+    elseif key == "salvo" then
+        return mode == "value" and "12" or "12 / 30"
+    end
+    return nil
+end
+
 -- The Dominion of Argus sample: five segments (the same NS.SegmentRow as the points row): the
 -- first at 35 %, the second at 80 %, the third half filled in a dim colour (one more Hand of
 -- Gul'dan brings a demon), the fourth and fifth empty; under them a strip of its own (the same
@@ -2095,7 +2437,8 @@ end
 -- the "timer" display's sample: seconds left on the left, demons summoned on the right
 local DOM_TIMER_LEFT, DOM_SUMMONED = "9.0", "5"
 
-local function DominionDraw(sf, geo, e, barW, res, px)
+local function DominionDraw(sf, geo, e, barW, res, px, nx, ny, noNum, count)
+    nx, ny = nx or 0, ny or 0                     -- (T-298: the number's nudge, y up; noNum: the number is hidden)
     local display = geo.display == "timer" and "timer" or "demons"
     local col = e.color or DOM_COLOR
     geo.color = col
@@ -2172,12 +2515,12 @@ local function DominionDraw(sf, geo, e, barW, res, px)
         sf.dleft:SetPoint("LEFT", sf, "TOPLEFT", 4 * px, -(geo.H / 2))
         sf.dleft:SetText(DOM_TIMER_LEFT)
         sf.dleft:Show()
-        sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px, -(geo.H / 2))
+        sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px + nx, -(geo.H / 2) + ny)
         sf.dnum:SetText(DOM_SUMMONED)
     else
         if sf.dleft then sf.dleft:Hide() end
         -- (centred on the segments, not on the whole row with the strip)
-        sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px, -((geo.rowH or geo.H) / 2))
+        sf.dnum:SetPoint("RIGHT", sf, "TOPRIGHT", -4 * px + nx, -((geo.rowH or geo.H) / 2) + ny)
         -- the number as set in the options: 2 active of 5 summoned, certain
         local txt = DOM_COUNT
         local R_ = NS.Resources
@@ -2185,12 +2528,13 @@ local function DominionDraw(sf, geo, e, barW, res, px)
             local cfg = {}
             for k, v in pairs(DominionCfg(res)) do cfg[k] = v end
             cfg.display = "demons"                       -- (this sample is the demons display, whatever the setting)
+            if count then cfg.count = count end          -- (T-298: the style's own)
             local ok, t = pcall(R_.DominionText, cfg, 2, 5, true)
             if ok and type(t) == "string" then txt = t end
         end
         sf.dnum:SetText(txt)
     end
-    sf.dnum:Show()
+    sf.dnum:SetShown(not noNum)
 end
 
 -- The Doom Winds sample. "since" (12.2): 34 of 100 stacks since the last proc, marks at 20 and
@@ -2287,6 +2631,36 @@ local function TickBar(f, slot, now)
     if not slot.noText then f.right:SetText(text) end   -- (a bar with no text is never written to)
 end
 
+-- T-288: where a text stands (a layout entry { pos, x, y }, Display.PlaceText's rules) against a region
+-- r = { x, y, w, h } (from the top left, y down): the text's tw x th box, same units
+local function TextBox(e, r, tw, th)
+    local pos = tostring(e.pos or "CENTER"):gsub("^ICON:", "")
+    local x, y = e.x or 0, e.y or 0
+    local l, t, rr, bt = r.x, r.y, r.x + r.w, r.y + r.h
+    local above, below = pos:match("^ABOVE(.*)$"), pos:match("^BELOW(.*)$")
+    local function Side(side)
+        if side == "LEFT" then return l + x end
+        if side == "RIGHT" then return rr + x - tw end
+        return (l + rr) / 2 + x - tw / 2
+    end
+    if above then return { x = Side(above), y = t - (y + 2) - th, w = tw, h = th } end
+    if below then return { x = Side(below), y = bt - (y - 2), w = tw, h = th } end
+    if pos == "OUTLEFT" then return { x = l + x - 2 - tw, y = (t + bt) / 2 - y - th / 2, w = tw, h = th } end
+    if pos == "OUTRIGHT" then return { x = rr + x + 2, y = (t + bt) / 2 - y - th / 2, w = tw, h = th } end
+    local hx = pos:find("LEFT") and 0 or (pos:find("RIGHT") and 1 or 0.5)
+    local hy = pos:find("TOP") and 0 or (pos:find("BOTTOM") and 1 or 0.5)
+    return { x = l + hx * r.w + x - hx * tw, y = t + hy * r.h - y - hy * th, w = tw, h = th }
+end
+PV.TextBox = TextBox
+
+-- T-288: the position list's spot nearest a point, for the style designer's text drag (the same maths
+-- as the group previews' snap): region = { x, y, w, h } of what the text hangs on, value a position
+-- ("TOPLEFT", "ABOVERIGHT", "OUTLEFT", ...), tw x th the text's box. Returns the box's centre.
+function PV.SpotCentre(region, value, tw, th)
+    local b = TextBox({ pos = value, x = 0, y = 0 }, region, tw, th)
+    return b.x + tw / 2, b.y + th / 2
+end
+
 function Lay:Set(o)
     o = o or {}
     local S = Resolve(o)
@@ -2316,7 +2690,36 @@ function Lay:Set(o)
     -- icons: one frame each, taken in order from the pool, the rest hidden
     wipe(self.act)
     local used = 0
-    local function Icon(e, w, h, x, y, slot, aura)
+    -- T-288 (o.textLayout): the samples the texts' hit rectangles come from (lay:TextRects)
+    local TLY = type(o.textLayout) == "table" and o.textLayout or nil
+    local samples, curRow = {}, nil
+    -- a sample bar's texts stand where the layout puts them (name, time, a stack count of 3), and the
+    -- bar is a sample of its row for the hit rectangles; with no layout of its own: as they always were
+    local function BarTexts(b, st, x, y, w, h, row, record)
+        if not TLY then
+            if b.stk then b.stk:Hide() end
+            return
+        end
+        if record then samples[#samples + 1] = { kind = "bars", row = row, x = x, y = y, w = w, h = h, st = st } end
+        local L = TLY.bars
+        if type(L) ~= "table" then return end
+        if not b.stk then
+            b.stk = Text(b)
+            b.stk:SetTextColor(1, 1, 1, 1)
+        end
+        SetFont(b.stk, st.font, st.stackSize or 13, st.outline)
+        b.stk:SetText("3")
+        b.stk:Show()
+        local D_ = NS.Display
+        if type(L.name) == "table" then D_.PlaceText(b.left, b, L.name) end
+        if type(L.time) == "table" then D_.PlaceText(b.right, b, L.time) end
+        if type(L.stacks) == "table" then D_.PlaceText(b.stk, b, L.stacks) end
+    end
+    local function Icon(e, w, h, x, y, slot, aura, gsi, gM)
+        if TLY then
+            samples[#samples + 1] = { kind = "icons", row = curRow, x = x, y = y, w = w, h = h, slot = slot,
+                si = gsi or si, M = gM or M, aura = aura }
+        end
         used = used + 1
         local f = self.icons[used]
         if not f then
@@ -2327,19 +2730,47 @@ function Lay:Set(o)
         f:SetSize(w, h)
         f:ClearAllPoints()
         f:SetPoint("TOPLEFT", c, "TOPLEFT", x, -y)
-        StyleIcon(f, si, M, w, h, e or SAMPLE, fsz, ssz, aura)
+        StyleIcon(f, gsi or si, gM or M, w, h, e or SAMPLE, fsz, ssz, aura)
         f.slot = slot
         self.act[#self.act + 1] = f
     end
+    -- T-293 (o.grow, opt-in): icon i (1-based) of n in a row that grows as gr says ({ h = "RIGHT" | "LEFT" |
+    -- "CENTER", v = "DOWN" | "UP" }, per = icons per line): its x from the row's left, and its line (0 = the
+    -- top one). RIGHT starts at the left, LEFT at the right, CENTER keeps every line centred; UP puts the
+    -- first line at the bottom.
+    local function IconAt(gr, i, n, per, iw, GM)
+        local line = math.floor((i - 1) / per)
+        local k = (i - 1) % per
+        local full = GM.RowW(math.min(per, n), iw)
+        local x
+        if gr.h == "LEFT" then
+            x = full - iw - k * (iw + GM.gap)
+        elseif gr.h == "CENTER" then
+            x = math.floor((full - GM.RowW(math.min(per, n - line * per), iw)) / (2 * px)) * px + k * (iw + GM.gap)
+        else
+            x = k * (iw + GM.gap)
+        end
+        if gr.v == "UP" then line = math.ceil(n / per) - 1 - line end
+        return x, line
+    end
     local function Row(list, row, iw, ih, kind)
         local n = #list
+        local per = kind == "main" and P.perMain or LAY.per
+        local gr = P.grow and P.grow[kind == "util" and "utility" or kind]
+        if type(gr) ~= "table" then gr = nil end
         for i, e in ipairs(list) do
-            local line = math.floor((i - 1) / LAY.per)
-            local inLine = math.min(LAY.per, n - line * LAY.per)
-            local k = (i - 1) % LAY.per
-            local x = P.dx + P.CenterX(M.RowW(inLine, iw)) + k * (iw + M.gap)
+            local line = math.floor((i - 1) / per)
+            local inLine = math.min(per, n - line * per)
+            local k = (i - 1) % per
+            local sh = P.shift[kind == "util" and "utility" or kind] or NOSHIFT
+            local x = P.dx + P.CenterX(M.RowW(inLine, iw)) + k * (iw + M.gap) + sh.x
+            if gr then
+                local ox
+                ox, line = IconAt(gr, i, n, per, iw, M)
+                x = P.dx + P.CenterX(M.RowW(math.min(per, n), iw)) + sh.x + ox
+            end
             -- (the room between lines is the buff row's alone: T-154)
-            local y = P.dy + row.y + line * (ih + M.gap + (kind == "buffs" and M.room or 0))
+            local y = P.dy + row.y + sh.y + line * (ih + M.gap + (kind == "buffs" and M.room or 0))
             local slot
             if kind == "buffs" then
                 slot = { aura = true, len = 14 + (i * 5) % 11, off = i * 2.3, stacks = i == 2 or i == 5 }
@@ -2352,27 +2783,129 @@ function Lay:Set(o)
             Icon(e, iw, ih, x, y, slot, kind == "buffs")
         end
     end
+    curRow = "buffs"
     if P.rBuffs then Row(P.buffs, P.rBuffs, M.bw, M.bh, "buffs") end
+    curRow = "main"
     if P.rMain then Row(P.main, P.rMain, M.iw, M.ih, "main") end
+    curRow = "utility"
     if P.rUtil then Row(P.util, P.rUtil, M.uw, M.uh, "util") end
+    -- T-287: the extra icon groups (o.groups), each in its own style, at its rectangle
+    for _, g in ipairs(P.groups) do
+        local r = P.rects[g.key]
+        if g.display == "icons" and r then
+            curRow = g.key
+            for k = 1, g.n do
+                local gx, gy = (k - 1) * (g.iw + g.M.gap), 0
+                if g.gr then                              -- (T-293) as the group grows
+                    local line
+                    gx, line = IconAt(g.gr, k, g.n, g.per, g.iw, g.M)
+                    gy = line * (g.ih + g.M.gap)
+                end
+                Icon(g.list[k], g.iw, g.ih, P.dx + r.x + gx, P.dy + r.y + gy,
+                    { len = 6 + (k * 5) % 9, off = k * 2.7 }, false, g.style, g.M)
+            end
+        end
+    end
     for i = used + 1, #self.icons do self.icons[i]:Hide() end
+
+    -- T-298 (o.barTexts, opt-in: the style designer): the texts of the cast bar and of every resource bar stand
+    -- as the style says (shown or not, side, size, nudge) and are recorded as hit rectangles (lay:BarTextRects)
+    local btexts, BT = {}, nil
+    if P.bt then
+        local function Nudge(v) return type(v) == "number" and math.max(-100, math.min(100, v)) or 0 end
+        local function RVal(key, field, default)
+            local v = res[key .. "." .. field]
+            if v == nil and type(res[key]) == "table" then v = res[key][field] end
+            if v == nil then return default end
+            return v
+        end
+        -- one resource bar's text: bar = its frame, r = its rectangle (content units), text = nil hides it
+        BT = function(key, fs, bar, r, text, rb)
+            if text == nil then fs:Hide() return end
+            local size = key == "class" and RVal("class", "fontSize", nil) or nil
+            SetFont(fs, res.font, size or res.fontSize or 12, res.outline)
+            fs:SetText(text)
+            local bx, by, tw, th = PlaceBT(fs, bar, r.w, r.h, RVal(key, "textPos", "CENTER"),
+                Nudge(RVal(key, "textX", 0)), Nudge(RVal(key, "textY", 0)), rb or 0)
+            fs:Show()
+            btexts[#btexts + 1] = { bar = key, part = "text", x = r.x + bx, y = r.y + by, w = tw, h = th,
+                region = { x = r.x, y = r.y, w = r.w, h = r.h } }
+        end
+        self.RVal, self.Nudge = RVal, Nudge
+    end
 
     -- cast bar: the look's cast values; the name is the first main spell's
     local cb = self.cast
     if P.rCast then
         local ccolor = cast.classColor and PlayerClassColor() or cast.color or { 0.9, 0.73, 0.27, 1 }
         cb:Show()
-        cb:SetSize(P.barW, P.castH)
+        cb:SetSize(P.castW, P.castH)
         cb:ClearAllPoints()
-        cb:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rCast.y))
-        local _, innerW = StyleBar(cb, P.barW, P.castH, px, { border = cast.border, borderSize = cast.borderSize,
+        local castX, castY = P.dx + (P.castX or P.CenterX(P.castW)), P.dy + P.rCast.y
+        cb:SetPoint("TOPLEFT", c, "TOPLEFT", castX, -castY)
+        local crb, innerW = StyleBar(cb, P.castW, P.castH, px, { border = cast.border, borderSize = cast.borderSize,
             borderColor = cast.borderColor, bgTexture = cast.bgTexture, bgColor = cast.bgColor, texture = cast.texture,
             color = ccolor, fill = 0.5 })
         cb.innerW, cb.px = innerW, px
         local first = P.main[1]
-        BarText(cb.left, cast.font, cast.nameSize or 11, cast.outline, "LEFT", px, math.max(20, P.barW - 60))
-        BarText(cb.right, cast.font, cast.timerSize or 11, cast.outline, "RIGHT", px)
-        cb.left:SetText(first and first.name or "Casting")
+        local nameText = first and first.name or "Casting"
+        if P.bt then
+            local Nudge = self.Nudge
+            local cr = { x = castX, y = castY, w = P.castW, h = P.castH }
+            local showName, showTimer = cast.showName ~= false, cast.showTimer ~= false
+            local nside, tside = cast.nameSide or "LEFT", cast.timerSide or "RIGHT"
+            -- (T-302) the spell icon (CastIcon); iconL / iconR: how much of the bar's left / right inside it takes
+            local iconL, iconR = CastIcon(cb, cast, P.castW, P.castH, px, crb, innerW, (first and first.icon) or SAMPLE.icon)
+            local function Side(side) return crb + (side == "LEFT" and iconL or (side == "RIGHT" and iconR or 0)) end
+            -- the name stops short of the time, as Castbars.lua does
+            local room = math.max(10, P.castW - 2 * crb - iconL - iconR - 8 - ((showTimer and nside ~= "CENTER") and 40 or 0))
+            SetFont(cb.left, cast.font, cast.nameSize or 11, cast.outline)
+            cb.left:SetWordWrap(false)
+            local nc = cast.nameColor or { 1, 1, 1, 1 }
+            cb.left:SetTextColor(nc[1], nc[2], nc[3], nc[4] or 1)
+            cb.left:SetText(nameText)
+            local bx, by, tw, th = PlaceBT(cb.left, cb, cr.w, cr.h, nside, Nudge(cast.nameX), Nudge(cast.nameY), Side(nside))
+            cb.left:SetWidth(room)
+            cb.left:SetShown(showName)
+            if showName then
+                tw = math.min(tw, room)
+                btexts[#btexts + 1] = { bar = "cast", part = "name", x = cr.x + bx, y = cr.y + by, w = tw, h = th, region = cr }
+            end
+            SetFont(cb.right, cast.font, cast.timerSize or 11, cast.outline)
+            cb.right:SetWordWrap(false)
+            local tc = cast.timerColor or { 1, 1, 1, 1 }
+            cb.right:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
+            cb.right:SetText("1.2")
+            local tx, ty, ttw, tth = PlaceBT(cb.right, cb, cr.w, cr.h, tside, Nudge(cast.timerX), Nudge(cast.timerY), Side(tside))
+            cb.right:SetShown(showTimer)
+            if showTimer then
+                btexts[#btexts + 1] = { bar = "cast", part = "time", x = cr.x + tx, y = cr.y + ty,
+                    w = math.max(ttw, (cast.timerSize or 11) * 1.8), h = tth, region = cr }
+            end
+        else
+            -- (T-311, o.castIcon) the spell icon too, when the caller asks: the name starts after an icon on the
+            -- left and stops before one on the right, the time keeps clear of an icon on the right
+            local iconL, iconR = 0, 0
+            if P.ci then
+                iconL, iconR = CastIcon(cb, cast, P.castW, P.castH, px, crb, innerW, (first and first.icon) or SAMPLE.icon)
+            end
+            BarText(cb.left, cast.font, cast.nameSize or 11, cast.outline, "LEFT", px,
+                math.max(20, P.barW - 60 - iconL - iconR))
+            BarText(cb.right, cast.font, cast.timerSize or 11, cast.outline, "RIGHT", px)
+            if iconL > 0 then
+                cb.left:ClearAllPoints()
+                cb.left:SetPoint("LEFT", cb, "LEFT", 4 * px + iconL, 0)
+            end
+            if iconR > 0 then
+                cb.right:ClearAllPoints()
+                cb.right:SetPoint("RIGHT", cb, "RIGHT", -4 * px - iconR, 0)
+            end
+            cb.left:SetText(nameText)
+            cb.left:Show()
+            cb.right:Show()
+        end
+        -- (T-302 / T-311: only the drawings that ask for it show the icon: the designer's and o.castIcon's)
+        if not (P.bt or P.ci) and cb.icon then cb.icon:Hide(); cb.iconDiv:Hide() end
         cb.sig = nil
     else
         cb:Hide()
@@ -2418,7 +2951,18 @@ function Lay:Set(o)
         self.segs:Show()
         self.segs:ClearAllPoints()
         self.segs:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rClass.y))
-        StyleSegs(self.segs, P.cls, P.barW, res, px)
+        StyleSegs(self.segs, P.cls, P.barW, ResFor(res, "class"), px)
+        -- (T-298) the count, where its settings put it ("3", hidden when the bar shows no text)
+        if not self.segs.num then
+            self.segs.num = Text(self.segs)
+            self.segs.num:SetTextColor(1, 1, 1, 1)
+        end
+        if P.bt then
+            local rect = { x = P.dx + P.CenterX(P.barW), y = P.dy + P.rClass.y, w = P.barW, h = P.cls.H }
+            BT("class", self.segs.num, self.segs, rect, ResSample("class", self.RVal("class", "showText", false)))
+        else
+            self.segs.num:Hide()
+        end
     else
         self.segs:Hide()
     end
@@ -2442,15 +2986,29 @@ function Lay:Set(o)
             local geo = r.geo
             geo.color = PlayerClassColor()
             if e.id == "dominion" then
-                DominionDraw(sf, geo, e, P.barW, res, px)
+                if P.bt then
+                    -- (T-298) the number's nudge and its mode from the style; its hit rectangle follows
+                    local dx, dy = self.Nudge(self.RVal("dominion", "textX", 0)), self.Nudge(self.RVal("dominion", "textY", 0))
+                    local count = self.RVal("dominion", "count", "both")
+                    DominionDraw(sf, geo, e, P.barW, ResFor(res, "dominion"), px, dx, dy, count == "none", count)
+                    if count ~= "none" then
+                        local tw, th = sf.dnum:GetStringWidth(), res.fontSize or 12
+                        if not (type(tw) == "number" and tw > 0) then tw = 14 end
+                        btexts[#btexts + 1] = { bar = "dominion", part = "text", x = x0 + P.barW - 4 * px + dx - tw,
+                            y = y0 + (geo.rowH or geo.H) / 2 - dy - th / 2, w = tw, h = th,
+                            region = { x = x0, y = y0, w = P.barW, h = r.h } }
+                    end
+                else
+                    DominionDraw(sf, geo, e, P.barW, ResFor(res, "dominion"), px)
+                end
             elseif e.charges then
                 HideDominion(sf)
                 -- charges: all but the last one full, the last one recharging (drawn by Tick)
-                StyleSegs(sf, geo, P.barW, res, px, math.max(0, geo.n - 1), true)
+                StyleSegs(sf, geo, P.barW, ResFor(res, e.id), px, math.max(0, geo.n - 1), true)
             else
                 HideDominion(sf)
                 -- partly filled: about half of the segments
-                StyleSegs(sf, geo, P.barW, res, px, math.max(1, math.ceil(geo.n / 2)))
+                StyleSegs(sf, geo, P.barW, ResFor(res, e.id), px, math.max(1, math.ceil(geo.n / 2)))
             end
         else
             nb = nb + 1
@@ -2460,11 +3018,12 @@ function Lay:Set(o)
                 self.xbars[nb] = bf
             end
             bf:Show()
+            bf.num:Show()                                  -- (T-298: a bar's text may have been hidden last time)
             bf:SetSize(P.barW, r.h)
             bf:ClearAllPoints()
             bf:SetPoint("TOPLEFT", c, "TOPLEFT", x0, -y0)
             local style = { border = res.border, borderSize = res.borderSize, borderColor = res.borderColor,
-                bgTexture = res.bgTexture, bgColor = res.bgColor, texture = res.texture }
+                bgTexture = res.bgTexture, bgColor = res.bgColor, texture = ResTex(res, e.id) }
             if r.kind == "time" then
                 if bf.dwMarks then HideDoom(bf) end
                 style.color, style.fill = PlayerClassColor(), 0.6
@@ -2545,6 +3104,24 @@ function Lay:Set(o)
                 SetFont(bf.num, res.font, res.fontSize or 12, res.outline)
                 bf.num:SetText(e.id == "stagger" and "38" or "72")
             end
+            -- (T-298) the bar's text as the style says: mode, side, nudge; hidden when it is off
+            if P.bt and r.kind ~= "time" then
+                local rect = { x = x0, y = y0, w = P.barW, h = r.h }
+                if e.id == "doomwinds" then
+                    local dx, dy = self.Nudge(self.RVal("doomwinds", "textX", 0)), self.Nudge(self.RVal("doomwinds", "textY", 0))
+                    bf.left:ClearAllPoints()
+                    bf.left:SetPoint("LEFT", bf, "LEFT", 4 * px + dx, dy)
+                    bf.right:ClearAllPoints()
+                    bf.right:SetPoint("RIGHT", bf, "RIGHT", -4 * px + dx, dy)
+                    local tw, th = bf.left:GetStringWidth(), res.fontSize or 12
+                    if not (type(tw) == "number" and tw > 0) then tw = 24 end
+                    btexts[#btexts + 1] = { bar = "doomwinds", part = "text", x = rect.x + 4 * px + dx,
+                        y = rect.y + r.h / 2 - dy - th / 2, w = tw, h = th, region = rect }
+                elseif e.id == "souls" or e.id == "salvo" or e.id == "stagger" or e.id == "mana" then
+                    BT(e.id, bf.num, bf, rect, ResSample(e.id, self.RVal(e.id, "text", e.id == "stagger" and "value"
+                        or ((e.id == "souls" or e.id == "salvo") and "full" or "auto"))))
+                end
+            end
         end
     end
     for i = ns + 1, #self.xsegs do self.xsegs[i]:Hide() end
@@ -2559,15 +3136,28 @@ function Lay:Set(o)
         pb:ClearAllPoints()
         pb:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.CenterX(P.barW), -(P.dy + P.rPower.y))
         StyleBar(pb, P.barW, P.powerH, px, { border = res.border, borderSize = res.borderSize, borderColor = res.borderColor,
-            bgTexture = res.bgTexture, bgColor = res.bgColor, texture = res.texture, color = pc, fill = BAR_FILL })
+            bgTexture = res.bgTexture, bgColor = res.bgColor, texture = ResTex(res, "power"), color = pc, fill = BAR_FILL })
         SetFont(pb.num, res.font, res.fontSize or 12, res.outline)
         pb.num:SetText("72")
+        if P.bt then
+            local rect = { x = P.dx + P.CenterX(P.barW), y = P.dy + P.rPower.y, w = P.barW, h = P.powerH }
+            BT("power", pb.num, pb, rect, ResSample("power", self.RVal("power", "text", "auto")))
+        else
+            pb.num:Show()
+        end
     else
         pb:Hide()
     end
 
     -- tracked auras as bars (the look's bar style), the first at the bottom
     local tcolor = sb.classColor and PlayerClassColor() or sb.fillColor or { 0.3, 0.65, 1, 1 }
+    -- (T-293, o.grow.tracked.v: "DOWN" puts the first bar at the top; otherwise it is at the bottom)
+    local tgr = P.grow and P.grow.tracked
+    local tDown = type(tgr) == "table" and tgr.v == "DOWN"
+    local function TbTop(i)
+        if tDown then return P.tbBottom - (#P.tb * P.tbH + (#P.tb - 1) * P.tbGap) + (i - 1) * (P.tbH + P.tbGap) end
+        return P.tbBottom - i * P.tbH - (i - 1) * P.tbGap
+    end
     for i, e in ipairs(P.tb) do
         local b = self.tbars[i]
         if not b then
@@ -2577,7 +3167,7 @@ function Lay:Set(o)
         b:Show()
         b:SetSize(P.tbW, P.tbH)
         b:ClearAllPoints()
-        b:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.tbX, -(P.dy + P.tbBottom - i * P.tbH - (i - 1) * P.tbGap))
+        b:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + P.tbX, -(P.dy + TbTop(i)))
         local _, inner = StyleBar(b, P.tbW, P.tbH, px, { border = sb.border, borderSize = sb.borderSize,
             borderColor = sb.borderColor, bgTexture = sb.bgTexture, bgColor = sb.bgColor, texture = sb.texture,
             color = tcolor, fill = 0.6 })
@@ -2586,14 +3176,166 @@ function Lay:Set(o)
         BarText(b.left, sb.font, fs, sb.outline, "LEFT", px, math.max(20, P.tbW - 50))
         BarText(b.right, sb.font, fs, sb.outline, "RIGHT", px)
         b.left:SetText(e and e.name or "Tracked aura")
+        BarTexts(b, sb, P.dx + P.tbX, P.dy + TbTop(i), P.tbW, P.tbH, "tracked", i == 1)
         b.sig = nil
         b.slot = { len = 12 + (i * 5) % 9, off = i * 3.1 }
         self.act[#self.act + 1] = b
     end
     for i = #P.tb + 1, #self.tbars do self.tbars[i]:Hide() end
+
+    -- T-287: the extra bar groups (o.groups), 2 sample bars each in the group's own bar style
+    local gbn = 0
+    for _, g in ipairs(P.groups) do
+        local r = P.rects[g.key]
+        if g.display == "bars" and r then
+            local gs = g.style
+            local gcolor = gs.classColor and PlayerClassColor() or gs.fillColor or { 0.3, 0.65, 1, 1 }
+            for k = 1, g.n do
+                gbn = gbn + 1
+                local b = self.gbars[gbn]
+                if not b then
+                    b = NewBar2(c)
+                    self.gbars[gbn] = b
+                end
+                b:Show()
+                b:SetSize(g.bw, g.bh)
+                b:ClearAllPoints()
+                -- (T-293: a group that grows "UP" has its first bar at the bottom)
+                local gby = ((g.gr and g.gr.v == "UP") and (g.n - k) or (k - 1)) * (g.bh + g.bgap)
+                b:SetPoint("TOPLEFT", c, "TOPLEFT", P.dx + r.x, -(P.dy + r.y + gby))
+                local _, inner = StyleBar(b, g.bw, g.bh, px, { border = gs.border, borderSize = gs.borderSize,
+                    borderColor = gs.borderColor, bgTexture = gs.bgTexture, bgColor = gs.bgColor, texture = gs.texture,
+                    color = gcolor, fill = k == 1 and 0.6 or 0.35 })
+                b.innerW, b.px = inner, px
+                local fs = gs.fontSize or 12
+                BarText(b.left, gs.font, fs, gs.outline, "LEFT", px, math.max(20, g.bw - 50))
+                BarText(b.right, gs.font, fs, gs.outline, "RIGHT", px)
+                local e = g.list[k]
+                b.left:SetText(e and e.name or "Extra bar")
+                BarTexts(b, gs, P.dx + r.x, P.dy + r.y + gby, g.bw, g.bh, g.key, k == 1)
+                b.sig = nil
+                b.slot = { len = 12 + (k * 5) % 9, off = k * 3.1 }
+                self.act[#self.act + 1] = b
+            end
+        end
+    end
+    for i = gbn + 1, #self.gbars do self.gbars[i]:Hide() end
+    -- the rows' rectangles for lay:Rects (content units: from the frame's top left, y down)
+    local rects = {}
+    for key, r in pairs(P.rects) do
+        rects[key] = { x = P.dx + r.x, y = P.dy + r.y, w = r.w, h = r.h }
+    end
+    local a = P.anchor
+    if a then rects.anchor = { x = P.dx + a.x, y = P.dy + a.y, w = a.w, h = a.h } end
+    self.rects = rects
+    -- T-291: the bars' rectangles (cast, GCD, class, power, the extra resource rows "x1", "x2", ...)
+    local brects = {}
+    local function BR(key, x, y, w, h) brects[key] = { x = P.dx + x, y = P.dy + y, w = w, h = h } end
+    local bx = P.CenterX(P.barW)
+    if P.rCast then BR("cast", P.castX or P.CenterX(P.castW), P.rCast.y, P.castW, P.castH) end
+    if P.rGcd then BR("gcd", bx, P.rGcd.y, P.barW, P.gcdH) end
+    if P.rClass then BR("class", bx, P.rClass.y, P.barW, P.rClass.h) end
+    if P.rPower then BR("power", bx, P.rPower.y, P.barW, P.powerH) end
+    -- (T-298: which bar each rectangle is: the extra rows are "x1", "x2", ... by position, this names them)
+    local bids = { cast = "cast", gcd = "gcd", class = "class", power = "power" }
+    for i, r in ipairs(P.xrows) do
+        BR("x" .. i, bx, r.y, P.barW, r.h)
+        bids["x" .. i] = r.e and r.e.id or nil
+    end
+    self.brects, self.bids, self.btexts = brects, bids, btexts
+    -- T-288: the hit rectangles of the texts (one sample of each row), in content units; kind and key as
+    -- NS.db.textLayout has them. Time: the first icon that shows one; the count: the first with a count.
+    local trects = {}
+    if TLY then
+        local order, byRow = {}, {}
+        for _, s in ipairs(samples) do
+            if not byRow[s.row] then byRow[s.row] = {}; order[#order + 1] = s.row end
+            local list = byRow[s.row]
+            list[#list + 1] = s
+        end
+        -- (region: what the text hangs on, kept for the spot snap of the style designer)
+        local function Add(row, kind, key, e, region, tw, th)
+            local box = TextBox(e, region, tw, th)
+            box.row, box.kind, box.key = row, kind, key
+            box.region = { x = region.x, y = region.y, w = region.w, h = region.h }
+            trects[#trects + 1] = box
+        end
+        for _, row in ipairs(order) do
+            local list = byRow[row]
+            if list[1].kind == "icons" and type(TLY.icons) == "table" then
+                local tsmp, ssmp
+                for _, s in ipairs(list) do
+                    if not tsmp and not s.slot.ready then tsmp = s end
+                    if not ssmp and s.slot.stacks and s.si.showStacks ~= false then ssmp = s end
+                end
+                local function Inner(s) local b = s.M.b; return { x = s.x + b, y = s.y + b, w = s.w - 2 * b, h = s.h - 2 * b } end
+                if tsmp and type(TLY.icons.time) == "table" then
+                    local tsz = NS.IconTextSizes(tsmp.si, tsmp.aura == true and true or nil, tsmp.h, TLY)
+                    Add(row, "icons", "time", TLY.icons.time, Inner(tsmp), tsz * 1.4, tsz + 2)
+                end
+                if ssmp then
+                    local _, ssz = NS.IconTextSizes(ssmp.si, ssmp.aura == true and true or nil, ssmp.h, TLY)
+                    local e, above = NS.StackEntry(ssmp.aura == true and true or nil, TLY)
+                    local region = above and { x = ssmp.x, y = ssmp.y, w = ssmp.w, h = ssmp.h } or Inner(ssmp)
+                    Add(row, "icons", "stacks", e, region, ssz * 0.8 + 2, ssz + 2)
+                end
+            elseif list[1].kind == "bars" and type(TLY.bars) == "table" then
+                local s = list[1]
+                local fs, ss = s.st.fontSize or 12, s.st.stackSize or 13
+                if type(TLY.bars.name) == "table" then Add(row, "bars", "name", TLY.bars.name, s, fs * 5, fs + 2) end
+                if type(TLY.bars.time) == "table" then Add(row, "bars", "time", TLY.bars.time, s, fs * 3, fs + 2) end
+                if type(TLY.bars.stacks) == "table" then Add(row, "bars", "stacks", TLY.bars.stacks, s, ss * 0.8 + 2, ss + 2) end
+            end
+        end
+    end
+    self.trects = trects
     self.since = 1
     self:Tick(0)
     return scale, P.W * scale, P.H * scale
+end
+
+-- T-288 (o.textLayout only): the texts' hit rectangles after Set: a list of { row, kind, key, x, y, w, h },
+-- kind "icons" | "bars", key "time" | "stacks" | "name" (as NS.db.textLayout), from the top left of the
+-- lay frame's content in the box's units; the scale second. Empty with no o.textLayout.
+function Lay:TextRects()
+    local out, s = {}, self.scale or 1
+    for i, r in ipairs(self.trects or {}) do
+        out[i] = { row = r.row, kind = r.kind, key = r.key, x = r.x * s, y = r.y * s, w = r.w * s, h = r.h * s,
+            region = { x = r.region.x * s, y = r.region.y * s, w = r.region.w * s, h = r.region.h * s } }
+    end
+    return out, s
+end
+
+-- T-291: the drawn bars after Set: { cast =, gcd =, class =, power =, x1 = ... (the extra resource rows,
+-- top to bottom) }, each { x, y, w, h } as lay:Rects (the box's units), and the scale.
+function Lay:BarRects()
+    local out, s = {}, self.scale or 1
+    for key, r in pairs(self.brects or {}) do
+        out[key] = { x = r.x * s, y = r.y * s, w = r.w * s, h = r.h * s }
+    end
+    return out, s, self.bids or {}          -- (T-298: the third: which bar each key is: "x1" = "souls", ...)
+end
+
+-- T-298 (o.barTexts only): the hit rectangles of the cast bar's name and time and of each resource bar's text:
+-- a list of { bar = "cast" | "power" | "class" | "souls" ..., part = "name" | "time" | "text", x, y, w, h,
+-- region = { x, y, w, h } (the bar) }, as lay:TextRects (the box's units); the scale second.
+function Lay:BarTextRects()
+    local out, s = {}, self.scale or 1
+    for i, r in ipairs(self.btexts or {}) do
+        out[i] = { bar = r.bar, part = r.part, x = r.x * s, y = r.y * s, w = r.w * s, h = r.h * s,
+            region = { x = r.region.x * s, y = r.region.y * s, w = r.region.w * s, h = r.region.h * s } }
+    end
+    return out, s
+end
+
+-- The drawn rows after Set: { main =, utility =, buffs =, tracked =, anchor = }, each { x, y, w, h }
+-- from the top left of the lay frame's content (y down) in the box's units, and the scale.
+function Lay:Rects()
+    local out, s = {}, self.scale or 1
+    for key, r in pairs(self.rects or {}) do
+        out[key] = { x = r.x * s, y = r.y * s, w = r.w * s, h = r.h * s }
+    end
+    return out, s
 end
 
 function Lay:Tick(dt)
