@@ -255,7 +255,7 @@ end
 -- installed once, on the first start: they only add 1 to a plain number (no arguments kept,
 -- nothing read from the game). Everything here is plain numbers; no aura, duration or other
 -- game value is touched, and nothing protected is called, so it may be started in combat too.
-local counters = { dlight = 0, dfull = 0, rlayout = 0, aupdate = 0, ascan = 0 }
+local counters = { dlight = 0, dlightrun = 0, dfull = 0, rlayout = 0, aupdate = 0, ascan = 0 }
 local hooked = false
 local win              -- the window: { t, mem, over1, over5, calls = { ... }, cd, gcd }
 
@@ -284,8 +284,15 @@ end
 local function InstallCounters()
     if hooked then return end
     hooked = true
-    Hook(NS.Display, "Layout", function(light)
-        if light == true then counters.dlight = counters.dlight + 1 else counters.dfull = counters.dfull + 1 end
+    -- light: D.Layout(true) only asks (a request, many per frame); the flush calls
+    -- D.Layout(true, true) (a run, at most one per frame)
+    Hook(NS.Display, "Layout", function(light, now)
+        if light == true then
+            if now == true then counters.dlightrun = counters.dlightrun + 1
+            else counters.dlight = counters.dlight + 1 end
+        else
+            counters.dfull = counters.dfull + 1
+        end
     end)
     Hook(NS.Resources, "Layout", function() counters.rlayout = counters.rlayout + 1 end)
     Hook(NS.Auras, "Update", function() counters.aupdate = counters.aupdate + 1 end)
@@ -297,7 +304,7 @@ function NS.PerfStart()
     local CD, CB = NS.Cooldowns, NS.Castbars
     win = {
         t = GetTime(), mem = AddonKB(), over1 = PMetric("CountTimeOver1Ms"), over5 = PMetric("CountTimeOver5Ms"),
-        calls = { dlight = counters.dlight, dfull = counters.dfull, rlayout = counters.rlayout,
+        calls = { dlight = counters.dlight, dlightrun = counters.dlightrun, dfull = counters.dfull, rlayout = counters.rlayout,
             aupdate = counters.aupdate, ascan = counters.ascan },
         cd = CD and CD.updates, gcd = CB and CB.gcdReads,
     }
@@ -311,7 +318,7 @@ local function WindowNow()
     local CD, CB = NS.Cooldowns, NS.Castbars
     return {
         t = GetTime(), mem = AddonKB(), over1 = PMetric("CountTimeOver1Ms"), over5 = PMetric("CountTimeOver5Ms"),
-        c = { dlight = counters.dlight, dfull = counters.dfull, rlayout = counters.rlayout,
+        c = { dlight = counters.dlight, dlightrun = counters.dlightrun, dfull = counters.dfull, rlayout = counters.rlayout,
             aupdate = counters.aupdate, ascan = counters.ascan },
         cd = CD and CD.updates, gcd = CB and CB.gcdReads,
     }
@@ -336,7 +343,8 @@ local function PrintWindow(print, now)
     end
     local c, w = now.c, win.calls
     print("  calls:")
-    Line("Display.Layout light", c.dlight - w.dlight)
+    Line("Display.Layout light requests", c.dlight - w.dlight)
+    Line("Display.Layout light runs", c.dlightrun - w.dlightrun)
     Line("Display.Layout full", c.dfull - w.dfull)
     Line("Resources.Layout", c.rlayout - w.rlayout)
     Line("Auras.Update", c.aupdate - w.aupdate)

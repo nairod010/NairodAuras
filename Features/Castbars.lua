@@ -778,7 +778,11 @@ function CB.LayoutGCD()
     CB.UpdateGCD()
 end
 
+-- T-390: how many times the game was asked for the GCD (a plain counter; /mab perf start window)
+CB.gcdReads = 0
+
 local function GCDInfo()
+    CB.gcdReads = CB.gcdReads + 1
     local ok, info = pcall(C_Spell.GetSpellCooldown, GCD_SPELL)
     if not (ok and type(info) == "table") then return false end
     local active = info.isActive
@@ -787,19 +791,40 @@ local function GCDInfo()
     return active == true, info
 end
 
+-- T-390: the fill from GetTime() and the plain start / duration StartGCD kept (G.start, G.dur), no
+-- game read per frame. When the time is up the game is asked once (a new GCD may have begun).
+-- With secret times the game runs the bar (SetTimerDuration); the tick only looks for the end,
+-- asking at most every GCD_POLL seconds (GetTime only).
+local GCD_POLL = 0.1
+
+local function GCDValue(start, dur)
+    local done = GetTime() - start
+    G.sb:SetMinMaxValues(0, dur)
+    G.sb:SetValue(DB().gcd.deplete and math.max(0, dur - done) or math.min(dur, done))
+end
+
 local function GCDTick()
+    local now = GetTime()
+    if G.plain and G.start and G.dur then
+        if now - G.start < G.dur then
+            GCDValue(G.start, G.dur)
+            return
+        end
+    elseif G.nextRead and now < G.nextRead then
+        return
+    end
+    G.nextRead = now + GCD_POLL
     local active, info = GCDInfo()
     if not active then
         G.active = false
+        G.start, G.dur = nil, nil
         G.anchor:SetScript("OnUpdate", nil)
         CB.UpdateGCD()
         return
     end
     if G.plain and Num(info.startTime) and Num(info.duration) and info.duration > 0 then
-        local done = GetTime() - info.startTime
-        local s = DB().gcd
-        G.sb:SetMinMaxValues(0, info.duration)
-        G.sb:SetValue(s.deplete and math.max(0, info.duration - done) or math.min(info.duration, done))
+        G.start, G.dur = info.startTime, info.duration
+        GCDValue(G.start, G.dur)
     end
 end
 
@@ -846,6 +871,13 @@ function CB.StartGCD()
     if not active then return end
     G.active = true
     G.plain = Num(info.startTime) and Num(info.duration)
+    -- the one read keeps the plain times for the tick (T-390)
+    if G.plain and info.duration > 0 then
+        G.start, G.dur = info.startTime, info.duration
+    else
+        G.start, G.dur = nil, nil
+    end
+    G.nextRead = GetTime() + GCD_POLL
     if not G.plain then
         local okD, obj = pcall(C_Spell.GetSpellCooldownDuration, GCD_SPELL)
         local T = Enum.StatusBarTimerDirection
