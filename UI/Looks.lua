@@ -3,7 +3,8 @@
 -- and the General page. A look is only a set of values copied onto the styles:
 -- no saved data holds a look's id, so removing one (Classic and Neon went) leaves
 -- bars styled with it exactly as they are.
---   NS.Looks.LIST            { { id, name, desc }, ... } in the order shown
+--   NS.Looks.LIST            { { id, name, desc [, hidden] }, ... } every look (T-306: four are hidden)
+--   NS.Looks.SHOWN           the same without the hidden ones: what a picker lists
 --   NS.Looks.DEFAULT         "clean"
 --   NS.Looks.Get(id)         the look (its values), or nil
 --   NS.Looks.ForBuild(id)    opts.look for NS.Layouts.Build / Make
@@ -80,12 +81,19 @@ local BLACK = { 0, 0, 0, 1 }
 
 L.LIST = {
     { id = "clean", name = "Clean", desc = "Smooth bars in your class colour, a thin black edge." },
-    { id = "crisp", name = "Crisp", desc = "Flat class colours with sharp edges on a dark bar." },
-    { id = "soft", name = "Soft", desc = "Muted blue-grey on charcoal, calm for long sessions." },
-    { id = "minimal", name = "Minimal", desc = "Thin, light bars with no border." },
-    { id = "big", name = "Big & clear", desc = "Large bars and icons, thick text outline." },
+    -- (T-306) the four hidden looks are kept (Get / StyleFor / Apply still know them) but nothing lists them:
+    -- the pickers show styles now (Clean, Compact, saved ones)
+    { id = "crisp", name = "Crisp", desc = "Flat class colours with sharp edges on a dark bar.", hidden = true },
+    { id = "soft", name = "Soft", desc = "Muted blue-grey on charcoal, calm for long sessions.", hidden = true },
+    { id = "minimal", name = "Minimal", desc = "Thin, light bars with no border.", hidden = true },
+    { id = "big", name = "Big & clear", desc = "Large bars and icons, thick text outline.", hidden = true },
     { id = "compact", name = "Compact", desc = "Small bars and icons that take little room." },
 }
+-- the looks a picker may list (the hidden ones left out), in the order shown
+L.SHOWN = {}
+for _, entry in ipairs(L.LIST) do
+    if not entry.hidden then L.SHOWN[#L.SHOWN + 1] = entry end
+end
 
 local DATA = {
     clean = {

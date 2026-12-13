@@ -282,7 +282,9 @@ end
 local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
     welcome = true,
     -- T-267 (UI/Styles.lua): the saved styles, the name of the default one, and the version of that data
-    styles = true, defaultStyle = true, styleVersion = true }
+    styles = true, defaultStyle = true, styleVersion = true,
+    -- T-308: false = a new spec is not set up by itself with the default style (absent = on, once a default is set)
+    styleAutoBuild = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
@@ -397,6 +399,8 @@ local function LoadStore()
     if type(root.styles) ~= "table" then root.styles = {} end
     if type(root.defaultStyle) ~= "string" then root.defaultStyle = nil end
     root.styleVersion = root.styleVersion or 1
+    -- T-308: only an explicit false means anything (a new key: nothing to migrate, an old save has none)
+    if root.styleAutoBuild ~= false then root.styleAutoBuild = nil end
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
     for _, prof in pairs(root.profiles) do

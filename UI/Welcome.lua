@@ -1,6 +1,15 @@
 -- Welcome: the setup guide, one window of two screens. It builds a new
 -- player's bars and icons in one go, or adds a spec's missing auras to a
 -- profile that already has some.
+-- (T-307) Three steps, shown in a step bar in the header: 1 Style (the style cards of UI/LookPicker.lua:
+-- Clean, Compact, your saved styles and, for a profile that has auras, "Keep my own look"; a tick makes the
+-- style the default for new groups), 2 What to show (screen 1's lists and, in a second part, the
+-- resources and the cast bar, with "Build everything") and 3 What next (screen 2). Steps 1 and 2 are
+-- state.page of screen 1; step 3 is screen 2 and can be clicked once a build was made. A build with a style
+-- passes it to Layouts (opts.style: the groups, places and extras) and puts it on the bars with
+-- NS.Styles.Apply (which Undo takes back); "Keep my own look" is KeepLook as before. W.Open(which): 1, 2, 3 =
+-- the steps; "welcome" / "choose" / "look" = 1; "resources" / "cast" = 2; "place" / "done" = 3.
+-- (The text below still speaks of "screen 1, parts 1 and 2": those are step 2's two parts.)
 --   Screen 1, "Setup": on the left the live preview (NS.Preview.NewLayout: the
 --   whole layout with your own spells, in the look you click, changing at once
 --   with every tick, look and Icons | Bars choice) and the looks (a profile that
@@ -116,13 +125,46 @@ local state = {
     offFailed = false,                           -- the Manager could not be turned off
     cdmFailed = false,                           -- Blizzard's window would not open
     firstGid = nil,                              -- the first group built here
-    look = NS.Looks.DEFAULT,                     -- a look id, or "own" (keep my own look)
+    look = NS.Looks.DEFAULT,                     -- (T-307) the picked style card: "clean" | "compact" | "s:<name>" | "own" (keep my own look)
+    page = 1,                                    -- (T-307) of screen 1: 1 Style, 2 What to show (the window's steps: 1, 2, and 3 = screen 2)
+    done = false,                                -- (T-307) a build has been made: step 3 can be clicked
+    setDefault = false,                          -- (T-307) the tick "Use it for new groups" (a style, never "own")
     fresh = true,                                -- the profile has no auras yet
     partial = false,                             -- a build made groups but did not finish
     toFree = {},                                 -- ids of the groups built here that still hang from others
     barsAs = "icons",                            -- "Tracked auras as": "icons" (into the Buffs group) or "bars"
     added = {},                                  -- list key -> entries added by this guide (screen 2)
 }
+
+-- (T-307) The window's styles: the picked card (state.look) is a style key. One table for the helpers
+-- (this file is near Lua's limit of locals).
+--   ST.Name()        the style's name for NS.Styles ("clean", "compact", a saved name), nil for "own"
+--   ST.Get()         a copy of the picked style, or nil (own, or a saved style that is gone)
+--   ST.LookId()      the look behind a preset ("clean" / "compact"), nil for a saved style: what
+--                    the resource groups' look is copied from
+--   ST.Preview(o)    puts the picked style on the preview's arguments, as the Style designer maps it
+--   ST.Note()        after a build: the tick "Use it for new groups" sets the default style
+local ST = {}
+function ST.Name(key)
+    key = key or state.look
+    if type(key) ~= "string" or key == "own" then return nil end
+    return key:match("^s:(.+)$") or key
+end
+function ST.Get(key)
+    local name = ST.Name(key)
+    return name and NS.Styles and NS.Styles.Get(name) or nil
+end
+function ST.LookId(key)
+    local name = ST.Name(key)
+    return (name and NS.Styles and NS.Styles.PRESETS[name]) and name or nil
+end
+function ST.Note()
+    local name = ST.Name()
+    if state.setDefault and name and NS.Styles then
+        local ok, why = NS.Styles.SetDefault(name)
+        if not ok then NS.Error("welcome", why) end
+    end
+end
 
 -- Make the groups built here plain screen positions (Layouts.lua: nothing may
 -- stay anchored after a setup). Called once the look is on, or when the guide
@@ -355,7 +397,8 @@ local function ResSet(tag)
 end
 
 local function ResFresh()
-    return state.fresh and not ResSet(NS.SpecKey())
+    -- (T-308: state.quiet: the quiet build of a new spec sets every row, like a new player's build)
+    return (state.fresh or state.quiet == true) and not ResSet(NS.SpecKey())
 end
 
 -- the Dominion of Argus bar's display: as saved, and as it shows now (the chip's click, until the build)
@@ -596,6 +639,7 @@ local function ApplyCast(afterLook)
     if rec and afterLook then
         NS.Looks.AttachUndo(function() NS.Layouts.UndoCast(rec) end)
     end
+    state.lastCast = rec                         -- (T-308: the quiet build's own record)
     state.cast = {}                              -- done: the window shows what is saved now
     return true
 end
@@ -628,6 +672,7 @@ local function ApplyResources(afterLook, look)
     if afterLook then
         NS.Looks.AttachUndo(function() NS.Layouts.UndoResources(rec) end)
     end
+    state.lastRes = rec                          -- (T-308: the quiet build's own record)
     -- the groups this build made were hung from the bars as they were before the picks
     -- (a bar switched off is no place to hang from): lay them out again for the bars as
     -- they are now, before the cast bar (and later FreeBuilt) takes their place
@@ -675,7 +720,7 @@ end
 -- Returns "done" (something was built), "nothing" (nothing ticked or nothing
 -- new) or "failed" (state.msg says why; whatever was made stays). Out of
 -- combat only; a second call only makes what is still missing.
-local function RunBuild(look)
+local function RunBuild(look, styleName)
     EnsureLists()
     local keys = {}
     for _, card in ipairs(CARDS) do
@@ -694,7 +739,8 @@ local function RunBuild(look)
     local castPlace, castGcd = CastForBuild()
     if castPlace then opts.castPlace, opts.castGcd = castPlace, castGcd end
     if type(look) == "function" then opts.look = look
-    elseif look then opts.look = NS.Looks.ForBuild(look) end
+    elseif look then opts.look = NS.Looks.ForBuild(look)
+    elseif styleName then opts.style = styleName end           -- (T-307: Layouts' WithStyle: the groups, places and extras of the style)
     local ok, res = pcall(NS.Layouts.Build, keys, NS.SpecKey(), opts)
     building = false
     state.stale = true                           -- what is tracked has changed
@@ -755,7 +801,11 @@ local function BuildNew()
     -- a retry after a partial build: the groups made before may have another
     -- look (a different one was picked meanwhile), so the whole spec gets it
     local again = state.partial
-    local r = RunBuild(state.look)
+    -- (T-307) the picked style: its groups, places and extras (Layouts' opts.style), then the style on the
+    -- bars below. A style that is gone since (deleted meanwhile) builds as Clean.
+    local styleName = ST.Name()
+    if styleName and not NS.Styles.Get(styleName) then state.look = NS.Looks.DEFAULT; styleName = ST.Name() end
+    local r = RunBuild(nil, styleName)
     if r == "failed" then W.Update() return end
     -- (nothing ticked in part 1, but part 2 was changed: the look chosen still goes on the
     -- resource, cast and GCD bars, as for any new player's build)
@@ -764,10 +814,11 @@ local function BuildNew()
         W.Update()
         return
     end
-    local ok, why
-    if again then ok, why = NS.Looks.Apply(state.look, NS.SpecKey()) else ok, why = NS.Looks.ApplyBars(state.look) end
+    -- (T-307) NS.Styles.Apply puts the style on the groups, the resource, cast and GCD bars and, where the
+    -- style has them, the places (resPos, castPlace, castPos, the texts); its Undo is the options' "Undo"
+    local ok, why = NS.Styles.Apply(styleName, NS.SpecKey())
     if not ok then
-        state.msg = Red("Your bars are built, but the look couldn't be set on the resource and cast bars (" .. tostring(why) .. "). Try again.")
+        state.msg = Red("Your bars are built, but the style couldn't be set on the resource and cast bars (" .. tostring(why) .. "). Try again.")
         W.Update()
         return
     end
@@ -778,9 +829,10 @@ local function BuildNew()
     -- the extra resource bars (between the points and the cast bar), then the cast bar's
     -- place and the GCD bar (the bars are as wide as they will be now): the buffs and
     -- the cast bar end up above the extras in one go
-    if not ApplyResources(again, state.look) then W.Update() return end
+    if not ApplyResources(again, ST.LookId()) then W.Update() return end
     if not ApplyCast(again) then W.Update() return end
     FreeBuilt(true)                             -- the look is on: now they can be plain places
+    ST.Note()
     W.Go(2)
 end
 
@@ -957,27 +1009,37 @@ local function UseLook()
         W.Update()
         return
     end
-    local id = state.look
+    -- (T-307) a preset or a saved style: after the player agrees, build what is ticked and put the style
+    -- on every group of this spec and the profile's bars (NS.Styles.Apply, which Undo takes back)
+    local name = ST.Name()
+    if not (name and NS.Styles.Get(name)) then
+        state.msg = Red("That style isn't there any more. Pick another.")
+        state.look = NS.Looks.DEFAULT
+        W.Update()
+        return
+    end
+    local shown = NS.Styles.PRESETS[name] and (name:sub(1, 1):upper() .. name:sub(2)) or name
     UI.Dialog({
         owner = F,
-        title = "Use this look?",
-        text = "This replaces the look (fonts, textures, colours and sizes) of all groups of this spec and of the resource, cast and GCD bars. Your spells and positions stay.",
-        accept = "Use this look",
+        title = "Apply this style?",
+        text = "Apply " .. shown .. " to every group of this spec? This replaces the look (fonts, textures, colours and sizes) of all of them and of the resource, cast and GCD bars. Your spells stay, and so do groups you moved. You can undo it in the options (General).",
+        accept = "Apply",
         cancel = "Cancel",
         danger = true,
         onAccept = function()
             if not (F and F:IsShown() and active) then return end
             if not CanBuild() then return end
             if RunBuild(nil) == "failed" then W.Update() return end
-            local ok, why = NS.Looks.Apply(id, NS.SpecKey())
+            local ok, why = NS.Styles.Apply(name, NS.SpecKey())
             if not ok then
-                state.msg = Red("The look couldn't be set (" .. tostring(why) .. "). Try again.")
+                state.msg = Red("The style couldn't be set (" .. tostring(why) .. "). Try again.")
                 W.Update()
                 return
             end
-            if not ApplyResources(true, id) then FreeBuilt(false) W.Update() return end
+            if not ApplyResources(true, ST.LookId()) then FreeBuilt(false) W.Update() return end
             if not ApplyCast(true) then FreeBuilt(false) W.Update() return end
-            FreeBuilt(false)                     -- (groups made before were freed again by Looks.Apply)
+            FreeBuilt(false)                     -- (groups made before were freed again by Styles.Apply)
+            ST.Note()
             W.Go(2)
         end,
     })
@@ -1027,7 +1089,7 @@ local function BuildButton()
             if CastDirty() or ResDirty() then return "Apply", CastOnly, not building end
             return "Continue", function() W.Go(2) end, true
         end
-        return "Use this look", UseLook, not building
+        return "Apply this style", UseLook, not building
     end
     return AllTicked() and "Build everything" or "Build selected",
         state.look == "own" and KeepLook or UseLook, not building
@@ -1181,6 +1243,37 @@ end
 -- The arguments of NS.Preview NewLayout:Set: the ticked lists with everything
 -- in them, the unticked ones with what the spec has already, a list that can't
 -- be read as samples, an empty one not at all.
+-- (T-307) the preview arguments for a style, mapped as the Style designer does: its Essential icon slot and
+-- its bars slot as complete group styles, its res / cast / gcd values with the sizes scaled to this screen
+function ST.Preview(o, style)
+    local L = NS.Looks
+    local k = L.ScreenFactor()
+    local function Scale(t)
+        local out = {}
+        for key, v in pairs(t or {}) do
+            if type(v) == "table" then
+                out[key] = NS.CopyTable(v)
+            elseif type(v) == "number" and L.SCALED[key] then
+                out[key] = L.Scaled(v, k, key)
+            else
+                out[key] = v
+            end
+        end
+        return out
+    end
+    local icons, res = NS.LookPicker.CardInput(style)
+    local bars = L.StyleFor("clean", "bars")
+    local slot = NS.Styles.SlotsByRole(style).bars
+    if slot and type(slot.style) == "table" then
+        for key, v in pairs(Scale(slot.style)) do bars[key] = v end
+        bars.display = "bars"
+    end
+    local clean = L.Get("clean").data
+    o.style = { icons = icons, bars = bars, res = Scale(res), cast = Scale(style.cast or clean.cast),
+        gcd = Scale(style.gcd or clean.gcd) }
+    o.k = k
+end
+
 local function PreviewArgs()
     local lists, show = {}, {}
     for _, card in ipairs(CARDS) do
@@ -1199,13 +1292,26 @@ local function PreviewArgs()
         o.style = OwnStyle()
         o.k = NS.Looks.ScreenFactor()            -- the bars' width limits follow it (as Fit)
     else
-        o.look = state.look
+        -- (T-307) the picked style, drawn as the build will make it; a style that is gone: Clean
+        local st = ST.Get()
+        if st then ST.Preview(o, st) else o.look = NS.Looks.DEFAULT end
+        o.styleDef = st
     end
     -- the cast bar where it is (or will be) and the GCD bar above it; a place that
     -- was clicked, or a new player's, also means "cast bar on"
     local v = CastView()
     o.castPlace = v.place
     o.gcd = v.place == "above" and v.gcd == true
+    -- (T-307) a style with a cast bar of its own place / GCD tick shows it until something is clicked
+    local sd = o.styleDef
+    o.styleDef = nil
+    if sd then
+        if state.cast.place == nil and sd.castPlace then
+            o.castPlace = sd.castPlace
+            if sd.castPlace == "free" and type(sd.castPos) == "table" then o.castPos = sd.castPos end
+        end
+        if state.cast.gcd == nil and sd.gcdOn ~= nil and not v.gcdOwn then o.gcd = o.castPlace == "above" and sd.gcdOn == true end
+    end
     if state.cast.place ~= nil then o.bars = { cast = true } end
     -- the resources as they are ticked (saved data until something is clicked): the main
     -- power and the points follow their ticks, the extra bars (stacks, time bars,
@@ -1594,7 +1700,8 @@ local function BuildScreen1()
     local S = CreateFrame("Frame", nil, F)
     S:SetAllPoints()
     -- right: two tabs, then part 1 (R1) or part 2 (R2)
-    SectionLabel(S, "YOUR SETUP", RP_X, 68):SetTextColor(unpack(C.accent))
+    S.setupLabel = SectionLabel(S, "WHAT TO SHOW", RP_X, 68)
+    S.setupLabel:SetTextColor(unpack(C.accent))
     local tw = math.floor((RP_W - 6) / 2)
     S.tab1 = UI.Choice(S, "1  Icons and auras", tw, 32, function()
         if building then return end
@@ -1673,16 +1780,43 @@ local function BuildScreen1()
     -- the bottom of the right pane: the message, the two buttons, the note
     S.msg = Para(S, 11, C.text, RP_W, 2)
     At(S.msg, S, RP_X, 514)
+    -- (T-307) the bottom row: Back, (Build now), and the main button: Next / the build (placed by UpdateScreen1)
     S.build = UI.Button(S, "Next: resources", 222, 42, function() if S.build.onClick then S.build.onClick() end end, "accent")
     At(S.build, S, RP_X, 548)
-    S.now = UI.Button(S, "Build now", RP_W - 230, 42, function() if S.now.onClick then S.now.onClick() end end)
-    At(S.now, S, RP_X + 230, 548)
-    S.back = UI.Button(S, "Back to part 1", RP_W - 230, 42, function()
+    S.now = UI.Button(S, "Build now", 108, 42, function() if S.now.onClick then S.now.onClick() end end)
+    At(S.now, S, RP_X + 90, 548)
+    S.back = UI.Button(S, "Back", 84, 42, function()
         if building then return end
-        state.part = 1
+        if state.page == 2 and state.part == 2 then
+            state.part = 1
+        else
+            state.page = 1
+        end
         W.Update()
     end)
-    At(S.back, S, RP_X + 230, 548)
+    At(S.back, S, RP_X, 548)
+
+    -- (T-307) step 1, "Style": the style cards (Clean, Compact, saved ones, and "Keep my own look" for a profile that
+    -- has auras), then the tick that makes the style the default for new groups
+    local P1 = CreateFrame("Frame", nil, S)
+    P1:SetAllPoints(S)
+    S.P1 = P1
+    SectionLabel(P1, "PICK A STYLE", RP_X, 68):SetTextColor(unpack(C.accent))
+    S.picker = NS.LookPicker.New(P1, {
+        cols = 2, rows = 2, gap = 12, cardW = math.floor((RP_W - 12) / 2), previewH = 64, selected = state.look, own = true,
+        onSelect = function(key)
+            if building then return end
+            state.look = key
+            W.Update()
+        end,
+    })
+    S.picker.frame:SetPoint("TOPLEFT", S, "TOPLEFT", RP_X, -90)
+    S.defaultRow = NewTickRow(P1, "Use it for new groups", "Groups you make later start from this style", function()
+        if building then return end
+        state.setDefault = not state.setDefault
+        W.Update()
+    end)
+    At(S.defaultRow, P1, RP_X, 90 + S.picker.height + 8)
     S.note = UI.Text(S, "", 11, C.dim, "RIGHT")
     S.note:SetPoint("TOPRIGHT", S, "TOPLEFT", WIN_W - 24, -FOOT_Y)
     S.note:SetWidth(RP_W)
@@ -1694,24 +1828,6 @@ local function BuildScreen1()
     S.lookName:SetWidth(LP_W)
     S.lookHint = Para(S, 12, C.dim, LP_W, 2)
     At(S.lookHint, S, LP_X, 412)
-    S.keep = UI.Choice(S, "Keep my own look", LP_W, 32, function()
-        if building then return end
-        state.look = "own"
-        W.Update()
-    end)
-    S.looks = {}
-    local cw = math.floor((LP_W - 18) / 3)
-    for i, look in ipairs(NS.Looks.LIST) do
-        local id = look.id
-        local b = UI.Choice(S, look.name, cw, 32, function()
-            if building then return end
-            state.look = id
-            W.Update()
-        end)
-        b.id = id
-        S.looks[i] = b
-    end
-    S.cw = cw
     return S
 end
 
@@ -1724,7 +1840,7 @@ local function BuildScreen2()
     At(title, S, RP_X, 86)
     S.segs = Segments(S, RP_X, 120, RP_W)
     S.move = NewBigRow(S, "Move my bars", "Drag everything where you want it", MoveBars)
-    S.change = NewBigRow(S, "Change the setup", "Back to the first screen", function() W.Go(1) end)
+    S.change = NewBigRow(S, "Change the setup", "Back to the styles and the lists", function() W.Go(1) end)
     S.options = NewBigRow(S, "Open the options", "Single auras, glows, sounds, profiles", function() W.OpenOptions() end)
     At(S.move, S, RP_X, 146)
     At(S.change, S, RP_X, 216)
@@ -1953,56 +2069,80 @@ local function UpdateScreen1()
     S.settings:ClearAllPoints()
     S.settings:SetPoint("TOPRIGHT", -12, showOff and -40 or -8)
 
-    -- the look: the six, and "Keep my own look" for a profile that has auras
+    -- (T-307) the style: a profile that has auras also offers "Keep my own look"; a new one never
     if state.fresh and state.look == "own" then state.look = NS.Looks.DEFAULT end
+    if state.look ~= "own" and not ST.Get() then state.look = NS.Looks.DEFAULT end    -- (a saved style deleted meanwhile)
     local own = state.look == "own" and not state.fresh
     local name, line, hint
     if own then
         name, line = "YOUR OWN", "Your own fonts, textures and sizes stay as they are."
-        hint = "Building adds what is ticked and keeps your look. Pick a look to replace it."
+        hint = "Building adds what is ticked and keeps your look. Pick a style to replace it."
     else
-        local look = NS.Looks.Get(state.look) or NS.Looks.Get(NS.Looks.DEFAULT)
-        name, line = look.name:upper(), look.desc
-        hint = state.fresh and "Click a look to see it above. You can change it later, and undo it, in the options."
-            or "Building replaces the look of this spec's groups. You are asked first, and can undo it in the options."
+        local st = ST.Get()
+        local key = ST.Name()
+        local look = NS.Looks.Get(key)
+        name = (st and st.name or key):upper()
+        line = look and NS.Styles.PRESETS[key] and look.desc or "A style you saved."
+        hint = state.fresh and "Click a style to see it above. You can change it later, and undo it, in the options."
+            or "Building applies the style to this spec's groups. You are asked first, and can undo it in the options."
     end
-    S.lookCaption:SetText("LOOK: " .. name)
+    S.lookCaption:SetText("STYLE: " .. name)
     S.lookName:SetText(line)
     S.lookHint:SetText(hint)
-    S.keep:SetShown(not state.fresh)
-    S.keep:SetSelected(own)
-    At(S.keep, S, LP_X, 452)
-    local y0 = state.fresh and 456 or 494
-    for i, b in ipairs(S.looks) do
-        local row, col = math.floor((i - 1) / 3), (i - 1) % 3
-        At(b, S, LP_X + col * (S.cw + 9), y0 + row * 40)
-        b:SetSelected(not own and b.id == state.look)
-    end
 
-    -- the two parts: tabs, and the buttons of the bottom (part 1: "Next: resources"
-    -- and the build; part 2: the build and "Back to part 1")
+    -- the three steps: 1 Style (page 1), 2 What to show (page 2: two parts, two tabs), 3 What next (the other screen)
+    local page = state.page == 2 and 2 or 1
     local part = state.part == 2 and 2 or 1
-    S.R1:SetShown(part == 1)
-    S.R2:SetShown(part == 2)
+    S.P1:SetShown(page == 1)
+    S.setupLabel:SetShown(page == 2)
+    S.R1:SetShown(page == 2 and part == 1)
+    S.R2:SetShown(page == 2 and part == 2)
+    S.tab1:SetShown(page == 2)
+    S.tab2:SetShown(page == 2)
     S.tab1:SetSelected(part == 1)
     S.tab2:SetSelected(part == 2)
+    if page == 1 then
+        if S.picker.own ~= not state.fresh then
+            S.picker.own = not state.fresh
+            S.picker:Invalidate()
+        end
+        S.picker:SetSelected(state.look)
+        S.picker:Refresh()
+        S.defaultRow:Set(state.setDefault and not own, not own,
+            own and "Your own look isn't a style to keep for new groups" or "Groups you make later start from this style")
+    end
+    -- the bottom row: Back, (Build now), and the main button
     local label, action, enabled = BuildButton()
-    if part == 1 then
+    local function Bottom(a, b)                   -- widths of Back / Build now (0 hides it); the main button takes the rest
+        S.back:SetShown(a > 0)
+        S.now:SetShown(b > 0)
+        local x = RP_X
+        if a > 0 then At(S.back, S, x, 548); S.back:SetWidth(a); x = x + a + 6 end
+        if b > 0 then At(S.now, S, x, 548); S.now:SetWidth(b); x = x + b + 6 end
+        At(S.build, S, x, 548)
+        S.build:SetWidth(RP_X + RP_W - x)
+    end
+    S.back:Enable(not building)
+    if page == 1 then
+        Bottom(0, 0)
+        S.build:SetLabel("Next: what to show")
+        S.build.onClick = function() state.page = 2; W.Update() end
+        S.build:Enable(not building)
+        S.note:SetText("Step 1 of 3. Nothing is built until step 2.")
+    elseif part == 1 then
+        Bottom(84, 108)
         S.build:SetLabel("Next: resources")
         S.build.onClick = function() state.part = 2; W.Update() end
         S.build:Enable(not building)
         S.now:SetLabel((label == "Build everything" or label == "Build selected") and "Build now" or label)
         S.now.onClick = action
         S.now:Enable(enabled == true)
-        S.now:Show()
-        S.back:Hide()
         S.note:SetText("\"Build now\" uses the ticks of both parts.")
     else
+        Bottom(84, 0)
         S.build:SetLabel(label)
         S.build.onClick = action
         S.build:Enable(enabled == true)
-        S.now:Hide()
-        S.back:Show()
         S.note:SetText("No reload needed. You can change all of this later.")
         UpdatePart2(S)
     end
@@ -2156,6 +2296,12 @@ function W.Update()
     F.skip:SetShown(state.step == 1)
     F.version:SetText(("v%s  /mab opens the options"):format(Version()))
     UpdateHeader()
+    -- (T-307) the step bar: where we are; step 3 can be clicked once a build was made (or when it is open)
+    local at = state.step == 2 and 3 or (state.page == 2 and 2 or 1)
+    for i, b in ipairs(F.steps) do
+        b:SetSelected(i == at)
+        b:Enable(not building and (i < 3 or state.done or at == 3))
+    end
     if state.step == 1 then UpdateScreen1() else UpdateScreen2() end
     FitScale()
     -- after the window has its final scale (the preview snaps to screen pixels)
@@ -2166,10 +2312,22 @@ function W.Go(i)
     if i < 1 or i > 2 then return end
     state.step = i
     if i == 1 then state.part = 1 end
+    if i == 2 then state.done = true end            -- (T-307) step 3 was reached
     state.msg, state.stale, state.partial = i == 2 and state.keepMsg or nil, true, false
     state.keepMsg, state.resApplied = nil, false
     W.Update()
     NS.Display.UpdatePreview()
+end
+
+-- (T-307) a click on the step bar: 1 Style, 2 What to show, 3 What next (only once reached)
+function W.Step(n)
+    if building or n < 1 or n > 3 then return end
+    if n == 3 then
+        if state.step ~= 2 and state.done then W.Go(2) end
+        return
+    end
+    state.page = n
+    if state.step == 2 then W.Go(1) else W.Update() end
 end
 
 -- the result is shown with sample timers while the last screen is open
@@ -2355,6 +2513,15 @@ local function BuildWindow()
     F.tab = UI.Text(head, "Setup", 13, C.text)
     F.tabLine = UI.Tex(head, "OVERLAY", C.accent)
     F.tabLine:SetHeight(2)
+    -- (T-307) the step bar replaces the one "Setup" tab: 1 Style, 2 What to show, 3 What next
+    F.tab:Hide()
+    F.tabLine:Hide()
+    F.steps = {}
+    for i, label in ipairs({ "1  Style", "2  What to show", "3  What next" }) do
+        local b = UI.Choice(head, label, 140, 28, function() W.Step(i) end)
+        b:SetPoint("TOPLEFT", head, "TOPLEFT", 236 + (i - 1) * 146, -12)
+        F.steps[i] = b
+    end
     F.optionsButton = UI.Button(head, "Options", 70, 26, function() W.OpenOptions() end)
     F.optionsButton:SetPoint("TOPRIGHT", -52, -13)
     F.close = UI.Button(head, "x", 26, 26, function() W.Finish() end)
@@ -2405,10 +2572,16 @@ function W.Open(which)
     NS.guideAuto = nil                           -- (NS.MaybeOpenWelcome sets it after)
     if not F then BuildWindow() end
     if NS.Options and NS.Options.IsShown and NS.Options.IsShown() and NS.Options.Close then NS.Options.Close() end
+    -- (T-307) the steps: 1 Style, 2 What to show, 3 What next. "welcome" / "choose" / "look" open step 1,
+    -- "place" / "done" step 3, "resources" / "cast" step 2 at its second part; a number is the step
     local i = 1
-    if type(which) == "number" then i = which
-    elseif which == "place" or which == "done" then i = 2 end
-    state.step = math.max(1, math.min(2, i))
+    if type(which) == "number" then i = math.max(1, math.min(3, math.floor(which)))
+    elseif which == "place" or which == "done" then i = 3
+    elseif which == "resources" or which == "cast" then i = 2 end
+    state.step = i >= 3 and 2 or 1
+    state.page = i == 2 and 2 or 1
+    state.done = i >= 3
+    state.setDefault = false
     state.part = (which == "resources" or which == "cast") and 2 or 1
     state.cast = {}                              -- nothing clicked yet: a profile's cast bar shows as saved
     state.res, state.resApplied, state.resScroll, state.keepMsg = {}, false, 0, nil   -- (and its resources)
@@ -2836,11 +3009,161 @@ local function ShowPrompt(key, kind)
     P:Show()
 end
 
+----------------------------------------------------------------------------
+-- T-308: the quiet build. A spec with no bars, a default style set (and the tick in General > My style
+-- on) and a profile that already has auras: the spec is set up with that style without asking, and a
+-- small message says so with Undo / Change... / OK. Everything else is the prompt as before.
+----------------------------------------------------------------------------
+
+-- takes a quiet build back: the cast bar, the resources, the fit, the style, then the groups the build made
+local function QuietUndo(rec)
+    if not rec or InCombatLockdown() then return false end
+    local function Try(fn, ...)
+        local ok, err = pcall(fn, ...)
+        if not ok then NS.Error("welcome", err) end
+    end
+    local L = NS.Layouts
+    if rec.cast then Try(L.UndoCast, rec.cast) end
+    if rec.res then Try(L.UndoResources, rec.res) end
+    if rec.fit then Try(L.UndoFit, rec.fit) end
+    if rec.styled and NS.Styles.CanUndo() then Try(NS.Styles.Undo) end
+    local made = {}
+    for _, gid in ipairs(NS.GroupIDs(rec.tag)) do
+        if not rec.before[gid] then made[#made + 1] = gid end
+    end
+    for _, gid in ipairs(made) do Try(NS.RemoveGroup, gid, rec.tag) end
+    local s = NS.db and NS.db.resources
+    if type(s) == "table" and type(s.guideSet) == "table" then s.guideSet[rec.tag] = nil end
+    if NS.Resources and NS.Resources.Layout then Try(NS.Resources.Layout) end
+    return true
+end
+
+-- builds the spec `key` (the one played) with the default style, using the guide's own build steps; returns
+-- the record for QuietUndo, or nil after an error (what was done is taken back)
+local function QuietBuild(key)
+    local S = NS.Styles
+    local name = S.DefaultName()
+    if not (name and S.Get(name)) or InCombatLockdown() then return nil end
+    local rec = { tag = key, name = name, before = {} }
+    for _, gid in ipairs(NS.GroupIDs(key)) do rec.before[gid] = true end
+    state.look = S.PRESETS[name] and name or ("s:" .. name)
+    state.cast, state.res, state.resApplied, state.domShow, state.msg = {}, {}, false, nil, nil
+    state.partial, state.added, state.toFree, state.firstGid = false, {}, {}, nil
+    state.ticks, state.lists, state.stale, state.lastRes, state.lastCast = {}, {}, true, nil, nil
+    state.quiet = true                           -- (every resource row is sent, as for a new player)
+    local ok, err = pcall(function()
+        local r = RunBuild(nil, name)
+        if r == "failed" then error(tostring(state.msg or "the lists could not be built")) end
+        if r == "nothing" then error("nothing to build") end
+        local okA, whyA = S.Apply(name, key)
+        if not okA then error("the style could not be applied (" .. tostring(whyA) .. ")") end
+        rec.styled = true
+        local okF, fit = pcall(NS.Layouts.Fit, key, true)
+        if okF then rec.fit = fit else NS.Error("welcome", fit) end
+        if not ApplyResources(false, ST.LookId()) then error(tostring(state.msg or "the resource bars failed")) end
+        rec.res = state.lastRes
+        if not ApplyCast(false) then error(tostring(state.msg or "the cast bar failed")) end
+        rec.cast = state.lastCast
+        FreeBuilt(true)
+    end)
+    state.quiet = false
+    building = false
+    if not ok then
+        NS.Error("welcome", err)
+        FreeBuilt(false)
+        QuietUndo(rec)
+        return nil
+    end
+    return rec
+end
+
+local toast                                      -- the message after a quiet build
+
+local function HideToast()
+    if toast and toast:IsShown() then toast:Hide() end
+end
+
+local function ShowToast(rec)
+    if not toast then
+        local T = CreateFrame("Frame", "MyAuraBarsSetupToast", UIParent)
+        T:SetFrameStrata("DIALOG")
+        T:SetToplevel(true)
+        T:SetClampedToScreen(true)
+        T:EnableMouse(true)
+        T:Hide()
+        for i = 1, 6 do
+            local sh = T:CreateTexture(nil, "BACKGROUND", nil, -8)
+            sh:SetColorTexture(0, 0, 0, 0.07 - i * 0.009)
+            sh:SetPoint("TOPLEFT", -i * 1.5, i * 1.5)
+            sh:SetPoint("BOTTOMRIGHT", i * 1.5, -i * 1.5 - 2)
+        end
+        UI.Tex(T, "BACKGROUND", C.bg):SetAllPoints()
+        UI.Outline(T, { 1, 1, 1, 0.09 })
+        local top = UI.Tex(T, "OVERLAY", C.accent)
+        top:SetPoint("TOPLEFT", 1, -1)
+        top:SetPoint("TOPRIGHT", -1, -1)
+        top:SetHeight(2)
+        T.title = UI.Text(T, "Spec set up", 14, C.text)
+        T.title:SetPoint("TOPLEFT", 16, -16)
+        T.body = UI.Text(T, "", 12, C.dim)
+        T.body:SetWordWrap(true)
+        T.body:SetJustifyV("TOP")
+        T.body:SetPoint("TOPLEFT", 16, -42)
+        T.undo = UI.Button(T, "Undo", 80, 26, function()
+            if InCombatLockdown() then return end
+            local r = T.rec
+            T:Hide()
+            if r and QuietUndo(r) then NS.Print("the new spec's setup was undone.") end
+        end, "accent")
+        T.change = UI.Button(T, "Change...", 90, 26, function()
+            if InCombatLockdown() then return end
+            T:Hide()
+            local ok, err = pcall(W.Open, 2)
+            if not ok then NS.Error("welcome", err) end
+        end)
+        T.ok = UI.Button(T, "OK", 70, 26, function() T:Hide() end)
+        T.undo:SetPoint("BOTTOMLEFT", T, "BOTTOMLEFT", 16, 16)
+        T.change:SetPoint("LEFT", T.undo, "RIGHT", 8, 0)
+        T.ok:SetPoint("LEFT", T.change, "RIGHT", 8, 0)
+        -- it closes by itself after about 20 seconds, and when a fight starts
+        T:SetScript("OnUpdate", function(self, dt)
+            self.left = (self.left or 0) - dt
+            if self.left <= 0 or InCombatLockdown() then self:Hide() end
+        end)
+        toast = T
+    end
+    local T = toast
+    T.rec, T.left = rec, 20
+    T:SetScale(NS.acct and NS.acct.optScale or 1)
+    local okN, spec = pcall(NS.SpecName, rec.tag)
+    local style = NS.Styles.PRESETS[rec.name] and (rec.name:sub(1, 1):upper() .. rec.name:sub(2)) or rec.name
+    T:SetWidth(380)
+    T.body:SetWidth(348)
+    T.body:SetText(("Set up %s with %s."):format(okN and tostring(spec) or "this spec", style))
+    local bodyH = math.ceil(T.body:GetStringHeight()) + 2
+    T:SetHeight(42 + bodyH + 14 + 26 + 16)
+    T:ClearAllPoints()
+    T:SetPoint("TOP", UIParent, "TOP", 0, -110)
+    T:Show()
+end
+
+-- may this spec change be set up quietly? (the checks that need only saved data; PromptCheck has done the rest)
+local function QuietWanted()
+    local S = NS.Styles
+    return S and S.HasDefault() and NS.acct and NS.acct.styleAutoBuild ~= false and HasAuras()
+end
+
 local function PromptStep(token)
     if token ~= pollToken or not pending then return end
     local r = PromptCheck()
     if r == "show" then
         local key = pending
+        if QuietWanted() and not InCombatLockdown() and not building then
+            pending = nil
+            local rec = QuietBuild(key)
+            if rec then ShowToast(rec) return end
+            -- (the build failed and was taken back: the prompt asks as it always did)
+        end
         ShowPrompt(key)
     elseif r == "wait" then
         tries = tries + 1
@@ -2897,8 +3220,10 @@ pev:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_ENTERING_WORLD" then
         -- login, /reload, a loading screen: never ask for these
         HidePrompt()
+        HideToast()
         lastSpec = NS.SpecReady() and NS.SpecKey() or nil
     elseif event == "PLAYER_REGEN_DISABLED" then
+        HideToast()
         if profileOffer then
             HidePrompt()                         -- the new-profile offer: the watch brings it back after the fight
         elseif prompt and prompt:IsShown() then
