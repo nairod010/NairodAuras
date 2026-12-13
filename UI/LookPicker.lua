@@ -126,24 +126,32 @@ end
 -- screen factor k (a key such as "souls.height" scales like "height"). Returns the style table
 -- { icons, bars, res, cast, gcd } and what the style says of the places: { castPlace, castPos, gcdOn,
 -- power } (nil where it says nothing; power is false when its res["power.enabled"] is off).
-function P.LayoutStyle(style, k)
+-- (T-380) one slot's complete group style: Clean's for that display with the slot's own keys on top (sizes
+-- scaled at k, a copy). The Style designer's extra groups use it too.
+function P.SlotStyle(slot, display, k)
+    local L = NS.Looks
+    k = k or L.ScreenFactor()
+    local st = L.StyleFor("clean", display)
+    for key, v in pairs(type(slot) == "table" and slot.style or {}) do
+        st[key] = type(v) == "table" and NS.CopyTable(v) or v
+    end
+    for key in pairs(L.SCALED) do
+        if not key:find(".", 1, true) and type(st[key]) == "number" then st[key] = L.Scaled(st[key], k, key) end
+    end
+    st.display = display
+    return st
+end
+
+-- bare (T-380): res / cast / gcd are copies of the style's own tables only (the Style designer's preview
+-- falls back to the player's defaults in the preview itself); without it they start from Clean's values
+function P.LayoutStyle(style, k, bare)
     local L, S = NS.Looks, NS.Styles
     k = k or L.ScreenFactor()
     local function Shown(v, key)
         if type(v) == "number" and L.SCALED[key] then return L.Scaled(v, k, key) end
         return v
     end
-    local function Slot(slot, display)
-        local st = L.StyleFor("clean", display)
-        for key, v in pairs(type(slot) == "table" and slot.style or {}) do
-            st[key] = type(v) == "table" and NS.CopyTable(v) or v
-        end
-        for key in pairs(L.SCALED) do
-            if not key:find(".", 1, true) and type(st[key]) == "number" then st[key] = Shown(st[key], key) end
-        end
-        st.display = display
-        return st
-    end
+    local function Slot(slot, display) return P.SlotStyle(slot, display, k) end
     local function Scaled(t)
         local out = {}
         for key, v in pairs(t or {}) do
@@ -172,8 +180,8 @@ function P.LayoutStyle(style, k)
     else
         si = L.StyleFor("clean", "icons")
     end
-    local clean = L.Get("clean").data
-    local res = ResOf(style)
+    local clean = not bare and L.Get("clean").data or {}
+    local res = bare and (type(style.res) == "table" and style.res or {}) or ResOf(style)
     local out = {
         icons = si, bars = trk and Slot(trk, "bars") or L.StyleFor("clean", "bars"),
         res = Scaled(res), cast = Scaled(style.cast or clean.cast), gcd = Scaled(style.gcd or clean.gcd),
