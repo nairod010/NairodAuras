@@ -411,7 +411,7 @@ local function DomDisplay() return state.domShow or SavedDomDisplay() end
 -- the build writes the clicked display (only when the setup is finished, like the other choices)
 -- The two displays have different heights: what hangs above the bar (the cast bar, the GCD
 -- bar, the buffs) is laid out again (Layouts.StackChanged; a group the player moved is left
--- alone). afterLook: Looks.Apply has just run, so its Undo takes the display back too.
+-- alone). afterLook: Styles.Apply has just run, so its Undo takes the display back too.
 local function ApplyDomDisplay(afterLook)
     local want = state.domShow
     state.domShow = nil
@@ -422,7 +422,7 @@ local function ApplyDomDisplay(afterLook)
         local ok, rec = pcall(NS.Layouts.StackChanged)
         if not ok then NS.Error("welcome", rec); rec = nil end
         if afterLook then
-            NS.Looks.AttachUndo(function()
+            NS.Styles.AttachUndo(function()
                 d.display = old
                 local okU, errU = pcall(NS.Layouts.UndoStackChange, rec)
                 if not okU then NS.Error("welcome", errU) end
@@ -624,8 +624,8 @@ end
 
 -- Layouts.SetCast with what was clicked (once the look is on). Returns true, or
 -- false after telling the player (state.msg).
--- afterLook: Looks.Apply has just run for this build, so its Undo (Options > Looks)
--- takes the cast bar's place and the GCD bar back first, then the look.
+-- afterLook: Styles.Apply has just run for this build, so its Undo (the toast, the General
+-- page) takes the cast bar's place and the GCD bar back first, then the style.
 local function ApplyCast(afterLook)
     local v = CastView()
     if not v.dirty then return true end
@@ -637,7 +637,7 @@ local function ApplyCast(afterLook)
         return false
     end
     if rec and afterLook then
-        NS.Looks.AttachUndo(function() NS.Layouts.UndoCast(rec) end)
+        NS.Styles.AttachUndo(function() NS.Layouts.UndoCast(rec) end)
     end
     state.lastCast = rec                         -- (T-308: the quiet build's own record)
     state.cast = {}                              -- done: the window shows what is saved now
@@ -647,7 +647,7 @@ end
 -- Layouts.SetResources with the picks (once the look is on and the bars are as wide
 -- as they will be; before the cast bar, which then goes above the extra bars).
 -- look: the look the groups of this build got (a look id), or nil (the resource
--- bars' own look is copied). afterLook: Looks.Apply has just run, so its Undo takes the
+-- bars' own look is copied). afterLook: Styles.Apply has just run, so its Undo takes the
 -- resources back too, after the cast bar's place and before the look.
 -- Returns true, or false after telling the player (state.msg). What the "What next?"
 -- screen claims is counted from the saved data afterwards, never from the picks.
@@ -670,7 +670,7 @@ local function ApplyResources(afterLook, look)
         return false
     end
     if afterLook then
-        NS.Looks.AttachUndo(function() NS.Layouts.UndoResources(rec) end)
+        NS.Styles.AttachUndo(function() NS.Layouts.UndoResources(rec) end)
     end
     state.lastRes = rec                          -- (T-308: the quiet build's own record)
     -- the groups this build made were hung from the bars as they were before the picks
