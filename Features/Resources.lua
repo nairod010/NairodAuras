@@ -2205,7 +2205,24 @@ function R.UpdateClass()
     end
     UpdateLineColours(F, raw)
     -- the count: a secret number is fine to hand to the text as it is
-    if textDue and F.text:IsShown() then F.text:SetText(UnitPower("player", pt)) end
+    if textDue and F.text:IsShown() then
+        -- (T-414) with fragments (F.mod > 1, soul shards: 38 -> "3.8") a plain raw value shows one decimal,
+        -- a whole one none; the text is built only when the raw value changed. A secret raw value keeps
+        -- the whole count, handed to SetText as it is (never divided or compared).
+        if F.mod > 1 and not issecret(raw) and type(raw) == "number" then
+            if F.textRaw ~= raw or F.textPt ~= pt then
+                F.textRaw, F.textPt = raw, pt
+                if raw % F.mod == 0 then
+                    F.text:SetText(string.format("%d", raw / F.mod))
+                else
+                    F.text:SetText(string.format("%.1f", raw / F.mod))
+                end
+            end
+        else
+            F.textRaw = nil
+            F.text:SetText(UnitPower("player", pt))
+        end
+    end
 end
 
 ----------------------------------------------------------------------------
