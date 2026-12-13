@@ -522,47 +522,87 @@ local function TimeText(left)
     SetTime(C, DB().cast, left, C.total)
 end
 
+-- (T-418) A fill the game drives (SetTimerDuration) ignores SetValue / SetMinMaxValues until the timer
+-- is cleared (lessons.stylist.clear-timer-before-plain-fill): every plain write to the cast or GCD fill
+-- clears it first.
+local function ClearTimer(sb)
+    if sb and type(sb.ClearTimerDuration) == "function" then pcall(sb.ClearTimerDuration, sb) end
+end
+
+-- (T-418) Plain start / length (checked plain by the caller) run by the game, as Bars.lua's PlainFill
+-- (T-405): one duration object per bar (holder.timer), made once and set again, then SetTimerDuration
+-- on sb. remaining = the fill drains (RemainingTime), else it fills up (ElapsedTime). false when the
+-- game refuses any step: the caller keeps the per-frame SetValue path for this cast / GCD.
+local function PlainTimer(sb, holder, start, length, remaining)
+    local DU = C_DurationUtil
+    if not (DU and DU.CreateDuration and type(sb.SetTimerDuration) == "function") then return false end
+    local d = holder.timer
+    if not d then
+        local ok, made = pcall(DU.CreateDuration)
+        if not (ok and made) then return false end
+        d = made
+        holder.timer = d
+    end
+    if type(d.SetTimeFromStart) ~= "function" or not pcall(d.SetTimeFromStart, d, start, length) then return false end
+    local I, T = Enum.StatusBarInterpolation, Enum.StatusBarTimerDirection
+    return (pcall(sb.SetTimerDuration, sb, d, I and I.Immediate, T and (remaining and T.RemainingTime or T.ElapsedTime)))
+end
+
 -- T-404: the timer text shows tenths, so it is written about every TEXT_EVERY seconds (GetTime
--- against C.textNext, plain numbers; CB.Start resets C.textNext so a new cast writes at once). The
--- fill, the empower stage and the end check stay per frame so the bar moves smoothly.
+-- against C.textNext, plain numbers; CB.Start resets C.textNext so a new cast writes at once).
+-- T-418: with the fill on the game timer (C.fillGame) nothing moves per frame: the tick works only
+-- when something is due (C.nextWork = the soonest of the next text, the next empower stage, the end
+-- check and the range check; all GetTime / plain cast numbers), so most frames stop after one compare.
+-- Without the timer (refused, C.fillGame false) the fill and the stages run every frame, as before.
 local TEXT_EVERY = 0.1
-local rangeElapsed = 0
-local function OnUpdate(_, dt)
+local RANGE_EVERY = 0.2
+local function OnUpdate()
     if not C.active then return end
-    local s = DB().cast
     local now = GetTime()
+    if C.fillGame and now < (C.nextWork or 0) then return end
+    local s = DB().cast
     local textDue = now >= (C.textNext or 0)
     if textDue then C.textNext = now + TEXT_EVERY end
+    local nextWork = C.textNext
     if C.plain then
         local done = now - C.start
-        if C.kind == "channel" then
-            C.sb:SetValue(math.max(0, C.total - done))
-        else
-            C.sb:SetValue(math.min(C.total, done))
+        if not C.fillGame then
+            if C.kind == "channel" then
+                C.sb:SetValue(math.max(0, C.total - done))
+            else
+                C.sb:SetValue(math.min(C.total, done))
+            end
         end
         if C.empower and C.stageEnds then
             local st = 0
             for _, t in ipairs(C.stageEnds) do if done >= t then st = st + 1 end end
             if st ~= C.stage then C.stage = st; CB.Repaint() end
+            local nextEnd = C.stageEnds[st + 1]
+            if nextEnd and C.start + nextEnd < nextWork then nextWork = C.start + nextEnd end
         end
         local left = C.total - done
         if textDue then TimeText(C.craftEnd and (C.craftEnd - now) or left) end
-        if left <= -0.25 and C.kind ~= "empower" then CB.Stop(true) return end
+        if C.kind ~= "empower" then
+            if left <= -0.25 then CB.Stop(true) return end
+            local stopAt = C.start + C.total + 0.25
+            if stopAt < nextWork then nextWork = stopAt end
+        end
     elseif textDue and s.showTimer and C.obj then
         -- secret times: the value goes to the text as it is (no compare, no arithmetic)
         local ok, left = pcall(C.obj.GetRemainingDuration, C.obj)
         if ok and (issecret(left) or left ~= nil) then pcall(C.time.SetFormattedText, C.time, "%.1f", left) end
     end
     if s.rangeGray and C.spellID then
-        rangeElapsed = rangeElapsed + dt
-        if rangeElapsed > 0.2 then
-            rangeElapsed = 0
+        if now >= (C.rangeNext or 0) then
+            C.rangeNext = now + RANGE_EVERY
             local out = false
             local ok, r = pcall(C_Spell.IsSpellInRange, C.spellID, "target")
             if ok and Plain(r) then out = r == false end
             if out ~= C.outOfRange then C.outOfRange = out; CB.Repaint() end
         end
+        if C.rangeNext < nextWork then nextWork = C.rangeNext end
     end
+    C.nextWork = nextWork
 end
 
 -- (T-401) the driver's script looks the tick up in CB each frame, so /mab perf start can time it
@@ -636,7 +676,12 @@ function CB.Start(kind)
         else
             C.batchStart, C.batchEnd = nil, nil
         end
+        -- T-418: the game runs the fill from the plain times (cast and empower fill up, a channel
+        -- drains, as the per-frame SetValue did); the range is set first for the fallback
+        ClearTimer(C.sb)
         C.sb:SetMinMaxValues(0, C.total)
+        C.fillGame = PlainTimer(C.sb, C, C.start, C.total, kind == "channel")
+        if not C.fillGame then ClearTimer(C.sb) end
         -- latency: send to start, else the connection's own
         C.lag = nil
         if C.sentAt then
@@ -665,6 +710,7 @@ function CB.Start(kind)
         if obj and C.sb.SetTimerDuration then
             pcall(C.sb.SetTimerDuration, C.sb, obj, nil, (kind == "channel") and T.RemainingTime or T.ElapsedTime)
         end
+        C.fillGame = true   -- T-418: nothing moves per frame with secret times (the text is scheduled)
     end
     C.active = true
     Marks()
@@ -672,14 +718,15 @@ function CB.Start(kind)
     CB.Repaint()
     C.anchor:Show()
     Driver():SetScript("OnUpdate", CastDriver)
-    C.textNext = 0      -- T-404: the first tick writes the text
-    OnUpdate(nil, 0)
+    C.textNext, C.nextWork, C.rangeNext = 0, 0, 0     -- T-404 / T-418: the first tick does everything
+    OnUpdate()
 end
 
 -- the bar between casts: hidden, or empty when kept shown
 function CB.ShowIdle()
     local s = DB().cast
     if not C.anchor then return end
+    ClearTimer(C.sb)        -- T-418: plain writes below
     if CB.preview then
         C.sb:SetMinMaxValues(0, 1)
         C.sb:SetValue(0.6)
@@ -710,6 +757,7 @@ function CB.Stop(done, failed)
     C.obj = nil
     if Driver():GetScript("OnUpdate") then Driver():SetScript("OnUpdate", nil) end
     if failed then
+        ClearTimer(C.sb)    -- T-418: the full red bar is a plain write
         C.sb:SetMinMaxValues(0, 1)
         C.sb:SetValue(1)
         C.sb:SetStatusBarColor(0.85, 0.2, 0.2, 1)
@@ -720,7 +768,12 @@ function CB.Stop(done, failed)
         C_Timer.After(0.6, function() if not C.active then C.fade:Play() end end)
         return
     end
-    if done and C.kind == "cast" and C.plain then C.sb:SetValue(C.total) end
+    if done and C.kind == "cast" and C.plain then
+        -- T-418: a full bar for the fade, written plainly (the timer may stop a hair short)
+        ClearTimer(C.sb)
+        C.sb:SetMinMaxValues(0, C.total)
+        C.sb:SetValue(C.total)
+    end
     C.fade:Play()
 end
 
@@ -784,9 +837,13 @@ local function LayoutGCDObj(o, s, real)
     return W, H, vertical
 end
 
+local FeedGCD          -- (T-418) defined with the GCD tick below
+
 function CB.LayoutGCD()
     BuildGCD()
     LayoutGCDObj(G, DB().gcd, true)
+    -- T-418: a running plain GCD is fed again (the deplete setting picks the timer's direction)
+    if G.active and G.plain and G.start and G.dur then FeedGCD() end
     CB.UpdateGCD()
 end
 
@@ -820,11 +877,23 @@ local function GCDValue(start, dur)
     G.sb:SetValue(DB().gcd.deplete and math.max(0, dur - done) or math.min(dur, done))
 end
 
+-- (T-418) the plain GCD (G.start / G.dur, plain numbers) handed to the game timer: deplete drains,
+-- else it fills up. The range is set first (cleared timer) for the fallback; G.fillGame false keeps
+-- the per-frame GCDValue for this GCD.
+function FeedGCD()      -- (assigns the local declared above CB.LayoutGCD)
+    ClearTimer(G.sb)
+    G.mmDur = G.dur
+    G.sb:SetMinMaxValues(0, G.dur)
+    G.fillGame = PlainTimer(G.sb, G, G.start, G.dur, DB().gcd.deplete and true or false)
+    if not G.fillGame then GCDValue(G.start, G.dur) end
+end
+
 local function GCDTick()
     local now = GetTime()
     if G.plain and G.start and G.dur then
         if now - G.start < G.dur then
-            GCDValue(G.start, G.dur)
+            -- T-418: the game moves the fill; the tick only waits for the end (one compare)
+            if not G.fillGame then GCDValue(G.start, G.dur) end
             return
         end
     elseif G.nextRead and now < G.nextRead then
@@ -846,7 +915,7 @@ local function GCDTick()
     end
     if G.plain and Num(info.startTime) and Num(info.duration) and info.duration > 0 then
         G.start, G.dur = info.startTime, info.duration
-        GCDValue(G.start, G.dur)
+        FeedGCD()       -- T-418: a new plain GCD right after the last one: the game timer again
     end
 end
 -- (T-401) as CastDriver: the script looks the tick up in CB, so /mab perf start can time it
@@ -873,6 +942,7 @@ function CB.UpdateGCD()
         return
     end
     if CB.preview and not G.active then
+        ClearTimer(G.sb)    -- T-418: plain writes
         G.sb:SetMinMaxValues(0, 1)
         G.mmDur = nil
         G.sb:SetValue(0.6)
@@ -883,6 +953,7 @@ function CB.UpdateGCD()
         G.anchor:Show()
         return
     end
+    ClearTimer(G.sb)        -- T-418: plain writes
     G.sb:SetMinMaxValues(0, 1)
     G.mmDur = nil
     G.sb:SetValue(s.deplete and 0 or 0)
@@ -928,6 +999,8 @@ function CB.StartGCD()
         if okD and obj and G.sb.SetTimerDuration then
             pcall(G.sb.SetTimerDuration, G.sb, obj, nil, s.deplete and T.RemainingTime or T.ElapsedTime)
         end
+    elseif G.start then
+        FeedGCD()       -- T-418: plain times: the game timer from the one read
     end
     G.spark:SetShown(s.spark and s.orientation == "HORIZONTAL")
     G.anchor:SetScript("OnUpdate", GCDDriver)
