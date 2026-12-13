@@ -187,6 +187,10 @@ function SD.New(parent, opts)
     local useDefault = true
     local msg = ""
     local needPaint = true
+    -- (T-382: SD.New sits at Lua's 200-locals limit; like BX below, these hold what belongs together:
+    -- MP = the screen map of the resource bars' place, PL = the "+" box under the last row, GH = the
+    -- drag layer's boxes, guides, corner and text tip)
+    local MP, PL, GH = {}, {}, {}
 
     local function Say(text, bad)
         msg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
@@ -413,33 +417,33 @@ function SD.New(parent, opts)
 
     -- T-291: the screen map. The block of resource bars as a small rectangle on a 160 x 90 screen; drag it to
     -- set the style's resPos (snaps to the centre lines unless Shift is held).
-    local smap = CreateFrame("Frame", nil, pbox)
-    smap:SetPoint("TOPRIGHT", pbox, "TOPRIGHT", -6, -22)
-    smap:SetSize(MAP_W, MAP_H)
-    UI.Tex(smap, "BACKGROUND", { 0, 0, 0, 0.35 }):SetAllPoints()
-    UI.Outline(smap, C.line)
-    smap:EnableMouse(true)
-    local mapLbl = UI.Text(pbox, "SCREEN: the resource bars' place", 9, C.dim)
-    mapLbl:SetPoint("BOTTOMLEFT", smap, "TOPLEFT", 0, 3)
-    local mapV = UI.Tex(smap, "ARTWORK", { 1, 1, 1, 0.14 })
-    mapV:SetWidth(1)
-    mapV:SetPoint("TOP")
-    mapV:SetPoint("BOTTOM")
-    local mapH = UI.Tex(smap, "ARTWORK", { 1, 1, 1, 0.14 })
-    mapH:SetHeight(1)
-    mapH:SetPoint("LEFT")
-    mapH:SetPoint("RIGHT")
-    local sblock = CreateFrame("Frame", nil, smap)
-    sblock:SetFrameLevel(smap:GetFrameLevel() + 2)
-    UI.Tex(sblock, "BACKGROUND", C.accentSoft):SetAllPoints()
-    UI.Outline(sblock, C.accent)
-    local mapNote = UI.Text(pbox, "", 10, C.dim)
-    mapNote:SetPoint("TOPLEFT", smap, "BOTTOMLEFT", 0, -4)
-    mapNote:SetWidth(MAP_W)
-    mapNote:SetWordWrap(true)
-    local function MapScale() return MAP_W / math.max(1, UIParent:GetWidth()) end
+    MP.smap =CreateFrame("Frame", nil, pbox)
+    MP.smap:SetPoint("TOPRIGHT", pbox, "TOPRIGHT", -6, -22)
+    MP.smap:SetSize(MAP_W, MAP_H)
+    UI.Tex(MP.smap, "BACKGROUND", { 0, 0, 0, 0.35 }):SetAllPoints()
+    UI.Outline(MP.smap, C.line)
+    MP.smap:EnableMouse(true)
+    MP.mapLbl =UI.Text(pbox, "SCREEN: the resource bars' place", 9, C.dim)
+    MP.mapLbl:SetPoint("BOTTOMLEFT", MP.smap, "TOPLEFT", 0, 3)
+    MP.mapV =UI.Tex(MP.smap, "ARTWORK", { 1, 1, 1, 0.14 })
+    MP.mapV:SetWidth(1)
+    MP.mapV:SetPoint("TOP")
+    MP.mapV:SetPoint("BOTTOM")
+    MP.mapH =UI.Tex(MP.smap, "ARTWORK", { 1, 1, 1, 0.14 })
+    MP.mapH:SetHeight(1)
+    MP.mapH:SetPoint("LEFT")
+    MP.mapH:SetPoint("RIGHT")
+    MP.sblock =CreateFrame("Frame", nil, MP.smap)
+    MP.sblock:SetFrameLevel(MP.smap:GetFrameLevel() + 2)
+    UI.Tex(MP.sblock, "BACKGROUND", C.accentSoft):SetAllPoints()
+    UI.Outline(MP.sblock, C.accent)
+    MP.mapNote =UI.Text(pbox, "", 10, C.dim)
+    MP.mapNote:SetPoint("TOPLEFT", MP.smap, "BOTTOMLEFT", 0, -4)
+    MP.mapNote:SetWidth(MAP_W)
+    MP.mapNote:SetWordWrap(true)
+    function MP.MapScale()return MAP_W / math.max(1, UIParent:GetWidth()) end
     -- the block's size in UI units: as wide as the bars, from the top of the highest to the bottom of the lowest
-    local function BlockSize()
+    function MP.BlockSize()
         local w, top, bot
         for key, r in pairs(pvBars) do
             if key ~= "cast" and key ~= "gcd" and pvScale > 0 then
@@ -451,28 +455,28 @@ function SD.New(parent, opts)
         return w, (bot - top) / pvScale
     end
     -- what the map shows: the drag, the style's own, the player's current one, else the default of the power bar
-    local function MapPos()
+    function MP.MapPos()
         if drag and drag.resPos then return drag.resPos, true end
         if work and type(work.resPos) == "table" then return work.resPos, true end
         local S = Sty()
         local live = S and S.ResPos and S.ResPos()
         return live or { x = 0, y = -210 }, false
     end
-    local function PaintMap()
+    function MP.PaintMap()
         if not work then return end
-        local p, set = MapPos()
-        local ms = MapScale()
-        local bw, bh = BlockSize()
+        local p, set = MP.MapPos()
+        local ms = MP.MapScale()
+        local bw, bh = MP.BlockSize()
         local w, h = math.max(4, bw * ms), math.max(3, bh * ms)
-        sblock:ClearAllPoints()
-        sblock:SetPoint("CENTER", smap, "TOPLEFT", MAP_W / 2 + p.x * ms, -(MAP_H / 2 - p.y * ms))
-        sblock:SetSize(w, h)
-        sblock:SetAlpha(set and 1 or 0.45)
+        MP.sblock:ClearAllPoints()
+        MP.sblock:SetPoint("CENTER", MP.smap, "TOPLEFT", MAP_W / 2 + p.x * ms, -(MAP_H / 2 - p.y * ms))
+        MP.sblock:SetSize(w, h)
+        MP.sblock:SetAlpha(set and 1 or 0.45)
         if not (drag and drag.kind == "map") then
-            mapV:SetVertexColor(1, 1, 1, 0.14)
-            mapH:SetVertexColor(1, 1, 1, 0.14)
+            MP.mapV:SetVertexColor(1, 1, 1, 0.14)
+            MP.mapH:SetVertexColor(1, 1, 1, 0.14)
         end
-        mapNote:SetText(set and ("Block at X %d, Y %d"):format(Round(p.x), Round(p.y))
+        MP.mapNote:SetText(set and ("Block at X %d, Y %d"):format(Round(p.x), Round(p.y))
             or "Not set: each player keeps their own place. Drag the block to set it.")
     end
 
@@ -715,7 +719,7 @@ function SD.New(parent, opts)
                     region = { x = ox + t.region.x, y = oy + t.region.y, w = t.region.w, h = t.region.h } }
             end
         end
-        local okM, errM = pcall(PaintMap)
+        local okM, errM = pcall(MP.PaintMap)
         if not okM then NS.Error("style designer", "map: " .. tostring(errM)) end
         local ok2, err2 = pcall(PaintChips)
         if not ok2 then NS.Error("style designer", "chips: " .. tostring(err2)) end
@@ -754,14 +758,14 @@ function SD.New(parent, opts)
     end
     local hov = Box(C.accentMid)
     local ghost = Box(C.accent, C.accentSoft)
-    local tvh = Box({ 1, 0.82, 0.2, 0.9 })                -- (T-288) the text under the cursor
-    local tghost = Box({ 1, 0.82, 0.2, 1 }, { 1, 0.82, 0.2, 0.15 })   -- the text being dragged
-    local guideV = UI.Tex(hit, "OVERLAY", C.accent)
-    guideV:SetWidth(1)
-    guideV:Hide()
-    local guideH = UI.Tex(hit, "OVERLAY", C.accent)
-    guideH:SetHeight(1)
-    guideH:Hide()
+    GH.tvh =Box({ 1, 0.82, 0.2, 0.9 })                -- (T-288) the text under the cursor
+    GH.tghost =Box({ 1, 0.82, 0.2, 1 }, { 1, 0.82, 0.2, 0.15 })   -- the text being dragged
+    GH.guideV =UI.Tex(hit, "OVERLAY", C.accent)
+    GH.guideV:SetWidth(1)
+    GH.guideV:Hide()
+    GH.guideH =UI.Tex(hit, "OVERLAY", C.accent)
+    GH.guideH:SetHeight(1)
+    GH.guideH:Hide()
 
     -- (T-293) the grow-direction edges and the resize corner: textures on a frame over the boxes, two sets
     -- (the hovered group's and the picked one's), and a small label that follows the cursor while dragging
@@ -786,21 +790,21 @@ function SD.New(parent, opts)
         return g
     end
     local grips = { MakeGrip(), MakeGrip() }
-    local barCorner = UI.Tex(gripF, "OVERLAY", C.accent)       -- (T-298) the resize corner of a cast / resource bar
-    barCorner:Hide()
+    GH.barCorner =UI.Tex(gripF, "OVERLAY", C.accent)       -- (T-298) the resize corner of a cast / resource bar
+    GH.barCorner:Hide()
     local gtip = CreateFrame("Frame", nil, hit)
     gtip:SetFrameLevel(hit:GetFrameLevel() + 6)
     gtip:SetSize(40, 18)
     UI.Tex(gtip, "BACKGROUND", { 0, 0, 0, 0.85 }):SetAllPoints()
     UI.Outline(gtip, C.accent)
-    local gtipText = UI.Text(gtip, "", 11, C.text)
-    gtipText:SetPoint("CENTER")
+    GH.gtipText =UI.Text(gtip, "", 11, C.text)
+    GH.gtipText:SetPoint("CENTER")
     gtip:Hide()
     local function HideGrips()
         for _, g in ipairs(grips) do
             for _, t in pairs(g) do t:Hide() end
         end
-        barCorner:Hide()
+        GH.barCorner:Hide()
         gtip:Hide()
     end
 
@@ -860,7 +864,7 @@ function SD.New(parent, opts)
         hint:SetText(text or HINT)
     end
     local function Hide()
-        hov:Hide(); ghost:Hide(); guideV:Hide(); guideH:Hide(); tvh:Hide(); tghost:Hide()
+        hov:Hide(); ghost:Hide(); GH.guideV:Hide(); GH.guideH:Hide(); GH.tvh:Hide(); GH.tghost:Hide()
         HideGrips()
         SetHint(nil)
     end
@@ -1033,11 +1037,11 @@ function SD.New(parent, opts)
             end
         end
         local r = d.rect
-        Put(tghost, r.x + (d.x - (d.ox or 0)) * pvScale, r.y - (d.y - (d.oy or 0)) * pvScale, r.w, r.h)
+        Put(GH.tghost, r.x + (d.x - (d.ox or 0)) * pvScale, r.y - (d.y - (d.oy or 0)) * pvScale, r.w, r.h)
         local snap = IsShiftKeyDown() and BX.NearestSide(d, mx, my)
-        tghost.label:SetText(snap and ("Snap: " .. snap) or ("X %d, Y %d"):format(d.x, d.y))
-        tghost:Show()
-        tvh:Hide()
+        GH.tghost.label:SetText(snap and ("Snap: " .. snap) or ("X %d, Y %d"):format(d.x, d.y))
+        GH.tghost:Show()
+        GH.tvh:Hide()
     end
 
     local function StartText(t, mx, my)
@@ -1066,11 +1070,11 @@ function SD.New(parent, opts)
             end
         end
         local r = d.rect
-        Put(tghost, r.x + (d.x - d.ox) * pvScale, r.y - (d.y - d.oy) * pvScale, r.w, r.h)
+        Put(GH.tghost, r.x + (d.x - d.ox) * pvScale, r.y - (d.y - d.oy) * pvScale, r.w, r.h)
         local snap = IsShiftKeyDown() and NearestSpot(d, mx, my)
-        tghost.label:SetText(snap and ("Snap: " .. snap) or ("X %d, Y %d"):format(d.x, d.y))
-        tghost:Show()
-        tvh:Hide()
+        GH.tghost.label:SetText(snap and ("Snap: " .. snap) or ("X %d, Y %d"):format(d.x, d.y))
+        GH.tghost:Show()
+        GH.tvh:Hide()
     end
 
     -- T-291: the end of a drag that started on a bar or on the screen map. A click (no move) on a bar
@@ -1220,16 +1224,16 @@ function SD.New(parent, opts)
             end
         end
         -- (T-298) a cast / resource bar's corner (the dragged one, else the hovered one)
-        barCorner:Hide()
+        GH.barCorner:Hide()
         local bk = drag and drag.bcorner and drag.bar or (not drag and hovBar) or nil
         local br = bk and pvBars[bk]
         if br then
             local on = hot and hot.kind == "bcorner"
-            barCorner:SetVertexColor(on and 1 or C.accent[1], on and 1 or C.accent[2], on and 1 or C.accent[3], 1)
-            barCorner:ClearAllPoints()
-            barCorner:SetPoint("TOPLEFT", hit, "TOPLEFT", br.x + br.w - 2, -(br.y + br.h - 2))
-            barCorner:SetSize(CORNER, CORNER)
-            barCorner:Show()
+            GH.barCorner:SetVertexColor(on and 1 or C.accent[1], on and 1 or C.accent[2], on and 1 or C.accent[3], 1)
+            GH.barCorner:ClearAllPoints()
+            GH.barCorner:SetPoint("TOPLEFT", hit, "TOPLEFT", br.x + br.w - 2, -(br.y + br.h - 2))
+            GH.barCorner:SetSize(CORNER, CORNER)
+            GH.barCorner:Show()
         end
     end
     -- (T-298) the corner of a cast bar sets its width and height (its sliders' limits); the corner of a
@@ -1276,8 +1280,8 @@ function SD.New(parent, opts)
             Mark()
             UI.RefreshAll()
         end
-        gtipText:SetText(label)
-        gtip:SetWidth(gtipText:GetStringWidth() + 14)
+        GH.gtipText:SetText(label)
+        gtip:SetWidth(GH.gtipText:GetStringWidth() + 14)
         gtip:ClearAllPoints()
         gtip:SetPoint("TOPLEFT", hit, "TOPLEFT", mx + 14, -(my + 16))
         gtip:Show()
@@ -1363,8 +1367,8 @@ function SD.New(parent, opts)
             Mark()
             UI.RefreshAll()
         end
-        gtipText:SetText(label)
-        gtip:SetWidth(gtipText:GetStringWidth() + 14)
+        GH.gtipText:SetText(label)
+        gtip:SetWidth(GH.gtipText:GetStringWidth() + 14)
         gtip:ClearAllPoints()
         gtip:SetPoint("TOPLEFT", hit, "TOPLEFT", mx + 14, -(my + 16))
         gtip:Show()
@@ -1564,7 +1568,7 @@ function SD.New(parent, opts)
                     if math.abs(ny) <= 8 then ny = 0 end
                 end
                 drag.resPos = { x = Round(nx), y = Round(ny) }
-                PaintMap()
+                MP.PaintMap()
             elseif not IsShiftKeyDown() then
                 x, y, vx, vy = Snapped(drag.key, x, y, r.w, r.h)
             end
@@ -1574,20 +1578,20 @@ function SD.New(parent, opts)
             ghost:Show()
             hov:Hide()
             if vx then
-                guideV:ClearAllPoints()
-                guideV:SetPoint("TOPLEFT", hit, "TOPLEFT", vx, 0)
-                guideV:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", vx, 0)
-                guideV:Show()
+                GH.guideV:ClearAllPoints()
+                GH.guideV:SetPoint("TOPLEFT", hit, "TOPLEFT", vx, 0)
+                GH.guideV:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", vx, 0)
+                GH.guideV:Show()
             else
-                guideV:Hide()
+                GH.guideV:Hide()
             end
             if vy then
-                guideH:ClearAllPoints()
-                guideH:SetPoint("TOPLEFT", hit, "TOPLEFT", 0, -vy)
-                guideH:SetPoint("TOPRIGHT", hit, "TOPRIGHT", 0, -vy)
-                guideH:Show()
+                GH.guideH:ClearAllPoints()
+                GH.guideH:SetPoint("TOPLEFT", hit, "TOPLEFT", 0, -vy)
+                GH.guideH:SetPoint("TOPRIGHT", hit, "TOPRIGHT", 0, -vy)
+                GH.guideH:Show()
             else
-                guideH:Hide()
+                GH.guideH:Hide()
             end
             return
         end
@@ -1610,7 +1614,7 @@ function SD.New(parent, opts)
         local hg = HandleAt(mx, my)
         PaintGrips(hg)
         if hg then
-            tvh:Hide()
+            GH.tvh:Hide()
             hov:Hide()
             SetHint(hg.kind == "bcorner"
                 and "Drag the corner to resize. A resource bar's width is shared by all of them. Esc or a right click cancels."
@@ -1622,20 +1626,20 @@ function SD.New(parent, opts)
         -- (T-288) a text under the cursor wins over the row it stands on
         local text = TextAt(mx, my)
         if text then
-            Put(tvh, text.x, text.y, text.w, text.h)
-            tvh:Show()
+            Put(GH.tvh, text.x, text.y, text.w, text.h)
+            GH.tvh:Show()
             hov:Hide()
             if text.btext then
-                tvh.label:SetText(BX.Label(text))
+                GH.tvh.label:SetText(BX.Label(text))
                 SetHint("Drag to move this text. Shift at release snaps it to a side. Esc or a right click cancels.")
             else
-                tvh.label:SetText(TEXT_NAME[text.key] or text.key)
+                GH.tvh.label:SetText(TEXT_NAME[text.key] or text.key)
                 SetHint(("Text positions are shared by every %s group, as on the Text tab: moving this moves them all."):format(
                     text.kind == "icons" and "icon" or "bar"))
             end
             return
         end
-        tvh:Hide()
+        GH.tvh:Hide()
         SetHint(nil)
         local row = RowAt(mx, my)
         if row then
@@ -1662,7 +1666,7 @@ function SD.New(parent, opts)
     -- T-291: the screen map's drag (the block of resource bars): the cursor on the map, snapped to its centre lines
     local function MapCursor()
         local x, y = GetCursorPosition()
-        local s, l, t = smap:GetEffectiveScale(), smap:GetLeft(), smap:GetTop()
+        local s, l, t = MP.smap:GetEffectiveScale(), MP.smap:GetLeft(), MP.smap:GetTop()
         if not (x and y and s and s > 0 and l and t) then return nil end
         return x / s - l, t - y / s
     end
@@ -1677,11 +1681,11 @@ function SD.New(parent, opts)
             if math.abs(cx - MAP_W / 2) <= SNAP then cx, snapX = MAP_W / 2, true end
             if math.abs(cy - MAP_H / 2) <= SNAP then cy, snapY = MAP_H / 2, true end
         end
-        local ms = MapScale()
+        local ms = MP.MapScale()
         d.resPos = { x = Round((cx - MAP_W / 2) / ms), y = Round(-(cy - MAP_H / 2) / ms) }
-        mapV:SetVertexColor(unpack(snapX and C.accent or { 1, 1, 1, 0.14 }))
-        mapH:SetVertexColor(unpack(snapY and C.accent or { 1, 1, 1, 0.14 }))
-        PaintMap()
+        MP.mapV:SetVertexColor(unpack(snapX and C.accent or { 1, 1, 1, 0.14 }))
+        MP.mapH:SetVertexColor(unpack(snapY and C.accent or { 1, 1, 1, 0.14 }))
+        MP.PaintMap()
     end
     hit:SetScript("OnUpdate", Update)
 
@@ -1701,45 +1705,45 @@ function SD.New(parent, opts)
             menu:CreateButton("Add bar group here", function() AddHere("extraBars", "bars", mx, my) end)
         end, { cursor = true })
     end
-    local PLUS_W, PLUS_H = 40, 22
+    PL.PLUS_W, PL.PLUS_H = 40, 22
     local plus = CreateFrame("Button", nil, hit)
-    plus:SetSize(PLUS_W, PLUS_H)
+    plus:SetSize(PL.PLUS_W, PL.PLUS_H)
     plus:SetFrameLevel(hit:GetFrameLevel() + 2)
     plus:Hide()
-    local plusDashes = {}
+    PL.plusDashes ={}
     do
         local function Seg(x, y, w, h)
             local t = UI.Tex(plus, "BORDER", C.dim)
             t:SetSize(w, h)
             t:SetPoint("TOPLEFT", x, -y)
-            plusDashes[#plusDashes + 1] = t
+            PL.plusDashes[#PL.plusDashes + 1] = t
         end
         local step = 4 + 3
-        for x = 0, PLUS_W - 1, step do
-            local w = math.min(4, PLUS_W - x)
+        for x = 0, PL.PLUS_W - 1, step do
+            local w = math.min(4, PL.PLUS_W - x)
             Seg(x, 0, w, 1)
-            Seg(x, PLUS_H - 1, w, 1)
+            Seg(x, PL.PLUS_H - 1, w, 1)
         end
-        for y = 0, PLUS_H - 1, step do
-            local h = math.min(4, PLUS_H - y)
+        for y = 0, PL.PLUS_H - 1, step do
+            local h = math.min(4, PL.PLUS_H - y)
             Seg(0, y, 1, h)
-            Seg(PLUS_W - 1, y, 1, h)
+            Seg(PL.PLUS_W - 1, y, 1, h)
         end
     end
-    local plusGlyph = UI.Text(plus, "+", 14, C.dim)
-    plusGlyph:SetPoint("CENTER", 0, 0)
-    local function PlusColour(c)
-        for _, t in ipairs(plusDashes) do t:SetColorTexture(c[1], c[2], c[3], c[4] or 1) end
-        plusGlyph:SetTextColor(c[1], c[2], c[3], c[4] or 1)
+    PL.plusGlyph =UI.Text(plus, "+", 14, C.dim)
+    PL.plusGlyph:SetPoint("CENTER", 0, 0)
+    function PL.PlusColour(c)
+        for _, t in ipairs(PL.plusDashes) do t:SetColorTexture(c[1], c[2], c[3], c[4] or 1) end
+        PL.plusGlyph:SetTextColor(c[1], c[2], c[3], c[4] or 1)
     end
     plus:SetScript("OnEnter", function(self)
-        PlusColour(C.accent)
+        PL.PlusColour(C.accent)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:SetText("Add a group")
         GameTooltip:Show()
     end)
     plus:SetScript("OnLeave", function()
-        PlusColour(C.dim)
+        PL.PlusColour(C.dim)
         GameTooltip:Hide()
     end)
     plus:SetScript("OnClick", function(self)
@@ -1754,14 +1758,14 @@ function SD.New(parent, opts)
             if key ~= "anchor" then low = math.max(low, r.y + r.h) end
         end
         for _, r in pairs(pvBars) do low = math.max(low, r.y + r.h) end
-        local y = math.min(low + 8, layH - PLUS_H)
+        local y = math.min(low + 8, layH - PL.PLUS_H)
         plus:ClearAllPoints()
-        plus:SetPoint("TOPLEFT", hit, "TOPLEFT", (layW - PLUS_W) / 2, -y)
-        plus.cx, plus.cy = layW / 2, y + PLUS_H / 2
+        plus:SetPoint("TOPLEFT", hit, "TOPLEFT", (layW - PL.PLUS_W) / 2, -y)
+        plus.cx, plus.cy = layW / 2, y + PL.PLUS_H / 2
         plus:Show()
     end
 
-    smap:SetScript("OnMouseDown", function(_, button)
+    MP.smap:SetScript("OnMouseDown", function(_, button)
         if not (work and Free()) then return end
         if button == "RightButton" then
             if drag then StopDrag(false) end
@@ -1770,8 +1774,8 @@ function SD.New(parent, opts)
         if button ~= "LeftButton" or drag then return end
         local mx, my = MapCursor()
         if not mx then return end
-        local p, ms = MapPos(), MapScale()
-        local bw, bh = BlockSize()
+        local p, ms = MP.MapPos(), MP.MapScale()
+        local bw, bh = MP.BlockSize()
         local gx, gy = mx - (MAP_W / 2 + p.x * ms), my - (MAP_H / 2 - p.y * ms)
         local outside = math.abs(gx) > math.max(4, bw * ms) / 2 or math.abs(gy) > math.max(3, bh * ms) / 2
         if outside then gx, gy = 0, 0 end            -- (a click beside the block: it jumps to the cursor)
@@ -1779,7 +1783,7 @@ function SD.New(parent, opts)
             resPos = { x = p.x, y = p.y } }
         KeysOn(true)
     end)
-    smap:SetScript("OnMouseUp", function(_, button)
+    MP.smap:SetScript("OnMouseUp", function(_, button)
         if button == "LeftButton" and drag and drag.kind == "map" then StopDrag(true) end
     end)
     hit:SetScript("OnMouseDown", function(_, button)
@@ -1805,7 +1809,7 @@ function SD.New(parent, opts)
                 local kind = BarKind(bar)
                 local start
                 if kind == "res" then
-                    local p = MapPos()
+                    local p = MP.MapPos()
                     start = { x = p.x, y = p.y }
                 end
                 drag = { key = bar, kind = kind, mx = mx, my = my, rect = pvBars[bar], moved = false, start = start }
@@ -2240,18 +2244,18 @@ function SD.New(parent, opts)
         local function SetRes(field, v)
             if not (work and Free()) then return end
             if type(work.resPos) ~= "table" then
-                local p = MapPos()
+                local p = MP.MapPos()
                 work.resPos = { x = p.x, y = p.y }
             end
             work.resPos[field] = v
             Mark()
         end
         g:Row(function() return "Block position X" end, function(cell)
-            return UI.Slider(cell, -halfW, halfW, 1, function() return Round((MapPos()).x) end,
+            return UI.Slider(cell, -halfW, halfW, 1, function() return Round((MP.MapPos()).x) end,
                 function(v) SetRes("x", v) end, 130)
         end, function() return Free() and work ~= nil end)
         g:Row(function() return "Block position Y" end, function(cell)
-            return UI.Slider(cell, -halfH, halfH, 1, function() return Round((MapPos()).y) end,
+            return UI.Slider(cell, -halfH, halfH, 1, function() return Round((MP.MapPos()).y) end,
                 function(v) SetRes("y", v) end, 130)
         end, function() return Free() and work ~= nil end)
         g:Buttons({
