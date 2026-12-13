@@ -370,24 +370,27 @@ end
 -- the slots: the first group of each list (g.cdmList), then the groups made by hand
 local function CaptureSlots(tag, k)
     local L = NS.Looks
-    local slots, idOf, groups, extras, seenRole = {}, {}, {}, 0, {}
+    local slots, idOf, groups, extras, seenRole, seenHand = {}, {}, {}, 0, {}, {}
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local g = NS.Group(gid)
         local st = g and g.style
         if type(st) == "table" and not NS.Layouts.IsExtraGroup(g) then
-            local role, id
+            local role, id, noBuild
             if MAIN[g.cdmList] then
                 if not seenRole[g.cdmList] then role, id = g.cdmList, g.cdmList; seenRole[g.cdmList] = true end
-            elseif g.cdmList == nil and (st.display == "icons" or st.display == "bars") then
+            elseif g.cdmList == nil and (st.display == "icons" or st.display == "bars") and not seenHand[st.display] then
+                -- the first group made by hand of each display: the look Apply gives such groups
+                seenHand[st.display] = true
                 extras = extras + 1
                 role, id = st.display == "icons" and "extraIcons" or "extraBars", "extra" .. extras
+                noBuild = true                   -- (a look to copy, not a group a build should make)
             end
             if role then
                 local style = Copy(st)
                 for key in pairs(L.SCALED) do
                     if not key:find(".", 1, true) then style[key] = Unscaled(style[key], k, key) end
                 end
-                slots[#slots + 1] = { id = id, role = role, display = st.display, style = style }
+                slots[#slots + 1] = { id = id, role = role, display = st.display, style = style, noBuild = noBuild }
                 idOf[gid] = id
                 groups[#groups + 1] = g
             end
@@ -516,6 +519,19 @@ local function RestyleExtra(snap, g, gid, slots, style, k)
     end
 end
 
+-- A group made by hand (no CDM list: buff bars, debuff bars, "+ New group", an import) takes the
+-- slot of its display, the chain GroupStyle uses (SlotFor). It keeps its own grow, icons per row,
+-- time format and place (noLayout; it is never laid out again), and takes the plain slot size (the
+-- Buffs / Utility size rules belong to the lists). Recorded in snap before it is written.
+local function RestyleHand(snap, g, gid, style, k)
+    local d = g.style.display
+    if d ~= "icons" and d ~= "bars" then return end      -- ("resources" groups that are not extras stay)
+    local slot = SlotFor(style, d)
+    if not slot then return end
+    snap.groups[#snap.groups + 1] = { gid = gid, g = g, style = g.style, copy = Copy(g.style) }
+    S.WriteSlot(g.style, { style = slot.style }, k, true)
+end
+
 -- the style of every group of the spec that has a slot for its role
 local function RestyleGroups(snap, tag, slots, k, noLayout, style)
     local L = NS.Looks
@@ -525,6 +541,8 @@ local function RestyleGroups(snap, tag, slots, k, noLayout, style)
         local slot = g and g.style and MAIN[g.cdmList] and slots[g.cdmList]
         if g and g.style and NS.Layouts.IsExtraGroup(g) then
             RestyleExtra(snap, g, gid, slots, style, k)
+        elseif g and g.style and g.cdmList == nil then
+            RestyleHand(snap, g, gid, style, k)
         elseif slot and SameClass(g, slot) then
             local rec = { gid = gid, g = g, style = g.style, copy = Copy(g.style), laid = NS.Layouts.IsLaid(g) }
             snap.groups[#snap.groups + 1] = rec
