@@ -5889,7 +5889,7 @@ local function Build()
     end
     local logo = UI.Text(side, "|cff4fc3f7Nairod|rCDM", 19, C.text)
     logo:SetPoint("LEFT", mark, "RIGHT", 9, 0)
-    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(NS.ADDON, "Version")
     local ver = UI.Text(side, "v" .. tostring(version or "?"), 10, C.faint)
     ver:SetPoint("BOTTOMLEFT", logo, "BOTTOMRIGHT", 7, 2)
 

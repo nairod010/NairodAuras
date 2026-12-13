@@ -213,8 +213,8 @@ local function Label(globalName, fallback)
 end
 
 local function Version()
-    local v = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")
-    if not v and GetAddOnMetadata then v = GetAddOnMetadata(ADDON, "Version") end
+    local v = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(NS.ADDON, "Version")
+    if not v and GetAddOnMetadata then v = GetAddOnMetadata(NS.ADDON, "Version") end
     return type(v) == "string" and v or ""
 end
 
