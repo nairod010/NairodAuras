@@ -375,8 +375,8 @@ local function BuildBar(key) return BuildBarOn(Anchor(key), key, true) end
 local function BuildPower() return BuildBar("power") end
 
 -- the class resource: one bordered segment per point
-local function BuildClass()
-    local F = Anchor("class")
+-- F: the object (R.frames.class, or a sample's: T-370)
+local function BuildClassOn(F)
     F.segs = F.segs or {}
     if not F.linesHolder then
         -- the lines (T-202): above the fill and any buff tint, under the text
@@ -393,6 +393,7 @@ local function BuildClass()
     end
     return F
 end
+local function BuildClass() return BuildClassOn(Anchor("class")) end
 
 local function Seg(F, i)
     local seg = F.segs[i]
@@ -602,7 +603,9 @@ end
 -- parent: the holder (its inner edge is where a line may stand); ox / span: the part of its
 -- width the lines cover; yIn: inset top and bottom; px: one screen pixel. Re-placed by R.Layout
 -- only (also when the plain maximum changes: UNIT_MAXPOWER queues a layout).
-local function LayoutLines(F, parent, cfg, plainMax, mod, ox, span, yIn, px)
+-- plain (T-370): a sample's lines: no colour curve is made, the place is kept on the object
+-- (o.place) for PaintSample's reached colour
+local function LayoutLines(F, parent, cfg, plainMax, mod, ox, span, yIn, px, plain)
     F.lineObjs = F.lineObjs or {}
     local objs = F.lineObjs
     local n = 0
@@ -614,6 +617,7 @@ local function LayoutLines(F, parent, cfg, plainMax, mod, ox, span, yIn, px)
             o.tex:SetTexture(WHITE)
             objs[n] = o
         end
+        if plain then o.place = L end
         local x = ox + math.floor(L.off / px + 0.5) * px - math.floor(L.width / 2) * px
         o.tex:ClearAllPoints()
         o.tex:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -yIn)
@@ -622,7 +626,7 @@ local function LayoutLines(F, parent, cfg, plainMax, mod, ox, span, yIn, px)
         o.tex:SetVertexColor(unpack(L.color))
         o.tex:Show()
         o.curve = nil
-        if L.reached and L.x and L.x > 0 then
+        if L.reached and L.x and L.x > 0 and not plain then
             -- (0, colour), (x, reached): the game picks the colour from the amount
             local ok, c = pcall(function()
                 local CU = C_CurveUtil
@@ -640,6 +644,7 @@ local function LayoutLines(F, parent, cfg, plainMax, mod, ox, span, yIn, px)
     for i = n + 1, #objs do
         objs[i].tex:Hide()
         objs[i].curve = nil
+        objs[i].place = nil
     end
 end
 
@@ -1144,6 +1149,28 @@ local function BuildPointTints(F, buffed, n, m, shown)
     tintEntries.classpt = list
 end
 
+-- the one bar: a slice frame per point, laid like the dividers (shared with the sample, T-370)
+local function LayoutSlices(F, n, W, bpx, px)
+    if F.look == "bar" and F.one then
+        F.slices = F.slices or {}
+        local inner = math.max(px, W - 2 * bpx)
+        for i = 1, n do
+            local fr = F.slices[i]
+            if not fr then
+                fr = CreateFrame("Frame", nil, F.anchor)
+                F.slices[i] = fr
+            end
+            local x0 = math.floor(inner * (i - 1) / n / px + 0.5) * px
+            local x1 = math.floor(inner * i / n / px + 0.5) * px
+            fr:ClearAllPoints()
+            fr:SetPoint("TOPLEFT", F.one.sb, "TOPLEFT", x0, 0)
+            fr:SetPoint("BOTTOMLEFT", F.one.sb, "BOTTOMLEFT", x0, 0)
+            fr:SetWidth(math.max(px, x1 - x0))
+        end
+        for i = n + 1, #F.slices do F.slices[i]:ClearAllPoints() end
+    end
+end
+
 -- Layout (R.Layout, out of combat): holders, the layers each point needs, curves when the
 -- settings changed, the buff slots. Nothing is made while no rule / charged / regen is set.
 local function LayoutPoints(F, s, pt, n, mod, W, bpx, px)
@@ -1170,25 +1197,7 @@ local function LayoutPoints(F, s, pt, n, mod, W, bpx, px)
         F.ruleHolder:SetAllPoints()
         F.ruleHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 5)
     end
-    -- the one bar: a slice frame per point, laid like the dividers
-    if F.look == "bar" and F.one then
-        F.slices = F.slices or {}
-        local inner = math.max(px, W - 2 * bpx)
-        for i = 1, n do
-            local fr = F.slices[i]
-            if not fr then
-                fr = CreateFrame("Frame", nil, F.anchor)
-                F.slices[i] = fr
-            end
-            local x0 = math.floor(inner * (i - 1) / n / px + 0.5) * px
-            local x1 = math.floor(inner * i / n / px + 0.5) * px
-            fr:ClearAllPoints()
-            fr:SetPoint("TOPLEFT", F.one.sb, "TOPLEFT", x0, 0)
-            fr:SetPoint("BOTTOMLEFT", F.one.sb, "BOTTOMLEFT", x0, 0)
-            fr:SetWidth(math.max(px, x1 - x0))
-        end
-        for i = n + 1, #F.slices do F.slices[i]:ClearAllPoints() end
-    end
+    LayoutSlices(F, n, W, bpx, px)
     -- curves, rebuilt only when what they depend on changed
     local parts = { tostring(key), tostring(n), tostring(mod), tostring(F.look), tostring(charged ~= nil), tostring(regen ~= nil) }
     for _, r in ipairs(always) do
@@ -2318,6 +2327,124 @@ local function LayoutDominionOn(F, s, cw, ch)
     return g
 end
 
+-- T-370: the power bar's and the class resource's looks, split out of R.Layout so the real bars
+-- and the options sample (R.StyleSample) lay themselves out with the same code. F: the object
+-- (R.frames.power / .class, or a sample's). Nothing here reads a unit value; the live tails
+-- (amount curves, lines, buff tints, per-point layers) stay in R.Layout.
+
+-- size (whole pixels), border, texture and text of the power bar at w x h; returns px, W, H, border
+local function LayoutPowerOn(F, s, w, h)
+    local px, W, H = NS.SegmentRow(F.anchor, w, h, 1, 1, s.border and s.borderSize or 0)
+    F.anchor:SetSize(W, H)
+    local pb = s.border and math.floor(s.borderSize + 0.5) * px or 0
+    StyleBordered(F.bar, s, W, H, pb, "power")
+    SetFont(F.text, s, s.fontSize)
+    F.text:ClearAllPoints()
+    local tp = s.power.textPos or "CENTER"
+    local tdx, tdy = TextOffset(s.power)
+    F.text:SetPoint(tp, F.bar.sb, tp, (tp == "LEFT" and 4 or (tp == "RIGHT" and -4 or 0)) + tdx, tdy)
+    return px, W, H, pb
+end
+
+-- the class resource's row of n points (mod raw units each) at w x h: row border, the one-bar
+-- look with its pixel dividers or the segments; sets F.n, F.mod, F.look; returns px, W, H
+local function LayoutClassOn(F, s, n, mod, w, h)
+    F.n, F.mod = n, mod
+    local bp = s.border and s.borderSize or 0
+    local px, W, H, segs, segH, top, shared = NS.SegmentRow(F.anchor, w, h, n, s.class.gap, bp)
+    F.anchor:SetSize(W, H)
+    -- gap 0: one border around the row, its colour making the dividers
+    if not F.rowBorder then
+        F.rowBorder = NS.Outline(F.anchor)
+        F.rowBorder:SetAllPoints()
+        F.rowBorder:SetTexture(WHITE)
+    end
+    local bpx = math.floor(bp + 0.5) * px
+    F.rowBorder:SetThickness(bpx)
+    F.rowBorder:SetShown(shared and bp > 0)
+    F.rowBorder:SetVertexColor(unpack(s.borderColor))
+    local own = shared and 0 or math.floor(bp + 0.5) * px
+    F.look = R.ClassLook()
+    if F.look == "bar" then
+        -- one bordered bar as big as the row, dividers between the points
+        for i = 1, #F.segs do F.segs[i]:Hide() end
+        F.rowBorder:Hide()
+        local one = One(F)
+        StyleBordered(one, s, W, H, bpx, "class")
+        one:ClearAllPoints()
+        one:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", 0, 0)
+        one:Show()
+        local c = s.class
+        local dpx = math.max(1, math.floor((tonumber(c.dividerWidth) or 1) + 0.5))
+        local col = (type(c.dividerColor) == "table" and c.dividerColor) or { 0, 0, 0, 1 }
+        local inner = math.max(px, W - 2 * bpx)
+        for i = 1, n - 1 do
+            local d = one.divs[i]
+            if not d then
+                -- on a frame above the per-point layers (T-210), under the lines
+                if not F.divHolder then
+                    F.divHolder = CreateFrame("Frame", nil, F.anchor)
+                    F.divHolder:SetAllPoints()
+                    F.divHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 28)
+                end
+                d = F.divHolder:CreateTexture(nil, "OVERLAY")
+                d:SetTexture(WHITE)
+                one.divs[i] = d
+            end
+            -- at i/n of the inner width, on whole pixels
+            local x = math.floor(inner * i / n / px + 0.5) * px - math.floor(dpx / 2) * px
+            d:ClearAllPoints()
+            d:SetPoint("TOPLEFT", one.sb, "TOPLEFT", x, 0)
+            d:SetPoint("BOTTOMLEFT", one.sb, "BOTTOMLEFT", x, 0)
+            d:SetWidth(dpx * px)
+            d:SetVertexColor(col[1] or 0, col[2] or 0, col[3] or 0, col[4] or 1)
+            d:Show()
+        end
+        for i = n, #one.divs do one.divs[i]:Hide() end
+        if F.divHolder then F.divHolder:Show() end
+    else
+        if F.one then F.one:Hide() end
+        -- the dividers sit on a frame of their own (above the per-point layers), not on
+        -- the one bar: leaving the one-bar look hides them with it (T-256)
+        if F.divHolder then F.divHolder:Hide() end
+        for i = 1, n do
+            local seg = Seg(F, i)
+            StyleBordered(seg, s, segs[i].w, segH, own, "class")
+            if shared and bpx > 0 then
+                -- the outline reaches out over the row's border: b-wide dividers
+                seg.border:ClearAllPoints()
+                seg.border:SetPoint("TOPLEFT", -bpx, bpx)
+                seg.border:SetPoint("BOTTOMRIGHT", bpx, -bpx)
+                seg.border:SetThickness(bpx)
+                seg.border:Show()
+            end
+            seg:ClearAllPoints()
+            seg:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", segs[i].x, -top)
+            seg:Show()
+        end
+        for i = n + 1, #F.segs do F.segs[i]:Hide() end
+    end
+    return px, W, H
+end
+
+-- font and place of the class text (the count)
+local function LayoutClassText(F, s)
+    SetFont(F.text, s, s.class.fontSize or s.fontSize)
+    F.text:ClearAllPoints()
+    local cp = s.class.textPos or "CENTER"
+    local cdx, cdy = TextOffset(s.class)
+    if cp == "ABOVE" then
+        F.text:SetPoint("BOTTOM", F.anchor, "TOP", cdx, 3 + cdy)
+    elseif cp == "OUTRIGHT" then
+        F.text:SetPoint("LEFT", F.anchor, "RIGHT", 4 + cdx, cdy)
+    elseif cp == "OUTLEFT" then
+        F.text:SetPoint("RIGHT", F.anchor, "LEFT", -4 + cdx, cdy)
+    else
+        F.text:SetPoint(cp, F.anchor, cp, (cp == "LEFT" and 4 or (cp == "RIGHT" and -4 or 0)) + cdx, cdy)
+    end
+    F.text:SetShown(s.class.showText == true)
+end
+
 local function LayoutDominion(s, show)
     local c = s.dominion
     local F = R.frames.dominion
@@ -2349,6 +2476,11 @@ end
 -- (PaintSouls, PaintDoom, SetPowerText, SetStaggerText, R.SoulsText, R.DominionText); the
 -- values are plain sample numbers: no game reads, no events, no timers. Every function
 -- is pcall-safe (an error goes to NS.Error; the result is then nil / no change).
+--
+-- T-370: the same three calls now cover the power bar and the class resource too, under the
+-- names R.NewSample / R.StyleSample / R.PaintSample (the *ExtraSample names are aliases of
+-- them, kept below); R.SampleText gives a sample's text. Everything below this block comment
+-- describes the extras; power and class are described at R.NewSample further down.
 --
 --   R.NewExtraSample(key, parent) -> obj | nil
 --       obj.anchor: unnamed root frame, a child of parent, shown. Pieces to hook:
@@ -2382,7 +2514,7 @@ local function SampleCall(what, f, ...)
     return unpack(r, 2)
 end
 
-function R.NewExtraSample(key, parent)
+local function NewExtraSample(key, parent)
     if not (EXTRA[key] and parent) then return nil end
     local F = MakeAnchor(key, parent, nil, false)
     SampleCall("extra sample", function()
@@ -2397,7 +2529,7 @@ function R.NewExtraSample(key, parent)
     return F
 end
 
-function R.StyleExtraSample(o, key, w, h)
+local function StyleExtraSample(o, key, w, h)
     if not (o and o.anchor and EXTRA[key] and NS.db) then return nil end
     local s = DB()
     local c = s[key]
@@ -2412,7 +2544,7 @@ function R.StyleExtraSample(o, key, w, h)
     return W, H
 end
 
-function R.PaintExtraSample(o, key, frac)
+local function PaintExtraSample(o, key, frac)
     if not (o and o.anchor and EXTRA[key] and NS.db) then return end
     SampleCall("extra sample paint", function()
         local s = DB()
@@ -2493,6 +2625,405 @@ function R.PaintExtraSample(o, key, frac)
     end)
 end
 
+----------------------------------------------------------------------------
+-- T-370: samples of the power bar and the class resource, and the one API for every bar.
+--   R.NewSample(key, parent) -> o | nil      key: "power" | "class" | an extra bar (souls, salvo,
+--       mana, stagger, doomwinds, dominion). o.anchor (the root frame, unnamed, a child of parent),
+--       o.text (the bar's text); class: o.segs[i] (each point's frame, .sb its fill), o.one (the
+--       one-bar look's bar). Pieces of the extras are described above.
+--   R.StyleSample(o, key, w, h[, n]) -> W, H | nil     the same layout code as the real bar
+--       (LayoutPowerOn / LayoutClassOn), from NS.db.resources at w x h (nil: the settings' size);
+--       class: n points (nil: what the real bar has). The sample is shown; nothing is queued.
+--   R.PaintSample(o, key, frac, opts)   frac 0..1; opts (all optional, plain numbers / colours):
+--       opts.buff = {r,g,b,a}     the fill takes this colour (a faked buff)
+--       opts.buffsUp = { [spellID] = true }   buffs counted as up for the per-point buff rules
+--       opts.charged = { 2, 4 } or { [2] = true }   charged combo points (default point 2)
+--       opts.partial = 0..1       the filling essence point's regen (default 0.5)
+--       opts.ready = 0..6         runes ready (default from frac)
+--   R.SampleText(key, value, max, cfg) -> string   the text a bar shows for these plain numbers
+-- The sample never reads a unit value: the amounts are frac times a plain maximum, and nothing
+-- goes through the real bars' frames, curves, tint slots or tables (R.frames, amt, tintEntries).
+-- Every call is pcall-safe (an error goes to NS.Error, the result is nil / no change).
+----------------------------------------------------------------------------
+
+local NO_OPTS = {}
+
+local function Frac(v)
+    return (type(v) == "number" and v == v) and math.max(0, math.min(1, v)) or 0
+end
+
+-- the class resource drawn for the spec (a feral druid's combo points show out of cat form too)
+local function SamplePT()
+    local pt = R.ClassPower()
+    if not pt then
+        local _, class = UnitClass("player")
+        if class == "DRUID" and SpecIndex() == 2 then pt = PT.ComboPoints end
+    end
+    return pt
+end
+
+-- the colour the amount steps give at cur (a plain number): the last step reached, else base
+local function StepColour(cfg, plainMax, mod, cur, base)
+    local col = base
+    for _, p in ipairs(R.StepPoints(cfg, plainMax, mod)) do
+        if p.x <= cur then col = p.color else break end
+    end
+    return col
+end
+
+local function AbbrevNum(v)
+    if AbbreviateNumbers then return AbbreviateNumbers(v) end
+    return tostring(math.floor(v + 0.5))
+end
+
+-- the lines take their reached colour once cur has reached them (the real bars: a curve)
+local function PaintLines(o, cur)
+    for _, ob in ipairs(o.lineObjs or {}) do
+        local L = ob.place
+        if L then
+            local col = (L.reached and L.x and L.x > 0 and cur >= L.x) and L.reached or L.color
+            ob.tex:SetVertexColor(col[1], col[2], col[3], col[4])
+        end
+    end
+end
+
+function R.SampleText(key, value, max, cfg)
+    local s = NS.db and DB()
+    cfg = cfg or (s and s[key])
+    if type(cfg) ~= "table" then cfg = {} end
+    value = (type(value) == "number" and value == value) and value or 0
+    max = (type(max) == "number" and max == max) and max or nil
+    if key == "power" or key == "mana" then
+        local token
+        if key == "mana" then token = "MANA" else token = select(2, UnitPowerType("player")) end
+        local mode = TextOf(nil, token, cfg.text or "auto")
+        if mode == "none" then return "" end
+        local pct = max and max > 0 and value / max * 100 or 0
+        if mode == "percent" then return ("%.0f%%"):format(pct) end
+        if mode == "both" then return ("%s  |cffb0b4bc%.0f%%|r"):format(AbbrevNum(value), pct) end
+        return AbbrevNum(value)
+    elseif key == "class" or key == "doomwinds" then
+        return tostring(math.floor(value + 0.0001))
+    elseif key == "souls" then
+        return R.SoulsText(cfg, math.floor(value + 0.5), max, true)
+    elseif key == "salvo" then
+        return R.SalvoText(cfg, math.floor(value + 0.5), max or R.SalvoMax())
+    elseif key == "stagger" then
+        return cfg.text == "none" and "" or AbbrevNum(value)
+    elseif key == "dominion" then
+        return R.DominionText(cfg, math.floor(value + 0.5), max or 7, true)
+    end
+    return ""
+end
+
+local function SampleFrame(key, parent)
+    local F = MakeAnchor(key, parent, nil, false)
+    if key == "power" then
+        BuildBarOn(F, key, false)
+        F.sb = F.bar.sb
+    else
+        BuildClassOn(F)
+    end
+    return F
+end
+
+function R.NewSample(key, parent)
+    if not parent then return nil end
+    if EXTRA[key] then return NewExtraSample(key, parent) end
+    if key ~= "power" and key ~= "class" then return nil end
+    local F = SampleCall("sample", SampleFrame, key, parent)
+    if not (F and (F.bar or F.segs)) then return nil end
+    return F
+end
+
+local function StylePower(o, w, h)
+    local s = DB()
+    local px, W, H, pb = LayoutPowerOn(o, s, tonumber(w) or s.power.width, tonumber(h) or s.power.height)
+    local ppt, token = UnitPowerType("player")
+    -- the maximum the real bar last knew (a plain number), else 100
+    local pmax = lastMax[ppt] or 100
+    o.ppt, o.token, o.pmax = ppt, token, pmax
+    LayoutLines(o, o.linesHolder, s.power, pmax, 1, 0, math.max(px, W - 2 * pb), 0, px, true)
+    o.anchor:Show()
+    return W, H
+end
+
+-- the per-point layers of a sample: plain-coloured bars over each point (no curves)
+local function SampleLayers(o, pt, n, mod, W, bpx, px)
+    local key = R.ClassKey(pt)
+    local pc = PointCfg(key)
+    local rules = NormRules(pc, n)
+    local fillRule, bgRule = false, false
+    for _, r in ipairs(rules) do
+        if r.which == "next" then bgRule = true else fillRule = true end
+    end
+    local charged = key == "ComboPoints" and pc and type(pc.charged) == "table" and pc.charged.on == true and pc.charged or nil
+    local regen = key == "Essence" and pc and type(pc.regen) == "table" and pc.regen.on == true and pc.regen or nil
+    if #rules == 0 and not charged and not regen then
+        HidePoints(o)
+        return
+    end
+    o.pts = o.pts or {}
+    if not o.ruleHolder then
+        o.chargeHolder = CreateFrame("Frame", nil, o.anchor)
+        o.chargeHolder:SetAllPoints()
+        o.chargeHolder:SetFrameLevel(o.anchor:GetFrameLevel() + 4)
+        o.ruleHolder = CreateFrame("Frame", nil, o.anchor)
+        o.ruleHolder:SetAllPoints()
+        o.ruleHolder:SetFrameLevel(o.anchor:GetFrameLevel() + 5)
+    end
+    LayoutSlices(o, n, W, bpx, px)
+    local tex = NS.Media.Fetch("statusbar", R.TextureOf("class"))
+    local lookKey = o.look == "bar" and "bar" or "seg"
+    local rc = charged and ColorOf(charged.color, 1)
+    for i = 1, n do
+        local region = PointRegion(o, i)
+        local P = o.pts[i]
+        if not P then P = { unders = {} } o.pts[i] = P end
+        P.ruleOn, P.underOn = region ~= nil and fillRule, region ~= nil and bgRule
+        P.cbOn, P.regenOn = region ~= nil and charged ~= nil, region ~= nil and regen ~= nil
+        for k, t in pairs(P.unders) do if k ~= lookKey then t:Hide() end end
+        if P.ruleOn then
+            if not P.rule then P.rule = NewPointBar(o.ruleHolder) end
+            P.rule:ClearAllPoints()
+            P.rule:SetAllPoints(region)
+            P.rule:SetStatusBarTexture(tex)
+        elseif P.rule then
+            P.rule:Hide()
+        end
+        if P.underOn then
+            local t = P.unders[lookKey]
+            if not t then
+                local owner = (o.look == "bar") and o.one.sb or region
+                t = owner:CreateTexture(nil, "BACKGROUND", nil, 1)
+                P.unders[lookKey] = t
+            end
+            t:SetTexture(tex)
+            t:SetTexCoord(0, 1, 0, 1)
+            t:ClearAllPoints()
+            t:SetAllPoints(region)
+        elseif P.unders[lookKey] then
+            P.unders[lookKey]:Hide()
+        end
+        if P.cbOn then
+            if not P.cb then P.cb = NewPointBar(o.chargeHolder) end
+            P.cb:ClearAllPoints()
+            P.cb:SetAllPoints(region)
+            P.cb:SetStatusBarTexture(tex)
+            P.cb:SetStatusBarColor(rc[1], rc[2], rc[3], rc[4])
+        elseif P.cb then
+            P.cb:Hide()
+        end
+        if P.regenOn then
+            if not P.regen then P.regen = NewPointBar(o.chargeHolder) end
+            P.regen:ClearAllPoints()
+            P.regen:SetAllPoints(region)
+            P.regen:SetStatusBarTexture(tex)
+            P.regen:SetMinMaxValues(0, 1000)
+        elseif P.regen then
+            P.regen:Hide()
+        end
+    end
+    for i = n + 1, #o.pts do
+        local P = o.pts[i]
+        P.ruleOn, P.underOn, P.cbOn, P.regenOn = false, false, false, false
+        if P.rule then P.rule:Hide() end
+        if P.cb then P.cb:Hide() end
+        if P.regen then P.regen:Hide() end
+        for _, t in pairs(P.unders) do t:Hide() end
+    end
+    o.ptsOn = true
+    o.regenCol = regen and ColorOf(regen.color, 1) or nil
+end
+
+local function StyleClass(o, w, h, n)
+    local s = DB()
+    local pt = SamplePT()
+    if not pt then return nil end
+    local n0, mod = Segments(pt)
+    if pt == PT.Runes then
+        n = 6
+    elseif type(n) == "number" and n == n then
+        n = math.max(1, math.min(10, math.floor(n)))
+    else
+        n = n0
+    end
+    o.pt = pt
+    local px, W, H = LayoutClassOn(o, s, n, mod, tonumber(w) or s.class.width, tonumber(h) or s.class.height)
+    local bpx = math.floor((s.border and s.borderSize or 0) + 0.5) * px
+    if pt ~= PT.Runes then
+        if o.look == "bar" then
+            LayoutLines(o, o.linesHolder, s.class, n, mod, bpx, math.max(px, W - 2 * bpx), bpx, px, true)
+        else
+            LayoutLines(o, o.linesHolder, s.class, n, mod, 0, W, 0, px, true)
+        end
+        SampleLayers(o, pt, n, mod, W, bpx, px)
+    else
+        HideLines(o)
+        HidePoints(o)
+    end
+    LayoutClassText(o, s)
+    o.anchor:Show()
+    return W, H
+end
+
+function R.StyleSample(o, key, w, h, n)
+    if not (o and o.anchor and NS.db) then return nil end
+    if EXTRA[key] then return StyleExtraSample(o, key, w, h) end
+    local W, H
+    if key == "power" and o.bar then
+        W, H = SampleCall("sample style", StylePower, o, w, h)
+    elseif key == "class" and o.segs then
+        W, H = SampleCall("sample style", StyleClass, o, w, h, n)
+    end
+    return W, H
+end
+
+local function PaintPower(o, s, frac, opts)
+    local c = s.power
+    local mx = o.pmax or 100
+    local cur = math.floor(frac * mx + 0.5)
+    local sb = o.bar.sb
+    sb:SetMinMaxValues(0, mx)
+    sb:SetValue(cur)
+    local base = (c.colorByType and o.token) and { PowerColor(o.token, o.ppt) } or c.color
+    local col = opts.buff or StepColour(c, mx, 1, cur, base)
+    sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
+    PaintLines(o, cur)
+    o.text:SetText(R.SampleText("power", cur, mx, c))
+end
+
+local function PaintRunes(o, s, frac, opts)
+    local r, g, b = ClassColor(PT.Runes)
+    if not s.class.colorByType then r, g, b = unpack(s.class.color) end
+    local ready = tonumber(opts.ready) or math.floor(frac * 6 + 0.5)
+    ready = math.max(0, math.min(6, math.floor(ready)))
+    local rc = R.RuneColours()
+    local k = 0
+    for i = 1, 6 do
+        local seg = o.segs[i]
+        if seg then
+            local sb = seg.sb
+            sb:SetMinMaxValues(0, 1)
+            if i <= ready then
+                sb:SetValue(1)
+                local c = rc and rc.ready
+                if c then sb:SetStatusBarColor(c[1], c[2], c[3], c[4]) else sb:SetStatusBarColor(r, g, b, 1) end
+            else
+                -- recharging: the soonest back is the furthest along
+                k = k + 1
+                sb:SetValue(math.max(0.1, 0.8 - 0.2 * (k - 1)))
+                local c = rc and ((k == 1 and rc.soonest) or rc.recharging)
+                if c then sb:SetStatusBarColor(c[1], c[2], c[3], c[4])
+                else sb:SetStatusBarColor(r * 0.55, g * 0.55, b * 0.55, 1) end
+            end
+        end
+    end
+    o.text:SetText(ready)
+end
+
+local function PaintClass(o, s, frac, opts)
+    local c = s.class
+    local pt, n, mod = o.pt, o.n, o.mod
+    if not (pt and n and mod) then return end
+    if pt == PT.Runes then return PaintRunes(o, s, frac, opts) end
+    -- the amount in the SetValue space: whole points, or (a display mod: shards) partial ones
+    local x = mod > 1 and frac * n * mod or math.floor(frac * n + 0.5)
+    local r, g, b = ClassColor(pt)
+    if not c.colorByType then r, g, b = unpack(c.color) end
+    if o.look == "bar" and o.one then
+        local sb = o.one.sb
+        sb:SetMinMaxValues(0, n * mod)
+        sb:SetValue(x)
+    else
+        for i = 1, n do
+            local sb = o.segs[i] and o.segs[i].sb
+            if sb then
+                sb:SetMinMaxValues((i - 1) * mod, i * mod)
+                sb:SetValue(x)
+            end
+        end
+    end
+    local col = opts.buff or StepColour(c, n, mod, x, { r, g, b, 1 })
+    ColourClassFill(o, col[1], col[2], col[3], col[4] or 1)
+    PaintLines(o, x)
+    if o.ptsOn and o.pts then
+        local key = R.ClassKey(pt)
+        local pcs = R.PointColours(PointCfg(key), n, mod, x, opts.buffsUp)
+        local set
+        if o.regenCol or key == "ComboPoints" then
+            set = {}
+            local list = opts.charged or { 2 }
+            for k, v in pairs(list) do
+                if v == true and type(k) == "number" then set[k] = true
+                elseif type(v) == "number" then set[v] = true end
+            end
+        end
+        local lookKey = o.look == "bar" and "bar" or "seg"
+        local nextI = math.floor(x / mod) + 1
+        local partial = Frac(opts.partial == nil and 0.5 or opts.partial)
+        for i = 1, n do
+            local P, pc = o.pts[i], pcs[i]
+            if P then
+                local lo, hi = (i - 1) * mod, i * mod
+                if P.ruleOn then
+                    local f = pc and pc.fill
+                    if f then
+                        P.rule:SetMinMaxValues(lo, hi)
+                        P.rule:SetValue(x)
+                        P.rule:SetStatusBarColor(f[1], f[2], f[3], f[4])
+                        P.rule:Show()
+                    else
+                        P.rule:Hide()
+                    end
+                end
+                if P.underOn then
+                    local t, bg = P.unders[lookKey], pc and pc.bg
+                    if t and bg then
+                        t:SetVertexColor(bg[1], bg[2], bg[3], bg[4])
+                        t:Show()
+                    elseif t then
+                        t:Hide()
+                    end
+                end
+                if P.cbOn then
+                    P.cb:SetMinMaxValues(lo, hi)
+                    P.cb:SetValue(x)
+                    P.cb:SetAlpha(set and set[i] and 1 or 0)
+                    P.cb:Show()
+                end
+                if P.regenOn then
+                    -- the point filling now shows its partial refill
+                    if i == nextI and i <= n and x < n * mod then
+                        local rg = o.regenCol
+                        P.regen:SetValue(partial * 1000)
+                        P.regen:SetStatusBarColor(rg[1], rg[2], rg[3], rg[4])
+                        P.regen:Show()
+                    else
+                        P.regen:Hide()
+                    end
+                end
+            end
+        end
+    end
+    o.text:SetText(R.SampleText("class", x / mod, n, c))
+end
+
+function R.PaintSample(o, key, frac, opts)
+    if not (o and o.anchor and NS.db) then return end
+    if EXTRA[key] then return PaintExtraSample(o, key, frac) end
+    frac = Frac(frac)
+    opts = type(opts) == "table" and opts or NO_OPTS
+    if key == "power" and o.bar then
+        SampleCall("sample paint", PaintPower, o, DB(), frac, opts)
+    elseif key == "class" and o.segs then
+        SampleCall("sample paint", PaintClass, o, DB(), frac, opts)
+    end
+end
+
+-- the T-250 names (Options calls them for the extra bars)
+R.NewExtraSample, R.StyleExtraSample, R.PaintExtraSample = R.NewSample, R.StyleSample, R.PaintSample
+
 function R.Layout()
     if not NS.db then return end
     local s = DB()
@@ -2500,11 +3031,8 @@ function R.Layout()
 
     local P = BuildPower()
     local pOn = s.power.enabled and R.SpecOn("power") and show
-    do  -- whole pixels, a border exactly borderSize pixels wide
-        local px, W, H = NS.SegmentRow(P.anchor, s.power.width, s.power.height, 1, 1, s.border and s.borderSize or 0)
-        P.anchor:SetSize(W, H)
-        local pb = s.border and math.floor(s.borderSize + 0.5) * px or 0
-        StyleBordered(P.bar, s, W, H, pb, "power")
+    do  -- whole pixels, a border exactly borderSize pixels wide (T-370: the shared LayoutPowerOn)
+        local px, W, H, pb = LayoutPowerOn(P, s, s.power.width, s.power.height)
         -- colour steps and lines (T-202), from plain numbers
         local ppt, ptoken = UnitPowerType("player")
         local pmax = PlainMaxOf(ppt)
@@ -2513,11 +3041,6 @@ function R.Layout()
         LayoutLines(P, P.linesHolder, s.power, pmax, 1, 0, math.max(px, W - 2 * pb), 0, px)
         BuildTints("power", s.power, P.bar.sb, { P.bar.sb }, pOn and true or false)
     end
-    SetFont(P.text, s, s.fontSize)
-    P.text:ClearAllPoints()
-    local tp = s.power.textPos or "CENTER"
-    local tdx, tdy = TextOffset(s.power)
-    P.text:SetPoint(tp, P.bar.sb, tp, (tp == "LEFT" and 4 or (tp == "RIGHT" and -4 or 0)) + tdx, tdy)
     P.anchor:SetShown(pOn)
 
     local F = BuildClass()
@@ -2526,81 +3049,7 @@ function R.Layout()
     local cOn = s.class.enabled and R.SpecOn("class") and show and pt ~= nil
     if pt then
         local n, mod = Segments(pt)
-        F.n, F.mod = n, mod
-        local bp = s.border and s.borderSize or 0
-        local px, W, H, segs, segH, top, shared = NS.SegmentRow(F.anchor, s.class.width, s.class.height, n, s.class.gap, bp)
-        F.anchor:SetSize(W, H)
-        -- gap 0: one border around the row, its colour making the dividers
-        if not F.rowBorder then
-            F.rowBorder = NS.Outline(F.anchor)
-            F.rowBorder:SetAllPoints()
-            F.rowBorder:SetTexture(WHITE)
-        end
-        local bpx = math.floor(bp + 0.5) * px
-        F.rowBorder:SetThickness(bpx)
-        F.rowBorder:SetShown(shared and bp > 0)
-        F.rowBorder:SetVertexColor(unpack(s.borderColor))
-        local own = shared and 0 or math.floor(bp + 0.5) * px
-        F.look = R.ClassLook()
-        if F.look == "bar" then
-            -- one bordered bar as big as the row, dividers between the points
-            for i = 1, #F.segs do F.segs[i]:Hide() end
-            F.rowBorder:Hide()
-            local one = One(F)
-            StyleBordered(one, s, W, H, bpx, "class")
-            one:ClearAllPoints()
-            one:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", 0, 0)
-            one:Show()
-            local c = s.class
-            local dpx = math.max(1, math.floor((tonumber(c.dividerWidth) or 1) + 0.5))
-            local col = (type(c.dividerColor) == "table" and c.dividerColor) or { 0, 0, 0, 1 }
-            local inner = math.max(px, W - 2 * bpx)
-            for i = 1, n - 1 do
-                local d = one.divs[i]
-                if not d then
-                    -- on a frame above the per-point layers (T-210), under the lines
-                    if not F.divHolder then
-                        F.divHolder = CreateFrame("Frame", nil, F.anchor)
-                        F.divHolder:SetAllPoints()
-                        F.divHolder:SetFrameLevel(F.anchor:GetFrameLevel() + 28)
-                    end
-                    d = F.divHolder:CreateTexture(nil, "OVERLAY")
-                    d:SetTexture(WHITE)
-                    one.divs[i] = d
-                end
-                -- at i/n of the inner width, on whole pixels
-                local x = math.floor(inner * i / n / px + 0.5) * px - math.floor(dpx / 2) * px
-                d:ClearAllPoints()
-                d:SetPoint("TOPLEFT", one.sb, "TOPLEFT", x, 0)
-                d:SetPoint("BOTTOMLEFT", one.sb, "BOTTOMLEFT", x, 0)
-                d:SetWidth(dpx * px)
-                d:SetVertexColor(col[1] or 0, col[2] or 0, col[3] or 0, col[4] or 1)
-                d:Show()
-            end
-            for i = n, #one.divs do one.divs[i]:Hide() end
-            if F.divHolder then F.divHolder:Show() end
-        else
-            if F.one then F.one:Hide() end
-            -- the dividers sit on a frame of their own (above the per-point layers), not on
-            -- the one bar: leaving the one-bar look hides them with it (T-256)
-            if F.divHolder then F.divHolder:Hide() end
-            for i = 1, n do
-                local seg = Seg(F, i)
-                StyleBordered(seg, s, segs[i].w, segH, own, "class")
-                if shared and bpx > 0 then
-                    -- the outline reaches out over the row's border: b-wide dividers
-                    seg.border:ClearAllPoints()
-                    seg.border:SetPoint("TOPLEFT", -bpx, bpx)
-                    seg.border:SetPoint("BOTTOMRIGHT", bpx, -bpx)
-                    seg.border:SetThickness(bpx)
-                    seg.border:Show()
-                end
-                seg:ClearAllPoints()
-                seg:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", segs[i].x, -top)
-                seg:Show()
-            end
-            for i = n + 1, #F.segs do F.segs[i]:Hide() end
-        end
+        LayoutClassOn(F, s, n, mod, s.class.width, s.class.height)    -- T-370: shared with the sample
     else
         F.anchor:SetSize(s.class.width, s.class.height)
         F.look = "segments"
@@ -2637,20 +3086,7 @@ function R.Layout()
         HidePoints(F)
         tintEntries.classpt = {}
     end
-    SetFont(F.text, s, s.class.fontSize or s.fontSize)
-    F.text:ClearAllPoints()
-    local cp = s.class.textPos or "CENTER"
-    local cdx, cdy = TextOffset(s.class)
-    if cp == "ABOVE" then
-        F.text:SetPoint("BOTTOM", F.anchor, "TOP", cdx, 3 + cdy)
-    elseif cp == "OUTRIGHT" then
-        F.text:SetPoint("LEFT", F.anchor, "RIGHT", 4 + cdx, cdy)
-    elseif cp == "OUTLEFT" then
-        F.text:SetPoint("RIGHT", F.anchor, "LEFT", -4 + cdx, cdy)
-    else
-        F.text:SetPoint(cp, F.anchor, cp, (cp == "LEFT" and 4 or (cp == "RIGHT" and -4 or 0)) + cdx, cdy)
-    end
-    F.text:SetShown(s.class.showText == true)
+    LayoutClassText(F, s)
     F.anchor:SetShown(cOn)
 
     -- Soul Fragments, extra mana, Stagger and Doom Winds: nothing is built while a bar is off
