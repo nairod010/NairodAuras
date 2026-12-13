@@ -317,8 +317,11 @@ function NS.CopyList(t)
     return out
 end
 
--- are two values equal, tables compared by content (same keys, equal values), deep
+-- are two values equal, tables compared by content (same keys, equal values), deep.
+-- For plain saved data only (settings, positions, id lists): == on a secret value errors, so
+-- never use it on aura, cooldown or power values.
 function NS.SameTable(a, b)
+    if a == b then return true end
     if type(a) ~= type(b) then return false end
     if type(a) ~= "table" then return a == b end
     for k, v in pairs(a) do

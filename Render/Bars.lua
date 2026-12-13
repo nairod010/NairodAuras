@@ -438,13 +438,7 @@ local function CreateBar(plain)
     return o
 end
 
-local function SetFont(fs, size, s)
-    local path = NS.Media.Fetch("font", s.font)
-    local outline = s.outline ~= "" and s.outline or nil
-    if not fs:SetFont(path, size, outline) then
-        if not fs:SetFont(STANDARD_TEXT_FONT, size, outline) then fs:SetFontObject("GameFontHighlightSmall") end
-    end
-end
+local function SetFont(fs, size, s) NS.Media.SetFont(fs, s.font, size, s.outline) end
 
 -- Puts a text where the global text layout says. entry = { pos, x, y };
 -- region: what it sits on (the bar's fill or the icon).

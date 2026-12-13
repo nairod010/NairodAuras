@@ -174,6 +174,16 @@ function M.Fetch(kind, name)
     return M.BUILTIN[kind][1][2]
 end
 
+-- Gives a FontString a font: the bundled / LibSharedMedia font called `name`, else the game's
+-- STANDARD_TEXT_FONT, else GameFontHighlightSmall's own, so it always has one before SetText
+-- ("" and nil outline both mean none). Allocates nothing: it is called for every bar's texts.
+function M.SetFont(fs, name, size, outline)
+    if outline == "" then outline = nil end
+    if fs:SetFont(M.Fetch("font", name), size, outline) then return end
+    if fs:SetFont(STANDARD_TEXT_FONT, size, outline) then return end
+    fs:SetFontObject("GameFontHighlightSmall")
+end
+
 -- sorted names: the game's and the addon's first, then other addons'
 function M.List(kind)
     local out, seen = {}, {}
