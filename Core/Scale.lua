@@ -180,6 +180,10 @@ function S.ToBuffs(style)
     local h = style.iconHeight or style.iconSize or 36
     SetIconSize(style, S.BuffSize(math.max(w, h)))
 end
+-- The size of an icon style: its longer side (width and height, else iconSize, else 36).
+function S.IconSizeOf(style)
+    return math.max(style.iconWidth or style.iconSize or 36, style.iconHeight or style.iconSize or 36)
+end
 function S.FromBuffs(style)
     local w = style.iconWidth or style.iconSize or 36
     local h = style.iconHeight or style.iconSize or 36

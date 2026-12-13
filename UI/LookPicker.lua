@@ -110,6 +110,82 @@ end
 
 function P.CardInput(style) return IconStyleOf(style), ResOf(style) end
 
+-- a scaled size's key: "souls.height" / "salvo.width" ... scale like "height" / "width" (the Styles keys scale at Apply)
+function P.ScaleKey(key)
+    if type(key) ~= "string" then return key end
+    if NS.Looks.SCALED[key] then return key end
+    if key:find("%.height$") then return "height" end
+    if key:find("%.width$") then return "width" end
+    return key
+end
+
+-- (T-378) a style (stored, k = 1) as the preview of the welcome window draws it, mapped as the Style
+-- designer's layout does (its LayoutCall) without the editor-only parts (places, grow, extras, widths, texts):
+-- icons from the Essential slot, else Utility (a step bigger, as the build makes them), else Buffs; the
+-- Utility step and the Buffs sizes from their slots; the bars slot; res / cast / gcd as scaled copies at the
+-- screen factor k (a key such as "souls.height" scales like "height"). Returns the style table
+-- { icons, bars, res, cast, gcd } and what the style says of the places: { castPlace, castPos, gcdOn,
+-- power } (nil where it says nothing; power is false when its res["power.enabled"] is off).
+function P.LayoutStyle(style, k)
+    local L, S = NS.Looks, NS.Styles
+    k = k or L.ScreenFactor()
+    local function Shown(v, key)
+        if type(v) == "number" and L.SCALED[key] then return L.Scaled(v, k, key) end
+        return v
+    end
+    local function Slot(slot, display)
+        local st = L.StyleFor("clean", display)
+        for key, v in pairs(type(slot) == "table" and slot.style or {}) do
+            st[key] = type(v) == "table" and NS.CopyTable(v) or v
+        end
+        for key in pairs(L.SCALED) do
+            if not key:find(".", 1, true) and type(st[key]) == "number" then st[key] = Shown(st[key], key) end
+        end
+        st.display = display
+        return st
+    end
+    local function Scaled(t)
+        local out = {}
+        for key, v in pairs(t or {}) do
+            if type(v) == "table" then out[key] = NS.CopyTable(v) else out[key] = Shown(v, P.ScaleKey(key)) end
+        end
+        return out
+    end
+    local by = S.SlotsByRole(style)
+    local ess, utl, buf, trk = by.essential, by.utility, by.buffs, by.bars
+    local iconsOf = (ess and ess.display == "icons" and ess) or (utl and utl.display == "icons" and utl)
+        or (buf and buf.display == "icons" and buf) or nil
+    local Size = NS.Scale.IconSizeOf
+    local si
+    if iconsOf then
+        si = Slot(iconsOf, "icons")
+        if iconsOf == ess then
+            if utl and utl.display == "icons" then si.utilityStep = math.max(0, Size(si) - Size(Slot(utl, "icons"))) end
+        elseif iconsOf == utl then
+            si.utilityStep = L.UtilityStep(k)
+            L.SetIconSize(si, Size(si) + si.utilityStep)
+        end
+        if buf and buf.display == "icons" then
+            local b = Slot(buf, "icons")
+            si.buffW, si.buffH = b.iconWidth or b.iconSize, b.iconHeight or b.iconSize
+        end
+    else
+        si = L.StyleFor("clean", "icons")
+    end
+    local clean = L.Get("clean").data
+    local res = ResOf(style)
+    local out = {
+        icons = si, bars = trk and Slot(trk, "bars") or L.StyleFor("clean", "bars"),
+        res = Scaled(res), cast = Scaled(style.cast or clean.cast), gcd = Scaled(style.gcd or clean.gcd),
+    }
+    local power = res["power.enabled"] ~= false
+    return out, {
+        castPlace = style.castPlace,
+        castPos = (style.castPlace == "free" and type(style.castPos) == "table") and style.castPos or nil,
+        gcdOn = style.gcdOn, power = power,
+    }
+end
+
 -- the style a card key stands for (a copy), or nil
 function P.StyleFor(key)
     local S = NS.Styles
