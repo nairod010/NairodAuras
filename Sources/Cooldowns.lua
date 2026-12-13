@@ -225,7 +225,14 @@ local function Check(bar, id, test)
                 local p = prof
                 local t0 = p and dps()
                 bar:FeedCooldown(dur, charges.cooldownStartTime, charges.cooldownDuration)
-                if p then p.feeds = p.feeds + (dps() - t0) end
+                if p then
+                    p.feeds = p.feeds + (dps() - t0)
+                    if PlainNum(charges.cooldownStartTime) and PlainNum(charges.cooldownDuration) then
+                        p.fplain = p.fplain + 1
+                    else
+                        p.fsecret = p.fsecret + 1
+                    end
+                end
             end
             return "cooldown"
         end
@@ -248,7 +255,10 @@ local function Check(bar, id, test)
                 local p = prof
                 local t0 = p and dps()
                 bar:FeedCooldown(dur, st, ln)
-                if p then p.feeds = p.feeds + (dps() - t0) end
+                if p then
+                    p.feeds = p.feeds + (dps() - t0)
+                    if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 end
+                end
                 if plain then
                     bar.cdSigState, bar.cdSigId, bar.cdSigStart, bar.cdSigLen = "cd", id, st, ln
                     bar.cdSigCfg, bar.cdSigSwap = bar.cfg, SwapKey(bar)
@@ -470,13 +480,16 @@ C.updates, C.updatesSince = 0, GetTime()
 -- gives them: bar.cdWant), every bar the game has not answered yet, and, by the flags the event
 -- sets, the bars that are running (a cooldown that may have been cut or reset; a swap-only glow)
 -- and the bars with charges.
-local selRunning, selCharges = false, false
+-- (T-415) selWide: also the bars the game has not answered yet. selRunning (only an override event
+-- sets it): the running and swap-glow bars. An event that names no spell (uncertain) asks for the
+-- named bars, the charge bars and the unanswered ones; the running bars wait for the follow-up pass.
+local selRunning, selCharges, selWide = false, false, false
 
 local function Wants(bar)
     if bar.cdWant then return true end
     local st = C.state[bar]
     -- a bar the game has not answered yet: only the passes that look wide ask for it
-    if st == nil then return selRunning end
+    if st == nil then return selWide end
     if selRunning and (st == "cooldown" or bar.swapGate) then return true end
     if selCharges and bar.cdCharges then return true end
     return false
@@ -584,8 +597,10 @@ end
 --            index lists for it
 --   uncertain  SPELL_UPDATE_COOLDOWN with no plain spell, or with a cooldown category (a shared
 --            cooldown: other spells may be on it), and PET_BAR_UPDATE_COOLDOWN: the named bars, the
---            bars that are running and the bars with charges now; a ready bar that shares the
---            cooldown is looked at by the follow-up pass at the next 0.5 s tick
+--            bars with charges and the unanswered bars now (T-415: not the running bars: their start
+--            and length are secret in combat, so each read is a full feed). A running bar that was
+--            reset or cut by an event naming no spell, and a ready bar that shares the cooldown, are
+--            looked at by the follow-up pass at the next 0.5 s tick
 --   charges  SPELL_UPDATE_CHARGES: the bars with charges (C.event tells the two-charge rule)
 --   override SPELL_UPDATE_ICON / COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED: the overrides are asked
 --            again (one pcall per bar), the bars whose override changed, the named bars, the
@@ -643,13 +658,13 @@ ev:SetScript("OnUpdate", function(_, dt)
             else
                 if stale then Reindex() end
                 MarkIds(passIds)
-                selRunning, selCharges = unc or ovr, unc or charges
+                selRunning, selCharges, selWide = ovr, unc or charges, unc or ovr
                 local want = false
                 for _, bar in ipairs(C.bars) do
                     if Wants(bar) then want = true break end
                 end
                 if want then C.UpdateAll("soft", true) end
-                selRunning, selCharges = false, false
+                selRunning, selCharges, selWide = false, false, false
                 if ids then K.ids = K.ids + 1 end
                 if unc then K.uncertain = K.uncertain + 1 followUp = true end
                 if charges then K.charges = K.charges + 1 end

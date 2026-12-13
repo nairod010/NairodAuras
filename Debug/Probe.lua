@@ -503,7 +503,7 @@ local function StartTiming()
     T.cost = TimerCost()
     -- (T-413) the cooldown pass split (plain numbers added up inside Cooldowns.lua while this is set) and
     -- the causes counters at the start (the window prints the difference)
-    T.cdp = { reindex = 0, reads = 0, nreads = 0, feeds = 0, bars = 0, nbars = 0, passes = 0, total = 0 }
+    T.cdp = { reindex = 0, reads = 0, nreads = 0, feeds = 0, bars = 0, nbars = 0, passes = 0, total = 0, fplain = 0, fsecret = 0 }
     T.cdcause0 = {}
     local CDm = NS.Cooldowns
     if CDm and type(CDm.causes) == "table" then
@@ -624,6 +624,8 @@ local function PrintWindow(print, now)
         else
             print("  cooldown passes: none in the window")
         end
+        -- (T-415) were the start / length of the fed cooldowns readable: only a plain one can be skipped
+        print(string.format("  cooldown feeds: plain %d, secret %d", cp.fplain or 0, cp.fsecret or 0))
     end
     print(string.format("  timed total: %.4f ms/frame; worst frame %.3f ms; frames over 0.5 ms: %d, over 1 ms: %d",
         T.outer / frames, T.worst, T.over05, T.over1))
