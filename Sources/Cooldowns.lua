@@ -496,6 +496,7 @@ end
 -- The game announces cooldown changes; a short sweep twice a second catches a
 -- cooldown that ends without an event while any bar is running.
 local ev = CreateFrame("Frame")
+C.frame = ev   -- (T-412) read by Debug/Probe.lua
 -- pet abilities report their cooldowns with the pet bar's events
 for _, e in ipairs({ "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
     "PET_BAR_UPDATE_COOLDOWN", "PET_BAR_UPDATE", "UNIT_PET",
