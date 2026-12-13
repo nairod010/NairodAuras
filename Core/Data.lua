@@ -172,13 +172,13 @@ local function AutoGroup(cfg, tag)
     order[#order + 1] = id
     -- The new group's own style (NewGroup made it a copy: NS.DEFAULTS.style itself
     -- is never touched) gets the sizes of this screen, as a setup's groups do
-    -- (UI/Looks.lua loads after this file: looked up now). Only once the player is
+    -- (Core/Scale.lua loads after this file: looked up now). Only once the player is
     -- in the world: before that the saved UI scale may not be on yet and the
     -- height could be wrong; such a group keeps the plain defaults, as before.
     -- Groups that come with a style (import, copy, undo) never pass here.
-    local looks, g = NS.Looks, db().groups[id]
-    if looks and looks.ScaleStyle and g and type(g.style) == "table" and IsLoggedIn and IsLoggedIn() then
-        looks.ScaleStyle(g.style)
+    local g = db().groups[id]
+    if g and type(g.style) == "table" and IsLoggedIn and IsLoggedIn() then
+        NS.Scale.ScaleStyle(g.style)
     end
     return id
 end

@@ -8,6 +8,8 @@
 # Core
 Core\Core.lua
 Core\Data.lua
+Core\Scale.lua
+Core\Transfer.lua
 Core\Position.lua
 # Media
 Media\Files.lua
