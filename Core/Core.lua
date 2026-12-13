@@ -1177,6 +1177,7 @@ local baseDebug = NS.Debug
 function NS.Debug()
     baseDebug()
     NS.Print(NS.GuideDebugLine())
+    if NS.SettingsDebugLine then NS.Print(NS.SettingsDebugLine()) end   -- (T-357) Core/Settings.lua: sets, flushes, ms
     if #NS.errors == 0 then
         NS.Print("no errors recorded")
         return
