@@ -2320,6 +2320,14 @@ function INIT.powertint(button, box, key, e)
     FirstStyle("powertint", button, box, key, e)
 end
 
+-- T-299: the fill texture of a resource overlay: its bar's own texture (Resources.lua R.TextureOf,
+-- e.key = "power" | "mana" | "classpt" | "salvo"), else the shared one. A plain name, set on restyle.
+local function ResTexture(e)
+    local R = NS.Resources
+    local name = R and R.TextureOf and R.TextureOf(e.key)
+    return name or NS.db.resources.texture
+end
+
 function STYLE.powertint(button, p, e)
     local fills = e.fills
     if type(fills) ~= "table" or not fills[1] or not e.anchor then return end
@@ -2329,7 +2337,7 @@ function STYLE.powertint(button, p, e)
     -- base fill +0, the first buff on top: +10 + (count - priority); the lines are at +30.
     -- Per-point buff rules (e.levelBase 20) sit above the whole-bar buff colours.
     button:SetFrameLevel(fills[1]:GetFrameLevel() + (e.levelBase or 10) + math.max(0, (e.count or 1) - (e.prio or 1)))
-    local tex = NS.Media.Fetch("statusbar", NS.db.resources.texture)
+    local tex = NS.Media.Fetch("statusbar", ResTexture(e))
     local c = e.color or { 1, 1, 1, 1 }
     for i, fill in ipairs(fills) do
         local sb = p.bars[i]
@@ -2393,7 +2401,7 @@ function STYLE.salvo(button, p, e)
     p.text:SetFrameLevel(button:GetFrameLevel() + 3)
     p.sb:ClearAllPoints()
     p.sb:SetAllPoints(ref)
-    p.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", NS.db.resources.texture))
+    p.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", ResTexture(e)))
     local c = e.color or { 1, 1, 1, 1 }
     p.sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
     p.sb:SetAlpha(e.shown == false and 0 or 1)

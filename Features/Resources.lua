@@ -250,8 +250,21 @@ local function Bordered(parent)
     return f
 end
 
--- b: the border in UI units (already a whole number of pixels)
-local function StyleBordered(f, s, w, h, b)
+-- T-296: the fill texture of a resource bar: the bar's own `texture` (resources[key].texture, an LSM
+-- statusbar name) when it is set and not "", else the shared resources.texture. key: "power", "class"
+-- ("classpt", the class bar's per-point layers, is the same), "mana", "stagger", "souls", "salvo",
+-- "doomwinds" or "dominion". Nothing is saved by default: nil means "the shared texture".
+function R.TextureOf(key)
+    local s = DB()
+    if key == "classpt" then key = "class" end
+    local c = key and s and s[key]
+    local t = type(c) == "table" and c.texture or nil
+    if type(t) == "string" and t ~= "" then return t end
+    return s and s.texture
+end
+
+-- b: the border in UI units (already a whole number of pixels); key: the bar (R.TextureOf)
+local function StyleBordered(f, s, w, h, b, key)
     f:SetSize(math.max(1, w), math.max(1, h))
     f.border:ClearAllPoints()
     f.border:SetAllPoints()
@@ -261,7 +274,7 @@ local function StyleBordered(f, s, w, h, b)
     f.sb:ClearAllPoints()
     f.sb:SetPoint("TOPLEFT", b, -b)
     f.sb:SetPoint("BOTTOMRIGHT", -b, b)
-    f.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
+    f.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", key and R.TextureOf(key) or s.texture))
     f.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
     f.bg:SetVertexColor(unpack(s.bgColor))
 end
@@ -692,7 +705,9 @@ end
 -- hands the entries to the container when they changed (a signature of the plain parts)
 local function PublishTints()
     -- the texture is part of the signature: the tint bars take it when the slots are styled
+    -- (the bars' own textures too: T-296)
     local parts, flat = { "tex:" .. tostring(NS.db and NS.db.resources and NS.db.resources.texture) }, {}
+    for _, key in ipairs({ "power", "mana", "class", "salvo" }) do parts[#parts + 1] = key .. "=" .. tostring(R.TextureOf(key)) end
     for _, key in ipairs({ "power", "mana", "class", "classpt", "salvo" }) do
         for _, e in ipairs(tintEntries[key] or {}) do
             local c = e.color
@@ -1193,7 +1208,7 @@ local function LayoutPoints(F, s, pt, n, mod, W, bpx, px)
     F.ptSig = sig
     -- the base fill's own texture (R.Layout styles it from the ROOT settings: `s` here is the
     -- class table, which has none, so it must not be read from it); fetched on every layout
-    local tex = NS.Media.Fetch("statusbar", DB().texture)
+    local tex = NS.Media.Fetch("statusbar", R.TextureOf("class"))
     local lookKey = F.look == "bar" and "bar" or "seg"
     for i = 1, n do
         local region = PointRegion(F, i)
@@ -1588,7 +1603,7 @@ local function LayoutBarOn(E, key, s, cw, ch)
     local px, W, H = NS.SegmentRow(E.anchor, cw, ch, 1, 1, s.border and s.borderSize or 0)
     E.anchor:SetSize(W, H)
     local b = s.border and math.floor(s.borderSize + 0.5) * px or 0
-    StyleBordered(E.bar, s, W, H, b)
+    StyleBordered(E.bar, s, W, H, b, key)
     SetFont(E.text, s, s.fontSize)
     E.text:ClearAllPoints()
     local ep = c.textPos or "CENTER"
@@ -1885,7 +1900,7 @@ local function BuildSalvo(F, c, s, shown)
     e.text, e.textPos, e.tdx, e.tdy = text, c.textPos or "CENTER", tdx, tdy
     -- everything the slot's look depends on that PublishTints does not already see
     e.csig = ("%d|%s|%s|%s|%.1f|%.1f|%s|%s|%s|%s"):format(max, tostring(e.ease), text, e.textPos, tdx, tdy,
-        tostring(s.texture), tostring(s.font), tostring(s.fontSize), tostring(s.outline))
+        tostring(R.TextureOf("salvo")), tostring(s.font), tostring(s.fontSize), tostring(s.outline))
     -- the bar's own fill stays empty: the slot's bar draws over it while the buff is up
     F.bar.sb:SetMinMaxValues(0, 1)
     F.bar.sb:SetValue(0)
@@ -2274,7 +2289,7 @@ local function LayoutDominionOn(F, s, cw, ch)
             seg.timedStart = nil
             seg:Hide()
         else
-            StyleBordered(seg, s, segs[i].w, segH, own)
+            StyleBordered(seg, s, segs[i].w, segH, own, "dominion")
             if shared and bpx > 0 then
                 seg.border:ClearAllPoints()
                 seg.border:SetPoint("TOPLEFT", -bpx, bpx)
@@ -2290,7 +2305,7 @@ local function LayoutDominionOn(F, s, cw, ch)
     end
     -- the portal's strip under the segments: as wide as the bar, a segment's look
     -- (its own border even at gap 0), the bar's texture with colorTimer inside
-    StyleBordered(F.strip, s, W, g.timerH, bpx)
+    StyleBordered(F.strip, s, W, g.timerH, bpx, "dominion")
     F.strip:ClearAllPoints()
     F.strip:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", 0, -g.timerY)
     F.strip:Show()
@@ -2493,7 +2508,7 @@ function R.Layout()
         local px, W, H = NS.SegmentRow(P.anchor, s.power.width, s.power.height, 1, 1, s.border and s.borderSize or 0)
         P.anchor:SetSize(W, H)
         local pb = s.border and math.floor(s.borderSize + 0.5) * px or 0
-        StyleBordered(P.bar, s, W, H, pb)
+        StyleBordered(P.bar, s, W, H, pb, "power")
         -- colour steps and lines (T-202), from plain numbers
         local ppt, ptoken = UnitPowerType("player")
         local pmax = PlainMaxOf(ppt)
@@ -2536,7 +2551,7 @@ function R.Layout()
             for i = 1, #F.segs do F.segs[i]:Hide() end
             F.rowBorder:Hide()
             local one = One(F)
-            StyleBordered(one, s, W, H, bpx)
+            StyleBordered(one, s, W, H, bpx, "class")
             one:ClearAllPoints()
             one:SetPoint("TOPLEFT", F.anchor, "TOPLEFT", 0, 0)
             one:Show()
@@ -2575,7 +2590,7 @@ function R.Layout()
             if F.divHolder then F.divHolder:Hide() end
             for i = 1, n do
                 local seg = Seg(F, i)
-                StyleBordered(seg, s, segs[i].w, segH, own)
+                StyleBordered(seg, s, segs[i].w, segH, own, "class")
                 if shared and bpx > 0 then
                     -- the outline reaches out over the row's border: b-wide dividers
                     seg.border:ClearAllPoints()
