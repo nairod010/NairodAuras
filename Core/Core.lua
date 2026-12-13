@@ -597,10 +597,10 @@ end
 
 -- /mab probe | perf | docs (Debug/Probe.lua). Loads the part only if the tool is not there.
 function NS.RunProbe(cmd)
-    local run = (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf)
+    local run = (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
         or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
     if not run and NS.EnsureOptions() then
-        run = (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf)
+        run = (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
             or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
     end
     if not run then
@@ -1076,6 +1076,8 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "perf" then
         -- times our rebuild and layout passes (out of combat); see Debug/Probe.lua
         NS.RunProbe("perf")
+    elseif msg == "perf start" then
+        NS.RunProbe("perfstart")
     elseif msg == "docs" then
         NS.RunProbe("docs")
     elseif msg == "trace" then
