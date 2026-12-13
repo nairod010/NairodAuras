@@ -54,6 +54,48 @@ local GROW_TEXT = { RIGHT = "Grows right", LEFT = "Grows left", CENTER = "Grows 
     UP = "Grows up", DOWN = "Grows down" }
 local function Inside(x, y, w, h, mx, my) return mx >= x and mx <= x + w and my >= y and my <= y + h end
 
+-- T-297: the bars with a texture of their own in "Each bar" (a resource bar's is res["key.texture"]; cast and gcd
+-- keep theirs in work.cast / work.gcd), and whether the spec played shows each one
+local TEX_BARS = { { key = "power", label = "Power bar" }, { key = "class", label = "Class resource" },
+    { key = "mana", label = "Extra mana bar" }, { key = "stagger", label = "Stagger" },
+    { key = "souls", label = "Soul Fragments" }, { key = "salvo", label = "Arcane Salvo" },
+    { key = "doomwinds", label = "Doom Winds" }, { key = "dominion", label = "Dominion of Argus" },
+    { key = "cast", label = "Cast bar" }, { key = "gcd", label = "GCD bar" } }
+local TEX_ROWS = math.ceil(#TEX_BARS / 2)
+local TEX_HAS = { class = "ClassPower", mana = "HasExtraMana", stagger = "HasStagger", souls = "HasSouls",
+    salvo = "HasSalvo", doomwinds = "HasDoomWinds", dominion = "HasDominion" }
+local function TexBarHas(key)
+    local fn = TEX_HAS[key]
+    if not fn then return true end                  -- (power, cast and GCD: always)
+    local R = NS.Resources
+    if not (R and R[fn]) then return false end
+    local ok, v = pcall(R[fn])
+    return ok and v ~= nil and v ~= false
+end
+
+-- T-298: the resource bars' widths (one for all), and their texts: the field that says whether the text shows
+-- ("<bar>.text" / "class.showText" / "dominion.count"), the mode that shows it, and which have a side
+local RES_WIDTH_BARS = { "power", "class", "mana", "stagger", "souls", "salvo", "doomwinds", "dominion" }
+local TEXT_POS_BARS = { power = true, class = true, mana = true, stagger = true, souls = true, salvo = true }
+local TEXT_BARS = { { key = "power", label = "Power bar" }, { key = "class", label = "Class resource" },
+    { key = "mana", label = "Extra mana bar" }, { key = "stagger", label = "Stagger" },
+    { key = "souls", label = "Soul Fragments" }, { key = "salvo", label = "Arcane Salvo" },
+    { key = "dominion", label = "Dominion of Argus" } }
+local TEXT_ON = { power = "auto", mana = "auto", stagger = "value", souls = "full", salvo = "full", class = true,
+    dominion = "both" }
+local TEXT_OFF = { class = false, dominion = "none" }          -- (the others: "none")
+local function TextField(bar)
+    return bar == "class" and "class.showText" or (bar == "dominion" and "dominion.count" or (bar .. ".text"))
+end
+-- a scaled size's key: "souls.height" / "salvo.width" ... scale like "height" / "width" (the Styles keys scale at Apply)
+local function ScaleKey(key)
+    if type(key) ~= "string" then return key end
+    if NS.Looks.SCALED[key] then return key end
+    if key:find("%.height$") then return "height" end
+    if key:find("%.width$") then return "width" end
+    return key
+end
+
 local ROLE_ROW = {}                                            -- the same, the other way
 for row, role in pairs(ROW_ROLE) do ROLE_ROW[role] = row end
 
@@ -103,7 +145,7 @@ local function ScaledCopy(t)
     local L = Lib()
     local out = {}
     for key, v in pairs(t or {}) do
-        if type(v) == "table" then out[key] = Copy(v) else out[key] = Shown(v, key) end
+        if type(v) == "table" then out[key] = Copy(v) else out[key] = Shown(v, ScaleKey(key)) end
     end
     return out
 end
@@ -393,6 +435,7 @@ function SD.New(parent, opts)
     local pvRects, pvScale, pvW, pvH = {}, 1, 0, 0
     local pvTexts = {}                      -- (T-288) the texts' hit rectangles, the same units
     local pvBars = {}                       -- (T-291) the bars' rectangles: cast, gcd, class, power, x1, x2, ...
+    local pvBarIds = {}                     -- (T-298) which bar each of those is: "x1" = "souls", ...
 
     -- T-291: the screen map. The block of resource bars as a small rectangle on a 160 x 90 screen; drag it to
     -- set the style's resPos (snaps to the centre lines unless Shift is held).
@@ -621,6 +664,21 @@ function SD.New(parent, opts)
             bars = { power = true, cast = true, class = true },
             k = k, maxScale = 1.3 * SESS.pct / 100, box = { w = layW, h = layH },
         }
+        -- (T-298) the texts of the cast bar and of every resource bar as the style says (and draggable); the bars
+        -- the spec shows besides the power bar and the class resource; the style's own widths
+        o.barTexts = true
+        local extras = {}
+        for _, key in ipairs({ "souls", "salvo", "mana", "stagger", "doomwinds" }) do
+            if TexBarHas(key) then extras[#extras + 1] = { kind = "bar", id = key } end
+        end
+        if TexBarHas("dominion") then extras[#extras + 1] = { kind = "points", id = "dominion" } end
+        o.extras = extras
+        for _, bar in ipairs(RES_WIDTH_BARS) do
+            local w = type(work.res) == "table" and work.res[bar .. ".width"]
+            if type(w) == "number" then o.barW = Shown(w, "width") break end
+        end
+        local cw = type(work.cast) == "table" and work.cast.width
+        if type(cw) == "number" then o.castW = Shown(cw, "width") end
         -- (T-284) a row with a place on the top resource bar is drawn there; any other place is kept
         -- but drawn at the automatic spot. (T-287) The place of a row of the preview: { x, y [, row, alt] }
         local function PlaceEntry(slot, row)
@@ -698,11 +756,20 @@ function SD.New(parent, opts)
             for key, r in pairs(rects) do
                 pvRects[key] = { x = ox + r.x, y = oy + r.y, w = r.w, h = r.h }
             end
-            for key, r in pairs((lay:BarRects())) do
+            local brs, _, bids = lay:BarRects()
+            for key, r in pairs(brs) do
                 pvBars[key] = { x = ox + r.x, y = oy + r.y, w = r.w, h = r.h }
             end
+            wipe(pvBarIds)
+            for key, id in pairs(bids or {}) do pvBarIds[key] = id end
             for _, t in ipairs((lay:TextRects())) do
                 pvTexts[#pvTexts + 1] = { row = t.row, kind = t.kind, key = t.key, x = ox + t.x, y = oy + t.y, w = t.w, h = t.h,
+                    region = { x = ox + t.region.x, y = oy + t.region.y, w = t.region.w, h = t.region.h } }
+            end
+            -- (T-298) the cast bar's name and time and the resource bars' texts
+            for _, t in ipairs((lay:BarTextRects())) do
+                pvTexts[#pvTexts + 1] = { btext = true, bar = t.bar, part = t.part, key = t.part,
+                    kind = t.bar == "cast" and "cast" or "res", x = ox + t.x, y = oy + t.y, w = t.w, h = t.h,
                     region = { x = ox + t.region.x, y = oy + t.region.y, w = t.region.w, h = t.region.h } }
             end
         end
@@ -777,6 +844,8 @@ function SD.New(parent, opts)
         return g
     end
     local grips = { MakeGrip(), MakeGrip() }
+    local barCorner = UI.Tex(gripF, "OVERLAY", C.accent)       -- (T-298) the resize corner of a cast / resource bar
+    barCorner:Hide()
     local gtip = CreateFrame("Frame", nil, hit)
     gtip:SetFrameLevel(hit:GetFrameLevel() + 6)
     gtip:SetSize(40, 18)
@@ -789,6 +858,7 @@ function SD.New(parent, opts)
         for _, g in ipairs(grips) do
             for _, t in pairs(g) do t:Hide() end
         end
+        barCorner:Hide()
         gtip:Hide()
     end
 
@@ -923,7 +993,92 @@ function SD.New(parent, opts)
         end
         UI.RefreshAll()
     end
+    ------------------------------------------------------------------------
+    -- (T-298) The cast bar's name and time and each resource bar's text are dragged like the texts of the groups,
+    -- but they write the style's own values: the cast bar's nameX / nameY / nameSide (timerX ...), a resource
+    -- bar's flat "<bar>.textX" / ".textY" / ".textPos". Shift at release snaps the side and puts X and Y back
+    -- to 0; Esc or a right click puts everything back. The cast bar may move its texts 100 across and 50 up or
+    -- down (as its sliders), a resource bar's 60 (as the Resources page).
+    ------------------------------------------------------------------------
+    local BX = {}                    -- (one local for these helpers: SD.New is near Lua's 200-locals limit)
+    function BX.Label(t)
+        if t.bar == "cast" then return t.part == "name" and "Spell name" or "Cast time" end
+        for _, def in ipairs(TEXT_BARS) do
+            if def.key == t.bar then return def.label .. " text" end
+        end
+        return (t.bar == "doomwinds" and "Doom Winds" or tostring(t.bar)) .. " text"
+    end
+    -- where a bar text is kept: the table, its x, y and side keys, and its limits
+    function BX.Store(t)
+        if t.bar == "cast" then
+            if type(work.cast) ~= "table" then work.cast = {} end
+            if t.part == "time" then return work.cast, "timerX", "timerY", "timerSide", 100, 50 end
+            return work.cast, "nameX", "nameY", "nameSide", 100, 50
+        end
+        if type(work.res) ~= "table" then work.res = {} end
+        return work.res, t.bar .. ".textX", t.bar .. ".textY", TEXT_POS_BARS[t.bar] and (t.bar .. ".textPos") or nil, 60, 60
+    end
+    -- the side nearest the cursor (the class resource also has above and outside)
+    function BX.NearestSide(d, mx, my)
+        if not d.sideKey then return nil end
+        local r = d.region
+        if d.t.bar == "class" then
+            if my < r.y - 6 then return "ABOVE" end
+            if mx < r.x - 6 then return "OUTLEFT" end
+            if mx > r.x + r.w + 6 then return "OUTRIGHT" end
+        end
+        local f = (mx - r.x) / math.max(1, r.w)
+        return f < 1 / 3 and "LEFT" or (f > 2 / 3 and "RIGHT" or "CENTER")
+    end
+    function BX.EndText(d, commit)
+        needPaint = true
+        if not (commit and Free() and work) then
+            d.tbl[d.fx], d.tbl[d.fy] = d.ox, d.oy
+            if d.sideKey then d.tbl[d.sideKey] = d.oside end
+            dirty = d.wasDirty
+            UI.RefreshAll()
+            return
+        end
+        if IsShiftKeyDown() then
+            local mx, my = Cursor()
+            local side = mx and BX.NearestSide(d, mx, my)
+            if side then
+                d.tbl[d.sideKey] = side
+                d.tbl[d.fx], d.tbl[d.fy] = 0, 0
+                Mark()
+            end
+        end
+        UI.RefreshAll()
+    end
+    function BX.StartText(t, mx, my)
+        if not work then return end
+        local tbl, fx, fy, side, limX, limY = BX.Store(t)
+        drag = { btext = true, t = t, tbl = tbl, fx = fx, fy = fy, sideKey = side, limX = limX, limY = limY,
+            mx = mx, my = my, rect = t, region = t.region, ox = tbl[fx], oy = tbl[fy], oside = side and tbl[side] or nil,
+            x = tbl[fx] or 0, y = tbl[fy] or 0, moved = false, wasDirty = dirty }
+        KeysOn(true)
+    end
+    function BX.TextDrag(d, mx, my)
+        if not d.moved and (math.abs(mx - d.mx) >= MOVE_MIN or math.abs(my - d.my) >= MOVE_MIN) then d.moved = true end
+        if d.moved and pvScale > 0 then
+            local nx = math.max(-d.limX, math.min(d.limX, Round((d.ox or 0) + (mx - d.mx) / pvScale)))
+            local ny = math.max(-d.limY, math.min(d.limY, Round((d.oy or 0) - (my - d.my) / pvScale)))
+            if nx ~= d.x or ny ~= d.y then
+                d.x, d.y = nx, ny
+                d.tbl[d.fx], d.tbl[d.fy] = nx, ny
+                Mark()
+            end
+        end
+        local r = d.rect
+        Put(tghost, r.x + (d.x - (d.ox or 0)) * pvScale, r.y - (d.y - (d.oy or 0)) * pvScale, r.w, r.h)
+        local snap = IsShiftKeyDown() and BX.NearestSide(d, mx, my)
+        tghost.label:SetText(snap and ("Snap: " .. snap) or ("X %d, Y %d"):format(d.x, d.y))
+        tghost:Show()
+        tvh:Hide()
+    end
+
     local function StartText(t, mx, my)
+        if t.btext then BX.StartText(t, mx, my) return end
         local e = TextEntryOf(t.kind, t.key)
         if not e then return end
         drag = { text = true, kind = t.kind, key = t.key, mx = mx, my = my, rect = t, region = t.region,
@@ -1000,6 +1155,7 @@ function SD.New(parent, opts)
     -- right click puts them all back.
     ------------------------------------------------------------------------
     local hovGrip                               -- the row whose handles show because the cursor is on / near it
+    local hovBar                                -- (T-298) the cast / resource bar whose corner shows
     local function GripGeo(row)
         local r, slot = pvRects[row], SlotFor(row)
         local st = slot and slot.style
@@ -1052,6 +1208,11 @@ function SD.New(parent, opts)
             local kind = geo and GripHit(geo, mx, my)
             if kind then return { kind = kind, geo = geo } end
         end
+        -- (T-298) the corner of the hovered cast / resource bar
+        local br = hovBar and pvBars[hovBar]
+        if br and not drag and Inside(br.x + br.w - 3, br.y + br.h - 3, CORNER + 2, CORNER + 2, mx, my) then
+            return { kind = "bcorner", bar = hovBar }
+        end
         return nil
     end
     -- draws the handles of GripRows(); `hot` ({ kind, geo }) is the one under the cursor or being dragged
@@ -1095,8 +1256,72 @@ function SD.New(parent, opts)
                 Col(g.c, "corner")
             end
         end
+        -- (T-298) a cast / resource bar's corner (the dragged one, else the hovered one)
+        barCorner:Hide()
+        local bk = drag and drag.bcorner and drag.bar or (not drag and hovBar) or nil
+        local br = bk and pvBars[bk]
+        if br then
+            local on = hot and hot.kind == "bcorner"
+            barCorner:SetVertexColor(on and 1 or C.accent[1], on and 1 or C.accent[2], on and 1 or C.accent[3], 1)
+            barCorner:ClearAllPoints()
+            barCorner:SetPoint("TOPLEFT", hit, "TOPLEFT", br.x + br.w - 2, -(br.y + br.h - 2))
+            barCorner:SetSize(CORNER, CORNER)
+            barCorner:Show()
+        end
+    end
+    -- (T-298) the corner of a cast bar sets its width and height (its sliders' limits); the corner of a
+    -- resource bar sets that bar's height and the width of all the resource bars together (one width for
+    -- them, as on the Resources page). Esc / right click / combat put the keys back.
+    function BX.IdOf(key) return key == "cast" and "cast" or pvBarIds[key] or key end
+    function BX.StartCorner(h, mx, my)
+        local r = pvBars[h.bar]
+        if pvScale <= 0 or not work or not r then return end
+        local id = BX.IdOf(h.bar)
+        local d = { grip = "bcorner", bcorner = true, bar = h.bar, id = id, mx = mx, my = my, moved = false,
+            wasDirty = dirty, w0 = Round(r.w / pvScale), h0 = Round(r.h / pvScale), saved = {} }
+        local function Keep(t, k) d.saved[#d.saved + 1] = { t = t, k = k, v = t[k] } end
+        if id == "cast" then
+            if type(work.cast) ~= "table" then work.cast = {} end
+            Keep(work.cast, "width"); Keep(work.cast, "height")
+        else
+            if type(work.res) ~= "table" then work.res = {} end
+            Keep(work.res, id .. ".height")
+            for _, bar in ipairs(RES_WIDTH_BARS) do Keep(work.res, bar .. ".width") end
+        end
+        drag = d
+        KeysOn(true)
+    end
+    function BX.CornerDrag(d, mx, my)
+        if not d.moved and (math.abs(mx - d.mx) >= MOVE_MIN or math.abs(my - d.my) >= MOVE_MIN) then d.moved = true end
+        PaintGrips({ kind = "bcorner" })
+        if not d.moved then return end
+        local ddx, ddy = (mx - d.mx) / pvScale, (my - d.my) / pvScale
+        local hh = math.max(2, math.min(60, Round(d.h0 + ddy)))
+        local w
+        if d.id == "cast" then
+            w = math.max(20, math.min(800, Round(d.w0 + ddx)))
+            work.cast.width, work.cast.height = Stored(w, "width"), Stored(hh, "height")
+        else
+            w = math.max(40, math.min(800, Round(d.w0 + ddx)))
+            local key = d.id .. ".height"
+            work.res[key] = Stored(hh, ScaleKey(key))
+            for _, bar in ipairs(RES_WIDTH_BARS) do work.res[bar .. ".width"] = Stored(w, "width") end
+        end
+        local label = ("%d x %d"):format(w, hh)
+        if label ~= d.label then
+            d.label = label
+            Mark()
+            UI.RefreshAll()
+        end
+        gtipText:SetText(label)
+        gtip:SetWidth(gtipText:GetStringWidth() + 14)
+        gtip:ClearAllPoints()
+        gtip:SetPoint("TOPLEFT", hit, "TOPLEFT", mx + 14, -(my + 16))
+        gtip:Show()
+        hov:Hide()
     end
     local function StartGrip(h, mx, my)
+        if h.kind == "bcorner" then BX.StartCorner(h, mx, my) return end
         if pvScale <= 0 then return end
         local geo = h.geo
         local slot = geo.slot
@@ -1131,6 +1356,7 @@ function SD.New(parent, opts)
         KeysOn(true)
     end
     local function GripDragUpdate(d, mx, my)
+        if d.bcorner then BX.CornerDrag(d, mx, my) return end
         local st = d.st
         if not d.moved and (math.abs(mx - d.mx) >= MOVE_MIN or math.abs(my - d.my) >= MOVE_MIN) then d.moved = true end
         local hot = { kind = d.grip, geo = GripGeo(d.key) }
@@ -1183,6 +1409,16 @@ function SD.New(parent, opts)
     end
     local function EndGrip(d, commit)
         needPaint = true
+        if d.bcorner then
+            if commit and Free() and work and d.moved then
+                Say(BarName(d.bar) .. ": " .. tostring(d.label) .. ".")
+            elseif d.moved then
+                for _, s in ipairs(d.saved) do s.t[s.k] = s.v end
+                dirty = d.wasDirty
+            end
+            UI.RefreshAll()
+            return
+        end
         if commit and Free() and work and d.moved then
             Say(RowName(d.key) .. ": " .. tostring(d.label) .. ".")
         elseif d.moved then                          -- Esc, a right click or combat: as it was
@@ -1252,6 +1488,7 @@ function SD.New(parent, opts)
         Hide()
         KeysOn(false)
         if d and d.grip then EndGrip(d, commit) return end
+        if d and d.btext then BX.EndText(d, commit) return end
         if d and d.text then EndText(d, commit) return end
         if d and d.kind then EndBar(d, commit) return end
         if not d or not commit or not Free() or not work then return end
@@ -1336,6 +1573,11 @@ function SD.New(parent, opts)
             GripDragUpdate(drag, mx, my)
             return
         end
+        if drag and drag.btext then
+            HideGrips()
+            BX.TextDrag(drag, mx, my)
+            return
+        end
         if drag and drag.text then
             HideGrips()
             TextDragUpdate(drag, mx, my)
@@ -1394,12 +1636,22 @@ function SD.New(parent, opts)
             local hr = pvRects[hovGrip]
             if not (hr and Inside(hr.x - 12, hr.y - 12, hr.w + 24, hr.h + 24, mx, my)) then hovGrip = nil end
         end
+        -- (T-298) the cast / resource bar the cursor is on or near shows its corner
+        local ob = BarAt(mx, my)
+        if ob and ob ~= "gcd" then
+            hovBar = ob
+        elseif hovBar then
+            local br = pvBars[hovBar]
+            if not (br and Inside(br.x - 12, br.y - 12, br.w + 24, br.h + 24, mx, my)) then hovBar = nil end
+        end
         local hg = HandleAt(mx, my)
         PaintGrips(hg)
         if hg then
             tvh:Hide()
             hov:Hide()
-            SetHint(hg.kind == "corner"
+            SetHint(hg.kind == "bcorner"
+                and "Drag the corner to resize. A resource bar's width is shared by all of them. Esc or a right click cancels."
+                or hg.kind == "corner"
                 and "Drag the corner to resize. Shift: icons per row. Esc or a right click cancels."
                 or "Drag the edge to change the way it grows. Esc or a right click cancels.")
             return
@@ -1408,11 +1660,16 @@ function SD.New(parent, opts)
         local text = TextAt(mx, my)
         if text then
             Put(tvh, text.x, text.y, text.w, text.h)
-            tvh.label:SetText(TEXT_NAME[text.key] or text.key)
             tvh:Show()
             hov:Hide()
-            SetHint(("Text positions are shared by every %s group, as on the Text tab: moving this moves them all."):format(
-                text.kind == "icons" and "icon" or "bar"))
+            if text.btext then
+                tvh.label:SetText(BX.Label(text))
+                SetHint("Drag to move this text. Shift at release snaps it to a side. Esc or a right click cancels.")
+            else
+                tvh.label:SetText(TEXT_NAME[text.key] or text.key)
+                SetHint(("Text positions are shared by every %s group, as on the Text tab: moving this moves them all."):format(
+                    text.kind == "icons" and "icon" or "bar"))
+            end
             return
         end
         tvh:Hide()
@@ -1611,7 +1868,7 @@ function SD.New(parent, opts)
     hit:SetScript("OnHide", function()
         if drag and drag.grip then EndGrip(drag, false) end      -- (T-293) the values go back as they were
         drag = nil
-        hovGrip = nil
+        hovGrip, hovBar = nil, nil
         Hide()
         KeysOn(false)
     end)
@@ -2058,7 +2315,120 @@ function SD.New(parent, opts)
         R.Slider("Power bar height", "power.height", 2, 60, 14)
         R.Slider("Class resource height", "class.height", 2, 60, 10)
         R.Slider("Class segment gap", "class.gap", 0, 12, 1)
-        R.Media("Texture", "texture", "statusbar")
+        -- (T-297) one texture for every bar (the resource bars, the cast bar and the GCD bar), and a bar's own:
+        -- a resource bar's is the style's res["key.texture"] (absent = the shared one), the cast and GCD bars
+        -- keep theirs in work.cast / work.gcd
+        local function TexOn() return Free() and work ~= nil end
+        g:Row(function() return "Texture for all bars" end, function(cell)
+            return UI.MediaPicker(cell, 300, "statusbar", function()
+                local t = work and work.res
+                return type(t) == "table" and t.texture or nil
+            end, function(v)
+                if not (work and Free() and type(v) == "string") then return end
+                for _, name in ipairs({ "res", "cast", "gcd" }) do
+                    if type(work[name]) ~= "table" then work[name] = {} end
+                    work[name].texture = v
+                end
+                for key in pairs(work.res) do          -- (every bar's own choice goes: they all follow this one)
+                    if type(key) == "string" and key:find("%.texture$") then work.res[key] = nil end
+                end
+                work.res.textureAll = true             -- (T-300) Apply clears the player's own per-bar textures too
+                Mark()
+            end, function() return { 0.55, 0.57, 0.62 } end)
+        end, TexOn, true)
+        g:Block(TEX_ROWS * 28 + 26, function(fr, w)
+            UI.Text(fr, "Each bar", 12, C.text):SetPoint("TOPLEFT", 0, -2)
+            local colW = math.floor(w / 2)
+            local cells = {}
+            local function Tint() return { 0.55, 0.57, 0.62 } end
+            for i, def in ipairs(TEX_BARS) do
+                local cell = CreateFrame("Frame", nil, fr)
+                cell:SetSize(colW, 26)
+                local lbl = UI.Text(cell, def.label, 12, C.dim)
+                lbl:SetPoint("LEFT", 0, 0)
+                lbl:SetWidth(112)
+                local isRes = def.key ~= "cast" and def.key ~= "gcd"
+                local key = isRes and (def.key .. ".texture") or nil
+                local pick = UI.MediaPicker(cell, colW - 126, "statusbar", function()
+                    if not work then return nil end
+                    if isRes then return type(work.res) == "table" and work.res[key] or nil end
+                    local t = work[def.key]
+                    return type(t) == "table" and t.texture or (type(work.res) == "table" and work.res.texture) or nil
+                end, function(v)
+                    if not (work and Free()) then return end
+                    if isRes then
+                        if type(work.res) ~= "table" then work.res = {} end
+                        work.res[key] = v                  -- (nil: the bar follows the shared texture)
+                    else
+                        if v == nil then return end
+                        if type(work[def.key]) ~= "table" then work[def.key] = {} end
+                        work[def.key].texture = v
+                    end
+                    if v ~= nil and type(work.res) == "table" then work.res.textureAll = nil end   -- (T-300)
+                    Mark()
+                end, Tint, isRes and "Same as all bars" or nil)
+                pick:SetPoint("LEFT", 118, 0)
+                cells[i] = { cell = cell, pick = pick, def = def }
+            end
+            UI.refreshers[#UI.refreshers + 1] = function()
+                if not (work and fr:IsVisible()) then return end
+                local n = 0
+                for _, c in ipairs(cells) do
+                    local show = TexBarHas(c.def.key)
+                    c.cell:SetShown(show)
+                    if show then
+                        c.cell:ClearAllPoints()
+                        c.cell:SetPoint("TOPLEFT", fr, "TOPLEFT", (n % 2) * colW, -24 - math.floor(n / 2) * 28)
+                        n = n + 1
+                        c.pick:Refresh()
+                        c.pick:Enable(Free())
+                    end
+                end
+            end
+        end)
+        -- (T-298) which resource bars show their text (the placeholder in the preview): on = the bar's usual
+        -- mode, off = none; a bar the spec doesn't show has no toggle
+        g:Block(TEX_ROWS * 28 + 26, function(fr, w)
+            UI.Text(fr, "Show text on", 12, C.text):SetPoint("TOPLEFT", 0, -2)
+            local colW = math.floor(w / 2)
+            local cells = {}
+            for i, def in ipairs(TEXT_BARS) do
+                local cell = CreateFrame("Frame", nil, fr)
+                cell:SetSize(colW, 26)
+                local lbl = UI.Text(cell, def.label, 12, C.dim)
+                lbl:SetPoint("LEFT", 0, 0)
+                lbl:SetWidth(112)
+                local tg = UI.Toggle(cell, function()
+                    local v = work and type(work.res) == "table" and work.res[TextField(def.key)]
+                    if v == nil then v = TEXT_ON[def.key] end
+                    return v ~= "none" and v ~= false
+                end, function(on)
+                    if not (work and Free()) then return end
+                    if type(work.res) ~= "table" then work.res = {} end
+                    local off = TEXT_OFF[def.key]
+                    if off == nil then off = "none" end
+                    work.res[TextField(def.key)] = on and TEXT_ON[def.key] or off
+                    Mark()
+                end)
+                tg:SetPoint("LEFT", 118, 0)
+                cells[i] = { cell = cell, tg = tg, def = def }
+            end
+            UI.refreshers[#UI.refreshers + 1] = function()
+                if not (work and fr:IsVisible()) then return end
+                local n = 0
+                for _, c in ipairs(cells) do
+                    local show = TexBarHas(c.def.key)
+                    c.cell:SetShown(show)
+                    if show then
+                        c.cell:ClearAllPoints()
+                        c.cell:SetPoint("TOPLEFT", fr, "TOPLEFT", (n % 2) * colW, -24 - math.floor(n / 2) * 28)
+                        n = n + 1
+                        if c.tg.Refresh then c.tg:Refresh() end
+                        if c.tg.Enable then c.tg:Enable(Free()) end
+                    end
+                end
+            end
+        end)
         R.Media("Background texture", "bgTexture", "statusbar")
         R.Color("Background color", "bgColor", true, { 0, 0, 0, 0.6 })
         R.Toggle("Border", "border", true)
@@ -2082,7 +2452,10 @@ function SD.New(parent, opts)
                 if work and Free() then work.castPos = nil; work.castPlace = "above"; Mark() end
             end, function() return Free() and work ~= nil and work.castPlace == "free" and work.castPos ~= nil end, 200 },
         })
+        R.Slider("Width", "width", 20, 800, 240)
         R.Slider("Height", "height", 2, 60, 20)
+        R.Toggle("Show spell name", "showName", true)
+        R.Toggle("Show cast time", "showTimer", true)
         R.Toggle("Class color", "classColor", false)
         R.Color("Color", "color", true, { 0.9, 0.73, 0.27, 1 })
         R.Color("Background color", "bgColor", true, { 0, 0, 0, 0.6 })

@@ -433,6 +433,14 @@ local function PaintMedia(line, kind, name, tint, label)
     end
 end
 
+-- (T-297) the "no value" entry of a picker that has one ("Same as all bars"): the label, no strip
+local function PaintNone(line, label)
+    UI.SetFont(line.text, 12, "")
+    line.strip:Hide()
+    line.text:SetText(label)
+    if line.src then line.src:Hide() end
+end
+
 local function MediaLine(parent, h, withSource)
     local line = CreateFrame("Button", nil, parent)
     line:SetHeight(h)
@@ -518,6 +526,10 @@ local function BuildPicker()
         local q = self.box.eb:GetText():lower():gsub("%s+", "")
         self.hint:SetShown(q == "")
         local out = {}
+        -- (T-297) a picker with a "no value" entry (set(nil)) lists it first
+        if self.none and (q == "" or NS.Catalog.Fuzzy(q, self.none)) then
+            out[1] = { name = false, score = math.huge, order = 0 }
+        end
         for order, name in ipairs(NS.Media.List(self.kind)) do
             local score, pos = NS.Catalog.Fuzzy(q, name)
             if not score and q ~= "" then
@@ -537,8 +549,9 @@ local function BuildPicker()
         self.offset, self.cursor = 0, 1
         -- with nothing typed, start at the current one
         if q == "" then
+            local now = self.get()
             for i, r in ipairs(out) do
-                if r.name == self.get() then
+                if r.name == now or (r.name == false and now == nil) then
                     self.cursor = i
                     self.offset = math.max(0, math.min(#out - PICK_ROWS, i - math.ceil(PICK_ROWS / 2)))
                 end
@@ -554,9 +567,13 @@ local function BuildPicker()
             line.index = idx
             line:SetShown(r ~= nil)
             if r then
-                PaintMedia(line, self.kind, r.name, self.tint, NS.Catalog.Highlight(r.name, r.pos, "4fc3f7"))
+                if r.name == false then
+                    PaintNone(line, self.none)
+                else
+                    PaintMedia(line, self.kind, r.name, self.tint, NS.Catalog.Highlight(r.name, r.pos, "4fc3f7"))
+                end
                 line.sel:SetShown(idx == self.cursor)
-                line.cur:SetShown(r.name == cur)
+                line.cur:SetShown(r.name == cur or (r.name == false and cur == nil))
             end
         end
         self.count:SetText(#self.results == 0 and "No match" or
@@ -573,7 +590,7 @@ local function BuildPicker()
         local r = self.results[i]
         if not r then return end
         self:Hide()
-        self.set(r.name)
+        self.set(r.name or nil)                       -- (the "no value" entry is false in the list)
         UI.RefreshAll()
     end
     box.eb:SetScript("OnTextChanged", function() P:Search() end)
@@ -591,8 +608,9 @@ local function BuildPicker()
     return P
 end
 
--- kind: "font" | "statusbar"; tint(): the colour a texture is shown in
-function UI.MediaPicker(parent, width, kind, get, set, tint)
+-- kind: "font" | "statusbar"; tint(): the colour a texture is shown in; none (T-297, optional): the text
+-- of a first entry that sets nil ("Same as all bars"); get() answers nil while it is the one picked
+function UI.MediaPicker(parent, width, kind, get, set, tint, none)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(width or 220, 26)
     b.bg = UI.Tex(b, "BACKGROUND", C.field)
@@ -608,7 +626,7 @@ function UI.MediaPicker(parent, width, kind, get, set, tint)
     b:SetScript("OnClick", function()
         picker = picker or BuildPicker()
         if picker:IsShown() and picker.owner == b then picker:Hide() return end
-        picker.owner, picker.kind, picker.get, picker.set, picker.tint = b, kind, get, set, tint
+        picker.owner, picker.kind, picker.get, picker.set, picker.tint, picker.none = b, kind, get, set, tint, none
         picker:SetScale(b:GetEffectiveScale() / UIParent:GetEffectiveScale())
         picker:SetWidth(math.max(b:GetWidth(), 300))
         picker:ClearAllPoints()
@@ -620,6 +638,7 @@ function UI.MediaPicker(parent, width, kind, get, set, tint)
     end)
     function b:Refresh()
         local name = get()
+        if name == nil and none then PaintNone(line, none) return end
         PaintMedia(line, kind, name or "?", tint)
     end
     function b:Enable(on) Dim(b, on) end

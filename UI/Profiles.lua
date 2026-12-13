@@ -174,6 +174,25 @@ local function CleanStyle(st)
         end
     end
     if out.castPos and out.castPlace ~= "free" then out.castPos = nil end
+    -- (T-298) a text's nudge (a bar's textX / textY, the cast bar's name / time) is a number, kept in -100..100
+    for _, name in ipairs({ "res", "cast" }) do
+        local t = out[name]
+        if type(t) == "table" then
+            for key, v in pairs(t) do
+                if type(key) == "string" and (key:find("text[XY]$") or key == "nameX" or key == "nameY"
+                    or key == "timerX" or key == "timerY") then
+                    t[key] = type(v) == "number" and math.max(-100, math.min(100, v)) or nil
+                end
+            end
+        end
+    end
+    -- (T-297) a bar's own texture is a name: a string, nothing else
+    if type(out.res) == "table" then
+        if out.res.textureAll ~= nil then out.res.textureAll = out.res.textureAll == true or nil end      -- (T-300)
+        for key, v in pairs(out.res) do
+            if type(key) == "string" and key:find("%.texture$") and type(v) ~= "string" then out.res[key] = nil end
+        end
+    end
     if out.name and #out.name > 40 then out.name = nil end
     if not (out.from and FROM[out.from]) then out.from = "capture" end
     out.slots = {}

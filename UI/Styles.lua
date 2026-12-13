@@ -11,7 +11,16 @@
 --     slots = { slot, ... },        -- see below
 --     res  = { [key] = value },     -- the keys of Looks KEYS.res  (a dot is a step: "power.height"), and the
 --                                   -- heights of the extra bars ("souls.height", "salvo.", "mana.", "stagger.",
---                                   -- "doomwinds.", "dominion."): one look for every resource bar (T-273)
+--                                   -- "doomwinds.", "dominion."): one look for every resource bar (T-273); and
+--                                   -- (T-297, optional) a bar's own texture ("power.texture", "class.", "mana.",
+--                                   -- "stagger.", "souls.", "salvo.", "doomwinds.", "dominion."): a name, or absent
+--                                   -- = the shared res.texture (Apply then leaves the player's own alone), unless
+--                                   -- (T-300) res.textureAll = true: then Apply clears every bar's own; and
+--                                   -- (T-298, optional) every bar's "<bar>.width" and its text: "<bar>.textX" /
+--                                   -- ".textY" (-60..60), ".textPos", the mode ("power.text", "mana.text",
+--                                   -- "stagger.text", "souls.text", "salvo.text", "class.showText",
+--                                   -- "dominion.count"); cast also has width, showName / showTimer, nameX /
+--                                   -- nameY / nameSide, timerX / timerY / timerSide
 --     cast = { ... }, gcd = { ... },-- Looks KEYS.cast / KEYS.gcd
 --     castPlace, gcdOn,             -- "above" | "below" | "free" and a boolean (Layouts.SetCast), or nil
 --     castPos = { x, y },           -- (T-291, optional) with castPlace "free": the cast bar's centre from the top
@@ -89,10 +98,33 @@ end
 -- identify a bar (Dominion's, Salvo's, the stagger levels).
 local RES_HEIGHTS = { "souls.height", "salvo.height", "mana.height", "stagger.height", "doomwinds.height",
     "dominion.height" }
-local EXTRA_H = {}
+-- (T-297) a resource bar's own texture (NS.db.resources[key].texture, nil = the shared resources.texture): kept
+-- as flat keys too. Only a bar that has one is captured, and Apply writes only what a style has, so a style
+-- without them leaves the player's own alone.
+local RES_TEXTURES = { "power.texture", "class.texture", "mana.texture", "stagger.texture", "souls.texture",
+    "salvo.texture", "doomwinds.texture", "dominion.texture" }
+-- (T-298) what the Style designer's preview also edits: every resource bar's width and text (where it stands and
+-- whether it shows), and the cast bar's width and its name / time texts. Optional like the textures: only what a
+-- bar has is captured, and Apply writes only what a style has.
+local RES_BARS = { "power", "class", "mana", "stagger", "souls", "salvo", "doomwinds", "dominion" }
+local RES_POS_BARS = { power = true, class = true, mana = true, stagger = true, souls = true, salvo = true }
+local RES_WIDTHS, RES_TEXT = {}, { "power.text", "class.showText", "mana.text", "stagger.text", "souls.text",
+    "salvo.text", "dominion.count" }
+for _, bar in ipairs(RES_BARS) do
+    RES_WIDTHS[#RES_WIDTHS + 1] = bar .. ".width"
+    RES_TEXT[#RES_TEXT + 1] = bar .. ".textX"
+    RES_TEXT[#RES_TEXT + 1] = bar .. ".textY"
+    if RES_POS_BARS[bar] then RES_TEXT[#RES_TEXT + 1] = bar .. ".textPos" end
+end
+local CAST_EXTRA = { "width", "showName", "nameX", "nameY", "nameSide", "showTimer", "timerX", "timerY", "timerSide" }
+local EXTRA_H, EXTRA_W = {}, {}
 for _, key in ipairs(RES_HEIGHTS) do EXTRA_H[key] = true end
-local function IsScaledKey(key) return NS.Looks.SCALED[key] or EXTRA_H[key] end
-local function CapKey(key) return EXTRA_H[key] and "power.height" or key end   -- (the slider's top value)
+for _, key in ipairs(RES_WIDTHS) do EXTRA_W[key] = true end
+local function IsScaledKey(key) return NS.Looks.SCALED[key] or EXTRA_H[key] or EXTRA_W[key] end
+local function CapKey(key)                                                       -- (the slider's top value)
+    if EXTRA_W[key] then return "width" end
+    return EXTRA_H[key] and "power.height" or key
+end
 -- the keys of a "resources" group (stack segments) a style gives: Looks.lua SEGMENT_KEYS
 local SEGMENT_KEYS = { "texture", "bgTexture", "fillColor", "bgColor", "classColor", "border", "borderSize",
     "borderColor", "font", "outline" }
@@ -475,9 +507,22 @@ function S.Capture(tag)
     local resKeys = {}
     for _, key in ipairs(L.KEYS.res) do resKeys[#resKeys + 1] = key end
     for _, key in ipairs(RES_HEIGHTS) do resKeys[#resKeys + 1] = key end
+    for _, key in ipairs(RES_TEXTURES) do resKeys[#resKeys + 1] = key end
+    for _, key in ipairs(RES_WIDTHS) do resKeys[#resKeys + 1] = key end
+    for _, key in ipairs(RES_TEXT) do resKeys[#resKeys + 1] = key end
     style.res = ReadKeys(db and db.resources, resKeys, k)
+    -- (T-300) no bar has a texture of its own: the shared one is for all of them (Apply then clears the
+    -- player's own per-bar textures, as the style says)
+    if db and type(db.resources) == "table" then
+        local own = false
+        for _, key in ipairs(RES_TEXTURES) do if style.res[key] ~= nil then own = true end end
+        if not own then style.res.textureAll = true end
+    end
     local cb = db and db.castbars
-    style.cast = ReadKeys(cb and cb.cast, L.KEYS.cast, k)
+    local castKeys = {}
+    for _, key in ipairs(L.KEYS.cast) do castKeys[#castKeys + 1] = key end
+    for _, key in ipairs(CAST_EXTRA) do castKeys[#castKeys + 1] = key end
+    style.cast = ReadKeys(cb and cb.cast, castKeys, k)
     style.gcd = ReadKeys(cb and cb.gcd, L.KEYS.gcd, k)
     if NS.Layouts and NS.Layouts.CastState then
         local cs = NS.Layouts.CastState()
@@ -712,7 +757,18 @@ local function DoApply(snap, style, tag, k)
     local slots = S.SlotsByRole(style)
     local done = RestyleGroups(snap, tag, slots, k, S.PRESETS[style.from] ~= nil, style)
     local cb = NS.db.castbars
-    WriteBars(snap, NS.db.resources, style.res, k)
+    local resVals = style.res
+    if type(resVals) == "table" and resVals.textureAll == true then
+        -- (T-300) "one texture for all bars": the marker is not a setting. The player's own per-bar
+        -- textures are recorded, then cleared, so every bar follows the shared texture the style sets.
+        resVals = {}
+        for key, v in pairs(style.res) do resVals[key] = v end
+        resVals.textureAll = nil
+        for _, key in ipairs(RES_TEXTURES) do resVals[key] = nil end
+        snap.bars[#snap.bars + 1] = SaveKeys(NS.db.resources, RES_TEXTURES)
+        for _, key in ipairs(RES_TEXTURES) do NS.Looks.PathSet(NS.db.resources, key, nil) end
+    end
+    WriteBars(snap, NS.db.resources, resVals, k)
     WriteBars(snap, cb.cast, style.cast, k)
     WriteBars(snap, cb.gcd, style.gcd, k, true)
     for key, v in pairs(style.looks or {}) do

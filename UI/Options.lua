@@ -3596,6 +3596,18 @@ local function BuildPowerPage()
     local function GetA(k) return function() return R()[k] end end
     local function SetA(k) return function(v) R()[k] = v; Re() end end
     local function HasClass() return NS.Resources.ClassPower() ~= nil end
+    -- T-297: a bar's own texture, under the shared one ("Texture (all bars)", in "Look (both bars)"): the
+    -- first entry, "Same as all bars", is nil. It is saved in NS.db.resources[key].texture and redraws
+    -- the bars like the shared one does (Resources.TextureOf, where there is one, reads it).
+    local function BarTexture(g, key, on)
+        g:Row("Texture", function(cell)
+            return UI.MediaPicker(cell, 300, "statusbar",
+                function() local t = R()[key]; return type(t) == "table" and t.texture or nil end,
+                function(v) local t = R()[key]; if type(t) == "table" then t.texture = v; Re() end end,
+                function() local t = R()[key]; return type(t) == "table" and t.color or { 0.55, 0.57, 0.62 } end,
+                "Same as all bars")
+        end, on, true)
+    end
 
     -- T-204: the live sample (bar picked in the editors at the end of the page: resEdit.sel)
     local resEdit = { sel = "power" }
@@ -3632,6 +3644,7 @@ local function BuildPowerPage()
     f:Row("Text Y offset", Slider(-60, 60, 1, function() return R().power.textY or 0 end, Set("power", "textY")), PowerText)
     f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
     f:Row("Color", Swatch(Get("power", "color"), Set("power", "color"), true), function() return PowerOn() and not R().power.colorByType end)
+    BarTexture(f, "power", PowerOn)
 
     f:Section("Class resource")
     f:Row("Show the class resource", Toggle(Get("class", "enabled"), Set("class", "enabled")))
@@ -3667,6 +3680,7 @@ local function BuildPowerPage()
     f:Row("Count size", Slider(6, 32, 1, function() return R().class.fontSize or R().fontSize end, Set("class", "fontSize")), ClassText)
     f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn)
     f:Row("Color", Swatch(Get("class", "color"), Set("class", "color"), true), function() return ClassOn() and not R().class.colorByType end)
+    BarTexture(f, "class", ClassOn)
 
     f:Section("Per spec")
     f:Note(function() return "Turn either bar off for some specs. The switches above turn it off for all of them." end)
@@ -3680,9 +3694,32 @@ local function BuildPowerPage()
     end
 
     f:Section("Look (both bars)")
-    f:Row("Fill texture", function(cell)
+    f:Row("Texture (all bars)", function(cell)
         return UI.MediaPicker(cell, 300, "statusbar", GetA("texture"), SetA("texture"), function() return R().power.color end)
     end, nil, true)
+    -- T-300: shown only while some bar has a texture of its own (power, class, mana, stagger, souls, salvo,
+    -- Doom Winds, Dominion): one click puts them all back under the shared texture
+    local BAR_KEYS = { "power", "class", "mana", "stagger", "souls", "salvo", "doomwinds", "dominion" }
+    local function AnyOwnTexture()
+        for _, key in ipairs(BAR_KEYS) do
+            local t = R()[key]
+            if type(t) == "table" and t.texture ~= nil then return true end
+        end
+        return false
+    end
+    f:Block(26, function(fr)
+        local b = UI.Button(fr, "Use it on every bar", 170, 24, function()
+            for _, key in ipairs(BAR_KEYS) do
+                local t = R()[key]
+                if type(t) == "table" then t.texture = nil end
+            end
+            Re()
+        end)
+        b:SetPoint("TOPLEFT", 12, -1)
+        UI.refreshers[#UI.refreshers + 1] = function()
+            if fr:IsVisible() then b:SetShown(AnyOwnTexture()) end
+        end
+    end)
     f:Row("Background texture", function(cell)
         return UI.MediaPicker(cell, 300, "statusbar", GetA("bgTexture"), SetA("bgTexture"), function() return { 0.55, 0.57, 0.62 } end)
     end, nil, true)
@@ -3778,6 +3815,7 @@ local function BuildPowerPage()
         g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
         g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
         g:Row("Color when due", Swatch(Get("colorDue"), Set("colorDue"), true), On)
+        BarTexture(g, "doomwinds", On)
         -- T-253: the numbers' nudge (also dragged in the sample at the top)
         g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On)
         g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On)
@@ -3811,6 +3849,7 @@ local function BuildPowerPage()
         g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On)
         g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On)
         g:Row("Portal timer color", Swatch(Get("colorTimer"), Set("colorTimer"), true), On)
+        BarTexture(g, "dominion", On)
         g:Note(function()
             return "Summoned = all the demons that came since your last Tyrant, active = those still out. \"Portal timer only\" shows one bar: the portal's seconds on the left, the demons summoned on the right."
         end, 30)
@@ -3835,6 +3874,7 @@ local function BuildPowerPage()
         g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
         g:Row("Color when ready", Swatch(Get("colorReady"), Set("colorReady"), true), On)
         g:Row("Color for Collapsing Star", Swatch(Get("colorStar"), Set("colorStar"), true), On)
+        BarTexture(g, "souls", On)
         g:Note(function()
             return "The bar fills until Void Metamorphosis can be used. During Metamorphosis it shows the souls towards Collapsing Star."
         end, 30)
@@ -3855,6 +3895,7 @@ local function BuildPowerPage()
         g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), HasText)
         g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), HasText)
         g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        BarTexture(g, "salvo", On)
         g:Note(function()
             local R_ = NS.Resources
             local mx = R_ and R_.SalvoMax and R_.SalvoMax() or 30
