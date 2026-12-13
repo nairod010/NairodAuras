@@ -2919,10 +2919,10 @@ local function BuildResourceSample(fr, W, edit)
     local txt = {}                     -- press / drag state; txt.at: the last slider refresh
     local watcher = CreateFrame("Frame")    -- its OnUpdate only runs while a button is held
     local function TextWrite(cfg, x, y, pos, done)
-        cfg.textX, cfg.textY = x, y
-        if pos then cfg.textPos = pos end
-        if NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
-        if NS.Unlock and NS.Unlock.QueueSync then pcall(NS.Unlock.QueueSync) end
+        -- (per frame while dragging: plain Sets; "res" = Resources.Layout + QueueSync, once a frame)
+        NS.Set(cfg, "textX", x, "res")
+        NS.Set(cfg, "textY", y, "res")
+        if pos then NS.Set(cfg, "textPos", pos, "res") end
         local now = GetTime()
         if done or now - (txt.at or 0) >= 0.05 then
             txt.at = now
@@ -3543,12 +3543,13 @@ local function BuildPowerPage()
     local p = NewPage("power", "Resources", "Your power bar and class resource (combo points, holy power, runes...).")
     local f, content = FormIn(p, "power", nil, 10, 20, FORM_W)
     local function R() return NS.db.resources end
-    -- groups matching a resource bar's width follow it
-    local function Re() NS.Resources.Layout(); NS.Unlock.QueueSync() end
+    -- (T-359: the writes below carry the "res" hint: Resources.Layout + QueueSync run once a frame in the core, so
+    -- groups matching a resource bar's width follow it; the samples on this page draw from the saved data, so
+    -- none needs the new layout in the same frame)
     local function Get(t, k) return function() return R()[t][k] end end
-    local function Set(t, k) return function(v) R()[t][k] = v; Re() end end
+    local function Set(t, k) return function(v) NS.Set(R()[t], k, v, "res") end end
     local function GetA(k) return function() return R()[k] end end
-    local function SetA(k) return function(v) R()[k] = v; Re() end end
+    local function SetA(k) return function(v) NS.Set(R(), k, v, "res") end end
     local function HasClass() return NS.Resources.ClassPower() ~= nil end
     -- T-297: a bar's own texture, under the shared one ("Texture (all bars)", in "Look (both bars)"): the
     -- first entry, "Same as all bars", is nil. It is saved in NS.db.resources[key].texture and redraws
@@ -3557,7 +3558,7 @@ local function BuildPowerPage()
         g:Row("Texture", function(cell)
             return UI.MediaPicker(cell, 300, "statusbar",
                 function() local t = R()[key]; return type(t) == "table" and t.texture or nil end,
-                function(v) local t = R()[key]; if type(t) == "table" then t.texture = v; Re() end end,
+                function(v) local t = R()[key]; if type(t) == "table" then NS.Set(t, "texture", v, "res") end end,
                 function() local t = R()[key]; return type(t) == "table" and t.color or { 0.55, 0.57, 0.62 } end,
                 "Same as all bars")
         end, on, true)
@@ -3663,11 +3664,12 @@ local function BuildPowerPage()
     end
     f:Block(26, function(fr)
         local b = UI.Button(fr, "Use it on every bar", 170, 24, function()
+            local list = {}
             for _, key in ipairs(BAR_KEYS) do
                 local t = R()[key]
-                if type(t) == "table" then t.texture = nil end
+                if type(t) == "table" then list[#list + 1] = t end
             end
-            Re()
+            NS.SetEach(list, "texture", nil, "res")
         end)
         b:SetPoint("TOPLEFT", 12, -1)
         UI.refreshers[#UI.refreshers + 1] = function()
@@ -3698,9 +3700,8 @@ local function BuildPowerPage()
     f:Buttons({
         { "Unlock to move them", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 170 },
         { "Reset positions", function()
-            R().power.pos = NS.CopyTable(NS.DEFAULTS.resources.power.pos)
-            R().class.pos = NS.CopyTable(NS.DEFAULTS.resources.class.pos)
-            Re()
+            NS.Set(R().power, "pos", NS.CopyTable(NS.DEFAULTS.resources.power.pos), "res")
+            NS.Set(R().class, "pos", NS.CopyTable(NS.DEFAULTS.resources.class.pos), "res")
         end, nil, 140 },
     })
 
@@ -3737,11 +3738,11 @@ local function BuildPowerPage()
         g.available = has
         local function T() return R()[key] end
         local function Get(k) return function() local t = T(); return t and t[k] end end
-        local function Set(k) return function(v) local t = T(); if t then t[k] = v; Re() end end end
+        local function Set(k, hint) return function(v) local t = T(); if t then NS.Set(t, k, v, hint or "res") end end end
         local function On() local t = T(); return t ~= nil and t.enabled == true and NS.Resources.SpecOn(key) end
         g:Section(title)
         g:Row("Show the " .. title .. " bar", Toggle(On, function(v)
-            if NS.Resources.SetBarOn then NS.Resources.SetBarOn(key, v == true, NS.SpecKey()); Re() end
+            if NS.Resources.SetBarOn then NS.Resources.SetBarOn(key, v == true, NS.SpecKey()); NS.Edit(R(), function() end, "res") end
         end))
         fill(g, Get, Set, On)
         g:Finish()
@@ -3752,14 +3753,7 @@ local function BuildPowerPage()
     -- it (cast bar, GCD bar, buffs) follows, once for a dragged slider, after the fight in a fight
     -- (Layouts.QueueStackChange); a group the player moved is left alone
     local function QueuedSet(Set, key)
-        local set = Set(key)
-        return function(v)
-            set(v)
-            if NS.Layouts and NS.Layouts.QueueStackChange then
-                local ok, err = pcall(NS.Layouts.QueueStackChange)
-                if not ok then NS.Error("options", err) end
-            end
-        end
+        return Set(key, { "res", "stack" })
     end
     ExtraBlock("doomwinds", "Doom Winds", function()
         local R_ = NS.Resources
@@ -3889,8 +3883,10 @@ local function BuildPowerPage()
             local k = ClassKeyNow()
             if not (c and k) then return nil end
             if make then
-                if type(c.points) ~= "table" then c.points = {} end
-                if type(c.points[k]) ~= "table" then c.points[k] = {} end
+                NS.Edit(c, function(w)
+                    if type(w.points) ~= "table" then w.points = {} end
+                    if type(w.points[k]) ~= "table" then w.points[k] = {} end
+                end, "none")
             end
             return type(c.points) == "table" and c.points[k] or nil
         end
@@ -3904,34 +3900,43 @@ local function BuildPowerPage()
             return t and type(t[field]) == "table" and t[field] or {}
         end
         local function Item(key, i) return List(key)[i] end
-        local function Changed() Re(); UI.RefreshAll() end
+        -- (the writes below carry the "res" hint themselves: Resources.Layout runs once a frame in the core)
+        local function Changed() UI.RefreshAll() end
         local function Add(key, item)
             local t, field = Home(key, true)
             if not t then return end
-            if type(t[field]) ~= "table" then t[field] = {} end
-            t[field][#t[field] + 1] = item
+            NS.Edit(t, function(w)
+                if type(w[field]) ~= "table" then w[field] = {} end
+                w[field][#w[field] + 1] = item
+            end, "res")
             Changed()
         end
         local function Remove(key, i)
             local t, field = Home(key)
             if not (t and type(t[field]) == "table") then return end
-            table.remove(t[field], i)
-            if #t[field] == 0 then t[field] = nil end      -- empty stays nil
+            NS.Edit(t, function(w)
+                table.remove(w[field], i)
+                if #w[field] == 0 then w[field] = nil end      -- empty stays nil
+            end, "res")
             if key == "points" and next(t) == nil then
-                local c = R().class
-                c.points[ClassKeyNow()] = nil
-                if next(c.points) == nil then c.points = nil end
+                NS.Edit(R().class, function(w)
+                    w.points[ClassKeyNow()] = nil
+                    if next(w.points) == nil then w.points = nil end
+                end, "res")
             end
             Changed()
         end
         local function Move(key, i, d)
             local l = List(key)
             local j = i + d
-            if l[i] and l[j] then l[i], l[j] = l[j], l[i]; Changed() end
+            if l[i] and l[j] then
+                NS.Edit(l, function(w) w[i], w[j] = w[j], w[i] end, "res")
+                Changed()
+            end
         end
         local function SetField(key, i, field, v)
             local it = Item(key, i)
-            if it then it[field] = v; Re(); UI.RefreshAll() end
+            if it then NS.Set(it, field, v, "res"); UI.RefreshAll() end
         end
         local function Color(row, key, i, field)
             return UI.Swatch(row, function() local it = Item(key, i); return it and it[field] end,
@@ -3945,7 +3950,7 @@ local function BuildPowerPage()
                     local it = Item(key, i)
                     if not (n and it) then return end
                     if it.unit ~= "value" then n = math.max(0, math.min(100, n)) end
-                    if n ~= it.at then it.at = n; Re() end
+                    if n ~= it.at then NS.Set(it, "at", n, "res") end
                 end, true)
         end
         local function UnitDrop(row, key, i)
@@ -4058,11 +4063,10 @@ local function BuildPowerPage()
                         if not it then return end
                         if v then
                             local c = it.color or { 1, 1, 1, 0.8 }
-                            it.reached = { c[1], c[2], c[3], c[4] or 1 }
+                            NS.Set(it, "reached", { c[1], c[2], c[3], c[4] or 1 }, "res")
                         else
-                            it.reached = nil
+                            NS.Set(it, "reached", nil, "res")
                         end
-                        Re()
                     end)
                 reached:SetPoint("LEFT", 400, 0)
                 local rsw = Color(row, key, i, "reached"); rsw:SetPoint("LEFT", 444, 0)
@@ -4103,12 +4107,13 @@ local function BuildPowerPage()
         local function SubSet(sub, field, v, defaults)
             local t = PointsTbl(true)
             if not t then return end
-            if type(t[sub]) ~= "table" then t[sub] = {} end
-            for k, d in pairs(defaults or {}) do
-                if t[sub][k] == nil then t[sub][k] = { d[1], d[2], d[3], d[4] } end
-            end
-            t[sub][field] = v
-            Re()
+            NS.Edit(t, function(w)
+                if type(w[sub]) ~= "table" then w[sub] = {} end
+                for k, d in pairs(defaults or {}) do
+                    if w[sub][k] == nil then w[sub][k] = { d[1], d[2], d[3], d[4] } end
+                end
+                w[sub][field] = v
+            end, "res")
             UI.RefreshAll()
         end
         local WHICH = function()
@@ -4450,10 +4455,10 @@ local function BuildCastbarsPage()
     end
 
     local function DBc(k) return NS.db.castbars[k] end
-    local function Re() NS.Castbars.Layout(); NS.Unlock.QueueSync() end
     local function Mk(k)
         local function G(key) return function() return DBc(k)[key] end end
-        local function S(key) return function(v) DBc(k)[key] = v; Re() end end
+        -- ("cast" = Castbars.Layout + QueueSync, run once a frame by the core; the cast sample draws from the saved data)
+        local function S(key) return function(v) NS.Set(DBc(k), key, v, "cast") end end
         return G, S
     end
     local SIDES3 = function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end
@@ -4465,7 +4470,7 @@ local function BuildCastbarsPage()
     -- painted by Castbars.lua's sample functions (plain numbers), centred and scaled down to fit.
     -- Hover outlines a piece, a click goes to its section, and the cast bar's name and time can
     -- be dragged (nameX / nameY, timerX / timerY; Shift at release snaps the side; Esc restores).
-    -- Everything here is options window only: the real bars are touched only through Re().
+    -- Everything here is options window only: the real bars are touched only through the "cast" hint of NS.Set.
     ----------------------------------------------------------------------
     local CBm = NS.Castbars
     local pv = { objs = {}, hits = {}, tickHits = {}, t = 0, paintAcc = 0, styleAcc = 0 }
@@ -4504,9 +4509,9 @@ local function BuildCastbarsPage()
     -- the text drag (the same behaviour as the Resources sample's): live X / Y, Shift snaps the side
     local function TextWrite(d, x, y, side, done)
         local cfg = d.cfg
-        cfg[d.def.fx], cfg[d.def.fy] = x, y
-        if side then cfg[d.def.side] = side end
-        Re()
+        NS.Set(cfg, d.def.fx, x, "cast")
+        NS.Set(cfg, d.def.fy, y, "cast")
+        if side then NS.Set(cfg, d.def.side, side, "cast") end
         local now = GetTime()
         if done or now - (txt.at or 0) >= 0.05 then
             txt.at = now
@@ -4954,7 +4959,7 @@ local function BuildCastbarsPage()
         f:Row("Last tick color", Swatch(G("lastTickColor"), S("lastTickColor"), true), function() return On() and G("ticks")() and G("lastTick")() end)
         f:Row("Your tick counts (spellID=ticks, ...)", function(cell)
             return UI.Edit(cell, 220, function() return NS.Castbars.TicksToText(DBc("cast").tickCounts) end,
-                function(v) DBc("cast").tickCounts = NS.Castbars.TextToTicks(v); Re() end)
+                function(v) NS.Set(DBc("cast"), "tickCounts", NS.Castbars.TextToTicks(v), "cast") end)
         end, function() return On() and G("ticks")() end, true)
         f:Note(function() return "About 25 channels are built in, talents included (Castigation, Azure Celerity, Amplification, Quick Draw). Add or override one here as spellID=hits, e.g. 234153=6. Empowered spells always show their stages." end)
         f:Row("Where the global cooldown ends", Toggle(G("gcdLine"), S("gcdLine")), On)
@@ -4969,7 +4974,7 @@ local function BuildCastbarsPage()
         f:Buttons({
             { "Unlock to move it", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 150 },
             { "Reset position", function()
-                DBc("cast").pos = { auto = true }; Re()
+                NS.Set(DBc("cast"), "pos", { auto = true }, "cast")
             end, nil, 130 },
         })
         f:Finish()
@@ -5000,11 +5005,11 @@ local function BuildCastbarsPage()
         f:Buttons({
             { "Unlock to move it", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 150 },
             { "Reset position", function()
-                DBc("gcd").pos = NS.CopyTable(NS.DEFAULTS.castbars.gcd.pos); Re()
+                NS.Set(DBc("gcd"), "pos", NS.CopyTable(NS.DEFAULTS.castbars.gcd.pos), "cast")
             end, nil, 130 },
             -- (Reset can drop the bar on top of the icons: this puts it back above the cast bar)
             { "Above the cast bar", function()
-                DBc("gcd").pos = { auto = true }; Re()
+                NS.Set(DBc("gcd"), "pos", { auto = true }, "cast")
             end, nil, 150 },
         })
         f:Finish()
@@ -5403,7 +5408,7 @@ local function BuildStyleSection(f)
     -- T-308: with a default style set, a spec with no bars yet is set up with it by itself (a small message
     -- with Undo / Change...), instead of asking first
     f:Row("Set up new specs with it by themselves", Toggle(function() return NS.acct.styleAutoBuild ~= false end,
-        function(v) NS.acct.styleAutoBuild = v and nil or false end), function() return S.HasDefault() end)
+        function(v) NS.Set(NS.acct, "styleAutoBuild", v and nil or false, "none") end), function() return S.HasDefault() end)
 
     f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end))
     local function DoSave(name)
@@ -5572,7 +5577,7 @@ local function BuildGeneralPage()
     BuildStyleSection(f)
     f:Section("Blizzard")
     f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
-        function(v) NS.db.hideBlizzard = v; NS.Mirror.ApplyHide() end))
+        function(v) NS.Set(NS.db, "hideBlizzard", v, "blizz") end))
     f:Row("Cooldown Manager settings", function(cell)
         return UI.Button(cell, "Open", 80, 22, function()
             local cv = CooldownViewerSettings
@@ -5605,7 +5610,7 @@ local function BuildGeneralPage()
         function(v) O.SetScale(v) end))
     f:Row("Window font", function(cell)
         return UI.MediaPicker(cell, 220, "font", function() return NS.acct.uiFont or NS.Media.UI_FONT_DEFAULT end,
-            function(v) NS.acct.uiFont = v; O.fontChanged = true end)
+            function(v) NS.Set(NS.acct, "uiFont", v, "media"); O.fontChanged = true end)
     end)
     f:Note(function()
         return O.fontChanged and "|cffffd100The new window font shows after a /reload.|r"
@@ -5637,12 +5642,14 @@ local function BuildGeneralPage()
             elseif O.addKind == "font" and not NS.Media.FontWorks(path) then
                 O.addMsg = "|cffff8080That font doesn't load: check the path (and restart the game if the file is new).|r"
             else
-                NS.acct.customMedia = NS.acct.customMedia or {}
-                local list = NS.acct.customMedia[O.addKind] or {}
-                NS.acct.customMedia[O.addKind] = list
-                for i = #list, 1, -1 do if list[i][1] == name then table.remove(list, i) end end
-                list[#list + 1] = { name, path }
-                NS.Media.Changed()
+                NS.Edit(NS.acct, function(w)
+                    w.customMedia = w.customMedia or {}
+                    local list = w.customMedia[O.addKind] or {}
+                    w.customMedia[O.addKind] = list
+                    for i = #list, 1, -1 do if list[i][1] == name then table.remove(list, i) end end
+                    list[#list + 1] = { name, path }
+                end, "media")
+                NS.FlushSettings()      -- Media.Changed runs before the lists below are redrawn (as before)
                 O.addMsg = ("|cff55ff55Added %s.|r A texture that shows blank: check the path."):format(name)
                 O.addName, O.addPath = "", ""
             end
@@ -5662,8 +5669,8 @@ local function BuildGeneralPage()
                 for i, e in ipairs(list) do
                     any = true
                     root:CreateButton((kind == "font" and "Font: " or "Texture: ") .. e[1] .. "  |cff8a8f99" .. e[2] .. "|r", function()
-                        table.remove(list, i)
-                        NS.Media.Changed()
+                        NS.Edit(list, function(w) table.remove(w, i) end, "media")
+                        NS.FlushSettings()      -- Media.Changed runs before the redraw (as before)
                         UI.RefreshAll()
                     end)
                 end
