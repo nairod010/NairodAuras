@@ -122,8 +122,14 @@ end
 --   UpdateAll("soft")    every bar, a bar in the state it was fed is left alone
 --   UpdateAll("sweep")   only the bars that are due, soft
 local ArmSweep      -- (T-427) defined with the sweep wake below
+local passAt = 0       -- (T-431) GetTime of the last pass of any kind: SPELL_UPDATE_COOLDOWN waits for PASS_GAP after it
+local PASS_GAP = 0.5
+
+-- (T-431) what ran, for /dump-style checks: passes by cause (plain counters)
+I.causes = { events = 0, spell = 0, late = 0, sweep = 0 }
 
 function I.UpdateAll(mode)
+    passAt = GetTime()
     soft = mode ~= nil
     local now = mode == "sweep" and GetTime() or nil
     local need = false      -- (T-427) an item is left on cooldown: the sweep must run
@@ -179,9 +185,32 @@ local function FlushScript()
     I.Flush()
 end
 
+-- (T-431) SPELL_UPDATE_COOLDOWN (several a second in combat, for every spell) may move an item's cooldown
+-- only for the on-use trinkets and the cooldowns an item shares with a spell; an item used from a bag
+-- announces itself with BAG_UPDATE_COOLDOWN. So the bag and equipment events pass at once as before, and
+-- SPELL_UPDATE_COOLDOWN at most once per PASS_GAP after any pass: the first one after a quiet time still
+-- passes in its own frame; later ones wait (one wake, at the end of the gap, runs one pass for all of
+-- them). Risk: an item cooldown that only SPELL_UPDATE_COOLDOWN announces, started inside the gap after
+-- another pass, shows up to PASS_GAP late. (Blizzard's code is not on disk here; the generated API docs
+-- do not say which of the two events an item cooldown arrives on, so the event is kept, not dropped.)
+local spellLate = false
+local Wake      -- (defined with the sweep wake below)
 function I.OnEvent(_, event)
+    if event == "SPELL_UPDATE_COOLDOWN" then
+        local now = GetTime()
+        if now - passAt < PASS_GAP then
+            if not spellLate then
+                spellLate = true
+                Wake():At(passAt + PASS_GAP)
+            end
+            return
+        end
+        I.causes.spell = I.causes.spell + 1
+    else
+        I.causes.events = I.causes.events + 1
+        if event ~= "BAG_UPDATE_COOLDOWN" then countDue = true end
+    end
     dirty = true
-    if event ~= "SPELL_UPDATE_COOLDOWN" and event ~= "BAG_UPDATE_COOLDOWN" then countDue = true end
     if not armed then
         armed = true
         ev:SetScript("OnUpdate", FlushScript)
@@ -199,7 +228,7 @@ end
 -- a cooldown ending raises no event of its own: look at the bars whose end has come, every 0.5 s while
 -- an item is on cooldown
 local sweepWake
-local function Wake()
+function Wake()
     if not sweepWake then
         sweepWake = NS.NewWake("items", function(now) I.Sweep(now) end)
         I.wake = sweepWake
@@ -215,6 +244,12 @@ end
 
 function I.Sweep(now)
     now = now or GetTime()
+    -- (T-431) the SPELL_UPDATE_COOLDOWN events that waited out the gap: one soft pass for all of them
+    if spellLate then
+        spellLate = false
+        I.causes.late = I.causes.late + 1
+        if #I.bars > 0 then I.UpdateAll("soft") end
+    end
     local any, due = false, false
     for _, bar in ipairs(I.bars) do
         if I.state[bar] == "cooldown" then
@@ -222,6 +257,9 @@ function I.Sweep(now)
             if Due(bar, now) then due = true break end
         end
     end
-    if due then I.UpdateAll("sweep") end
+    if due then
+        I.causes.sweep = I.causes.sweep + 1
+        I.UpdateAll("sweep")
+    end
     if any then Wake():At(now + 0.5) end
 end

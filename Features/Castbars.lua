@@ -556,10 +556,17 @@ end
 -- Without the timer (refused, C.fillGame false) the fill and the stages run every frame, as before.
 local TEXT_EVERY = 0.1
 local RANGE_EVERY = 0.2
+local castWake      -- (T-432) the wake that runs the tick while the game timer fills the bar (made below)
+
 local function OnUpdate()
     if not C.active then return end
     local now = GetTime()
-    if C.fillGame and now < (C.nextWork or 0) then return end
+    if C.fillGame and now < (C.nextWork or 0) then
+        -- (T-432) a wake that came a hair early: wait for the work again (the per-frame fallback has no
+        -- wake: fillGame is false there)
+        castWake:At(C.nextWork)
+        return
+    end
     local s = DB().cast
     local textDue = now >= (C.textNext or 0)
     if textDue then C.textNext = now + TEXT_EVERY end
@@ -603,9 +610,12 @@ local function OnUpdate()
         if C.rangeNext < nextWork then nextWork = C.rangeNext end
     end
     C.nextWork = nextWork
+    -- (T-432) the game timer fills the bar: the next piece of work (GetTime plus constants, or plain cast
+    -- numbers) is a wake, not a per-frame script
+    if C.fillGame then castWake:At(nextWork) end
 end
 
--- (T-401) the driver's script looks the tick up in CB each frame, so /mab perf start can time it
+-- (T-401) the driver's script and the wake look the tick up in CB, so /mab perf start can time it
 CB.CastTick = OnUpdate
 local function CastDriver(f, dt) return CB.CastTick(f, dt) end
 
@@ -614,6 +624,19 @@ local function Driver()
         C.driver = CreateFrame("Frame")
     end
     return C.driver
+end
+
+-- (T-432) No per-frame OnUpdate while the game timer fills the bar (C.fillGame): the text (10 Hz), the
+-- empower stage ends, the end check and the range check run from a NS.NewWake at C.nextWork. The per-frame
+-- script stays only when the game refused the timer (the fill and the stages are moved by hand), and it
+-- is removed with the wake on every cast end (CB.Stop).
+castWake = NS.NewWake("castbars cast", function() CB.CastTick() end)
+CB.castWake = castWake
+
+local function SetCastDriver(on)
+    if C.driving == on then return end
+    C.driving = on
+    Driver():SetScript("OnUpdate", on and CastDriver or nil)
 end
 
 local function CraftsLeft()
@@ -717,7 +740,7 @@ function CB.Start(kind)
     Latency()
     CB.Repaint()
     C.anchor:Show()
-    Driver():SetScript("OnUpdate", CastDriver)
+    SetCastDriver(not C.fillGame)       -- T-432: the per-frame script only without the game timer
     C.textNext, C.nextWork, C.rangeNext = 0, 0, 0     -- T-404 / T-418: the first tick does everything
     OnUpdate()
 end
@@ -755,7 +778,8 @@ function CB.Stop(done, failed)
     if not C.active then return end
     C.active = false
     C.obj = nil
-    if Driver():GetScript("OnUpdate") then Driver():SetScript("OnUpdate", nil) end
+    castWake:Stop()         -- T-432: every end path (STOP, FAILED, INTERRUPTED, CHANNEL_STOP, EMPOWER_STOP, the tick's own end)
+    SetCastDriver(false)
     if failed then
         ClearTimer(C.sb)    -- T-418: the full red bar is a plain write
         C.sb:SetMinMaxValues(0, 1)
@@ -865,6 +889,7 @@ end
 -- With secret times the game runs the bar (SetTimerDuration); the tick only looks for the end,
 -- asking at most every GCD_POLL seconds (GetTime only).
 local GCD_POLL = 0.1
+local GCD_SKIP = 0.1    -- (T-432) StartGCD reads the game again within this long of a known GCD's end
 
 -- (T-429) No always-on OnUpdate on the GCD anchor. With plain times a NS.NewWake fires at the GCD's end
 -- (G.start + G.dur: plain numbers only; the game's timer moves the fill meanwhile); with secret times it
@@ -1013,6 +1038,13 @@ function CB.StartGCD()
         G.restart = true
         return
     end
+    -- (T-432) a plain GCD that is known and still running (not within GCD_SKIP of its end): no read. A
+    -- new GCD cannot start before it ends (an off-GCD spell starts none; a queued spell starts its GCD
+    -- at the end of this one, and its events come within GCD_SKIP of the end or after it, where the
+    -- read below runs). The wake at G.start + G.dur reads again at the end (GCDTick). What the read
+    -- would have caught inside the window: a GCD the game changes while it runs (reset or cut), which
+    -- the old read saw only as "not the same" and restarted; that shows at the next end now.
+    if G.active and G.plain and G.start and G.dur and now < G.start + G.dur - GCD_SKIP then return end
     local active, info = GCDInfo()
     if not active then return end
     if G.active and G.plain and G.start and G.dur and Num(info.startTime) and Num(info.duration)

@@ -369,6 +369,10 @@ function NS.SetTimeText(fs, fmt, v)
         fs:SetText(NS.TimeString(fmt, v))
         return
     end
+    -- (T-436) dec1 is the single breakpoint { threshold 0, format "%.1f" } of NS.TimeFormatter, no step: the
+    -- same text as the format string itself, so the secret goes straight to the FontString (no new secret
+    -- string made by FormatNumber). The other formats round up (%.0f, ceil) and keep the formatter.
+    if fmt == "dec1" and pcall(fs.SetFormattedText, fs, "%.1f", v) then return end
     local f = NS.TimeFormatter(fmt)
     if f then
         local ok, str = pcall(f.FormatNumber, f, v)

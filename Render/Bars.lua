@@ -144,7 +144,59 @@ local function DriverTick()
     if driverNext == HUGE then driverNext = m end    -- (0 if a bar was fed or styled meanwhile: walk again)
 end
 
+-- (T-439) The game draws the time text of a duration-object clock: one C_DurationUtil text binding per bar,
+-- on its time FontString, with our NS.TimeFormatter. textBound is a plain flag of ours (never read back
+-- from the game): true only while an object clock runs with the text shown. Nothing secret goes to a
+-- binding setter: the duration object, a formatter, a number and our own true / false.
+-- Every plain write to self.time calls UnbindText first (the binding would write over it).
+function Bar:UnbindText()
+    if self.textBound then
+        self.textBound = false
+        pcall(self.textBind.SetEnabled, self.textBind, false)
+    end
+end
+
+function Bar:BindText(obj)
+    if not self.tShow or self.hideOwnCooldown or not (issecret(obj) or obj ~= nil) then
+        self:UnbindText()
+        return false
+    end
+    local b = self.textBind
+    if b == nil then
+        b = false
+        local CU = C_DurationUtil
+        if CU and CU.CreateDurationTextBinding then
+            local ok, nb = pcall(CU.CreateDurationTextBinding)
+            if ok and nb and pcall(nb.SetFontString, nb, self.time) then
+                pcall(nb.SetZeroDurationText, nb, "")
+                pcall(nb.SetExpiredText, nb, "")
+                b = nb
+            end
+        end
+        self.textBind = b                        -- (false: no binding API here, the plain path stays)
+    end
+    if not b then return false end
+    local fmt = self.tFmt
+    if self.bindFmt ~= fmt then
+        local f = NS.TimeFormatter(fmt)
+        if not f or not pcall(b.SetFormatter, b, f) then
+            self.bindFmt = nil
+            self:UnbindText()
+            return false
+        end
+        pcall(b.SetUpdateInterval, b, (fmt == "dec1" or fmt == "mmss1") and 0.1 or 0.25)
+        self.bindFmt = fmt
+    end
+    if not pcall(b.SetDuration, b, obj) or not pcall(b.SetEnabled, b, true) then
+        self:UnbindText()
+        return false
+    end
+    self.textBound = true
+    return true
+end
+
 function Bar:RunClock(kind, obj, start, length, ends, expires)
+    if self.tFmt == nil then self:TickCache() end
     local c = self.clockT
     if not c then
         c = {}
@@ -154,8 +206,18 @@ function Bar:RunClock(kind, obj, start, length, ends, expires)
     self.clock = c
     self.textNext = 0                            -- a new clock writes its text on the first frame (Bar:Tick)
     self.nextWork, driverNext = 0, 0
+    -- a duration object: the game writes the time text (a re-feed replaces the object); anything else
+    -- is ours, so the binding is off first
+    if kind == "object" then
+        self:BindText(obj)
+    elseif self.textBound then
+        self:UnbindText()
+    end
     -- a replaced cooldown shows no text of its own: cleared once here, Bar:Tick never writes it
-    if self.hideOwnCooldown then self.time:SetText("") end
+    if self.hideOwnCooldown then
+        if self.textBound then self:UnbindText() end
+        self.time:SetText("")
+    end
     if not self.tickSet then
         nRun = nRun + 1
         running[nRun] = self
@@ -171,7 +233,8 @@ end
 
 function Bar:StopClock()
     self.clock = nil
-    self.cdOn = nil                              -- (T-416) FeedIdle / FeedReady / FeedRange / Release: the next cooldown feed applies everything
+    if self.textBound then self:UnbindText() end
+    self.cdOn = nil                            -- (T-416) FeedIdle / FeedReady / FeedRange / Release: the next cooldown feed applies everything
     if self.tickSet then
         local i, last = self.runIdx, running[nRun]
         running[i] = last                        -- (swap-remove: the last bar takes the slot)
@@ -194,6 +257,28 @@ function Bar:Tick()
     local showText = self.tShow and not self.hideOwnCooldown
     local due = showText and now >= self.textNext
     local kind = c.kind
+    if self.textBound then
+        if kind == "object" and showText then
+            -- (T-439) the game draws this text: nothing written here. Only an ending clock (a summon) is
+            -- watched, when its time is readable (as before: a secret one just runs on)
+            if self.textPath ~= "duration object (game text)" then self.textPath = "duration object (game text)" end
+            if c.ends then
+                local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
+                if (ok and Readable(left) and type(left) == "number" and left <= 0)
+                    -- (T-440) the object refused or has no value: the plain stand-in ends it, as the plain path did
+                    or (not (ok and (issecret(left) or left ~= nil)) and c.start and c.length and c.length - (now - c.start) <= 0) then
+                    self.nextWork = HUGE
+                    self:FeedIdle()
+                    return
+                end
+                self.nextWork = now + 0.25
+            else
+                self.nextWork = HUGE
+            end
+            return
+        end
+        self:UnbindText()                        -- (not an object clock / text hidden: the plain path below writes)
+    end
     if due then
         -- (T-417) the next write is when the shown text can change: a plain clock knows its remaining time
         -- (c.expires, or c.length - (now - c.start): plain, stored by the feeds), so a whole-second text is
@@ -264,12 +349,12 @@ function Bar:Tick()
                 end
             end
         else
-            step = (self.tFmt == "dec1" or self.tFmt == "mmss1") and 0.1 or 0.2
+            step = (self.tFmt == "dec1" or self.tFmt == "mmss1") and 0.1 or 0.25    -- (T-436: 0.25, was 0.2)
         end
         self.textNext = now + step
         self.nextWork = self.textNext
         if ok and (issecret(left) or left ~= nil) then
-            self.textPath = "duration object"
+            if self.textPath ~= "duration object" then self.textPath = "duration object" end
             local okT = pcall(NS.SetTimeText, self.time, self.tFmt, left)
             if okT then return end
             self.textPath = "duration object (text refused)"
@@ -340,10 +425,23 @@ function Bar:FeedIdle()
     self.refused = nil
     ClearTimer(self.fill)                        -- (an aura removed early: the game timer must not keep draining it)
     self.timerOn, self.fillGame = false, false
-    self.fill:SetMinMaxValues(0, 1)
-    self.fill:SetValue(0)
+    -- (T-436) a hidden fill (an icon, a resource bar) shows nothing: its range and value are not written;
+    -- TickCache writes them once if a restyle shows the fill again (fillSkipped)
+    if self.fill:IsShown() then
+        self.fillSkipped = nil
+        self.fill:SetMinMaxValues(0, 1)
+        self.fill:SetValue(0)
+    else
+        self.fillSkipped = true
+    end
+    if self.textBound then self:UnbindText() end
     self.time:SetText("")
-    self.stk:SetText("")
+    -- the count is written empty once: only FeedIdle and the resource sample (stkEmpty = false there) write
+    -- it on a live bar; a preview bar's text is also set by the Preview panel, so it always clears
+    if self.preview or not self.stkEmpty then
+        self.stk:SetText("")
+        self.stkEmpty = true
+    end
     self:SetActive(false)
 end
 
@@ -377,6 +475,7 @@ function Bar:FeedValue(v)
     end
     local s = S(self)
     if OwnTimeText(s, self) and self.time:IsShown() and not self.clock then
+        if self.textBound then self:UnbindText() end
         NS.SetTimeText(self.time, TimeFmt(s), v)
     end
 end
@@ -485,6 +584,7 @@ function Bar:FeedTotem(dur, start, length)
         self:StopClock()
         ShowFull(fill)
         self.timerOn, self.fillGame = false, false
+        if self.textBound then self:UnbindText() end
         self.time:SetText("")
     end
     self:Swipe(dur, plain and start or nil, plain and length or nil)
@@ -504,6 +604,7 @@ function Bar:FeedReady()
     self:NoSwipe()
     self:Grey(false)
     -- an icon simply lights up; a bar spells it out
+    if self.textBound then self:UnbindText() end
     self.time:SetText((Icons(self) or self.hideOwnCooldown) and "" or "Ready")
     self:SetActive(true)
     self.spark:Hide()
@@ -524,6 +625,7 @@ function Bar:FeedTimes(duration, expires)
         self:StopClock()
         ShowFull(self.fill)
         self.timerOn, self.fillGame = false, false
+        if self.textBound then self:UnbindText() end
         self.time:SetText("")
         self:SetActive(true)
         return
@@ -532,6 +634,7 @@ function Bar:FeedTimes(duration, expires)
         self:StopClock()
         ShowFull(self.fill)
         self.timerOn, self.fillGame = false, false
+        if self.textBound then self:UnbindText() end
         self.time:SetText("")
         self:SetActive(true)
         return
@@ -558,8 +661,10 @@ function Bar:FeedText(kind, formatted, ...)
     elseif kind == "time" then
         if OwnTimeText(S(self), self) then return end
         fs = self.time
+        if self.textBound then self:UnbindText() end
     else
         fs = self.stk
+        self.stkEmpty = false                    -- (T-436) the count may now show: FeedIdle clears it (nothing is compared)
     end
     if formatted then
         pcall(fs.SetFormattedText, fs, ...)
@@ -792,7 +897,10 @@ function Bar:StyleIcon(s)
             self.name:SetText(self.ownName)   -- an aura button's name we write ourselves (Container.lua)
         end
     end
-    if self.ready then self.time:SetText("") end
+    if self.ready then
+        if self.textBound then self:UnbindText() end
+        self.time:SetText("")
+    end
     self:Grey(self.ready == false)
     -- the greyed copy under a "show while missing" aura
     self:ApplyGrey()
@@ -863,6 +971,7 @@ function Bar:ResourceSample()
     end
     self.border:SetAlpha((on or not s.resHideMissing) and 1 or 0)
     self.stk:SetText(on and k or "")
+    self.stkEmpty = not on                       -- (T-436) see FeedIdle
     self.stk:SetShown(on and s.resShowCount ~= false)
 end
 
@@ -1014,7 +1123,20 @@ function Bar:TickCache()
     end
     self.textNext = 0
     self.nextWork, driverNext = 0, 0             -- (T-408) the driver walks again: the text follows a restyle at once
+    -- (T-439) a restyle may change the format (the binding's formatter and interval) or hide / show the text
+    local c = self.clock
+    if c and c.kind == "object" then
+        self:BindText(c.obj)                     -- (unbinds itself when the text is hidden; else Tick's plain path writes)
+    elseif self.textBound then
+        self:UnbindText()
+    end
     self.cdOn = nil                              -- (T-416) a restyle: the next cooldown feed applies grey, active and spark again
+    if self.fillSkipped and not self.active and self.fill:IsShown() then   -- (T-436) the fill is shown now: it was idle-skipped as hidden
+        self.fillSkipped = nil
+        ClearTimer(self.fill)
+        self.fill:SetMinMaxValues(0, 1)
+        self.fill:SetValue(0)
+    end
 end
 
 function Bar:Style()
@@ -1040,7 +1162,10 @@ function Bar:StyleNow()
     self.icon:SetDesaturated(false)
     self.name:SetAlpha(1)
     self.time:SetJustifyH("RIGHT")
-    if self.ready then self.time:SetText("Ready") end
+    if self.ready then
+        if self.textBound then self:UnbindText() end
+        self.time:SetText("Ready")
+    end
     -- whole pixels: borders, the icon and the fill line up exactly
     local W, h, _, b, px = NS.BarMetrics(s, f)
     local ih = math.max(px, h - 2 * b)
@@ -1866,6 +1991,7 @@ local function PreviewTick()
             local left = len - (t % len)
             o.fill:SetMinMaxValues(0, len)
             o.fill:SetValue(left)
+            if o.textBound then o:UnbindText() end
             NS.SetTimeText(o.time, TimeFmt(S(o)), left)
         end
     end
@@ -1888,6 +2014,7 @@ function D.UpdatePreview()
                 if not o.active then
                     o.fill:SetMinMaxValues(0, 1)
                     o.fill:SetValue(0)
+                    if o.textBound then o:UnbindText() end
                     o.time:SetText("")
                 end
             end

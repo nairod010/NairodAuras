@@ -512,6 +512,39 @@ local function Wants(bar)
     return false
 end
 
+-- (T-431) The follow-up after an uncertain event (a SPELL_UPDATE_COOLDOWN whose payload is secret or
+-- categorised) used to read every bar. Now it reads the bars that could have changed and were not
+-- answered by the uncertain pass itself (mode "follow"):
+--   * a bar read at or after the last uncertain event (the named, charge and unanswered bars of that
+--     pass; bar.cdReadAt, a GetTime) already has the answer: skipped;
+--   * a bar that shows a cooldown (its start and length are secret in combat, so every read is a full
+--     feed) is read at most once per RUN_GAP, unless its plain end (bar.cdEnd) has come: then it is read
+--     at once. For a secret cooldown (no plain end) a reset, a cut or the natural end that no event
+--     named shows up to RUN_GAP late (it was up to 0.5 s): the one trade of this change, and RUN_GAP =
+--     0.5 gives the old latency back. A swap-gated bar is always read (its replacement can come and go);
+--   * every other bar (ready, or unanswered) is read: a cooldown shared with a spell just cast starts on
+--     it, and that must still show within 0.5 s. A ready bar's read is cheap: the signature skips its feed.
+-- Several uncertain events inside the 0.5 s window are one follow-up (one flag, one wake); the 4 s safety
+-- pass still reads every bar.
+local RUN_GAP = 1.0
+local uncertainAt = 0       -- GetTime of the flush that last saw an uncertain event
+
+local function FollowWants(bar, now)
+    if bar.cdWant then return true end
+    local running = C.state[bar] == "cooldown"
+    -- a plain end that has come is read at once (what the sweep's Due does), whatever RUN_GAP says and
+    -- even when the uncertain pass read the bar a moment ago (T-434); cdEnd is a plain number by
+    -- construction (nil for a secret cooldown)
+    if running then
+        local e = bar.cdEnd
+        if e and now >= e then return true end
+    end
+    local at = bar.cdReadAt
+    if at and at >= uncertainAt then return false end
+    if running and at and not bar.swapGate and now - at < RUN_GAP then return false end
+    return true
+end
+
 -- the bars the spells in `ids` (a set { [spellID] = true }) stand for, marked for the next pass
 local function MarkIds(ids)
     for id in pairs(ids) do
@@ -541,6 +574,7 @@ local ArmSweep
 --   UpdateAll("soft", true)  only the bars Wants() picks (marked by the event, unanswered, and the
 --                        running / charge bars the flags ask for), soft
 --   UpdateAll("sweep")   only the bars that are due (Due above), soft
+--   UpdateAll("follow")  (T-431) the follow-up after an uncertain event: FollowWants picks the bars, soft
 -- C.updates counts every pass that ran. The index is made again first when it is stale (and for
 -- the forced pass: the callers that rebuild bars).
 function C.UpdateAll(mode, selective)
@@ -556,13 +590,16 @@ function C.UpdateAll(mode, selective)
     wipe(cdMemo)
     inPass = true
     local need = false      -- (T-427) a bar is left on cooldown or swap-gated: the sweep must run
+    local tNow = GetTime()  -- (T-431) when each bar read in this pass was read (bar.cdReadAt)
     for _, bar in ipairs(C.bars) do
         if mode == nil then bar.cdSigState = nil end
         local skip = false
         if now then skip = not Due(bar, now)
+        elseif mode == "follow" then skip = not FollowWants(bar, tNow)
         elseif selective then skip = not Wants(bar) end
         if not skip then
             bar.cdWant = nil
+            bar.cdReadAt = tNow
             if p then p.bars = p.bars + 1 end
             local ok, res = pcall(C.UpdateBar, bar)
             if ok then
@@ -727,7 +764,7 @@ function C.Flush()
                 if want then C.UpdateAll("soft", true) end
                 selRunning, selCharges, selWide = false, false, false
                 if ids then K.ids = K.ids + 1 end
-                if unc then K.uncertain = K.uncertain + 1 followUp = true end
+                if unc then K.uncertain = K.uncertain + 1 followUp = true uncertainAt = GetTime() end
                 if charges then K.charges = K.charges + 1 end
                 if ovr then K.override = K.override + 1 end
             end
@@ -742,13 +779,14 @@ end
 -- every 0.5 s while it is needed (NS.NewWake calls it with GetTime(); errors go to NS.Error there)
 function C.Sweep(now)
     now = now or GetTime()
-    -- after an uncertain event: one soft look at every bar (the ready bars the pass above left)
+    -- after an uncertain event: one look at the bars that could have changed and were not read since it
+    -- (T-431, see FollowWants: not every bar any more)
     if followUp then
         followUp = false
         safetyAt = nil
         if #C.bars > 0 then
             C.causes.followup = C.causes.followup + 1
-            C.UpdateAll("soft")
+            C.UpdateAll("follow")
         end
         Wake():At(now + 0.5)
         return
