@@ -532,8 +532,11 @@ local function Due(bar, now)
     return e == nil or now >= e
 end
 
+-- (T-427) asks for the 0.5 s sweep (defined with the sweep wake below)
+local ArmSweep
+
 -- One pass over the bars.
---   UpdateAll()          every bar, always fed (the callers that rebuild or restyle bars)
+--   UpdateAll()        every bar, always fed (the callers that rebuild or restyle bars)
 --   UpdateAll("soft")    every bar; a bar whose state is the one it was fed is left alone
 --   UpdateAll("soft", true)  only the bars Wants() picks (marked by the event, unanswered, and the
 --                        running / charge bars the flags ask for), soft
@@ -552,6 +555,7 @@ function C.UpdateAll(mode, selective)
     local now = mode == "sweep" and GetTime() or nil
     wipe(cdMemo)
     inPass = true
+    local need = false      -- (T-427) a bar is left on cooldown or swap-gated: the sweep must run
     for _, bar in ipairs(C.bars) do
         if mode == nil then bar.cdSigState = nil end
         local skip = false
@@ -566,11 +570,13 @@ function C.UpdateAll(mode, selective)
             else
                 NS.Error("cooldown " .. tostring(C.SpellOf(bar.cfg)), res)
             end
+            if C.state[bar] == "cooldown" or bar.swapGate then need = true end
         end
     end
     inPass = false
     wipe(cdMemo)
     soft = false
+    if need then ArmSweep() end
     if p then
         p.passes = p.passes + 1
         p.total = p.total + (dps() - tStart)
@@ -643,7 +649,19 @@ local function AddId(v)
     end
 end
 
-ev:SetScript("OnEvent", function(_, event, spellID, baseSpellID, category)
+-- (T-427) No always-on OnUpdate. An event sets its flags and arms a one-frame OnUpdate (FlushScript):
+-- it runs after the frame's events and before the draw, as the old per-frame script did, removes
+-- itself first, then runs C.Flush. The 0.5 s sweep is a NS.NewWake, armed only while a bar is on
+-- cooldown or swap-gated, or a follow-up is waiting. The scripts call C.OnEvent / C.Flush / C.Sweep
+-- through the table so /mab perf can time them (Debug/Probe.lua).
+local armed = false
+local function FlushScript()
+    ev:SetScript("OnUpdate", nil)
+    armed = false
+    C.Flush()
+end
+
+function C.OnEvent(_, event, spellID, baseSpellID, category)
     if event == "SPELL_UPDATE_COOLDOWN" then
         -- the plain flags first: asked of a possibly secret payload before anything else
         local named = not issecret(spellID) and type(spellID) == "number"
@@ -663,10 +681,32 @@ ev:SetScript("OnEvent", function(_, event, spellID, baseSpellID, category)
         dirty = true
         stale = true
     end
-end)
+    if not armed then
+        armed = true
+        ev:SetScript("OnUpdate", FlushScript)
+    end
+end
+ev:SetScript("OnEvent", function(...) C.OnEvent(...) end)
 
-local elapsed, slow = 0, 0
-ev:SetScript("OnUpdate", function(_, dt)
+-- the sweep: while a bar is on cooldown or swap-gated (or a follow-up waits), 0.5 s apart
+local sweepWake, safetyAt = nil, nil
+local function Wake()
+    if not sweepWake then
+        sweepWake = NS.NewWake("cooldowns", function(now) C.Sweep(now) end)
+        C.wake = sweepWake
+    end
+    return sweepWake
+end
+
+-- (the forward-declared local above UpdateAll) asks for a sweep in 0.5 s unless one is pending; the
+-- sweep itself re-arms at its end whatever the state of `due` while it runs
+function ArmSweep()
+    local w = Wake()
+    if not w.due then w:At(GetTime() + 0.5) end
+end
+
+-- the event burst's pass(es): one per frame, however many events came
+function C.Flush()
     if dirty or idsDirty or uncertain or chargesSeen or overrideSeen then
         local all, charges, unc, ovr, ids = dirty, chargesSeen, uncertain, overrideSeen, idsDirty
         dirty, chargesSeen, uncertain, overrideSeen, idsDirty = false, false, false, false, false
@@ -695,20 +735,24 @@ ev:SetScript("OnUpdate", function(_, dt)
         end
         wipe(passIds)
     end
-    elapsed = elapsed + dt
-    if elapsed < 0.5 then return end
-    elapsed = 0
+    -- an uncertain event left a follow-up: the sweep does it in about 0.5 s
+    if followUp then ArmSweep() end
+end
+
+-- every 0.5 s while it is needed (NS.NewWake calls it with GetTime(); errors go to NS.Error there)
+function C.Sweep(now)
+    now = now or GetTime()
     -- after an uncertain event: one soft look at every bar (the ready bars the pass above left)
     if followUp then
         followUp = false
-        slow = 0
+        safetyAt = nil
         if #C.bars > 0 then
             C.causes.followup = C.causes.followup + 1
             C.UpdateAll("soft")
         end
+        Wake():At(now + 0.5)
         return
     end
-    local now = GetTime()
     local any, due = false, false
     for _, bar in ipairs(C.bars) do
         -- (a bar with a swap-only glow is looked at too: a replacement can come
@@ -719,16 +763,17 @@ ev:SetScript("OnUpdate", function(_, dt)
         end
     end
     if not any then
-        slow = 0
+        safetyAt = nil      -- nothing recovering: no sweep until a pass leaves a bar on cooldown again
         return
     end
     -- every SAFETY seconds a soft look at every bar (and the overrides asked again) while one is
     -- recovering: the net for a change no event named. It was 2 s when every pass read every bar;
     -- the index, the charge / running / uncertain rules above and the follow-up now cover each
-    -- documented event, so the net only guards what no event announces.
-    slow = slow + 0.5
-    if slow >= SAFETY then
-        slow = 0
+    -- documented event, so the net only guards what no event announces. (T-427: counted in real
+    -- time from the first sweep that saw a bar recovering, not in 0.5 s ticks.)
+    safetyAt = safetyAt or (now + SAFETY)
+    if now >= safetyAt then
+        safetyAt = now + SAFETY
         stale = true
         C.causes.safety = C.causes.safety + 1
         C.UpdateAll("soft")
@@ -736,4 +781,6 @@ ev:SetScript("OnUpdate", function(_, dt)
         C.causes.sweep = C.causes.sweep + 1
         C.UpdateAll("sweep")
     end
-end)
+    -- a bar is still recovering (or swap-gated): look again in 0.5 s
+    Wake():At(now + 0.5)
+end

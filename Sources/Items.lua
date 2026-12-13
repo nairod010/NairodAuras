@@ -19,8 +19,17 @@ I.bars = {}
 I.state = setmetatable({}, { __mode = "k" })
 I.SLOTS = { [13] = "Trinket 1", [14] = "Trinket 2" }
 
-function I.Clear() wipe(I.bars) end
-function I.Add(bar) I.bars[#I.bars + 1] = bar end
+-- (T-427) the events are registered only while there are item bars (SyncEvents, below)
+local SyncEvents
+
+function I.Clear()
+    wipe(I.bars)
+    SyncEvents()
+end
+function I.Add(bar)
+    I.bars[#I.bars + 1] = bar
+    SyncEvents()
+end
 
 -- the item a bar follows now
 function I.ItemOf(cfg)
@@ -112,18 +121,23 @@ end
 --   UpdateAll()          every bar, always fed (the callers that rebuild or restyle bars)
 --   UpdateAll("soft")    every bar, a bar in the state it was fed is left alone
 --   UpdateAll("sweep")   only the bars that are due, soft
+local ArmSweep      -- (T-427) defined with the sweep wake below
+
 function I.UpdateAll(mode)
     soft = mode ~= nil
     local now = mode == "sweep" and GetTime() or nil
+    local need = false      -- (T-427) an item is left on cooldown: the sweep must run
     for _, bar in ipairs(I.bars) do
         if mode == nil then bar.itSigState = nil end
         if not now or Due(bar, now) then
             local ok, res = pcall(I.UpdateBar, bar)
             if ok then I.state[bar] = res else NS.Error("item " .. tostring(I.ItemOf(bar.cfg)), res) end
+            if I.state[bar] == "cooldown" then need = true end
         end
     end
     soft = false
     countDue = false
+    if need then ArmSweep() end
 end
 
 local ev = CreateFrame("Frame")
@@ -133,34 +147,81 @@ I.frame = ev   -- (T-412) read by Debug/Probe.lua
 -- the 12.2 documentation (only the generated API docs are at hand) says an item's cooldown never
 -- arrives that way, so it stays. What changed: the pass it asks for no longer feeds a bar that
 -- is in the state it was fed.
-for _, e in ipairs({ "BAG_UPDATE_COOLDOWN", "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED",
-    "SPELL_UPDATE_COOLDOWN", "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED" }) do
-    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then ev:RegisterEvent(e) end
+-- (T-427) registered only while item bars exist: with none, Items gets no SPELL_UPDATE_COOLDOWN at all
+local EVENTS = { "BAG_UPDATE_COOLDOWN", "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED",
+    "SPELL_UPDATE_COOLDOWN", "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED" }
+local registered = false
+function SyncEvents()
+    local want = #I.bars > 0
+    if want == registered then return end
+    registered = want
+    for _, e in ipairs(EVENTS) do
+        if want then
+            if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then ev:RegisterEvent(e) end
+        else
+            ev:UnregisterEvent(e)
+        end
+    end
 end
--- T-397: events only mark the items dirty; one pass runs in the OnUpdate below on the same frame,
--- however many events came (SPELL_UPDATE_COOLDOWN comes several times a second in combat).
--- Only a bag or equipment change asks for the counts again.
+
+-- T-397: events only mark the items dirty; one pass runs on the same frame, however many events came
+-- (SPELL_UPDATE_COOLDOWN comes several times a second in combat). Only a bag or equipment change
+-- asks for the counts again.
+-- (T-427) No always-on OnUpdate: an event arms a one-frame OnUpdate (FlushScript: it removes itself
+-- first, then runs I.Flush, still after the frame's events and before the draw). The 0.5 s sweep is a
+-- NS.NewWake, armed only while an item is on cooldown. The scripts call I.OnEvent / I.Flush / I.Sweep
+-- through the table so /mab perf can time them (Debug/Probe.lua).
 local dirty = false
-ev:SetScript("OnEvent", function(_, event)
+local armed = false
+local function FlushScript()
+    ev:SetScript("OnUpdate", nil)
+    armed = false
+    I.Flush()
+end
+
+function I.OnEvent(_, event)
     dirty = true
     if event ~= "SPELL_UPDATE_COOLDOWN" and event ~= "BAG_UPDATE_COOLDOWN" then countDue = true end
-end)
+    if not armed then
+        armed = true
+        ev:SetScript("OnUpdate", FlushScript)
+    end
+end
+ev:SetScript("OnEvent", function(...) I.OnEvent(...) end)
 
--- a cooldown ending raises no event of its own: look at the bars whose end has come, twice a second
-local elapsed = 0
-ev:SetScript("OnUpdate", function(_, dt)
+function I.Flush()
     if dirty then
         dirty = false
         if #I.bars > 0 then I.UpdateAll("soft") end
     end
-    elapsed = elapsed + dt
-    if elapsed < 0.5 then return end
-    elapsed = 0
-    local now = GetTime()
+end
+
+-- a cooldown ending raises no event of its own: look at the bars whose end has come, every 0.5 s while
+-- an item is on cooldown
+local sweepWake
+local function Wake()
+    if not sweepWake then
+        sweepWake = NS.NewWake("items", function(now) I.Sweep(now) end)
+        I.wake = sweepWake
+    end
+    return sweepWake
+end
+
+-- asks for a sweep in 0.5 s unless one is pending (the sweep re-arms itself at its end)
+function ArmSweep()
+    local w = Wake()
+    if not w.due then w:At(GetTime() + 0.5) end
+end
+
+function I.Sweep(now)
+    now = now or GetTime()
+    local any, due = false, false
     for _, bar in ipairs(I.bars) do
-        if Due(bar, now) then
-            I.UpdateAll("sweep")
-            return
+        if I.state[bar] == "cooldown" then
+            any = true
+            if Due(bar, now) then due = true break end
         end
     end
-end)
+    if due then I.UpdateAll("sweep") end
+    if any then Wake():At(now + 0.5) end
+end
