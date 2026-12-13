@@ -205,18 +205,7 @@ end
 
 -- danger buttons: the label says what happens (Delete, Reset, Replace)
 local function Confirm(title, text, fn, label)
-    UI.Dialog({
-        owner = win,
-        title = title,
-        text = text,
-        accept = label or "Yes",
-        cancel = "Cancel",
-        danger = true,
-        onAccept = function()
-            fn()
-            UI.RefreshAll()
-        end,
-    })
+    UI.Confirm(title, text, fn, label, true, win)
 end
 
 -- the active profile changed or was replaced: forget what was selected
@@ -2177,19 +2166,13 @@ local function GroupRows(f, kind)
     f:Row("Delete this group", function(cell)
         return UI.Button(cell, "Delete", 90, 22, function()
             local gid = CurrentGroup()
-            UI.Dialog({
-                owner = win,
-                title = "Delete group",
-                text = ("Delete the group \"%s\"? Its auras move to your first other group (with no other group, they're removed with it)."):format(GroupName(gid)),
-                accept = "Delete",
-                danger = true,
-                onAccept = function()
+            Confirm("Delete group",
+                ("Delete the group \"%s\"? Its auras move to your first other group (with no other group, they're removed with it)."):format(GroupName(gid)),
+                function()
                     if NS.RemoveGroup(gid, Spec()) then
                         O.group = NS.FirstGroup(Spec())
-                        UI.RefreshAll()
                     end
-                end,
-            })
+                end, "Delete")
         end)
     end, function() return OneGroup() and CurrentGroup() ~= nil end)
     f:Row("Load this group", Toggle(function() return NS.GroupEnabled(CurrentGroup()) end,

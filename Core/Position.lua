@@ -159,22 +159,7 @@ local function ExtraLayout(id)
     end
 end
 
-local function Copy(t)
-    if type(t) == "table" then return NS.CopyTable(t) end
-    return t
-end
-
-local function Same(a, b)
-    if type(a) ~= type(b) then return false end
-    if type(a) ~= "table" then return a == b end
-    for k, v in pairs(a) do
-        if not Same(v, b[k]) then return false end
-    end
-    for k in pairs(b) do
-        if a[k] == nil then return false end
-    end
-    return true
-end
+local Copy, Same = NS.Copy, NS.SameTable
 
 local function SessionIDs()
     local ids = {}

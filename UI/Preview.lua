@@ -1273,9 +1273,9 @@ local ROW_N = { buffs = 2, main = 5, util = 3 }
 -- border), gap, iw / ih (main icons), uw / uh (Utility: 5 px smaller), RowW(n, iw)
 local function Base(si, f, tl)
     local px = NS.PixelSize(f)
-    local function Whole(v) return math.floor(v / px + 0.5) * px end
+    local function Whole(v) return NS.SnapPx(v, px) end
     local b = si.border and math.max(0, math.floor((si.borderSize or 1) + 0.5)) * px or 0
-    local function Snap(v) return math.max(2 * b + px, Whole(v or 36)) end
+    local function Snap(v) return NS.SnapPx(v or 36, px, 2 * b + px) end
     local M = { px = px, b = b, gap = Whole(math.floor((si.iconSpacing or 0) + 0.5) * px), Whole = Whole, Snap = Snap }
     local w, h = si.iconWidth or si.iconSize or 36, si.iconHeight or si.iconSize or 36
     M.iw, M.ih = Snap(w), Snap(h)
@@ -1338,13 +1338,7 @@ function PV.CardScale(list, boxW, boxH)
     return math.max(0.2, scale)
 end
 
-local function SetFont(fs, name, size, outline)
-    local path = NS.Media.Fetch("font", name)
-    local o = (outline and outline ~= "") and outline or nil
-    if not fs:SetFont(path, size, o) then
-        if not fs:SetFont(STANDARD_TEXT_FONT, size, o) then fs:SetFontObject("GameFontHighlightSmall") end
-    end
-end
+local SetFont = NS.Media.SetFont
 
 local Card = {}
 Card.__index = Card
@@ -2072,7 +2066,7 @@ local function Plan(o, S, f)
         pl.cast = { x = o.castPos.x, y = o.castPos.y }
         places = pl
     end
-    local function Snap(v) return math.floor(v / px + 0.5) * px end
+    local function Snap(v) return NS.SnapPx(v, px) end
     local auto = {}                               -- every drawn row at its own spot in the column
     local function Reg(key, row, w, h, curX, curY)
         if row and w > 0 then auto[key] = { w = w, h = h, x = curX, y = curY } end

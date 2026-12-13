@@ -119,10 +119,7 @@ local LAY_BASE_H = 360              -- the drawing area's height at 100 % (its w
 
 local function Lib() return NS.Looks end
 local function Sty() return NS.Styles end
-local function Copy(v)
-    if type(v) ~= "table" then return v end
-    return NS.CopyTable(v)
-end
+local Copy = NS.Copy
 local function Free() return not InCombatLockdown() end
 
 -- the values the screen shows for a stored (k = 1) one, and back
@@ -224,10 +221,7 @@ function SD.New(parent, opts)
         msg = ""
     end
     local function Ask(title, text, accept, fn, danger)
-        UI.Dialog({
-            owner = opts.owner or root, title = title, text = text, accept = accept, cancel = "Cancel",
-            danger = danger, onAccept = function() fn() UI.RefreshAll() end,
-        })
+        UI.Confirm(title, text, fn, accept, danger, opts.owner or root)
     end
 
     local function Slot() return type(sel) == "number" and work and work.slots[sel] or nil end

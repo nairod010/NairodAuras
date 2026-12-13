@@ -1141,6 +1141,26 @@ function UI.Dialog(opts)
     end)
 end
 
+-- A yes / cancel question (UI.Dialog without a text box). onYes runs when it is accepted, then
+-- every page is refreshed (UI.RefreshAll). yesLabel: the accept button (default "Yes"); danger:
+-- true draws it red, for what deletes or replaces something; owner: the window it belongs to
+-- (the dialog goes away with it and takes its scale). Cancel is the Cancel button, Escape or a
+-- right-click, as UI.Dialog does.
+function UI.Confirm(title, text, onYes, yesLabel, danger, owner)
+    UI.Dialog({
+        owner = owner,
+        title = title,
+        text = text,
+        accept = yesLabel or "Yes",
+        cancel = "Cancel",
+        danger = danger == true,
+        onAccept = function()
+            onYes()
+            UI.RefreshAll()
+        end,
+    })
+end
+
 ----------------------------------------------------------------------------
 -- Menus in the options look (instead of Blizzard's menu system)
 --   UI.Menu(owner, build, opts)

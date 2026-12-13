@@ -215,8 +215,8 @@ end
 function NS.IconDims(s)
     local px = NS.PixelSize(UIParent)
     local b = NS.IconBorder(s)
-    local function Snap(v) return math.max(2 * b + px, math.floor((v or 36) / px + 0.5) * px) end
-    return Snap(s.iconWidth or s.iconSize), Snap(s.iconHeight or s.iconSize)
+    local min = 2 * b + px
+    return NS.SnapPx(s.iconWidth or s.iconSize or 36, px, min), NS.SnapPx(s.iconHeight or s.iconSize or 36, px, min)
 end
 -- A border drawn as four edge lines around its frame, so whatever is inside
 -- (a see-through background) stays see-through; a filled rectangle behind
@@ -592,6 +592,14 @@ function NS.PixelSize(f)
     local s = f and f:GetEffectiveScale() or 1
     if not s or s <= 0 then s = 1 end
     return k / s
+end
+
+-- v rounded to a whole number of screen pixels (px: NS.PixelSize), not below `min` when given.
+-- Plain numbers only (sizes from settings): never a secret value.
+function NS.SnapPx(v, px, min)
+    local r = math.floor(v / px + 0.5) * px
+    if min and r < min then return min end
+    return r
 end
 
 -- A bar group's sizes in whole screen pixels (f: a frame of the scale used;

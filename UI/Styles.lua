@@ -88,10 +88,7 @@ local ROLES = { essential = true, utility = true, buffs = true, bars = true, ext
 local LOOK_KEYS = { "textLayout", "glowLook", "pandemicLook" }   -- the same as Profiles.lua
 
 -- a copy of a table; a plain value (string, number, boolean, nil) comes back as it is
-local function Copy(v)
-    if type(v) ~= "table" then return v end
-    return NS.CopyTable(v)
-end
+local Copy = NS.Copy
 
 -- The extra resource bars (Resources.lua R.ORDER: souls, salvo, mana, stagger, doomwinds, dominion)
 -- draw with the root texture, background, border and font of NS.db.resources, which Looks KEYS.res
