@@ -339,6 +339,13 @@ local AREAS = {
     { "krelayout", "Containers.Relayout", function() return NS.Containers end, "Relayout" },
     { "kovlapply", "Containers.ApplyOverlays", function() return NS.Containers end, "ApplyOverlays" },
     { "ktints", "Containers.SetTints", function() return NS.Containers end, "SetTints" },
+    -- (T-413) what Cooldowns.UpdateAll calls into (Bar methods are looked up on the class at call time)
+    { "bfeedcd", "Bar:FeedCooldown", function() return NS.Display and NS.Display.Bar end, "FeedCooldown" },
+    { "bfeedready", "Bar:FeedReady", function() return NS.Display and NS.Display.Bar end, "FeedReady" },
+    { "bfeedtext", "Bar:FeedText", function() return NS.Display and NS.Display.Bar end, "FeedText" },
+    { "bfeedch", "Bar:FeedCharges", function() return NS.Display and NS.Display.Bar end, "FeedCharges" },
+    { "bgrey", "Bar:ApplyGrey", function() return NS.Display and NS.Display.Bar end, "ApplyGrey" },
+    { "kgate", "Containers.GateBar", function() return NS.Containers end, "GateBar" },
     { "mxalpha", "Mirror viewer SetAlpha hook", function() return NS.Mirror end, "OnViewerAlpha" },
     { "mxhide", "Mirror.ApplyHide", function() return NS.Mirror end, "ApplyHide" },
 }
@@ -473,6 +480,7 @@ end
 
 local function StopTiming()
     T.on = false
+    if NS.Cooldowns and NS.Cooldowns.Profile then NS.Cooldowns.Profile(nil) end   -- (T-413) the pass split stops adding up
     probe:SetScript("OnUpdate", nil)
     for _, s in ipairs(T.swapped) do
         -- put back only what is still ours (a later replacement keeps its place; our wrapper then just passes through)
@@ -493,6 +501,15 @@ local function StartTiming()
         if d[3] and type(d[2]()) ~= "table" then T.unreachable[#T.unreachable + 1] = d[1] end
     end
     T.cost = TimerCost()
+    -- (T-413) the cooldown pass split (plain numbers added up inside Cooldowns.lua while this is set) and
+    -- the causes counters at the start (the window prints the difference)
+    T.cdp = { reindex = 0, reads = 0, nreads = 0, feeds = 0, bars = 0, nbars = 0, passes = 0, total = 0 }
+    T.cdcause0 = {}
+    local CDm = NS.Cooldowns
+    if CDm and type(CDm.causes) == "table" then
+        for k, v in pairs(CDm.causes) do T.cdcause0[k] = v end
+    end
+    if CDm and CDm.Profile then CDm.Profile(T.cdp) end
     for _, area in ipairs(AREAS) do
         local tbl = area[3]()
         local name = area[4]
@@ -533,6 +550,9 @@ local function WindowNow()
         c = { dlight = counters.dlight, dlightrun = counters.dlightrun, dfull = counters.dfull, rlayout = counters.rlayout,
             aupdate = counters.aupdate, ascan = counters.ascan },
         cd = CD and CD.updates, gcd = CB and CB.gcdReads,
+        causes = CD and type(CD.causes) == "table" and { forced = CD.causes.forced, ids = CD.causes.ids, uncertain = CD.causes.uncertain,
+            charges = CD.causes.charges, override = CD.causes.override, followup = CD.causes.followup,
+            safety = CD.causes.safety, sweep = CD.causes.sweep } or nil,
     }
 end
 
@@ -587,6 +607,24 @@ local function PrintWindow(print, now)
             a.own / frames, a.n, a.max, a.over > 0 and string.format(", %d calls over 0.5 ms", a.over) or ""))
     end
     if #idle > 0 then print("    not called: " .. table.concat(idle, ", ")) end
+    -- (T-413) why the cooldown passes ran, and where a pass spends its time
+    local cp, CDm = T.cdp, NS.Cooldowns
+    if cp and CDm and type(CDm.causes) == "table" and now.causes then
+        local order = { "forced", "ids", "uncertain", "charges", "override", "followup", "safety", "sweep" }
+        local parts = {}
+        for _, k in ipairs(order) do
+            parts[#parts + 1] = k .. " " .. tostring((now.causes[k] or 0) - (T.cdcause0[k] or 0))
+        end
+        print("  cooldown pass causes: " .. table.concat(parts, ", "))
+        if cp.passes > 0 then
+            local n = cp.passes
+            local rest = cp.total - cp.reindex - cp.reads - cp.feeds
+            print(string.format("  cooldown passes: %d, bars read per pass avg %.1f of %.1f; per pass %.3f ms (max in the area list): reindex %.3f, game reads %.3f (%.1f calls), bar feeds %.3f, rest %.3f (loop, Wants, swap logic, pcall)",
+                n, cp.bars / n, cp.nbars / n, cp.total / n, cp.reindex / n, cp.reads / n, cp.nreads / n, cp.feeds / n, rest / n))
+        else
+            print("  cooldown passes: none in the window")
+        end
+    end
     print(string.format("  timed total: %.4f ms/frame; worst frame %.3f ms; frames over 0.5 ms: %d, over 1 ms: %d",
         T.outer / frames, T.worst, T.over05, T.over1))
     print(string.format("  timer cost: ~%.2f us per timed call, ~%.4f ms/frame of the numbers above%s",

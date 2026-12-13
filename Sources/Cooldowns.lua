@@ -118,8 +118,25 @@ function C.Candidates(cfg)
     return out
 end
 
+-- (T-413) while /mab perf is running (Debug/Probe.lua sets C.Profile), a pass adds up plain
+-- debugprofilestop numbers in `prof`: reindex, game reads (Call), bar feeds, bars read, total. Nil
+-- otherwise: each place costs one local test and nothing else.
+local dps = debugprofilestop
+local prof = nil
+
+function C.Profile(t) prof = (dps and type(t) == "table") and t or nil end
+
 local function Call(fn, ...)
     if not fn then return nil end
+    local p = prof
+    if p then
+        local t0 = dps()
+        local ok, a = pcall(fn, ...)
+        p.reads = p.reads + (dps() - t0)
+        p.nreads = p.nreads + 1
+        if ok then return a end
+        return nil
+    end
     local ok, a = pcall(fn, ...)
     if ok then return a end
     return nil
@@ -196,13 +213,19 @@ local function Check(bar, id, test)
             bar.cdSigState = nil        -- (a charge spell is always fed)
             local current = charges.currentCharges
             if issecret(current) or current ~= nil then
+                local p = prof
+                local t0 = p and dps()
                 bar:FeedText("stack", true, "%d", current)
+                if p then p.feeds = p.feeds + (dps() - t0) end
             end
         end
         if Flag(charges, "isActive") == true then
             if not test then
                 local dur = Call(S.GetSpellChargeDuration, id)
+                local p = prof
+                local t0 = p and dps()
                 bar:FeedCooldown(dur, charges.cooldownStartTime, charges.cooldownDuration)
+                if p then p.feeds = p.feeds + (dps() - t0) end
             end
             return "cooldown"
         end
@@ -222,7 +245,10 @@ local function Check(bar, id, test)
                 -- the same cooldown, already running on the bar
             else
                 local dur = Call(S.GetSpellCooldownDuration, id, true)
+                local p = prof
+                local t0 = p and dps()
                 bar:FeedCooldown(dur, st, ln)
+                if p then p.feeds = p.feeds + (dps() - t0) end
                 if plain then
                     bar.cdSigState, bar.cdSigId, bar.cdSigStart, bar.cdSigLen = "cd", id, st, ln
                     bar.cdSigCfg, bar.cdSigSwap = bar.cfg, SwapKey(bar)
@@ -292,7 +318,10 @@ local function FeedChargeBar(bar, id)
             dur = Call(S.GetSpellCooldownDuration, id, true)
         end
         bar.chargeFull = one
+        local p = prof
+        local t0 = p and dps()
         bar:FeedCharges(1, one, dur, one)
+        if p then p.feeds = p.feeds + (dps() - t0) end
         return one == 1 and "ready" or "cooldown"
     end
     local cur = charges.currentCharges
@@ -316,7 +345,10 @@ local function FeedChargeBar(bar, id)
     bar.chargeFull = full
     local dur
     if full == nil or full < maxC then dur = Call(S.GetSpellChargeDuration, id) end
+    local p = prof
+    local t0 = p and dps()
     bar:FeedCharges(maxC, full, dur, cur)
+    if p then p.feeds = p.feeds + (dps() - t0) end
     return (full ~= nil and full >= maxC) and "ready" or "cooldown"
 end
 
@@ -351,7 +383,12 @@ function C.UpdateBar(bar)
     bar.swapped = okS and sw == true
     if not okS then NS.Error("cooldown swap " .. tostring(base), sw) end
     -- the gate of a swap-only glow (Container.lua) follows at once
-    if bar.swapGate and NS.Containers and NS.Containers.GateBar then NS.Containers.GateBar(bar) end
+    if bar.swapGate and NS.Containers and NS.Containers.GateBar then
+        local p = prof
+        local t0 = p and dps()
+        NS.Containers.GateBar(bar)
+        if p then p.feeds = p.feeds + (dps() - t0) end
+    end
     local answered = false
     for _, id in ipairs(list) do
         local res = Check(bar, id)
@@ -365,7 +402,10 @@ function C.UpdateBar(bar)
     bar.cdSpell = nil
     -- ready again after ready (a global cooldown came and went): nothing to feed
     if not (soft and bar.cdSigState == "ready" and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == SwapKey(bar)) then
+        local p = prof
+        local t0 = p and dps()
         bar:FeedReady()
+        if p then p.feeds = p.feeds + (dps() - t0) end
         bar.cdSigState, bar.cdSigCfg, bar.cdSigSwap = "ready", bar.cfg, SwapKey(bar)
     end
     return "ready"
@@ -472,7 +512,12 @@ end
 -- the forced pass: the callers that rebuild bars).
 function C.UpdateAll(mode, selective)
     C.updates = C.updates + 1
-    if stale or mode == nil then Reindex() end
+    local p = prof
+    local tStart = p and dps()
+    if stale or mode == nil then
+        Reindex()
+        if p then p.reindex = p.reindex + (dps() - tStart) end
+    end
     soft = mode ~= nil
     local now = mode == "sweep" and GetTime() or nil
     for _, bar in ipairs(C.bars) do
@@ -482,6 +527,7 @@ function C.UpdateAll(mode, selective)
         elseif selective then skip = not Wants(bar) end
         if not skip then
             bar.cdWant = nil
+            if p then p.bars = p.bars + 1 end
             local ok, res = pcall(C.UpdateBar, bar)
             if ok then
                 if res then C.state[bar] = res end
@@ -491,6 +537,11 @@ function C.UpdateAll(mode, selective)
         end
     end
     soft = false
+    if p then
+        p.passes = p.passes + 1
+        p.total = p.total + (dps() - tStart)
+        p.nbars = p.nbars + #C.bars
+    end
 end
 
 -- The game announces cooldown changes; a short sweep twice a second catches a
