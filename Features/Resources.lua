@@ -1346,6 +1346,19 @@ local function UpdatePoints(F, raw)
     end
 end
 
+-- T-404: the essence regen fill is the one class layer that moves between power events (the game
+-- predicts it), so the 30 Hz poll feeds only this; its colour follows raw, set by UpdatePoints.
+-- The partial amount may be secret: it only goes to SetValue.
+local function UpdateRegen(F)
+    if not (F.pts and F.ptsOn and F.regenAny and UnitPartialPower) then return end
+    local ok, partial = pcall(UnitPartialPower, "player", PT.Essence)
+    if not ok then return end
+    for i = 1, F.n do
+        local P = F.pts[i]
+        if P and P.regenOn then pcall(P.regen.SetValue, P.regen, partial) end
+    end
+end
+
 -- the text of a power bar by its mode ("percent" / "both" need a percentage: havePct);
 -- shared with the options sample (plain numbers there)
 local function SetPowerText(fs, mode, cur, pct, havePct)
@@ -1358,13 +1371,16 @@ local function SetPowerText(fs, mode, cur, pct, havePct)
     end
 end
 
--- T-397: the number texts (power, mana, stagger, class count) are written at most every TEXT_EVERY
--- seconds; the fills stay per frame so predicted regen is smooth. The poll works out textDue once
--- per frame (GetTime against nextText: plain numbers, nothing is compared per value). textDue is
--- true whenever the poll is not running, so every call from outside it (a layout, a spec change,
--- a show, a tint refresh, an event) writes the text at once.
+-- T-397: the number texts (power, mana, stagger) are written at most every TEXT_EVERY seconds by the
+-- poll. The poll works out textDue once per frame (GetTime against nextText: plain numbers, nothing
+-- is compared per value). textDue is true whenever the poll is not running, so every call from
+-- outside it (a layout, a spec change, a show, a tint refresh, an event) writes the text at once.
+-- T-404: the poll fills at most every FILL_EVERY seconds (~30 Hz) and always when the text is due;
+-- a power event sets nextFill = 0 for a fill in the same frame.
 local TEXT_EVERY = 0.1
+local FILL_EVERY = 1 / 30
 local textDue, nextText = true, 0
+local nextFill = 0
 
 -- A power fills a bar and its text: the power bar (the power the player has
 -- now) and the extra mana bar share this, so they look and smooth alike.
@@ -3258,12 +3274,31 @@ local function QueueShown()
     C_Timer.After(0, RunShown)
 end
 
+-- T-404: the power token UNIT_POWER_FREQUENT names for each class resource (Enum.PowerType key)
+local CLASS_TOKEN = { SoulShards = "SOUL_SHARDS", ComboPoints = "COMBO_POINTS", HolyPower = "HOLY_POWER",
+    Chi = "CHI", ArcaneCharges = "ARCANE_CHARGES", Essence = "ESSENCE", Runes = "RUNES" }
+local tokenPt, tokenOfPt = nil, nil     -- the class pt the cached token belongs to
+
 ev:SetScript("OnEvent", function(_, event, unit, powerToken)
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
-        -- the poll below feeds the shown power, mana and (non-rune) class bars every frame; the
-        -- rune bar is the one it skips
+        -- T-404: the class points are whole numbers that change only with this event, so they
+        -- are fed here and no longer every frame; any other power asks the poll for a fill now
+        -- (the 30 Hz poll would catch it within 33 ms anyway). The token is compared only when
+        -- it is a plain string; a secret or missing token feeds both, as before.
         local F = R.frames.class
-        if F and F.pt == PT.Runes then R.UpdateClass() end
+        local isClass, isOther = true, true
+        if F and F.pt and not issecret(powerToken) and type(powerToken) == "string" then
+            if tokenPt ~= F.pt then
+                tokenPt = F.pt
+                tokenOfPt = CLASS_TOKEN[R.ClassKey(F.pt) or ""]
+            end
+            if tokenOfPt then
+                isClass = powerToken == tokenOfPt
+                isOther = not isClass
+            end
+        end
+        if isClass and F and F.pt then R.UpdateClass() end
+        if isOther then nextFill = 0 end
     elseif event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_REGEN_DISABLED" then
         QueueShown()
     elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
@@ -3287,16 +3322,19 @@ ev:SetScript("OnEvent", function(_, event, unit, powerToken)
     end
 end)
 
--- Every frame while a bar is shown: the game predicts regenerating power
--- (energy, mana, focus, essence) between its server updates, and
--- UNIT_POWER_FREQUENT only arrives in steps, so reading it each frame (as
--- Blizzard's own player frame does) gives a smooth fill. A few SetValue calls
--- per frame, and the values may stay secret: nothing is compared here.
+-- About 30 times a second while a bar is shown (T-404; it was every frame): the
+-- game predicts regenerating power (energy, mana, focus, essence) between its
+-- server updates, and UNIT_POWER_FREQUENT only arrives in steps, so reading it
+-- often gives a smooth fill; with "smooth" on, the bar's ExponentialEaseOut
+-- glides between two reads. A few SetValue calls, and the values may stay
+-- secret: nothing is compared here (the throttle is GetTime, a plain number).
+-- The class points are fed by their power event (above); only the essence
+-- regen fill is read here, it moves between events.
 -- (T-401) the body is R.Poll, looked up each frame, so /mab perf start can time it (Debug/Probe.lua)
 local poll = CreateFrame("Frame")
 function R.Poll()
     if not NS.db then return end
-    -- the text part is due about every TEXT_EVERY seconds (T-397); the fills run every frame
+    -- the text part is due about every TEXT_EVERY seconds (T-397), the fills every FILL_EVERY
     local now = GetTime()
     if now >= nextText then
         nextText = now + TEXT_EVERY
@@ -3304,18 +3342,21 @@ function R.Poll()
     else
         textDue = false
     end
-    local P, F = R.frames.power, R.frames.class
-    local M, S = R.frames.mana, R.frames.stagger
-    if M and M.anchor and M.anchor:IsShown() then R.UpdateMana() end
-    -- Stagger moves with each tick of the damage, not with an event of its own
-    if S and S.anchor and S.anchor:IsShown() then R.UpdateStagger() end
     -- Soul Fragments: one redraw at most per frame, after the auras changed
     if soulsDirty then
         soulsDirty = false
         R.UpdateSouls()
     end
-    if P and P.anchor and P.anchor:IsShown() then R.UpdatePower() end
-    if F and F.anchor and F.anchor:IsShown() and F.pt and F.pt ~= PT.Runes then R.UpdateClass() end
+    if textDue or now >= nextFill then
+        nextFill = now + FILL_EVERY
+        local P, F = R.frames.power, R.frames.class
+        local M, S = R.frames.mana, R.frames.stagger
+        if M and M.anchor and M.anchor:IsShown() then R.UpdateMana() end
+        -- Stagger moves with each tick of the damage, not with an event of its own
+        if S and S.anchor and S.anchor:IsShown() then R.UpdateStagger() end
+        if P and P.anchor and P.anchor:IsShown() then R.UpdatePower() end
+        if F and F.regenAny and F.anchor and F.anchor:IsShown() then UpdateRegen(F) end
+    end
     textDue = true      -- calls from outside the poll write the text at once
 end
 poll:SetScript("OnUpdate", function() R.Poll() end)
