@@ -903,6 +903,25 @@ function Form:Finish()
     self.parent:SetHeight(-self.y + 12)
 end
 
+-- (T-365) A list of radio choices in a UI.Menu: list = { { label, value }, ... } (NS.ANCHOR_POINTS,
+-- NS.GROW_V ...), current() = the chosen value, onPick(value). o (optional):
+--   title  with flat = true: a title line, then the choices in the menu itself;
+--          without flat: the choices go in a submenu of that name;
+--          no title: the choices go straight into root (root may be a submenu)
+--   prefix text put before each label ("Icons: ")
+function UI.PointMenu(root, list, current, onPick, o)
+    local title, flat, prefix = o and o.title, o and o.flat, o and o.prefix or ""
+    local sub = root
+    if title then
+        if flat then root:CreateTitle(title) else sub = root:CreateButton(title) end
+    end
+    for _, e in ipairs(list) do
+        local value = e[2]
+        sub:CreateRadio(prefix .. e[1], function() return current() == value end, function() onPick(value) end)
+    end
+    return sub
+end
+
 -- (T-355) the one window fit: the scale a window of w x h may have on this screen. want (default 1) is capped
 -- by the room left after marginW / marginH (0 = the whole screen), never below 0.5; step (e.g. 0.05) floors
 -- the cap to that step. UI.FitWindow sets it on the frame (only on a change) and, with keepOnScreen, keeps the

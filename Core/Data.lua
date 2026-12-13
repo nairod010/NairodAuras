@@ -768,6 +768,24 @@ end
 -- is gone: NS.FixCdmBar turns such a bar in old data and imports into one of these)
 NS.SOURCES = { "target", "player", "cooldown", "totem", "item", "selfdebuff" }
 
+-- (T-365) The shared choice lists, { label, saved value } in display order (read-only: callers must not
+-- change them). UI/Unlock.lua's anchor-point menus, the Grow menu and the Options group pages' grow
+-- pickers all read these, so a choice is added in one place.
+-- the nine anchor points (frame points, "My point" / "Their point")
+NS.ANCHOR_POINTS = {
+    { "Top left", "TOPLEFT" }, { "Top", "TOP" }, { "Top right", "TOPRIGHT" },
+    { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" },
+    { "Bottom left", "BOTTOMLEFT" }, { "Bottom", "BOTTOM" }, { "Bottom right", "BOTTOMRIGHT" },
+}
+NS.ANCHOR_POINT_NAME = {}
+for _, e in ipairs(NS.ANCHOR_POINTS) do NS.ANCHOR_POINT_NAME[e[2]] = e[1] end
+-- grow directions: vertical (bars, rows of icons) and horizontal (icons in a row, columns); *_CENTER adds
+-- "From the center" (icons only)
+NS.GROW_V = { { "Down", "DOWN" }, { "Up", "UP" } }
+NS.GROW_H = { { "Right", "RIGHT" }, { "Left", "LEFT" } }
+NS.GROW_V_CENTER = { { "Down", "DOWN" }, { "Up", "UP" }, { "From the center", "CENTER" } }
+NS.GROW_H_CENTER = { { "Right", "RIGHT" }, { "Left", "LEFT" }, { "From the center", "CENTER" } }
+
 local function ClassData(tag)
     local d = db()
     local k = ClassKey(tag)
