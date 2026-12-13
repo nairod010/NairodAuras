@@ -1644,6 +1644,10 @@ end
 --                                   (first line / first bar at the top | at the bottom), per = icons per
 --                                   line (main and the extra icon groups wrap there). Without it every
 --                                   row is drawn as it always was;
+--     castIcon = true,              (opt-in, T-311: the welcome window) the cast bar's spell icon, from the cast
+--                                   values (showIcon, iconRight, iconSize 0 = inside with a divider / > 0 = beside
+--                                   the bar, iconDivider): the fill and the name keep clear of it. barTexts draws it
+--                                   too. Without either no icon is drawn (cards, Options);
 --     barTexts = true,              (opt-in, T-298: the style designer) the cast bar's name and time and each resource
 --                                   bar's text stand as the style says (the style's cast values: showName,
 --                                   nameSide / nameX / nameY, showTimer...; the res values "<bar>.text", ".textPos",
@@ -1887,6 +1891,7 @@ local function Plan(o, S, f)
     -- T-298 (opt-in, o.barTexts: the style designer): the style's own widths. o.barW: every resource bar's
     -- (and the GCD bar's); o.castW: the cast bar's. Without them the widths are as always.
     P.bt = o.barTexts == true
+    P.ci = o.castIcon == true                    -- (T-311) the cast bar's spell icon, as the cast values say
     if P.bt and type(o.barW) == "number" and o.barW > 0 then P.barW = Whole(o.barW) end
     P.castW = (P.bt and type(o.castW) == "number" and o.castW > 0) and Whole(o.castW) or P.barW
 
@@ -2323,6 +2328,71 @@ local function PlaceBT(fs, bar, bw, bh, pos, dx, dy, inset)
         fs:SetJustifyH("CENTER")
     end
     return x, y, tw, th
+end
+
+-- (T-302 / T-311) the cast bar's spell icon as Castbars.lua draws it: inside the border (iconSize 0: a
+-- square the bar's inner height, left or right, with a divider line) or its own square beside the bar.
+-- cb: the sample cast bar (StyleBar has just set its bg and fill), crb the border, innerW StyleBar's inner
+-- width, iconTex the spell's icon. An inside icon shortens cb.innerW and the fill and bg start (or end)
+-- after the icon and divider, so the animated fill never leaves the bar (T-304). Returns iconL, iconR: how
+-- much of the bar's left / right inside the icon takes (the texts keep clear of it). Called only by the
+-- drawings that ask for it (o.barTexts, o.castIcon); the others hide cb.icon.
+local function CastIcon(cb, cast, castW, castH, px, crb, innerW, iconTex)
+    local iconL, iconR = 0, 0
+    if not cb.icon then
+        cb.icon = cb:CreateTexture(nil, "ARTWORK", nil, 2)
+        cb.iconDiv = cb:CreateTexture(nil, "ARTWORK", nil, 3)
+    end
+    cb.iconDiv:Hide()
+    if cast.showIcon == false then
+        cb.icon:Hide()
+        return 0, 0
+    end
+    local right = cast.iconRight == true
+    local inner = math.max(px, castH - 2 * crb)
+    local isz = tonumber(cast.iconSize) or 0
+    cb.icon:SetTexture(iconTex or SAMPLE.icon)
+    cb.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    cb.icon:ClearAllPoints()
+    if isz <= 0 then
+        local div = cast.iconDivider ~= false and crb or 0
+        local off = inner + div
+        cb.icon:SetSize(inner, inner)
+        cb.icon:SetPoint(right and "TOPRIGHT" or "TOPLEFT", cb, right and "TOPRIGHT" or "TOPLEFT",
+            right and -crb or crb, -crb)
+        cb.bg:ClearAllPoints()
+        cb.fill:ClearAllPoints()
+        if right then
+            cb.bg:SetPoint("TOPLEFT", crb, -crb)
+            cb.bg:SetPoint("BOTTOMRIGHT", -(crb + off), crb)
+            cb.fill:SetPoint("TOPLEFT", crb, -crb)
+            cb.fill:SetPoint("BOTTOMLEFT", crb, crb)
+        else
+            cb.bg:SetPoint("TOPLEFT", crb + off, -crb)
+            cb.bg:SetPoint("BOTTOMRIGHT", -crb, crb)
+            cb.fill:SetPoint("TOPLEFT", crb + off, -crb)
+            cb.fill:SetPoint("BOTTOMLEFT", crb + off, crb)
+        end
+        -- (T-304) the fill's room is what the icon leaves: Tick grows it to innerW, so that is shortened too
+        cb.innerW = math.max(px, innerW - off)
+        cb.fill:SetWidth(math.max(px, math.floor(cb.innerW * 0.5 / px + 0.5) * px))
+        if div > 0 then
+            local bc = cast.borderColor or { 0, 0, 0, 1 }
+            cb.iconDiv:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 1)
+            cb.iconDiv:ClearAllPoints()
+            cb.iconDiv:SetPoint("TOPLEFT", cb, "TOPLEFT", right and (castW - crb - off) or (crb + inner), -crb)
+            cb.iconDiv:SetSize(div, inner)
+            cb.iconDiv:Show()
+        end
+        if right then iconR = off else iconL = off end
+    else
+        local size = math.max(px, isz - 2 * crb)
+        cb.icon:SetSize(size, size)
+        if right then cb.icon:SetPoint("LEFT", cb, "RIGHT", crb + px, 0)
+        else cb.icon:SetPoint("RIGHT", cb, "LEFT", -(crb + px), 0) end
+    end
+    cb.icon:Show()
+    return iconL, iconR
 end
 
 -- the sample text of a resource bar by its mode (nil: the text is off): the same strings the Resources
@@ -2784,64 +2854,8 @@ function Lay:Set(o)
             local cr = { x = castX, y = castY, w = P.castW, h = P.castH }
             local showName, showTimer = cast.showName ~= false, cast.showTimer ~= false
             local nside, tside = cast.nameSide or "LEFT", cast.timerSide or "RIGHT"
-            -- (T-302) the spell icon as Castbars.lua draws it: inside the border (size 0: a square the bar's
-            -- inner height, at the left or right, with a divider line) or its own square beside the bar.
-            -- iconL / iconR: how much of the bar's left / right inside it takes (the texts keep clear of it).
-            local iconL, iconR = 0, 0
-            if not cb.icon then
-                cb.icon = cb:CreateTexture(nil, "ARTWORK", nil, 2)
-                cb.iconDiv = cb:CreateTexture(nil, "ARTWORK", nil, 3)
-            end
-            cb.iconDiv:Hide()
-            if cast.showIcon ~= false then
-                local right = cast.iconRight == true
-                local inner = math.max(px, P.castH - 2 * crb)
-                local isz = tonumber(cast.iconSize) or 0
-                cb.icon:SetTexture((first and first.icon) or SAMPLE.icon)
-                cb.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-                cb.icon:ClearAllPoints()
-                if isz <= 0 then
-                    local div = cast.iconDivider ~= false and crb or 0
-                    local off = inner + div
-                    cb.icon:SetSize(inner, inner)
-                    cb.icon:SetPoint(right and "TOPRIGHT" or "TOPLEFT", cb, right and "TOPRIGHT" or "TOPLEFT",
-                        right and -crb or crb, -crb)
-                    cb.bg:ClearAllPoints()
-                    cb.fill:ClearAllPoints()
-                    if right then
-                        cb.bg:SetPoint("TOPLEFT", crb, -crb)
-                        cb.bg:SetPoint("BOTTOMRIGHT", -(crb + off), crb)
-                        cb.fill:SetPoint("TOPLEFT", crb, -crb)
-                        cb.fill:SetPoint("BOTTOMLEFT", crb, crb)
-                    else
-                        cb.bg:SetPoint("TOPLEFT", crb + off, -crb)
-                        cb.bg:SetPoint("BOTTOMRIGHT", -crb, crb)
-                        cb.fill:SetPoint("TOPLEFT", crb + off, -crb)
-                        cb.fill:SetPoint("BOTTOMLEFT", crb + off, crb)
-                    end
-                    -- (T-304) the fill's room is what the icon leaves: Tick grows it to innerW, so that is
-                    -- shortened too (else it ran past the bar's end, by the icon's width)
-                    cb.innerW = math.max(px, innerW - off)
-                    cb.fill:SetWidth(math.max(px, math.floor(cb.innerW * 0.5 / px + 0.5) * px))
-                    if div > 0 then
-                        local bc = cast.borderColor or { 0, 0, 0, 1 }
-                        cb.iconDiv:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 1)
-                        cb.iconDiv:ClearAllPoints()
-                        cb.iconDiv:SetPoint("TOPLEFT", cb, "TOPLEFT", right and (P.castW - crb - off) or (crb + inner), -crb)
-                        cb.iconDiv:SetSize(div, inner)
-                        cb.iconDiv:Show()
-                    end
-                    if right then iconR = off else iconL = off end
-                else
-                    local size = math.max(px, isz - 2 * crb)
-                    cb.icon:SetSize(size, size)
-                    if right then cb.icon:SetPoint("LEFT", cb, "RIGHT", crb + px, 0)
-                    else cb.icon:SetPoint("RIGHT", cb, "LEFT", -(crb + px), 0) end
-                end
-                cb.icon:Show()
-            else
-                cb.icon:Hide()
-            end
+            -- (T-302) the spell icon (CastIcon); iconL / iconR: how much of the bar's left / right inside it takes
+            local iconL, iconR = CastIcon(cb, cast, P.castW, P.castH, px, crb, innerW, (first and first.icon) or SAMPLE.icon)
             local function Side(side) return crb + (side == "LEFT" and iconL or (side == "RIGHT" and iconR or 0)) end
             -- the name stops short of the time, as Castbars.lua does
             local room = math.max(10, P.castW - 2 * crb - iconL - iconR - 8 - ((showTimer and nside ~= "CENTER") and 40 or 0))
@@ -2869,13 +2883,29 @@ function Lay:Set(o)
                     w = math.max(ttw, (cast.timerSize or 11) * 1.8), h = tth, region = cr }
             end
         else
-            BarText(cb.left, cast.font, cast.nameSize or 11, cast.outline, "LEFT", px, math.max(20, P.barW - 60))
+            -- (T-311, o.castIcon) the spell icon too, when the caller asks: the name starts after an icon on the
+            -- left and stops before one on the right, the time keeps clear of an icon on the right
+            local iconL, iconR = 0, 0
+            if P.ci then
+                iconL, iconR = CastIcon(cb, cast, P.castW, P.castH, px, crb, innerW, (first and first.icon) or SAMPLE.icon)
+            end
+            BarText(cb.left, cast.font, cast.nameSize or 11, cast.outline, "LEFT", px,
+                math.max(20, P.barW - 60 - iconL - iconR))
             BarText(cb.right, cast.font, cast.timerSize or 11, cast.outline, "RIGHT", px)
+            if iconL > 0 then
+                cb.left:ClearAllPoints()
+                cb.left:SetPoint("LEFT", cb, "LEFT", 4 * px + iconL, 0)
+            end
+            if iconR > 0 then
+                cb.right:ClearAllPoints()
+                cb.right:SetPoint("RIGHT", cb, "RIGHT", -4 * px - iconR, 0)
+            end
             cb.left:SetText(nameText)
             cb.left:Show()
             cb.right:Show()
         end
-        if not P.bt and cb.icon then cb.icon:Hide(); cb.iconDiv:Hide() end     -- (T-302: only the designer draws it)
+        -- (T-302 / T-311: only the drawings that ask for it show the icon: the designer's and o.castIcon's)
+        if not (P.bt or P.ci) and cb.icon then cb.icon:Hide(); cb.iconDiv:Hide() end
         cb.sig = nil
     else
         cb:Hide()

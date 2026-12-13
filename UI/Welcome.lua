@@ -1287,7 +1287,8 @@ local function PreviewArgs()
         end
     end
     local o = { lists = lists, show = show, trackedAs = TrackedAs(), maxScale = 1.3,
-        box = { w = PREVIEW.w, h = PREVIEW.h } }
+        box = { w = PREVIEW.w, h = PREVIEW.h },
+        castIcon = true }                        -- (T-311) the cast bar's spell icon as the style / your cast bar says
     if state.look == "own" and not state.fresh then
         o.style = OwnStyle()
         o.k = NS.Looks.ScreenFactor()            -- the bars' width limits follow it (as Fit)
