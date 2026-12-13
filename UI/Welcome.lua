@@ -673,35 +673,15 @@ end
 -- The arguments of NS.Preview NewLayout:Set: the ticked lists with everything
 -- in them, the unticked ones with what the spec has already, a list that can't
 -- be read as samples, an empty one not at all.
--- (T-307) the preview arguments for a style, mapped as the Style designer does: its Essential icon slot and
--- its bars slot as complete group styles, its res / cast / gcd values with the sizes scaled to this screen
+-- (T-307, T-378) the preview arguments for a style, mapped as the Style designer does (LookPicker.LayoutStyle):
+-- its icon slots and its bars slot as complete group styles, its res / cast / gcd values with the sizes scaled
+-- to this screen. o.styleDef gets what the style says of the cast bar's place and the GCD tick (PreviewArgs
+-- lets a click win over it) and o.bars.power is off when the style has no power bar.
 function ST.Preview(o, style)
-    local L = NS.Looks
-    local k = L.ScreenFactor()
-    local function Scale(t)
-        local out = {}
-        for key, v in pairs(t or {}) do
-            if type(v) == "table" then
-                out[key] = NS.CopyTable(v)
-            elseif type(v) == "number" and L.SCALED[key] then
-                out[key] = L.Scaled(v, k, key)
-            else
-                out[key] = v
-            end
-        end
-        return out
-    end
-    local icons, res = NS.LookPicker.CardInput(style)
-    local bars = L.StyleFor("clean", "bars")
-    local slot = NS.Styles.SlotsByRole(style).bars
-    if slot and type(slot.style) == "table" then
-        for key, v in pairs(Scale(slot.style)) do bars[key] = v end
-        bars.display = "bars"
-    end
-    local clean = L.Get("clean").data
-    o.style = { icons = icons, bars = bars, res = Scale(res), cast = Scale(style.cast or clean.cast),
-        gcd = Scale(style.gcd or clean.gcd) }
-    o.k = k
+    local k = NS.Looks.ScreenFactor()
+    local st, def = NS.LookPicker.LayoutStyle(style, k)
+    o.style, o.k, o.styleDef = st, k, def
+    if def.power == false then o.bars = { power = false } end
 end
 
 local function PreviewArgs()
@@ -726,7 +706,6 @@ local function PreviewArgs()
         -- (T-307) the picked style, drawn as the build will make it; a style that is gone: Clean
         local st = ST.Get()
         if st then ST.Preview(o, st) else o.look = NS.Looks.DEFAULT end
-        o.styleDef = st
     end
     -- the cast bar where it is (or will be) and the GCD bar above it; a place that
     -- was clicked, or a new player's, also means "cast bar on"
@@ -739,11 +718,11 @@ local function PreviewArgs()
     if sd then
         if state.cast.place == nil and sd.castPlace then
             o.castPlace = sd.castPlace
-            if sd.castPlace == "free" and type(sd.castPos) == "table" then o.castPos = sd.castPos end
+            o.castPos = sd.castPos               -- (set only for a free cast bar)
         end
         if state.cast.gcd == nil and sd.gcdOn ~= nil and not v.gcdOwn then o.gcd = o.castPlace == "above" and sd.gcdOn == true end
     end
-    if state.cast.place ~= nil then o.bars = { cast = true } end
+    if state.cast.place ~= nil then o.bars = o.bars or {} o.bars.cast = true end
     -- the resources as they are ticked (saved data until something is clicked): the main
     -- power and the points follow their ticks, the extra bars (stacks, time bars,
     -- Stagger, extra mana) are rows between the points and the cast bar. A list that
