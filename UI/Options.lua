@@ -223,6 +223,7 @@ end
 function O.ProfileChanged()
     O.group, O.selected = nil, nil
     O.lookMsg = ""
+    O.styleMsg = ""
     if O.page == "aura" or O.page == "group" then O.page = "group" end
     O.Refresh()
 end
@@ -5300,6 +5301,137 @@ local function BuildProfilesPage()
     f:Finish()
 end
 
+-- "My style" (T-270): the account's saved styles (UI/Styles.lua, NS.Styles). Which style new groups
+-- start from, save this spec's setup as a style, and apply / undo / delete one. Out of combat only.
+-- Nothing is saved here that Styles.lua doesn't already keep (no new saved keys).
+local function BuildStyleSection(f)
+    local S = NS.Styles
+    if not S then return end
+    O.styleMsg = ""
+    local function Say(text, bad)
+        O.styleMsg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
+    end
+    local function Why(why)
+        if why == "in combat" then return "Not in combat. Try again when it ends." end
+        if why == "the profile changed" then return "The profile changed since, so there is nothing to put back." end
+        return "Couldn't do that now (" .. tostring(why) .. ")."
+    end
+    local function Label(e)
+        if e.preset then return e.name:sub(1, 1):upper() .. e.name:sub(2) .. " (built-in)" end
+        return e.name
+    end
+    local sel                                   -- the style picked in the "Style" row (nil: Clean)
+    local function Sel()
+        for _, e in ipairs(S.List()) do if e.name == sel then return e end end
+        sel = nil
+        return S.List()[1]
+    end
+    local makeDefault = true                    -- the tick of the save button
+
+    f:Section("My style")
+    f:Row("New groups start from", Drop(function()
+        local out = { { "None (as before)", "none" } }
+        for _, e in ipairs(S.List()) do out[#out + 1] = { Label(e), e.name } end
+        return out
+    end, function() return S.DefaultName() or "none" end, function(v)
+        if InCombatLockdown() then Say(Why("in combat"), true) return end
+        local ok, why = S.SetDefault(v)
+        if ok then Say(v == "none" and "New groups start as before." or "New groups start from this style.")
+        else Say(Why(why), true) end
+    end, 220))
+    f:Note(function()
+        return "Groups you make from now on (Cooldown Manager lists, + New group) start from this style. Groups you already have don't change."
+    end, 30)
+
+    f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end))
+    local function DoSave(name)
+        if InCombatLockdown() then Say(Why("in combat"), true) return end
+        local style = S.Capture(Spec())
+        if not style then Say("Couldn't read this spec's setup.", true) return end
+        local ok, why = S.Save(name, style)
+        if not ok then
+            if why == "in combat" then Say(Why(why), true) else Say("Not saved: " .. tostring(why) .. ".", true) end
+            return
+        end
+        local clean = name:match("^%s*(.-)%s*$")
+        sel = clean
+        if makeDefault then S.SetDefault(clean) end
+        Say(("Style \"%s\" saved%s."):format(clean, makeDefault and " and used for new groups" or ""))
+    end
+    f:Buttons({
+        { "Save this spec's setup as a style...", function()
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            UI.Dialog({
+                owner = win,
+                title = "Save style",
+                text = "Name for this style (this spec's groups, the resource, cast and GCD bars and the looks):",
+                edit = "",
+                accept = "Save",
+                onAccept = function(name)
+                    name = (name or ""):match("^%s*(.-)%s*$")
+                    if name == "" then return false, "Type a name." end
+                    local exists = false
+                    for _, e in ipairs(S.List()) do
+                        if not e.preset and e.name == name then exists = true end
+                    end
+                    if exists then
+                        -- (asked after this dialog has closed: it is one reused frame)
+                        C_Timer.After(0, function()
+                            Confirm("Replace style?", "A style called \"" .. name .. "\" exists. Replace it with this spec's setup?",
+                                function() DoSave(name) end, "Replace")
+                        end)
+                        return
+                    end
+                    DoSave(name)
+                    UI.RefreshAll()
+                end,
+            })
+        end, nil, 240, "accent" },
+    })
+
+    f:Row("Style", Drop(function()
+        local out = {}
+        for _, e in ipairs(S.List()) do out[#out + 1] = { Label(e), e.name } end
+        return out
+    end, function() local e = Sel(); return e and e.name end, function(v) sel = v end, 220))
+    f:Buttons({
+        { "Apply to this spec", function()
+            local e = Sel()
+            if not e then return end
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            local tag, name = Spec(), e.name
+            Confirm("Apply this style?", "This replaces the look of all groups of " .. NS.SpecName(tag)
+                .. " and of the resource, cast and GCD bars. Groups you moved stay where they are.", function()
+                if InCombatLockdown() then Say(Why("in combat"), true) return end
+                local ok, why = S.Apply(name, tag)
+                if ok then Say("Style applied.") else Say(Why(why), true) end
+            end, "Apply")
+        end, nil, 150, "accent" },
+        { "Undo", function()
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            local ok, why = S.Undo()
+            if ok then Say("Put back.") else Say(Why(why), true) end
+        end, function() return S.CanUndo() end, 90 },
+        { "Delete", function()
+            local e = Sel()
+            if not (e and not e.preset) then return end
+            if InCombatLockdown() then Say(Why("in combat"), true) return end
+            local name = e.name
+            Confirm("Delete this style?", "Delete the style \"" .. name .. "\"? Groups already made from it keep their look."
+                .. (S.DefaultName() == name and " New groups will start as before." or ""), function()
+                if InCombatLockdown() then Say(Why("in combat"), true) return end
+                if S.Delete(name) then sel = nil; Say("Style deleted.") else Say(Why("not deleted"), true) end
+            end, "Delete")
+        end, function() local e = Sel(); return e ~= nil and not e.preset end, 90 },
+    })
+    f:Note(function()
+        return "Built-in styles: a later version may change them; a style you saved never changes by itself."
+    end, 18)
+    f:Note(function() return O.styleMsg end, 18)
+    -- leaving the page clears the line
+    f.parent:HookScript("OnHide", function() O.styleMsg = "" end)
+end
+
 -- "Ready-made looks": the six live cards (the welcome window's grid), then
 -- "Use this look" (after a question) and "Undo". Built with the page, on its
 -- first view. Nothing says which look is "current": it isn't saved.
@@ -5376,6 +5508,7 @@ local function BuildGeneralPage()
     f:Row("Reset group positions", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.MYAURABARS("reset") end)
     end)
+    BuildStyleSection(f)
     BuildLooksSection(f)
     f:Section("Blizzard")
     f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
