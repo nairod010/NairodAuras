@@ -611,6 +611,131 @@ local function QuietUndo(rec)
 end
 G.QuietUndo = QuietUndo
 
+-- What the Welcome screens and the build read of the player's OTHER specs (moved here
+-- unchanged from UI/Welcome.lua; Welcome still has its own copies until its step 2).
+-- The display of a style: "icons", "bars", or nil for the resource bars.
+local function DisplayOf(style)
+    local d = style and style.display
+    return d == "icons" and "icons" or (d ~= "resources" and "bars" or nil)
+end
+G.DisplayOf = DisplayOf
+
+-- the style of one of your groups in ANOTHER spec to copy for a new group of
+-- this list, when this spec has no group shown that way (Layouts only looks
+-- in the spec it builds in, and would fall back to the plain defaults). The
+-- same list first, else any group shown that way; specs in a fixed order.
+local function OtherSpecStyle(key)
+    local display = key == "bars" and "bars" or "icons"
+    local here = NS.SpecKey()
+    for _, gid in ipairs(NS.GroupIDs(here)) do
+        local g = NS.Group(gid)
+        -- (the groups of the resource bars are not the player's own bars or icons)
+        if g and not NS.Layouts.IsExtraGroup(g) and DisplayOf(g.style) == display then return nil end    -- Layouts copies from it
+    end
+    local specs = NS.db and NS.db.specs
+    if type(specs) ~= "table" then return nil end
+    local names = {}
+    for name in pairs(specs) do if tostring(name) ~= here then names[#names + 1] = tostring(name) end end
+    table.sort(names)
+    local any, plain
+    for _, name in ipairs(names) do
+        local spec = specs[name] or specs[tonumber(name)]
+        for _, gid in ipairs(type(spec) == "table" and spec.groupOrder or {}) do
+            local g = NS.Group(gid)
+            if g and not NS.Layouts.IsExtraGroup(g) and type(g.style) == "table" and DisplayOf(g.style) == display then
+                if g.cdmList == key then return g.style, g.cdmList == "utility", g.cdmList end
+                if not any then any = g end
+                -- Utility icons are a step smaller and Buffs icons smaller still: neither is
+                -- the model of a main icon group while a plain one exists
+                if not plain and g.cdmList ~= "utility" and g.cdmList ~= "buffs" then plain = g end
+            end
+        end
+    end
+    local pick = plain or any
+    if not pick then return nil end
+    return pick.style, pick.cdmList == "utility", pick.cdmList
+end
+G.OtherSpecStyle = OtherSpecStyle
+
+-- The step between Essential and Utility icons of ANOTHER spec of the profile
+-- (the sizes "Keep my own look" copies): its real difference, or nil when no
+-- spec has both groups (then the step of this screen is used).
+function G.SourceStep()
+    local specs = NS.db and NS.db.specs
+    if type(specs) ~= "table" then return nil end
+    local here = NS.SpecKey()
+    local names = {}
+    for name in pairs(specs) do if tostring(name) ~= here then names[#names + 1] = tostring(name) end end
+    table.sort(names)
+    local Size = NS.Scale.IconSizeOf
+    for _, name in ipairs(names) do
+        local spec = specs[name] or specs[tonumber(name)]
+        local e, u
+        for _, gid in ipairs(type(spec) == "table" and spec.groupOrder or {}) do
+            local g = NS.Group(gid)
+            if g and type(g.style) == "table" and g.style.display == "icons" then
+                if g.cdmList == "essential" and not e then e = Size(g.style) end
+                if g.cdmList == "utility" and not u then u = Size(g.style) end
+            end
+        end
+        if e and u and e - u >= 0 then return e - u end
+    end
+    return nil
+end
+
+-- This spec's step between its Essential and Utility icons (>= 0), or nil when it
+-- lacks either group (the same rule as the Welcome preview's own look).
+function G.StepOf(tag)
+    local L = NS.Layouts
+    local g, ug = L.CdmGroup("essential", tag), L.CdmGroup("utility", tag)
+    if not (g and ug) then return nil end
+    local Size = NS.Scale.IconSizeOf
+    local d = Size(NS.StyleOf(g)) - Size(NS.StyleOf(ug))
+    if d >= 0 then return d end
+    return nil
+end
+
+-- The build with a style, in its fixed order: the lists (RunBuild), the style, the fit,
+-- the resource bars (after the fit, before the cast bar, see ApplyResources), the cast
+-- bar, then the groups are freed. Does NOT reset the staged state (state.res / cast):
+-- the caller does. Out of combat only; checked first, before anything is written.
+-- Returns "done" or "nothing" and the record { fit, res, cast } for the Undo;
+-- or nil, step ("build" | "style" | "resources" | "cast"), why, and the record of
+-- what was made so far. The building flag is cleared on every way out.
+function G.StyledBuild(name, tag, afterLook)
+    if InCombatLockdown() then return nil, "build", "combat" end
+    local S = NS.Styles
+    local rec = {}
+    local result, step, why
+    local was = G.building
+    local ok, err = pcall(function()
+        step = "build"
+        local r = RunBuild(nil, name)
+        if r == "failed" then why = tostring(state.msg or "the lists could not be built") return end
+        if r == "nothing" then result = "nothing" return end
+        step = "style"
+        local okA, whyA = S.Apply(name, tag)
+        if not okA then why = "the style could not be applied (" .. tostring(whyA) .. ")" return end
+        local okF, fit = pcall(NS.Layouts.Fit, tag, true)
+        if okF then rec.fit = fit else NS.Error("welcome", fit) end
+        step = "resources"
+        -- (the look behind a preset, nil for a saved style: what the resource groups' look is copied from)
+        if not ApplyResources(afterLook, S.PRESETS[name] and name or nil) then
+            why = tostring(state.msg or "the resource bars failed") return
+        end
+        rec.res = state.lastRes
+        step = "cast"
+        if not ApplyCast(afterLook) then why = tostring(state.msg or "the cast bar failed") return end
+        rec.cast = state.lastCast
+        FreeBuilt(true)
+        result = "done"
+    end)
+    SetBuilding(was)                             -- (the flag as it was, also after an error)
+    if not ok then return nil, step, tostring(err), rec end
+    if why then return nil, step, why, rec end
+    return result, rec
+end
+
 -- builds the spec `key` (the one played) with the default style, using the guide's own build steps; returns
 -- the record for QuietUndo, or nil after an error (what was done is taken back)
 local function QuietBuild(key)
@@ -624,31 +749,22 @@ local function QuietBuild(key)
     state.partial, state.added, state.toFree, state.firstGid = false, {}, {}, nil
     state.ticks, state.lists, state.stale, state.lastRes, state.lastCast = {}, {}, true, nil, nil
     state.quiet = true                           -- (every resource row is sent, as for a new player)
-    local ok, err = pcall(function()
-        local r = RunBuild(nil, name)
-        if r == "failed" then error(tostring(state.msg or "the lists could not be built")) end
-        if r == "nothing" then error("nothing to build") end
-        local okA, whyA = S.Apply(name, key)
-        if not okA then error("the style could not be applied (" .. tostring(whyA) .. ")") end
-        rec.styled = true
-        local okF, fit = pcall(NS.Layouts.Fit, key, true)
-        if okF then rec.fit = fit else NS.Error("welcome", fit) end
-        -- (the look behind a preset, nil for a saved style: what the resource groups' look is copied from)
-        if not ApplyResources(false, S.PRESETS[name] and name or nil) then error(tostring(state.msg or "the resource bars failed")) end
-        rec.res = state.lastRes
-        if not ApplyCast(false) then error(tostring(state.msg or "the cast bar failed")) end
-        rec.cast = state.lastCast
-        FreeBuilt(true)
-    end)
+    local r, got, why, part = G.StyledBuild(name, key, false)
     state.quiet = false
-    SetBuilding(false)
-    if not ok then
-        NS.Error("welcome", err)
-        FreeBuilt(false)
-        QuietUndo(rec)
-        return nil
+    if r == "done" then
+        rec.styled, rec.fit, rec.res, rec.cast = true, got.fit, got.res, got.cast
+        return rec
     end
-    return rec
+    if r == "nothing" then why = "nothing to build" end
+    -- (on a failure `got` is the step; what was made so far is taken back)
+    if not r and part then
+        rec.styled = got == "resources" or got == "cast"
+        rec.fit, rec.res, rec.cast = part.fit, part.res, part.cast
+    end
+    NS.Error("welcome", tostring(why))
+    FreeBuilt(false)
+    QuietUndo(rec)
+    return nil
 end
 
 -- may this spec change be set up quietly? (the checks that need only saved data; PromptCheck has done the rest)
