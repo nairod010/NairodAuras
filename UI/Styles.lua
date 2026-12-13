@@ -65,7 +65,8 @@
 --                          profile's resource / cast / GCD bars and looks: sizes back at k = 1
 --   S.Apply(name | style, tag)  restyles the spec's groups by role, the bars and the looks, out of
 --                          combat; true, or false and why. S.CanUndo() / S.Undo() take it back
---                          (this session only, like Looks.Undo)
+--                          (this session only). S.AttachUndo(fn): fn runs first in the next Undo
+--                          (what the welcome window did right after: resources, the cast bar's place)
 --   S.Command(text)        the /mab style ... subcommand
 --   -- for Layouts.lua / Data.lua:
 --   S.SlotsByRole(style)   { [role] = first slot of the role }
@@ -622,7 +623,7 @@ local function SameClass(g, slot)
 end
 
 -- The two groups of extra resources (Layouts.lua MakeExtraGroup) look like the resource bars, the way
--- Looks.Apply styles them: the stacks (display "resources") take the segment keys, the timers the bar
+-- Looks.StyleApply (ForBuild) styles them: the stacks (display "resources") take the segment keys, the timers the bar
 -- keys, from the style's Tracked bars slot, else (stacks) from its res values. SizeExtras (DoApply)
 -- sets their widths and heights afterwards. Recorded in snap before it is written.
 local function RestyleExtra(snap, g, gid, slots, style, k)
@@ -829,6 +830,16 @@ function S.Apply(arg, tag)
     return true
 end
 
+-- Something done right after Apply (the welcome window's resource picks, cast bar place and
+-- GCD bar) that Undo has to take back first: fn runs before the style is put back, the last
+-- one attached first. Only for the Apply that is the last one; false when there is none.
+function S.AttachUndo(fn)
+    if not (snapshot and snapshot.db == NS.db and type(fn) == "function") then return false end
+    snapshot.extra = snapshot.extra or {}
+    snapshot.extra[#snapshot.extra + 1] = fn
+    return true
+end
+
 function S.CanUndo()
     return snapshot ~= nil and snapshot.db == NS.db and NS.db ~= nil
 end
@@ -840,6 +851,8 @@ function S.Undo()
     if not ok then return false, why end
     local snap = snapshot
     snapshot = nil
+    -- what was done after the style (AttachUndo: resources, the cast bar's place), last first
+    for i = #(snap.extra or {}), 1, -1 do Try(snap.extra[i]) end
     if snap.cast then Try(NS.Layouts.UndoCast, snap.cast) end
     -- (T-291) the cast bar at its spot from the resource bar goes back (only while it is still the one we set)
     local cp = snap.castPos
