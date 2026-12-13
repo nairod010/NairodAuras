@@ -167,13 +167,9 @@ local function BaseRGB(s)
     return s.color[1], s.color[2], s.color[3], s.color[4] or 1
 end
 
-local function SetFont(fs, s, size)
-    local path = NS.Media.Fetch("font", s.font)
-    local outline = s.outline ~= "" and s.outline or nil
-    if not fs:SetFont(path, size, outline) then fs:SetFont(STANDARD_TEXT_FONT, size, outline) end
-end
+local function SetFont(fs, s, size) NS.Media.SetFont(fs, s.font, size, s.outline) end
 
-local function Snap(v, px) return math.max(px, math.floor(v / px + 0.5) * px) end
+local function Snap(v, px) return NS.SnapPx(v, px, px) end
 
 CB.preview = false
 
@@ -1237,7 +1233,7 @@ function CB.Init()
             end,
             shown = function() return DB()[key].enabled == true end,
             apply = CB.ApplyPositions,
-            options = function() NS.Options.Open("castbars") end,
+            options = function() NS.OpenOptions("castbars") end,
             match = function() return DB()[key].match end,
             setMatch = function(m) DB()[key].match = m end,
             setWidth = function(w)

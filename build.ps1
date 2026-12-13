@@ -1,0 +1,548 @@
+<#
+  Checks, splits and packs My_Aura_Bars (PowerShell 5.1 or later).
+
+  My_Aura_Bars.toc is the only file list. Parts that ship as their own addon
+  are marked in it with plain comments (the game ignores them, so the repo
+  folder still loads everything as one addon):
+
+      ## X-Module-Options: My_Aura_Bars_Options, LoadOnDemand
+      #@module Options
+      UI\UIKit.lua
+      #@end
+
+  Usage:
+    .\build.ps1 -Check                    checks only (non-zero exit on a failure)
+    .\build.ps1                           checks, builds into --Build\, zip on your Desktop
+    .\build.ps1 -OutDir D:\Backups        zip somewhere else
+    .\build.ps1 -Install xptr             also copy every built part into that game folder
+                                          (_xptr_\Interface\AddOns), replacing the folders there
+    .\build.ps1 -Install xptr -GameRoot "D:\Games\World of Warcraft"
+                                          the same, for a game installed elsewhere
+
+  -Install takes only the names in $installTargets (today: xptr; retail is to be
+  added later as one more entry). Any other name stops the script before it
+  checks, builds or copies anything. Before the first copy it prints the game
+  folder it found and every folder it is about to replace.
+    .\build.ps1 -Toc _scratch\test.toc    use another .toc (file paths stay relative to this folder)
+
+  Where -Install finds the game (the folder that holds _retail_, _xptr_, ...),
+  first match wins:
+    1. -GameRoot "C:\Program Files (x86)\World of Warcraft"
+    2. the environment variable MAB_GAME_ROOT (set it once for a repo kept
+       outside the game, e.g. setx MAB_GAME_ROOT "C:\Program Files (x86)\World of Warcraft")
+    3. this folder itself sitting in <game>\_name_\Interface\AddOns\ (the old way)
+  None of them: -Install stops (exit 1) and copies nothing. There is no guessed
+  default, so a worktree or a test run never writes into a live game by itself.
+  The script says which one it used. Whatever the source, it never replaces
+  this folder, a folder inside it or one holding it, and never deletes through
+  a junction or symlink.
+
+  The addon's name (My_Aura_Bars) is the one .toc next to this script, so the
+  repo folder itself may have any name (a worktree, a clone elsewhere).
+
+  The checks: every listed file exists; every .lua/.xml in the code folders is
+  listed; no file is listed twice or in two parts; markers are well formed;
+  luac -p (Lua 5.1) on each .lua when a luac is on PATH; a warning for core
+  lines that index a part's NS table (NS.Options.Open()) without a guard on
+  the same line (a rough regex: it lists file:line to look at, it never fails).
+  A part's NS tables are not listed by hand: they are read from the part's own
+  files, every line that starts with "NS.<Name> =" (UIKit's NS.UI, Options'
+  NS.Options, ...), so the list follows the .toc markers and can't go stale.
+
+  Left out of the build: editor and tool settings (.vscode, .idea, .claude),
+  git, the working copies (.work), scratch folders, --Build and --Install,
+  zips, scripts and other dev files.
+#>
+param(
+    [switch]$Check,
+    [string]$OutDir = [Environment]::GetFolderPath('Desktop'),
+    [string[]]$Install = @(),
+    [string]$Toc = '',
+    [string]$GameRoot = ''
+)
+
+$ErrorActionPreference = 'Stop'
+# "-Install a,b" arrives as one string through powershell -File
+$Install = @($Install | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().Trim('_') } | Where-Object { $_ })
+# the game folders -Install may write into (user, T-345: xptr only for now; add 'retail' here later)
+$installTargets = @('xptr')
+$refused = @($Install | Where-Object { $installTargets -notcontains $_.ToLower() })
+if ($refused.Count -gt 0) {
+    Write-Host "-Install refused: $($refused -join ', '). Allowed: $($installTargets -join ', '). Nothing was built or copied." -ForegroundColor Red
+    exit 1
+}
+
+$src  = $PSScriptRoot
+# the addon's name: the one .toc next to this script (the folder's own name when there isn't exactly one)
+$rootTocs = @(Get-ChildItem -LiteralPath $src -Filter '*.toc' -File)
+if ($rootTocs.Count -eq 1) { $name = $rootTocs[0].BaseName } else { $name = Split-Path $src -Leaf }
+if (-not $Toc) { $Toc = Join-Path $src "$name.toc" }
+elseif (-not [IO.Path]::IsPathRooted($Toc)) { $Toc = Join-Path (Get-Location).Path $Toc }
+if (-not (Test-Path -LiteralPath $Toc -PathType Leaf)) { Write-Host "No .toc at $Toc" -ForegroundColor Red; exit 1 }
+$Toc = (Resolve-Path -LiteralPath $Toc).Path
+
+$skipDirs  = @('.vscode', '.git', '.idea', '.claude', '.work', 'scratch', '_scratch', '--Build', '--Install')
+$skipExt   = @('.zip', '.ps1', '.py', '.bak', '.tmp', '.gitignore', '.out')
+$buildDir  = Join-Path $src '--Build'
+# the NS tables of the parts (a core line indexing one needs a guard) are read
+# from the part files after the .toc (see "guard check" below)
+
+# ---------------------------------------------------------------- helpers
+
+$RP = [IO.FileAttributes]::ReparsePoint
+function Test-Link($info) { return [bool]($info.Attributes -band $RP) }
+
+# every file under $root, never entering a junction or symlink; top-level
+# folders in $skipDirs are left out. Links found are returned in $script:links.
+function Get-TreeFiles([string]$root, [string[]]$skip) {
+    $script:links = @()
+    $out = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+    $stack = New-Object System.Collections.Stack
+    $stack.Push((Get-Item -LiteralPath $root -Force))
+    while ($stack.Count -gt 0) {
+        $d = $stack.Pop()
+        foreach ($c in $d.GetFileSystemInfos()) {
+            if ($d.FullName -eq $root -and $skip -contains $c.Name) { continue }
+            if (Test-Link $c) { $script:links += $c.FullName; continue }
+            if ($c -is [IO.DirectoryInfo]) { $stack.Push($c) } else { $out.Add($c) }
+        }
+    }
+    return ,$out
+}
+
+# the first junction / symlink at or under $path (without following any), or $null
+function Find-Link([string]$path) {
+    $item = Get-Item -LiteralPath $path -Force
+    if (Test-Link $item) { return $item.FullName }
+    if (-not $item.PSIsContainer) { return $null }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($item)
+    while ($stack.Count -gt 0) {
+        $d = $stack.Pop()
+        foreach ($c in $d.GetFileSystemInfos()) {
+            if (Test-Link $c) { return $c.FullName }
+            if ($c -is [IO.DirectoryInfo]) { $stack.Push($c) }
+        }
+    }
+    return $null
+}
+
+# deletes a folder only when nothing in it is a link; returns an error text or $null
+function Remove-TreeSafe([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $link = Find-Link $path
+    if ($link) { return "it holds a junction or symlink ($link); remove it by hand" }
+    Remove-Item -LiteralPath $path -Recurse -Force
+    return $null
+}
+
+# the real path behind junctions / symlinks (GetFinalPathNameByHandle), for
+# paths that don't exist yet: the real path of the nearest existing parent
+if (-not ('MabBuildPath' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class MabBuildPath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder buf, uint len, uint flags);
+    public static string Final(string path) {
+        // FILE_SHARE_READ|WRITE|DELETE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (opens folders)
+        using (SafeFileHandle h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (h.IsInvalid) return null;
+            StringBuilder sb = new StringBuilder(2048);
+            uint n = GetFinalPathNameByHandleW(h, sb, 2048, 0);
+            if (n == 0 || n >= 2048) return null;
+            string s = sb.ToString();
+            if (s.StartsWith(@"\\?\UNC\")) return @"\\" + s.Substring(8);
+            if (s.StartsWith(@"\\?\")) return s.Substring(4);
+            return s;
+        }
+    }
+}
+'@
+}
+function Resolve-RealPath([string]$path) {
+    $full = [IO.Path]::GetFullPath($path).TrimEnd('\')
+    $cur, $rest = $full, @()
+    while (-not (Test-Path -LiteralPath $cur)) {
+        $rest = @(Split-Path $cur -Leaf) + $rest
+        $cur = Split-Path $cur -Parent
+        if (-not $cur) { return $full }
+    }
+    $real = [MabBuildPath]::Final($cur)
+    if (-not $real) { $real = $cur }
+    foreach ($r in $rest) { $real = Join-Path $real $r }
+    return $real.TrimEnd('\')
+}
+function Test-Inside([string]$a, [string]$b) {
+    # $a is $b or under it (case-insensitive, real paths)
+    return ($a -ieq $b) -or $a.StartsWith($b + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Rel([string]$full) { return $full.Substring($src.Length + 1) }
+
+# ---------------------------------------------------------------- 1. read the .toc
+
+$errors   = New-Object System.Collections.Generic.List[string]
+$warnings = New-Object System.Collections.Generic.List[string]
+
+$lines    = Get-Content -LiteralPath $Toc -Encoding UTF8
+$header   = @{}                 # field -> value (first one wins)
+$modules  = [ordered]@{}        # Name -> @{ folder; lod; line; files = List }
+$coreOut  = New-Object System.Collections.Generic.List[string]   # core .toc lines
+$coreFiles = New-Object System.Collections.Generic.List[string]
+$listed   = @{}                 # lower-case path -> "part, line n"
+$listedPath = @{}               # lower-case path -> path as written
+$blockNames = @{}               # Name -> first #@module line
+$open = $null; $openLine = 0
+
+for ($i = 0; $i -lt $lines.Count; $i++) {
+    $ln = $i + 1
+    $raw = $lines[$i]
+    $t = $raw.Trim()
+
+    if ($t -match '^##\s*X-Module-([A-Za-z0-9_]+)\s*:\s*(.*)$') {
+        $mName, $parts = $Matches[1], ($Matches[2] -split ',')
+        $folder = $parts[0].Trim()
+        $lod = $false
+        foreach ($p in ($parts | Select-Object -Skip 1)) {
+            $p = $p.Trim()
+            if ($p -ieq 'LoadOnDemand') { $lod = $true }
+            elseif ($p) { $errors.Add("toc line ${ln}: unknown X-Module flag '$p' (only LoadOnDemand)") }
+        }
+        if ($folder -notmatch '^[A-Za-z0-9_]+$') { $errors.Add("toc line ${ln}: X-Module-$mName folder '$folder' is not a plain folder name") }
+        elseif ($folder -ieq $name) { $errors.Add("toc line ${ln}: X-Module-$mName can't use the core folder name") }
+        if ($modules.Contains($mName)) { $errors.Add("toc line ${ln}: X-Module-$mName is declared twice") }
+        else { $modules[$mName] = @{ folder = $folder; lod = $lod; line = $ln; files = (New-Object System.Collections.Generic.List[string]) } }
+        continue                                    # never in the core .toc
+    }
+    if ($t -match '^##\s*([^:]+?)\s*:\s*(.*)$') {
+        if (-not $header.ContainsKey($Matches[1])) { $header[$Matches[1]] = $Matches[2].Trim() }
+    }
+    if ($t -match '^#@module\b\s*(.*)$') {
+        $mName = $Matches[1].Trim()
+        if ($open) { $errors.Add("toc line ${ln}: #@module $mName inside #@module $open (line $openLine): no nesting") }
+        if ($mName -notmatch '^[A-Za-z0-9_]+$') { $errors.Add("toc line ${ln}: #@module needs a plain name (got '$mName')") }
+        $open, $openLine = $mName, $ln
+        if (-not $blockNames.ContainsKey($mName)) { $blockNames[$mName] = $ln }
+        continue
+    }
+    if ($t -match '^#@end\b') {
+        if (-not $open) { $errors.Add("toc line ${ln}: #@end without a #@module") }
+        $open = $null
+        continue
+    }
+    if ($t -match '^#@') { $errors.Add("toc line ${ln}: unknown marker '$t' (only #@module and #@end)"); continue }
+
+    $isFile = $t -and -not $t.StartsWith('#')
+    if (-not $open) { $coreOut.Add($raw) }
+    if (-not $isFile) { continue }
+
+    $path = $t.Replace('/', '\')
+    $part = 'core'
+    if ($open) { $part = $open }
+    $key = $path.ToLower()
+    if ($listed.ContainsKey($key)) {
+        $errors.Add("toc line ${ln}: $path is already listed ($($listed[$key])); now in $part")
+    } else {
+        $listed[$key] = "$part, line $ln"
+        $listedPath[$key] = $path
+    }
+    if ($open) {
+        if ($modules.Contains($open)) { $modules[$open].files.Add($path) }
+        else {
+            # no X-Module line (yet): an error below; keep the file somewhere for the checks
+            if (-not $script:orphan) { $script:orphan = @{} }
+            if (-not $script:orphan.ContainsKey($open)) { $script:orphan[$open] = New-Object System.Collections.Generic.List[string] }
+            $script:orphan[$open].Add($path)
+        }
+    } else {
+        $coreFiles.Add($path)
+    }
+}
+if ($open) { $errors.Add("toc line ${openLine}: #@module $open has no #@end") }
+foreach ($b in $blockNames.Keys) {
+    if (-not $modules.Contains($b)) { $errors.Add("toc line $($blockNames[$b]): #@module $b has no '## X-Module-${b}: <Folder>' line") }
+}
+foreach ($m in $modules.Keys) {
+    if (-not $blockNames.ContainsKey($m)) { $warnings.Add("toc line $($modules[$m].line): X-Module-$m has no #@module $m block (nothing to build)") }
+}
+$folders = @{}
+foreach ($m in $modules.Keys) {
+    $f = $modules[$m].folder.ToLower()
+    if ($folders.ContainsKey($f)) { $errors.Add("X-Module-$m uses the folder of X-Module-$($folders[$f])") } else { $folders[$f] = $m }
+}
+
+$version = $header['Version']; if (-not $version) { $version = 'dev' }
+$title   = $header['Title'];   if (-not $title)   { $title = $name }
+
+# ---------------------------------------------------------------- 2. checks
+
+# listed files exist
+foreach ($k in $listed.Keys) {
+    $p = Join-Path $src $k
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $errors.Add("listed but missing: $($listedPath[$k]) ($($listed[$k]))") }
+}
+
+# every .lua / .xml in the folder is listed
+$all = Get-TreeFiles $src $skipDirs
+foreach ($l in $script:links) { $warnings.Add("not entered (junction or symlink): $(Rel $l)") }
+foreach ($f in $all) {
+    $ext = $f.Extension.ToLower()
+    if ($ext -ne '.lua' -and $ext -ne '.xml') { continue }
+    $r = Rel $f.FullName
+    if (-not $listed.ContainsKey($r.ToLower())) { $errors.Add("not listed in the .toc: $r") }
+}
+
+# luac -p
+$luac = $null
+foreach ($c in @('luac5.1', 'luac51', 'luac')) {
+    $cmd = Get-Command $c -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { $luac = $cmd.Source; break }
+}
+$luacNote = 'skipped (no luac on PATH)'
+if ($luac) {
+    # PowerShell 5.1 turns a native tool's stderr into errors: don't stop on them
+    $ErrorActionPreference = 'Continue'
+    $ver = ((& $luac -v 2>&1 | ForEach-Object { "$_" }) -join ' ').Trim()
+    if ($ver -notmatch 'Lua 5\.1') {
+        $luacNote = "skipped ($luac is not Lua 5.1: $ver)"
+    } else {
+        $n = 0
+        foreach ($k in $listed.Keys) {
+            if (-not $k.EndsWith('.lua')) { continue }
+            $p = Join-Path $src $listedPath[$k]
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+            $res = (& $luac -p $p 2>&1 | ForEach-Object { "$_" }) -join ' '
+            if ($LASTEXITCODE -ne 0) { $errors.Add("luac: $($res.Trim())") }
+            $n++
+        }
+        $luacNote = "$n files with $ver"
+    }
+    $ErrorActionPreference = 'Stop'
+}
+
+# core lines that call a part's API without a guard on the same line
+$guardNote = 'skipped (no #@module blocks: every file is core)'
+$partApis = @()
+if ($blockNames.Count -gt 0) {
+    # the part's NS tables: every "NS.<Name> =" at the start of a line of a part file
+    $partFiles = @(foreach ($m in $modules.Keys) { $modules[$m].files })
+    if ($script:orphan) { foreach ($o in $script:orphan.Keys) { $partFiles += @($script:orphan[$o]) } }
+    foreach ($k in $partFiles) {
+        if (-not $k.ToLower().EndsWith('.lua')) { continue }
+        $p = Join-Path $src $k
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        foreach ($line in [IO.File]::ReadAllLines($p)) {
+            if ($line -match '^NS\.([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)' -and $partApis -notcontains $Matches[1]) {
+                $partApis += $Matches[1]
+            }
+        }
+    }
+}
+if ($blockNames.Count -gt 0 -and $partApis.Count -eq 0) {
+    $guardNote = 'skipped (no part file sets an NS table)'
+} elseif ($blockNames.Count -gt 0) {
+    $hits = 0
+    # only uses that index the table (NS.Options.Open(), NS.UI[x]); a plain
+    # read like "local W = NS.Welcome" is fine when the part isn't loaded
+    $api = '\bNS\.(' + ($partApis -join '|') + ')\b(?=\s*[\.:\[])'
+    foreach ($k in $coreFiles) {
+        if (-not $k.ToLower().EndsWith('.lua')) { continue }
+        $p = Join-Path $src $k
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        $no = 0
+        foreach ($line in [IO.File]::ReadAllLines($p)) {
+            $no++
+            $code = $line.Trim()
+            if ($code.StartsWith('--')) { continue }
+            foreach ($m in [regex]::Matches($code, $api)) {
+                $x = [regex]::Escape('NS.' + $m.Groups[1].Value)
+                $guarded = $code -match "(\bif|\band|\bor|\bnot|\btype\()\s*\(?\s*$x\b" -or
+                           $code -match "$x\s*(\band\b|\bthen\b|~=|==)" -or
+                           $code -match "^$x\s*="
+                if (-not $guarded) { $warnings.Add("unguarded NS.$($m.Groups[1].Value) in core: ${k}:$no"); $hits++; break }
+            }
+        }
+    }
+    $guardNote = "$hits unguarded line(s) (part tables: NS.$($partApis -join ', NS.'))"
+}
+
+Write-Host "Check $Toc"
+Write-Host "  parts: core ($($coreFiles.Count) files)$(foreach ($m in $modules.Keys) { ", $m -> $($modules[$m].folder) ($($modules[$m].files.Count) files$(if ($modules[$m].lod) { ', LoadOnDemand' }))" })"
+Write-Host "  luac -p: $luacNote"
+Write-Host "  guard check: $guardNote"
+foreach ($w in $warnings) { Write-Host "  warning: $w" -ForegroundColor Yellow }
+foreach ($e in $errors)   { Write-Host "  FAIL: $e" -ForegroundColor Red }
+if ($errors.Count -gt 0) { Write-Host "Check failed: $($errors.Count) problem(s)." -ForegroundColor Red; exit 1 }
+Write-Host "Check passed." -ForegroundColor Green
+if ($Check) { exit 0 }
+
+# ---------------------------------------------------------------- 3. build into --Build\
+
+$err = Remove-TreeSafe $buildDir
+if ($err) { Write-Host "Can't clear --Build: $err" -ForegroundColor Red; exit 1 }
+New-Item -ItemType Directory -Path $buildDir | Out-Null
+$utf8 = New-Object System.Text.UTF8Encoding $false
+
+function Copy-Into([string]$part, [string]$rel) {
+    $to = Join-Path (Join-Path $buildDir $part) $rel
+    $dir = Split-Path $to -Parent
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    Copy-Item -LiteralPath (Join-Path $src $rel) -Destination $to
+}
+
+# files that go into a part instead of the core
+$inPart = @{}
+foreach ($m in $modules.Keys) { foreach ($f in $modules[$m].files) { $inPart[$f.ToLower()] = $m } }
+
+# core: every file that isn't skipped or in a part (like make_zip.ps1), and its .toc
+$tocName = (Split-Path $Toc -Leaf)
+$coreCount = 0
+foreach ($f in $all) {
+    $r = Rel $f.FullName
+    if ($skipExt -contains $f.Extension.ToLower()) { continue }
+    if ($inPart.ContainsKey($r.ToLower())) { continue }
+    if ($f.Extension -ieq '.toc') { continue }            # written below
+    Copy-Into $name $r
+    $coreCount++
+}
+[IO.File]::WriteAllText((Join-Path (Join-Path $buildDir $name) "$name.toc"), (($coreOut -join "`r`n") + "`r`n"), $utf8)
+$coreCount++
+$built = @($name)
+Write-Host "Built $name ($coreCount files)" -ForegroundColor Green
+
+foreach ($m in $modules.Keys) {
+    $mod = $modules[$m]
+    if ($mod.files.Count -eq 0) { continue }
+    $folder = $mod.folder
+    $out = New-Object System.Collections.Generic.List[string]
+    if ($header['Interface']) { $out.Add("## Interface: $($header['Interface'])") }
+    $out.Add("## Title: $title $m")
+    $out.Add("## Notes: The $m part of $name; loads when it is needed.")
+    $out.Add("## Version: $version")
+    $out.Add("## Dependencies: $name")
+    if ($mod.lod) { $out.Add('## LoadOnDemand: 1') }
+    $out.Add("## Group: $name")
+    $out.Add('')
+    foreach ($f in $mod.files) { $out.Add($f); Copy-Into $folder $f }
+    New-Item -ItemType Directory -Path (Join-Path $buildDir $folder) -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path (Join-Path $buildDir $folder) "$folder.toc"), (($out -join "`r`n") + "`r`n"), $utf8)
+    $built += $folder
+    Write-Host "Built $folder ($($mod.files.Count + 1) files)" -ForegroundColor Green
+}
+
+# ---------------------------------------------------------------- 4. zip (one top folder per part, "/" in entries)
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
+$zipPath = Join-Path (Resolve-Path -LiteralPath $OutDir).Path "$name-$version.zip"
+if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+$zipFiles = Get-TreeFiles $buildDir @()
+$zip = [System.IO.Compression.ZipFile]::Open($zipPath, 'Create')
+try {
+    foreach ($f in $zipFiles) {
+        $entry = $f.FullName.Substring($buildDir.Length + 1).Replace('\', '/')
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $entry, 'Optimal')
+    }
+} finally {
+    $zip.Dispose()
+}
+$size = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1KB)
+Write-Host "Made $zipPath  ($($zipFiles.Count) files, $size KB)" -ForegroundColor Green
+
+# ---------------------------------------------------------------- 5. -Install (replaces each part's folder)
+
+if ($Install.Count -gt 0) {
+    $srcReal  = Resolve-RealPath $src
+    # the game folder (holds _retail_, _xptr_, ...): -GameRoot, then MAB_GAME_ROOT, then the
+    # folder this repo sits in (<game>\_name_\Interface\AddOns\<repo>); nothing else is guessed.
+    # (PowerShell names ignore case: $root, never $gameRoot, or the -GameRoot value is lost)
+    $root, $from = $null, $null
+    if ($GameRoot) { $root, $from = $GameRoot, '-GameRoot' }
+    elseif ($env:MAB_GAME_ROOT) { $root, $from = $env:MAB_GAME_ROOT, 'MAB_GAME_ROOT' }
+    else {
+        $addonsDir = Split-Path $src -Parent
+        $ifaceDir  = Split-Path $addonsDir -Parent
+        $flavor    = Split-Path $ifaceDir -Parent
+        if ((Split-Path $addonsDir -Leaf) -ieq 'AddOns' -and (Split-Path $ifaceDir -Leaf) -ieq 'Interface' -and
+            $flavor -and (Split-Path $flavor -Leaf) -match '^_.+_$') {
+            $root, $from = (Split-Path $flavor -Parent), 'the game folder this repo is in'
+        }
+        # no guessed default: a repo elsewhere (a clone, a worktree) installs only where it is told
+    }
+    if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) {
+        $why = 'none found'
+        if ($root) { $why = "$root (from $from) doesn't exist" }
+        Write-Host "Install skipped: no game folder ($why). Give -GameRoot <folder holding _retail_, _xptr_...> or set MAB_GAME_ROOT." -ForegroundColor Red
+        exit 1
+    }
+    $root = (Resolve-Path -LiteralPath $root).Path
+    Write-Host "Game folder: $root (from $from)"
+
+    # first the plan: every target folder, and why one is skipped; nothing is touched yet
+    $plan = New-Object System.Collections.Generic.List[object]
+    foreach ($v in $Install) {
+        $gf = '_' + $v + '_'
+        if (-not (Test-Path -LiteralPath (Join-Path $root $gf))) {
+            Write-Host "Skipped ${gf}: no such game folder" -ForegroundColor Yellow
+            continue
+        }
+        $addons = Join-Path $root "$gf\Interface\AddOns"
+        $selfThere = $false
+        $mine = New-Object System.Collections.Generic.List[object]   # this game folder's copies
+        $blocked = $false
+        foreach ($part in $built) {             # the core comes first
+            $dest = Join-Path $addons $part
+            $destReal = Resolve-RealPath $dest
+            if ((Test-Inside $destReal $srcReal) -or (Test-Inside $srcReal $destReal)) {
+                Write-Host "Skipped ${gf}\${part}: that's this copy" -ForegroundColor Yellow
+                if ($part -eq $name) { $selfThere = $true }
+                continue
+            }
+            # this repo is that game's core: it loads every file already, so a part
+            # copied next to it would load its files a second time
+            if ($selfThere) {
+                Write-Host "Skipped ${gf}\${part}: this repo is ${gf}'s $name and loads every file itself" -ForegroundColor Yellow
+                continue
+            }
+            if (Test-Path -LiteralPath $dest) {
+                $link = Find-Link $dest
+                if ($link) { Write-Host "Skipped ${gf}\${part}: it holds a junction or symlink ($link); remove it by hand" -ForegroundColor Yellow; $blocked = $true; continue }
+            }
+            $mine.Add(@{ gf = $gf; part = $part; dest = $dest; addons = $addons })
+        }
+        # all parts or none: a new core next to an old part (or the reverse) would not work together
+        if ($blocked -and $mine.Count -gt 0) {
+            Write-Host "Skipped ${gf}: one of its folders can't be replaced, so none is" -ForegroundColor Yellow
+        } else {
+            foreach ($m in $mine) { $plan.Add($m) }
+        }
+        # a part this build doesn't make would still load there (left alone)
+        $known = @("${name}_Options") + @(foreach ($m in $modules.Keys) { $modules[$m].folder }) | Select-Object -Unique
+        foreach ($f in $known) {
+            if ($built -notcontains $f -and (Test-Path -LiteralPath (Join-Path $addons $f))) {
+                Write-Host "  note: ${gf} still has $f, which this build doesn't make" -ForegroundColor Yellow
+            }
+        }
+    }
+    if ($plan.Count -eq 0) { Write-Host "Nothing to install."; exit 0 }
+    Write-Host "Folders to replace:"
+    foreach ($p in $plan) {
+        $state = 'new'
+        if (Test-Path -LiteralPath $p.dest) { $state = 'replaced' }
+        Write-Host "  $($p.dest)  ($state)"
+    }
+
+    # then the copies
+    foreach ($p in $plan) {
+        $err = Remove-TreeSafe $p.dest
+        if ($err) { Write-Host "Skipped $($p.gf)\$($p.part): $err" -ForegroundColor Yellow; continue }
+        if (-not (Test-Path -LiteralPath $p.addons)) { New-Item -ItemType Directory -Path $p.addons -Force | Out-Null }
+        Copy-Item -LiteralPath (Join-Path $buildDir $p.part) -Destination $p.dest -Recurse
+        Write-Host "Installed into $($p.dest)" -ForegroundColor Green
+    }
+}
+exit 0

@@ -1,5 +1,6 @@
 -- Core: saved settings, per-spec bar lists, events and the slash command.
 local ADDON, NS = ...
+NS.ADDON = ADDON                                 -- (T-347) the core addon's name, always "My_Aura_Bars": the options part reads the version through it
 
 NS.TITLE = "|cff4fc3f7NairodCDM|r"
 
@@ -21,6 +22,45 @@ function NS.Error(where, err)
         if #NS.errors < 20 then NS.errors[#NS.errors + 1] = msg end
     end
 end
+
+-- T-327: the seams between this core and the options part (UI/*.lua, later a
+-- LoadOnDemand addon). The core never calls NS.Options / NS.Welcome / NS.Probe
+-- directly: it fires events the part listens to, reads flags the part sets, and
+-- goes through the stubs below that load the part (out of combat only) first.
+--
+-- NS.On(event, fn) adds a listener, NS.Fire(event, ...) runs them (each under
+-- pcall; a failure goes to NS.Error). Nobody listening: Fire does nothing and
+-- allocates nothing. Events:
+--   "refresh"         something the options window shows changed (spec, talents,
+--                     catalog, lock state): redraw once
+--   "profileChanged"  the active profile was switched, renamed, reset or deleted
+-- Listeners are never removed; the options part registers once, when it loads.
+local listeners = {}
+function NS.On(event, fn)
+    if type(event) ~= "string" or type(fn) ~= "function" then return end
+    local list = listeners[event]
+    if not list then
+        list = {}
+        listeners[event] = list
+    end
+    list[#list + 1] = fn
+end
+
+function NS.Fire(event, ...)
+    local list = listeners[event]
+    if not list then return end
+    for i = 1, #list do
+        local ok, err = pcall(list[i], ...)
+        if not ok then NS.Error("event " .. event, err) end
+    end
+end
+
+-- Flags the part keeps up to date (plain booleans; nothing secret):
+--   NS.optionsShown   the options window is shown (UI/Options.lua OnShow / OnHide)
+--   NS.previewWanted  the welcome window's last screen wants the sample timers (UI/Welcome.lua)
+--   NS.guideState.shown / .offerShown  the welcome window / the "Set up?" offer is on screen
+NS.optionsShown = false
+NS.previewWanted = false
 
 -- Groups (each with its own position and look) are shared by every spec;
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
@@ -264,6 +304,36 @@ function NS.CopyTable(t)
     return c
 end
 
+-- Deep copy of a table; anything else (nil, a number, a string, a boolean) comes back as it
+-- is, so it can copy a value that may or may not be a table. NS.CopyTable wants a table.
+function NS.Copy(v)
+    if type(v) == "table" then return NS.CopyTable(v) end
+    return v
+end
+
+-- a plain list (1..n) copied one level deep
+function NS.CopyList(t)
+    local out = {}
+    for i, v in ipairs(t) do out[i] = v end
+    return out
+end
+
+-- are two values equal, tables compared by content (same keys, equal values), deep.
+-- For plain saved data only (settings, positions, id lists): == on a secret value errors, so
+-- never use it on aura, cooldown or power values.
+function NS.SameTable(a, b)
+    if a == b then return true end
+    if type(a) ~= type(b) then return false end
+    if type(a) ~= "table" then return a == b end
+    for k, v in pairs(a) do
+        if not NS.SameTable(v, b[k]) then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
 ----------------------------------------------------------------------------
 -- Profiles
 --   MyAuraBarsDB = {
@@ -453,8 +523,93 @@ function NS.ProfileName() return NS.acct.chars[NS.charKey] end
 -- the game also closes it when the player opens a Blizzard window (game menu,
 -- Edit Mode), so the automatic opening waits while one is open.
 local MAX_TRIES = 3
-local guide = { opened = 0, offered = 0, failed = 0, returns = 0 }
-NS.guideState = guide                           -- blocked / closed: set here and in Welcome.lua
+local guide = { opened = 0, offered = 0, failed = 0, returns = 0, shown = false, offerShown = false }
+NS.guideState = guide                           -- blocked / closed / shown / offerShown: set here and in Welcome.lua
+
+-- Loading the options part (T-327). One addon today (NS.Options is there from the
+-- start); later a LoadOnDemand addon. Returns true when the UI code is present.
+-- Never loads in combat (returns false: the caller queues, as /mab does with
+-- NS.openAfterCombat). When the load fails, Blizzard's reason is printed.
+local OPTIONS_ADDON = "My_Aura_Bars_Options"
+function NS.EnsureOptions()
+    if NS.Options then return true end
+    if InCombatLockdown() then return false end
+    local A = C_AddOns
+    if not (A and A.DoesAddOnExist and A.LoadAddOn and A.DoesAddOnExist(OPTIONS_ADDON)) then return false end
+    local ok, loaded, reason = pcall(A.LoadAddOn, OPTIONS_ADDON)
+    if not ok then
+        NS.Error("load options", loaded)
+        NS.Print("the options could not be loaded.")
+        return false
+    end
+    if not loaded then
+        local text = reason and (_G["ADDON_" .. tostring(reason)] or tostring(reason)) or "unknown reason"
+        NS.Print("the options could not be loaded: " .. text)
+        return false
+    end
+    if not NS.Options then
+        NS.Print("the options did not start.")
+        return false
+    end
+    return true
+end
+
+-- Stubs: each loads the part first. They return what the real function returns, or
+-- false when the part is not there (in combat, missing, failed).
+function NS.OpenOptions(page)
+    local O = NS.EnsureOptions() and NS.Options
+    if not (O and O.Open) then return false end
+    O.Open(page)
+    return true
+end
+
+function NS.ToggleOptions()
+    local O = NS.EnsureOptions() and NS.Options
+    if not (O and O.Toggle) then return false end
+    O.Toggle()
+    return true
+end
+
+function NS.OpenWelcome(...)
+    local W = NS.EnsureOptions() and NS.Welcome
+    if not (W and W.Open) then return false end
+    return W.Open(...)
+end
+
+function NS.OfferGuide(...)
+    local W = NS.EnsureOptions() and NS.Welcome
+    if not (W and W.OfferGuide) then return false end
+    return W.OfferGuide(...)
+end
+
+-- Never loads anything: is the guide open (or hidden for a while and coming back)?
+-- Also finds a guide the game hid without a word.
+function NS.GuideActive()
+    local W = NS.Welcome
+    return W ~= nil and W.IsActive ~= nil and W.IsActive() == true
+end
+
+-- Never loads anything: the guide failed to show; let it clean up.
+function NS.GuideOpenFailed()
+    local W = NS.Welcome
+    if W and W.OpenFailed then W.OpenFailed() end
+end
+
+-- /mab probe | perf | docs (Debug/Probe.lua). Loads the part only if the tool is not there.
+function NS.RunProbe(cmd)
+    local run = (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf)
+        or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
+    if not run and NS.EnsureOptions() then
+        run = (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf)
+            or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
+    end
+    if not run then
+        NS.Print("the diagnostics are not available.")
+        return false
+    end
+    run()
+    return true
+end
 
 -- Has this profile no aura? Reads the tables as they are: NS.SpecData,
 -- NS.BarList and NS.GroupIDs would make entries for specs that do not exist.
@@ -538,8 +693,7 @@ end
 local watching = false
 function NS.GuideWatch()
     -- a guide the game hid without a word is found gone here (it may then come back)
-    local W = NS.Welcome
-    if W and W.IsActive then W.IsActive() end
+    NS.GuideActive()
     if watching or not AutoWanted() then return end
     watching = true
     local function Step()
@@ -572,7 +726,7 @@ local function GameWindowOpen()
 end
 
 -- Opens the welcome window when it is due and nothing is in the way:
--- UI/Welcome.lua defines NS.Welcome.Open (the addon loads without it), the spec
+-- UI/Welcome.lua defines NS.Welcome.Open (NS.OpenWelcome loads it when needed), the spec
 -- is known, the bars are built and the player is out of combat. By itself
 -- (NS.WelcomeDue, once the world is ready); /mab welcome asks for it
 -- (NS.welcomeRequested, set in combat) whatever the rule says. The automatic one
@@ -580,9 +734,7 @@ end
 -- something is in the way it records what (for /mab debug) and the watch above
 -- asks again.
 function NS.MaybeOpenWelcome()
-    local W = NS.Welcome
-    if not (W and type(W.Open) == "function") then return end
-    if W.IsActive and W.IsActive() then
+    if NS.GuideActive() then
         NS.welcomeRequested = nil                -- the guide is here or coming back: the request is met
         return
     end
@@ -593,19 +745,19 @@ function NS.MaybeOpenWelcome()
     if not (NS.Display and NS.Display.built) then guide.blocked = "the bars are not built yet" return end
     if not asked then
         if not NS.worldReady then guide.blocked = "the world is not ready yet" return end
-        if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then guide.blocked = "the options window is open" return end
+        if NS.optionsShown then guide.blocked = "the options window is open" return end
         if NS.Unlock and NS.Unlock.active then guide.blocked = "unlock mode is on" return end
         if GameWindowOpen() then guide.blocked = "a game window is open" return end
     end
     NS.welcomeRequested = nil
     -- By itself (T-163) it is the small "Set up this spec?" prompt (UI/Welcome.lua W.OfferGuide:
     -- "Set it up" opens the guide); /mab welcome and the General page (asked) open the guide.
-    local offer = not asked and type(W.OfferGuide) == "function"
-    local ok, err = pcall(offer and W.OfferGuide or W.Open)
+    local offer = not asked
+    local ok, err = pcall(offer and NS.OfferGuide or NS.OpenWelcome)
     if offer and ok and err == true then
         guide.offered = guide.offered + 1       -- (the prompt is up; the guide, when it is asked for, is not "opened by itself")
         guide.blocked = nil
-    elseif not offer and ok and W.IsActive and W.IsActive() then
+    elseif not offer and ok and NS.GuideActive() then
         NS.guideAuto = not asked                 -- (W.Open clears it first): did it open by itself?
         if not asked then guide.opened = guide.opened + 1 end
     else
@@ -615,7 +767,7 @@ function NS.MaybeOpenWelcome()
         if ok then err = "the window did not show" end
         guide.blocked = "error"
         NS.Error("welcome", err)
-        if W.OpenFailed and not offer then pcall(W.OpenFailed) end
+        if not offer then pcall(NS.GuideOpenFailed) end
     end
 end
 
@@ -637,7 +789,7 @@ function NS.GuideDebugLine()
     return ("welcome guide: %s | world ready: %s | prompt shown by itself: %d (showing now: %s), guide opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
         NS.WelcomeWhyNot() and ("not due (" .. NS.WelcomeWhyNot() .. ")") or "due",
         tostring(NS.worldReady == true), guide.offered,
-        tostring(NS.Welcome ~= nil and NS.Welcome.OfferShown ~= nil and NS.Welcome.OfferShown() == true),
+        tostring(guide.offerShown == true),
         guide.opened, guide.returns, guide.failed,
         guide.blocked or "nothing", guide.closed or "not closed yet")
 end
@@ -655,7 +807,7 @@ function NS.GuideMayBeDue()
     NS.welcomeAutoTried = nil
     NS.guideWanted = true
     NS.GuideWatch()
-    if not (NS.Options and NS.Options.IsShown and NS.Options.IsShown()) then NS.OptionsClosed() end
+    if not NS.optionsShown then NS.OptionsClosed() end
 end
 
 -- The options window was closed (called from its OnHide when it is really not
@@ -664,7 +816,7 @@ function NS.OptionsClosed()
     if not NS.guideWanted then return end
     C_Timer.After(0, function()
         if not NS.guideWanted then return end
-        if NS.Options and NS.Options.IsShown and NS.Options.IsShown() then return end
+        if NS.optionsShown then return end
         -- in combat it stays wanted: the end of the fight asks again
         if InCombatLockdown() or NS.waitingForCombat then return end
         NS.guideWanted = nil
@@ -697,7 +849,7 @@ local function Reload()
     NS.Mirror.ApplyHide()
     NS.Resources.QueueLayout()
     NS.Castbars.Layout()
-    if NS.Options and NS.Options.ProfileChanged then NS.Options.ProfileChanged() end
+    NS.Fire("profileChanged")
 end
 
 local function CanChange()
@@ -792,7 +944,7 @@ function NS.RenameProfile(old, new)
     for char, p in pairs(NS.acct.chars) do
         if p == old then NS.acct.chars[char] = new end
     end
-    if NS.Options and NS.Options.ProfileChanged then NS.Options.ProfileChanged() end
+    NS.Fire("profileChanged")
     return true
 end
 
@@ -804,7 +956,7 @@ function NS.DeleteProfile(name)
     for char, p in pairs(NS.acct.chars) do
         if p == name then NS.acct.chars[char] = nil end
     end
-    if NS.Options and NS.Options.ProfileChanged then NS.Options.ProfileChanged() end
+    NS.Fire("profileChanged")
     NS.GuideMayBeDue()                          -- the last other profile may be gone
     return true
 end
@@ -862,7 +1014,7 @@ ev:SetScript("OnEvent", function(self, event, arg1)
             -- the next chance (never both at once)
             NS.openAfterCombat = nil
             -- (not over the welcome window, opened meanwhile: never both at once)
-            if not (NS.Welcome and NS.Welcome.IsShown and NS.Welcome.IsShown()) then NS.Options.Open() end
+            if not guide.shown then NS.OpenOptions() end
         else
             NS.MaybeOpenWelcome()
         end
@@ -887,7 +1039,7 @@ ev:SetScript("OnEvent", function(self, event, arg1)
         NS.Display.Rebuild()
     end
     NS.Mirror.ApplyHide()
-    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
+    NS.Fire("refresh")
     -- The guide never opens from these events (they can come before the world
     -- is there, and Blizzard closes the windows on PLAYER_ENTERING_WORLD): the
     -- watch opens it once the world is ready and the spec and bars are there.
@@ -920,25 +1072,24 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "debug" then
         NS.Debug()
     elseif msg == "probe" then
-        NS.Probe()
+        NS.RunProbe("probe")
     elseif msg == "perf" then
         -- times our rebuild and layout passes (out of combat); see Debug/Probe.lua
-        NS.Perf()
+        NS.RunProbe("perf")
     elseif msg == "docs" then
-        NS.ProbeTool.SaveDocs()
+        NS.RunProbe("docs")
     elseif msg == "trace" then
         NS.Auras.trace = not NS.Auras.trace
         NS.Print("aura trace " .. (NS.Auras.trace and "ON: every target/player aura check is printed" or "off"))
     elseif msg == "welcome" then
-        if not (NS.Welcome and type(NS.Welcome.Open) == "function") then
-            NS.Print("the welcome window is not available.")
-        elseif InCombatLockdown() then
+        if InCombatLockdown() then
             NS.welcomeRequested = true
             NS.Print("the welcome window opens when combat ends.")
         else
             NS.welcomeRequested = nil
-            local ok, err = pcall(NS.Welcome.Open)
-            if not ok then NS.Error("welcome", err) end
+            local ok, err = pcall(NS.OpenWelcome)
+            if not ok then NS.Error("welcome", err)
+            elseif err == false then NS.Print("the welcome window is not available.") end
         end
     elseif msg == "reset" then
         -- every group back near the centre, stacked so none overlap
@@ -951,7 +1102,7 @@ SlashCmdList.MYAURABARS = function(msg)
         NS.Print("group positions reset")
     else
         -- the options window doesn't open in combat; it opens when combat ends
-        if InCombatLockdown() and not NS.Options.IsShown() then
+        if InCombatLockdown() and not NS.optionsShown then
             if NS.openAfterCombat then
                 -- a second press while it is pending cancels it (T-258)
                 NS.openAfterCombat = nil
@@ -961,7 +1112,7 @@ SlashCmdList.MYAURABARS = function(msg)
                 NS.Print("the options open when combat ends.")
             end
         else
-            NS.Options.Toggle()
+            NS.ToggleOptions()
         end
     end
 end

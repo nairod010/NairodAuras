@@ -301,6 +301,11 @@ function NS.Perf()
     local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "?"
     local bars = NS.Display.objs and #NS.Display.objs or 0
     print("version " .. tostring(version) .. ", bars loaded " .. bars)
+    local CD = NS.Cooldowns
+    if CD and CD.updates and CD.updatesSince then
+        local secs = math.max(1, GetTime() - CD.updatesSince)
+        print(string.format("cooldown passes: %d in %.0f s (%.1f/s) since login or /reload", CD.updates, secs, CD.updates / secs))
+    end
     local E = Enum and Enum.AddOnProfilerMetric
     if not (E and C_AddOnProfiler.GetAddOnMetric) then return end
     local function Metric(m)

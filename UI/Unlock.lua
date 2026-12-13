@@ -16,811 +16,31 @@
 --   panel   : under the toolbar, for the selected mover: X / Y, points, anchor
 -- Leaves on Escape (keeps), Cancel (reverts), or Lock & save (keeps). Combat
 -- pauses it (movers hidden, the session and its undo kept) until the fight ends.
+-- (T-328: the position half - the registry, anchors, widths, the undo session, Enter / Exit
+-- and the lock - is Core/Position.lua, which creates NS.Unlock. This file is the mover window
+-- and plugs in through U.MoverEnter / MoverClose / MoverRefresh / ToolbarRefresh.)
 local ADDON, NS = ...
 
-local U = {}
-NS.Unlock = U
+local U = NS.Unlock
 local UI = NS.UI
 local C = UI.C
 
 local POINTS = { "TOPLEFT", "TOP", "TOPRIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOMLEFT", "BOTTOM", "BOTTOMRIGHT" }
 local POINT_NAMES = { TOPLEFT = "Top left", TOP = "Top", TOPRIGHT = "Top right", LEFT = "Left", CENTER = "Center",
     RIGHT = "Right", BOTTOMLEFT = "Bottom left", BOTTOM = "Bottom", BOTTOMRIGHT = "Bottom right" }
--- frames offered in "Anchor to" (only those that exist are listed)
-U.KNOWN_FRAMES = {
-    { "EssentialCooldownViewer", "Cooldown Manager: Essential" },
-    { "UtilityCooldownViewer", "Cooldown Manager: Utility" },
-    { "BuffIconCooldownViewer", "Cooldown Manager: Tracked Buffs" },
-    { "BuffBarCooldownViewer", "Cooldown Manager: Tracked Bars" },
-    { "PlayerFrame", "Player frame" },
-    { "TargetFrame", "Target frame" },
-    { "FocusFrame", "Focus frame" },
-    { "PlayerCastingBarFrame", "Player cast bar" },
-    { "MainActionBar", "Main action bar" },
-    { "MainMenuBar", "Main action bar" },
-}
 local SNAP = 8
 
-U.active = false
-U.movers = {}
-U.selected = nil
+-- what the position half hands to the window
+local K = U.shared
+local Grp, Frames, Placed, ApplyAll = K.Grp, K.Frames, K.Placed, K.ApplyAll
+local Capture, Commit, CheckSession, FlushNudge = K.Capture, K.Commit, K.CheckSession, K.FlushNudge
+local PointXY, RectUI, EffectiveGroup = K.PointXY, K.RectUI, K.EffectiveGroup
+local Settings = U.Settings
 
--- Movable things that aren't groups (the resource bars): id -> record
---   { name, anchor(), pos(), setPos(p), defaultPos(), extent() -> w, h, corner,
---     shown(), apply(), options() }
--- Everything below asks Grp / Frames / ApplyAll, so both kinds move alike.
-U.extra = {}
-local proxies = {}
-function U.Register(id, rec)
-    U.extra[id] = rec
-    proxies[id] = setmetatable({ extra = rec }, {
-        __index = function(_, k)
-            if k == "pos" then return rec.pos() end
-            if k == "name" then return rec.name end
-            if k == "match" and rec.match then return rec.match() end
-        end,
-        __newindex = function(_, k, v)
-            if k == "pos" then rec.setPos(v); rec.apply() end
-            if k == "match" and rec.setMatch then rec.setMatch(v) end
-        end,
-    })
-end
-local function Grp(id) return proxies[id] or NS.Group(id) end
-local function Frames(id)
-    local rec = U.extra[id]
-    if rec then return { anchor = rec.anchor() } end
-    return NS.Display.groups[id]
-end
--- what is placed when a group moves: its box (resource bars: their anchor)
-local function Placed(id)
-    local G = Frames(id)
-    return G and (G.box or G.anchor)
-end
-local function Live(id)
-    local rec = U.extra[id]
-    if rec then return rec.shown() end
-    return NS.IsLiveGroup(id)
-end
-local function ApplyAll()
-    NS.Display.ApplyPositions()
-    for _, rec in pairs(U.extra) do rec.apply() end
-end
-
-local function Settings()
-    NS.acct.unlock = NS.acct.unlock or {}
-    local s = NS.acct.unlock
-    if s.grid == nil then s.grid = "on" end
-    if s.gridSize == nil then s.gridSize = 32 end
-    if s.snap == nil then s.snap = true end
-    if s.dark == nil then s.dark = true end
-    if s.coords == nil then s.coords = true end
-    return s
-end
-
-----------------------------------------------------------------------------
--- Session: the snapshot taken when unlock mode opens, and the undo stack.
--- Session-only (never saved). A state is, for every group and every extra
--- (resource bars, cast bar, GCD bar): its place (pos), the place a setup laid
--- it at (laid) and its width match, plus the width keys a match can change.
--- The pos / laid TABLES are kept as well as copies of their values: a drag
--- changes a pos in place, and other code (Layouts' records) holds the tables,
--- so a restore writes the old values back into the same tables.
-----------------------------------------------------------------------------
-
-local snap                                      -- the state when unlock mode opened
-local undoStack = {}                            -- states from before each action (newest last)
-local UNDO_MAX = 80
-local sessionDb, sessionSpec                    -- what the snapshot belongs to
-local toolbar                                   -- (built below; the undo stack's changes redraw it)
-local WIDTH_KEYS = { "width", "height", "iconWidth", "iconSize", "iconHeight" }
-
--- (T-170) The size settings of an extra (resource bar, cast bar, GCD bar): its own
--- table in the profile, and the range the options sliders give it
-local SIZE_RANGE = {          -- { widthMin, widthMax, heightMin, heightMax }
-    bars = { 60, 600, 6, 60 },          -- Bar groups page
-    icons = { 12, 128, 12, 128 },       -- Icon groups page (icon width / height)
-    resources = { 40, 600, 4, 60 },     -- the groups of extra resources
-    power = { 40, 800, 2, 60 },         -- Resources page (power, class and the other bars)
-    cast = { 20, 800, 2, 80 },          -- cast bar and GCD bar
-}
-local function ExtraSizeTable(id)
-    local key = type(id) == "string" and id:match("^res:(.+)$")
-    if not key or not NS.db then return nil end
-    if key == "cast" or key == "gcd" then
-        local t = NS.db.castbars and NS.db.castbars[key]
-        return type(t) == "table" and t or nil, "cast"
-    end
-    local t = NS.db.resources and NS.db.resources[key]
-    return type(t) == "table" and t or nil, "power"
-end
--- lay an extra out again after its size changed (what the options' Re() does)
-local function ExtraLayout(id)
-    local _, kind = ExtraSizeTable(id)
-    if kind == "cast" then
-        if NS.Castbars and NS.Castbars.Layout then NS.Castbars.Layout() end
-    elseif NS.Resources and NS.Resources.Layout then
-        NS.Resources.Layout()
-    end
-end
-
-local function Copy(t)
-    if type(t) == "table" then return NS.CopyTable(t) end
-    return t
-end
-
-local function Same(a, b)
-    if type(a) ~= type(b) then return false end
-    if type(a) ~= "table" then return a == b end
-    for k, v in pairs(a) do
-        if not Same(v, b[k]) then return false end
-    end
-    for k in pairs(b) do
-        if a[k] == nil then return false end
-    end
-    return true
-end
-
-local function SessionIDs()
-    local ids = {}
-    for _, gid in ipairs(NS.GroupIDs()) do
-        if NS.Group(gid) then ids[#ids + 1] = gid end
-    end
-    for id in pairs(U.extra) do ids[#ids + 1] = id end
-    return ids
-end
-
-local function CaptureOne(id)
-    local rec = U.extra[id]
-    if rec then
-        local st = { extra = true }
-        local p = rec.pos()
-        -- a place worked out by the bar (a view with a metatable) is "automatic":
-        -- that, not its measured numbers, is what goes back
-        if p == nil then st.noPos = true
-        elseif getmetatable(p) then st.posC = { auto = true }
-        else st.posC = Copy(p) end
-        local m = rec.match and rec.match()
-        st.matchC = Copy(m)
-        local t = ExtraSizeTable(id)
-        if t then st.size = { w = t.width, h = t.height } end
-        return st
-    end
-    local g = NS.Group(id)
-    if not g then return nil end
-    local st = { g = g, pos = g.pos, posC = Copy(g.pos), laid = g.laid, laidC = Copy(g.laid), matchC = Copy(g.match), sty = {} }
-    if type(g.style) == "table" then
-        for _, k in ipairs(WIDTH_KEYS) do st.sty[k] = g.style[k] end
-    end
-    return st
-end
-
-local function Capture()
-    local map = {}
-    for _, id in ipairs(SessionIDs()) do map[id] = CaptureOne(id) end
-    return map
-end
-
--- does the state `a` differ from `b` in anything a restore would change?
-local function Differs(a, b)
-    for id, sa in pairs(a) do
-        local sb = b[id]
-        if sb then
-            if not (Same(sa.posC, sb.posC) and Same(sa.laidC, sb.laidC) and Same(sa.matchC, sb.matchC)
-                and Same(sa.sty, sb.sty) and Same(sa.size, sb.size)) then
-                return true
-            end
-        end
-    end
-    return false
-end
-
-local function Fill(t, values)
-    for k in pairs(t) do t[k] = nil end
-    for k, v in pairs(values) do t[k] = Copy(v) end
-end
-
--- Put a state back: pos, laid and match together, then draw, settle the widths
--- and lay out again what follows (the groups below move back with it).
-local function Restore(map)
-    local styled = false
-    local resized = {}                           -- extras whose size was put back
-    for id, st in pairs(map) do
-        if st.extra then
-            local rec = U.extra[id]
-            if rec then
-                if not st.noPos then rec.setPos(Copy(st.posC)) end
-                if rec.setMatch then rec.setMatch(Copy(st.matchC)) end
-                local t = st.size and ExtraSizeTable(id)
-                if t and (t.width ~= st.size.w or t.height ~= st.size.h) then
-                    t.width, t.height = st.size.w, st.size.h      -- (T-170) a typed size goes back too
-                    resized[#resized + 1] = id
-                end
-            end
-        else
-            local g = NS.Group(id)
-            if g and g == st.g then
-                if st.pos then Fill(st.pos, st.posC); g.pos = st.pos else g.pos = nil end
-                if st.laid then Fill(st.laid, st.laidC); g.laid = st.laid else g.laid = nil end
-                g.match = Copy(st.matchC)
-                if type(g.style) == "table" then
-                    for _, k in ipairs(WIDTH_KEYS) do
-                        if g.style[k] ~= st.sty[k] then g.style[k] = st.sty[k]; styled = true end
-                    end
-                end
-            end
-        end
-    end
-    local laidOut = {}
-    for _, id in ipairs(resized) do
-        local _, kind = ExtraSizeTable(id)
-        if not laidOut[kind] then laidOut[kind] = true; ExtraLayout(id) end
-    end
-    ApplyAll()
-    if styled then
-        NS.Display.StyleAll()
-        if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
-    end
-    if (styled or #resized > 0) and NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
-    if U.SyncWidths then U.SyncWidths() end
-    local L = NS.Layouts
-    if L and L.StackChanged then L.StackChanged() end
-    U.Refresh()
-end
-
-local function TakeSnapshot()
-    snap = Capture()
-    sessionDb, sessionSpec = NS.db, tostring(NS.SpecKey())
-    undoStack = {}
-end
-
--- a profile or a spec change makes the old snapshot and stack someone else's
-local function CheckSession()
-    if not U.active then return end
-    if snap == nil or sessionDb ~= NS.db or sessionSpec ~= tostring(NS.SpecKey()) then TakeSnapshot() end
-end
-
-local function Commit(before)
-    if not before then return end
-    local now = Capture()
-    if not Differs(before, now) then return end
-    undoStack[#undoStack + 1] = before
-    if #undoStack > UNDO_MAX then table.remove(undoStack, 1) end
-    if toolbar and not U.paused then toolbar.Refresh() end    -- (a pause draws nothing; Resume does)
-end
-
--- a run of arrow presses is one entry: it closes after a short pause, or when
--- anything else starts
-local nudge, nudgeGid, nudgeGen = nil, nil, 0
-local function FlushNudge()
-    nudgeGen = nudgeGen + 1
-    if not nudge then return end
-    local before = nudge
-    nudge = nil
-    Commit(before)
-end
-
--- run fn as one undo entry (calls inside it are part of it)
-local tracking = 0
-local function Track(fn, ...)
-    if not U.active or tracking > 0 then return fn(...) end
-    FlushNudge()
-    CheckSession()
-    local before = Capture()
-    tracking = tracking + 1
-    local ok, a, b = pcall(fn, ...)
-    tracking = tracking - 1
-    Commit(before)
-    if not ok then error(a, 0) end
-    return a, b
-end
-
-function U.CanUndo() return #undoStack > 0 end
-
-function U.Undo()
-    if not U.active or U.paused or InCombatLockdown() then return end
-    FlushNudge()
-    CheckSession()
-    local before = table.remove(undoStack)
-    if before then Restore(before) end
+local toolbar                                   -- (built below)
+-- the position half redraws the toolbar after an undo entry, a hint, a spec change
+function U.ToolbarRefresh()
     if toolbar then toolbar.Refresh() end
-end
-
--- everything back to how it was when unlock mode opened, and leave
-function U.Cancel()
-    if not U.active then return end
-    if InCombatLockdown() then return end
-    CheckSession()
-    nudge = nil
-    nudgeGen = nudgeGen + 1
-    if snap then Restore(snap) end
-    U.Exit()
-end
-
--- arrow keys: one nudge entry for a whole run of presses
-function U.Nudge(gid, dx, dy)
-    if not U.active or U.paused then return end
-    CheckSession()
-    if nudge and nudgeGid ~= gid then FlushNudge() end
-    if not nudge then nudge, nudgeGid = Capture(), gid end
-    U.Move(gid, dx, dy)
-    nudgeGen = nudgeGen + 1
-    local gen = nudgeGen
-    C_Timer.After(0.6, function()
-        if gen == nudgeGen then FlushNudge() end
-    end)
-end
-
-----------------------------------------------------------------------------
--- Positions
-----------------------------------------------------------------------------
-
--- the frame a position hangs from: the screen, a group, or a named frame
--- pos: the position asking; a group is reached by its whole box, except
--- by positions saved before boxes existed (no pos.box), which keep the anchor
--- The resource, cast and GCD bars are the same in every spec, but groups
--- belong to one. A position hanging from a group of another spec follows the
--- group of the same name here (else this spec's first group), as shared auras
--- do. Only looked at: the saved position is never rewritten.
-local function EffectiveGroup(gid)
-    local other = not U.extra[gid] and NS.Group(gid)
-    if other and NS.SpecReady() and not NS.HasGroup(gid) then
-        return NS.MatchGroup(nil, other.name) or gid
-    end
-    return gid
-end
-
--- Would hanging from group `gid` lead back to the frame `asker` (or run in a
--- circle)? Follows the saved anchors with the same substitution as Resolve.
-local function Reaches(gid, asker)
-    local seen = {}
-    while gid and not seen[gid] do
-        seen[gid] = true
-        local F = Frames(gid)
-        if F and asker and (F.anchor == asker or F.box == asker) then return true end
-        local g = Grp(gid)
-        local rel = g and g.pos and g.pos.relTo
-        local nxt = type(rel) == "string" and rel:match("^group:(.+)$")
-        if not nxt then return false end
-        gid = EffectiveGroup(nxt)
-    end
-    return gid ~= nil
-end
-
--- asker: the frame being placed (optional; lets a substituted group that hangs
--- from it be told apart from a real anchor)
-function U.Resolve(relTo, pos, asker)
-    if relTo == nil or relTo == "UIParent" then return UIParent end
-    local gid = type(relTo) == "string" and relTo:match("^group:(.+)$")
-    if gid then
-        local use = EffectiveGroup(gid)
-        -- a substitute that hangs from the asker would be a loop (the game
-        -- refuses it and the bar would drop to the screen anyway): as before
-        if use ~= gid and Reaches(use, asker) then return UIParent end
-        gid = use
-        local G = Frames(gid)
-        if G and Live(gid) then
-            if G.box and not (pos and not pos.box) then return G.box end
-            return G.anchor
-        end
-        return UIParent
-    end
-    local f = _G[relTo]
-    if type(f) == "table" and type(f.GetObjectType) == "function" then return f end
-    return UIParent
-end
-
-function U.RelName(relTo)
-    if relTo == nil or relTo == "UIParent" then return "Screen" end
-    local gid = relTo:match("^group:(.+)$")
-    if gid then
-        local g = Grp(gid)
-        if U.extra[gid] then return g.name end
-        return "Group: " .. (g and g.name or "?")
-    end
-    for _, k in ipairs(U.KNOWN_FRAMES) do
-        if k[1] == relTo then return k[2] end
-    end
-    return relTo
-end
-
--- dx, dy: a runtime shift added to the saved offsets (Render/Bars.lua
--- PlaceGroup's sub-pixel alignment); never stored in pos
-function U.ApplyPos(anchor, pos, dx, dy)
-    local point = pos.point or "CENTER"
-    local rel = U.Resolve(pos.relTo, pos, anchor)
-    local x, y = (pos.x or 0) + (dx or 0), (pos.y or 0) + (dy or 0)
-    anchor:ClearAllPoints()
-    local ok = pcall(anchor.SetPoint, anchor, point, rel, pos.relPoint or point, x, y)
-    if not ok then anchor:SetPoint(point, UIParent, point, x, y) end
-end
-
--- a frame's point in UIParent units
-local function PointXY(f, point)
-    -- a frame anchored to a secret one reports secret edges (SecretWhenAnchoringSecret)
-    local ok, l, r, t, b, es = pcall(function() return f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom(), f:GetEffectiveScale() end)
-    if not ok or issecretvalue and (issecretvalue(l) or issecretvalue(r) or issecretvalue(t) or issecretvalue(b) or issecretvalue(es)) then return nil end
-    if not (l and r and t and b and es) then return nil end
-    local k = es / UIParent:GetEffectiveScale()
-    l, r, t, b = l * k, r * k, t * k, b * k
-    local x = point:find("LEFT") and l or (point:find("RIGHT") and r or (l + r) / 2)
-    local y = point:find("TOP") and t or (point:find("BOTTOM") and b or (t + b) / 2)
-    return x, y
-end
-
--- Where a frame's point is on screen, as an offset from the screen's centre in
--- UIParent units. NOT rounded: a 1-pixel gap and the sub-pixel alignment must
--- survive (U.Reanchor rounds to whole units, which is fine for a drag but not
--- for a layout). nil when it can't be read (not laid out yet, or secret): the
--- caller leaves things as they are; it is never 0, 0 for "unknown".
-function U.ScreenOffset(f, point)
-    if not f then return nil end
-    local x, y = PointXY(f, point)
-    local cx, cy = PointXY(UIParent, "CENTER")
-    if not (x and y and cx and cy) then return nil end
-    local dx, dy = x - cx, y - cy
-    if dx ~= dx or dy ~= dy or math.abs(dx) > 20000 or math.abs(dy) > 20000 then return nil end
-    return dx, dy
-end
-
--- the same for a group's placed frame (its box) or a resource / cast bar
-function U.PlacedOffset(gid, point)
-    return U.ScreenOffset(Placed(gid), point)
-end
-
--- would anchoring gid to relTo loop back to gid?
-local function Loops(gid, relTo)
-    local seen = {}
-    while relTo do
-        local other = type(relTo) == "string" and relTo:match("^group:(.+)$")
-        if not other then return false end
-        other = EffectiveGroup(other)   -- the group this spec really hangs from
-        if other == gid or seen[other] then return true end
-        seen[other] = true
-        local g = Grp(other)
-        relTo = g and g.pos and g.pos.relTo
-    end
-    return false
-end
-
--- for the cast / GCD bars' automatic places (Castbars.lua CB.GCDPos): would
--- hanging gid from relTo lead back to gid? Follows the same saved anchors, with
--- the same substitution, as the check when a group is anchored by hand.
---
--- One check at a time: walking the saved anchors reads the other bars' places,
--- and an automatic bar works its place out by asking WouldLoop itself. That
--- inner question answers "no loop" at once (the place is then returned
--- unchecked), so the outer walk, which has its own `seen`, is the one that finds
--- a circle through several automatic bars. The flag is cleared after an error too.
-local checking = false
-function U.WouldLoop(gid, relTo)
-    if checking then return false end
-    checking = true
-    local ok, loops = pcall(Loops, gid, relTo)
-    checking = false
-    return ok and loops or false
-end
-
--- Hang a group from a new frame / points, keeping it where it is on screen.
-function U.Reanchor(gid, relTo, point, relPoint)
-    local g, G = Grp(gid), Frames(gid)
-    if not (g and G) then return end
-    -- our own group frames picked by name count as the group (so loops are caught)
-    if type(relTo) == "string" then
-        local other = relTo:match("^MyAuraBars_Group_(.+)$") or relTo:match("^MyAuraBarsAnchor_(.+)$")
-        if other and NS.Group(other) then relTo = "group:" .. other end
-        if relTo == "MyAuraBars_PowerBar" then relTo = "group:res:power" end
-        if relTo == "MyAuraBars_ClassResource" then relTo = "group:res:class" end
-        if relTo == "MyAuraBars_CastBar" then relTo = "group:res:cast" end
-        if relTo == "MyAuraBars_GCDBar" then relTo = "group:res:gcd" end
-        if relTo == "MyAuraBars_ExtraManaBar" then relTo = "group:res:mana" end
-        if relTo == "MyAuraBars_StaggerBar" then relTo = "group:res:stagger" end
-        if relTo == "MyAuraBars_DoomWindsBar" then relTo = "group:res:doomwinds" end
-        if relTo == "MyAuraBars_DominionBar" then relTo = "group:res:dominion" end
-        if relTo == "MyAuraBars_SoulsBar" then relTo = "group:res:souls" end
-    end
-    if relTo == "group:" .. gid then
-        NS.Print("that would anchor the group to itself")
-        return
-    end
-    if Loops(gid, relTo) then
-        NS.Print("that would anchor the group to itself")
-        return
-    end
-    local pos = g.pos or {}
-    point = point or pos.point or "CENTER"
-    relTo = relTo or pos.relTo or "UIParent"
-    relPoint = relPoint or pos.relPoint or point
-    local newPos = { point = point, relTo = relTo, relPoint = relPoint, box = true }
-    local ax, ay = PointXY(Placed(gid), point)
-    local rx, ry = PointXY(U.Resolve(relTo, newPos), relPoint)
-    local x, y = 0, 0
-    if ax and rx then x, y = math.floor(ax - rx + 0.5), math.floor(ay - ry + 0.5) end
-    newPos.x, newPos.y = x, y
-    g.pos = newPos
-    ApplyAll()
-    if U.SyncWidths then U.SyncWidths() end
-    U.Refresh()
-end
-
-function U.Move(gid, dx, dy)
-    local g = Grp(gid)
-    if not g then return end
-    g.pos = g.pos or { point = "CENTER", x = 0, y = 0 }
-    g.pos.x = math.floor((g.pos.x or 0) + dx + 0.5)
-    g.pos.y = math.floor((g.pos.y or 0) + dy + 0.5)
-    ApplyAll()
-    U.Refresh()
-end
-
-function U.Center(gid)
-    U.Reanchor(gid, "UIParent", "CENTER", "CENTER")
-    local m = U.movers[gid]
-    if not m then return end
-    local mx, my = PointXY(m, "CENTER")
-    local sx, sy = PointXY(UIParent, "CENTER")
-    if mx and sx then U.Move(gid, sx - mx, sy - my) end
-end
-
-----------------------------------------------------------------------------
--- Width matching: a group anchored to a frame can take that frame's width
--- (bars: the bar width; icons: the icon size, so a row spans the frame).
--- g.match = { width = true, adjust = px }. It follows the frame as it
--- resizes, out of combat (the aura containers can't be restyled in combat).
-----------------------------------------------------------------------------
-
-local issecret = issecretvalue or function() return false end
-
--- a frame's rectangle in UIParent units
-local function RectUI(f)
-    local ok, l, r, t, b, es = pcall(function() return f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom(), f:GetEffectiveScale() end)
-    if not ok or issecret(l) or issecret(r) or issecret(t) or issecret(b) or issecret(es) or not (l and r and t and b and es) then return nil end
-    local k = es / UIParent:GetEffectiveScale()
-    l, r, t, b = l * k, r * k, t * k, b * k
-    return { l = l, r = r, t = t, b = b, cx = (l + r) / 2, cy = (t + b) / 2, w = r - l, h = t - b }
-end
-
-local function LoadedCount(gid)
-    local n = 0
-    for _, o in ipairs(NS.Display.objs) do
-        if o.gid == gid and o.loaded then n = n + 1 end
-    end
-    return math.max(1, n)
-end
-
--- the width a matching group should take (nil: nothing to match)
-function U.TargetWidth(gid)
-    local g = Grp(gid)
-    local rel = g and g.pos and g.pos.relTo
-    if not rel or rel == "UIParent" then return nil end
-    local w
-    local other = rel:match("^group:(.+)$")
-    if other then
-        if not Live(other) then return nil end
-        w = U.Extent(other)
-    else
-        local f = U.Resolve(rel)
-        if f == UIParent then return nil end
-        local r = RectUI(f)
-        w = r and r.w
-    end
-    if not w or w < 10 then return nil end
-    return w + ((g.match and g.match.adjust) or 0)
-end
-
-local function SyncOne(gid)
-    local g = Grp(gid)
-    if not (g and g.match and g.match.width) then return false end
-    local w = U.TargetWidth(gid)
-    if not w then return false end
-    local rec = U.extra[gid]
-    if rec then
-        return rec.setWidth and rec.setWidth(math.max(20, math.min(2000, math.floor(w + 0.5)))) or false
-    end
-    local s = g.style
-    if s.display == "icons" then
-        -- icons across the width: a row's count, or (columns) the number of columns
-        local per = math.max(1, s.perRow or 8)
-        local count = math.max(1, LoadedCount(gid))
-        local n = NS.IconColumns(s) and math.ceil(count / per) or math.min(per, count)
-        -- in whole screen pixels, so n icons and their gaps cover the width exactly
-        local px = NS.PixelSize(UIParent)
-        local gp = math.floor((s.iconSpacing or 0) + 0.5)
-        local size = math.floor((math.floor(w / px + 0.5) - (n - 1) * gp) / n) * px
-        size = math.max(8, math.min(200, size))
-        -- the width follows the anchor; a square icon (no height of its own) stays square
-        if (s.iconWidth or s.iconSize) ~= size then
-            s.iconWidth = size
-            if s.iconHeight == nil then s.iconSize = size end
-            return true
-        end
-    else
-        local width = math.max(20, math.min(2000, math.floor(w + 0.5)))
-        if s.width ~= width then s.width = width; return true end
-    end
-    return false
-end
-
-local hooked = setmetatable({}, { __mode = "k" })
-local syncPending, syncQueued, syncing = false, false, false
-
--- follow a frame's size changes
-local function Watch(gid)
-    local g = Grp(gid)
-    local rel = g and g.pos and g.pos.relTo
-    if not rel or rel == "UIParent" or rel:match("^group:") then return end
-    local f = U.Resolve(rel)
-    if f == UIParent or hooked[f] then return end
-    hooked[f] = true
-    pcall(f.HookScript, f, "OnSizeChanged", function() U.QueueSync() end)
-end
-
-function U.SyncWidths()
-    if syncing then return end
-    if InCombatLockdown() then
-        syncPending = true
-        return
-    end
-    syncing = true
-    local changed = false
-    -- a group may match a group that matches a frame: settle in a few passes
-    for _ = 1, 3 do
-        local any = false
-        for _, gid in ipairs(NS.GroupIDs()) do
-            Watch(gid)
-            if SyncOne(gid) then any = true end
-        end
-        for id in pairs(U.extra) do
-            Watch(id)
-            if SyncOne(id) then any = true end
-        end
-        if not any then break end
-        changed = true
-        NS.Display.StyleAll()
-    end
-    syncing = false
-    if changed and U.active then U.Refresh() end
-end
-
-function U.QueueSync()
-    if syncQueued then return end
-    syncQueued = true
-    C_Timer.After(0.1, function()
-        syncQueued = false
-        U.SyncWidths()
-    end)
-end
-
-function U.SetMatch(gid, on, adjust)
-    local g = Grp(gid)
-    if not g then return end
-    g.match = g.match or {}
-    if on ~= nil then g.match.width = on end
-    if adjust ~= nil then g.match.adjust = adjust end
-    U.SyncWidths()
-    U.Refresh()
-    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
-end
-
-function U.Matching(gid)
-    local g = Grp(gid)
-    return g ~= nil and g.match ~= nil and g.match.width == true
-        and g.pos ~= nil and g.pos.relTo ~= nil and g.pos.relTo ~= "UIParent"
-end
-
--- Put a group (or resource bar) against what it's anchored to (side: below /
--- above / left / right), centred along that side, exactly one screen pixel apart.
-function U.Place(gid, side)
-    local g = Grp(gid)
-    if not g then return end
-    local rel = g.pos.relTo or "UIParent"
-    if rel == "UIParent" then return end
-    local px = NS.PixelSize(UIParent)
-    local def = ({ below = { "TOP", "BOTTOM", 0, -px }, above = { "BOTTOM", "TOP", 0, px },
-        left = { "RIGHT", "LEFT", -px, 0 }, right = { "LEFT", "RIGHT", px, 0 } })[side]
-    g.pos = { point = def[1], relTo = rel, relPoint = def[2], x = def[3], y = def[4], box = true }
-    U.SyncWidths()
-    ApplyAll()
-    U.Refresh()
-end
-
--- Typed X / Y (the selected mover's panel): whole pixels, either may be nil
-function U.SetXY(gid, x, y)
-    local g = Grp(gid)
-    if not g then return end
-    g.pos = g.pos or { point = "CENTER", x = 0, y = 0 }
-    if x then g.pos.x = math.floor(x + 0.5) end
-    if y then g.pos.y = math.floor(y + 0.5) end
-    ApplyAll()
-    U.Refresh()
-end
-
--- (T-170) The size boxes of the selected-mover panel.
--- U.SizeInfo(gid): what can be typed for this mover, or nil (nothing sized)
---   { kind, w, h, wMin, wMax, hMin, hMax, wLocked, square }
---   Bar and resource groups: the style's width / height. Icon groups: the icon's
---   width / height (iconWidth / iconHeight, or the one iconSize while the style is square:
---   either box then sets both, as the Options page does). Extras: their own width /
---   height setting. The ranges are the options sliders'. The width box is locked while
---   the group matches its anchor's width (it follows the anchor).
-function U.SizeInfo(gid)
-    local rec = U.extra[gid]
-    if rec then
-        local t, rk = ExtraSizeTable(gid)
-        if not (t and type(t.width) == "number" and type(t.height) == "number") then return nil end
-        local r = SIZE_RANGE[rk]
-        return { kind = "extra", t = t, w = t.width, h = t.height, wMin = r[1], wMax = r[2], hMin = r[3], hMax = r[4],
-            wLocked = U.Matching(gid) }
-    end
-    local g = NS.Group(gid)
-    local s = g and g.style
-    if type(s) ~= "table" then return nil end
-    if s.display == "icons" then
-        local r = SIZE_RANGE.icons
-        local w, h = s.iconWidth or s.iconSize, s.iconHeight or s.iconSize
-        if type(w) ~= "number" or type(h) ~= "number" then return nil end
-        return { kind = "icons", s = s, w = w, h = h, wMin = r[1], wMax = r[2], hMin = r[3], hMax = r[4],
-            wLocked = U.Matching(gid), square = s.iconWidth == nil and s.iconHeight == nil }
-    end
-    local r = SIZE_RANGE[s.display == "resources" and "resources" or "bars"]
-    if type(s.width) ~= "number" or type(s.height) ~= "number" then return nil end
-    return { kind = "bars", s = s, w = s.width, h = s.height, wMin = r[1], wMax = r[2], hMin = r[3], hMax = r[4],
-        wLocked = U.Matching(gid) }
-end
-
--- Set a group's width ("w") or height ("h") to a whole number, clamped to the
--- slider's range; restyle it live (the calls the Options page makes), lay out
--- the stack again (a taller bar or icon moves what hangs above and below it:
--- Layouts.StackChanged) and tell the /mab window. One undo entry (Track below).
--- Returns the number that was set, or nil.
-function U.SetSize(gid, which, v)
-    local info = U.SizeInfo(gid)
-    if not info or type(v) ~= "number" or v ~= v or InCombatLockdown() then return nil end
-    if which == "w" and info.wLocked then return nil end
-    v = math.floor(v + 0.5)
-    if which == "w" then v = math.max(info.wMin, math.min(info.wMax, v))
-    else v = math.max(info.hMin, math.min(info.hMax, v)) end
-    if info.kind == "extra" then
-        info.t[which == "w" and "width" or "height"] = v
-        ExtraLayout(gid)
-        if U.QueueSync then U.QueueSync() end
-    else
-        local s = info.s
-        if info.kind == "icons" then
-            if info.square then s.iconSize = v else s[which == "w" and "iconWidth" or "iconHeight"] = v end
-        else
-            s[which == "w" and "width" or "height"] = v
-        end
-        NS.Display.StyleAll()
-        if NS.Preview and NS.Preview.RestyleAll then NS.Preview.RestyleAll() end
-        if U.QueueSync then U.QueueSync() end
-    end
-    ApplyAll()
-    local L = NS.Layouts
-    if L and L.StackChanged then L.StackChanged() end
-    U.Refresh()
-    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
-    return v
-end
-
--- The cog's "Reset position": a group goes back where its look or layout laid
--- it (Layouts' laid record); only a group that was never laid goes to the
--- default place. The groups below follow (StackChanged). Out of combat only.
-function U.ResetPosition(gid)
-    local g = Grp(gid)
-    if not g or InCombatLockdown() then return end
-    local L = NS.Layouts
-    if not (L and L.ResetToLaid and L.ResetToLaid(gid)) then
-        g.pos = U.extra[gid] and U.extra[gid].defaultPos() or NS.CopyTable(NS.DEFAULTS.pos)
-    end
-    ApplyAll()
-    if L and L.StackChanged then L.StackChanged() end
-    U.Refresh()
-end
-
--- every change of a place or a match is one undo entry
-for _, name in ipairs({ "Reanchor", "Center", "Place", "SetMatch", "SetXY", "SetSize", "ResetPosition" }) do
-    local raw = U[name]
-    U[name] = function(...) return Track(raw, ...) end
 end
 
 ----------------------------------------------------------------------------
@@ -942,24 +162,6 @@ end
 ----------------------------------------------------------------------------
 -- Movers
 ----------------------------------------------------------------------------
-
--- what a group covers on screen, from its anchor: size and the corner shared
-function U.Extent(gid)
-    if U.extra[gid] then return U.extra[gid].extent() end
-    local s = NS.StyleOf(gid)
-    local n = 0
-    for _, o in ipairs(NS.Display.objs) do
-        if o.gid == gid and o.loaded then n = n + 1 end
-    end
-    n = math.max(1, n)
-    if s.display == "icons" then
-        local L = NS.IconLayout(s, n, gid)
-        return L.W, L.H, L.corner
-    end
-    local W, H, gap = NS.BarMetrics(s)
-    local step = H + gap
-    return W, n * step - gap, s.grow == "UP" and "BOTTOM" or "TOP"
-end
 
 local function Rect(f)
     local l, r, t, b = f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom()
@@ -1456,8 +658,8 @@ function U.Select(gid)
     if UpdateLinks then UpdateLinks() end
 end
 
--- movers for the groups of the spec being played
-function U.Refresh()
+-- movers for the groups of the spec being played (U.Refresh, in Core/Position.lua, comes here)
+function U.MoverRefresh()
     if not U.active or U.paused then return end
     local live = {}
     for _, gid in ipairs(NS.GroupIDs()) do
@@ -1706,24 +908,24 @@ local function BuildToolbar()
     -- Undo steps back one change; Cancel (the old "Exit") puts everything back
     -- to how it was when unlock mode opened and leaves; Lock & save keeps it
     local undoBtn = Add(64, function()
-        return #undoStack > 0 and ("Undo (" .. #undoStack .. ")") or "Undo"
+        return U.CanUndo() and ("Undo (" .. U.UndoCount() .. ")") or "Undo"
     end, function() U.Undo() end)
     Add(70, function() return "Cancel" end, function() U.Cancel() end, "danger")
     Add(100, function() return "Grid: " .. s.grid end, function()
-        s.grid = ({ on = "dim", dim = "off", off = "on" })[s.grid] or "on"
+        U.SetSetting("grid", ({ on = "dim", dim = "off", off = "on" })[s.grid] or "on")
         DrawGrid()
     end)
     Add(72, function() return "Size " .. s.gridSize end, function()
-        s.gridSize = ({ [16] = 32, [32] = 64, [64] = 16 })[s.gridSize] or 32
+        U.SetSetting("gridSize", ({ [16] = 32, [32] = 64, [64] = 16 })[s.gridSize] or 32)
         DrawGrid()
     end)
-    Add(82, function() return "Snap: " .. (s.snap and "on" or "off") end, function() s.snap = not s.snap end)
+    Add(82, function() return "Snap: " .. (s.snap and "on" or "off") end, function() U.SetSetting("snap", not s.snap) end)
     Add(106, function() return "Backdrop: " .. (s.dark and "on" or "off") end, function()
-        s.dark = not s.dark
+        U.SetSetting("dark", not s.dark)
         DrawGrid()
     end)
     Add(100, function() return "Coords: " .. (s.coords and "on" or "off") end, function()
-        s.coords = not s.coords
+        U.SetSetting("coords", not s.coords)
         U.Refresh()
     end)
     local save = UI.Button(toolbar, "Lock & save", 110, 26, function() U.Exit() end, "accent")
@@ -1860,7 +1062,7 @@ local function BuildToolbar()
 
     function toolbar.Refresh()
         for _, e in ipairs(buttons) do e.b:SetLabel(e.label()) end
-        undoBtn:Enable(#undoStack > 0)
+        undoBtn:Enable(U.CanUndo())
         if U.hint then
             hintText:SetText(U.hint)
             hintBox:SetSize(math.ceil(hintText:GetStringWidth()) + 28, 28)
@@ -1874,52 +1076,17 @@ end
 -- Enter / leave
 ----------------------------------------------------------------------------
 
--- Positions saved before group boxes existed placed a group by its first
--- bar / icon, and reached other groups the same way. Turned into box
--- positions here, keeping every group exactly where it is: all new offsets
--- are measured from the current screen first, then applied together.
-function U.MigrateBoxes()
-    local todo = {}
-    for _, gid in ipairs(NS.GroupIDs()) do
-        local g, G = NS.Group(gid), Frames(gid)
-        if g and g.pos and not g.pos.box and G and G.box and NS.IsLiveGroup(gid) then
-            local p = g.pos
-            local np = { point = p.point or "CENTER", relTo = p.relTo or "UIParent", relPoint = p.relPoint or p.point or "CENTER", box = true }
-            local ax, ay = PointXY(G.box, np.point)
-            local rx, ry = PointXY(U.Resolve(np.relTo, np), np.relPoint)
-            if ax and rx then
-                np.x, np.y = math.floor(ax - rx + 0.5), math.floor(ay - ry + 0.5)
-                np.match = p.match
-                todo[gid] = np
-            end
-        end
-    end
-    local any = false
-    for gid, np in pairs(todo) do NS.Group(gid).pos = np; any = true end
-    if any then ApplyAll() end
-end
-
-function U.Enter()
-    if InCombatLockdown() then
-        NS.Print("groups can't be unlocked in combat.")
-        NS.db.locked = true
-        return
-    end
-    if U.active then
-        -- already open (the session and its undo stay): only come back from a pause
-        if U.paused then U.Resume() else U.Refresh() end
-        return
-    end
+-- Opens unlock mode (U.Enter in Core/Position.lua has done the combat and "already open" checks)
+function U.MoverEnter()
     if not overlay then
         BuildOverlay()
         BuildToolbar()
     end
     U.active = true
     U.paused = false
-    NS.db.locked = false
+    U.SetLocked(false)
     U.MigrateBoxes()
-    TakeSnapshot()                              -- what Cancel puts back
-    nudge = nil
+    K.BeginSession()                            -- what Cancel puts back
     overlay:Show()
     overlay.top:Show()
     DrawGrid()
@@ -1967,7 +1134,7 @@ function U.Pause()
         overlay:Hide()
         overlay.top:Hide()
     end
-    NS.db.locked = true                         -- the sample bars go too, as they did when it closed
+    U.SetLocked(true)                           -- the sample bars go too, as they did when it closed
     NS.Display.UpdatePreview()
     PauseBox():Show()
 end
@@ -1976,7 +1143,7 @@ end
 function U.Resume()
     if not U.active or not U.paused or InCombatLockdown() then return end
     U.paused = false
-    NS.db.locked = false
+    U.SetLocked(false)
     if pauseBox then pauseBox:Hide() end
     overlay:Show()
     overlay.top:Show()
@@ -1985,30 +1152,10 @@ function U.Resume()
     U.Refresh()
 end
 
--- Whoever needs to know when unlock mode ends (however it ends: Lock & save,
--- Exit, Escape, /mab lock, right-click, combat, a profile change, a cog menu
--- entry): U.OnExit(fn) adds fn(wasActive), called at the end of U.Exit.
-local exitHooks = {}
-function U.OnExit(fn) exitHooks[#exitHooks + 1] = fn end
-
--- A short line under the toolbar (nil: none). Set by the one who wants it and
--- cleared by the same; the normal unlock mode shows none.
-function U.SetHint(text)
-    U.hint = text
-    if toolbar then toolbar.Refresh() end
-end
-
-function U.Exit()
-    local was = U.active
+-- Closes the mover window (U.Exit, in Core/Position.lua, has cleared the state and the session
+-- and calls this before it redraws the sample bars and tells U.OnExit's listeners)
+function U.MoverClose()
     U.StopPick()
-    U.active = false
-    U.paused = false
-    NS.db.locked = true
-    U.selected = nil
-    -- the session is over: nothing to undo or cancel any more
-    snap, undoStack, nudge = nil, {}, nil
-    nudgeGen = nudgeGen + 1
-    sessionDb, sessionSpec = nil, nil
     if pauseBox then pauseBox:Hide() end
     if HideLinks then HideLinks() end            -- (T-170)
     if panel then
@@ -2022,32 +1169,17 @@ function U.Exit()
         overlay:Hide()
         overlay.top:Hide()
     end
-    NS.Display.UpdatePreview()
-    if NS.Options and NS.Options.Refresh then NS.Options.Refresh() end
-    for _, fn in ipairs(exitHooks) do xpcall(fn, geterrorhandler(), was == true) end
 end
 
 -- Combat pauses it (moving frames mid-fight isn't worth the risk) and the end of
--- the fight brings it back with the same session; width matching waits for the
--- end as well. A spec change makes the old undo stack and snapshot someone else's.
+-- the fight brings it back with the same session. (The width sync that waits for the
+-- end of a fight and the stale session after a spec change: Core/Position.lua.)
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_REGEN_DISABLED")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
-pcall(ev.RegisterUnitEvent, ev, "PLAYER_SPECIALIZATION_CHANGED", "player")
 ev:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_SPECIALIZATION_CHANGED" then
-        if U.active then
-            -- stale: CheckSession takes a new snapshot at the next change
-            undoStack, nudge, snap = {}, nil, nil
-            nudgeGen = nudgeGen + 1
-            if toolbar then toolbar.Refresh() end
-        end
-    elseif event == "PLAYER_REGEN_ENABLED" then
+    if event == "PLAYER_REGEN_ENABLED" then
         if U.active and U.paused then U.Resume() end
-        if syncPending then
-            syncPending = false
-            U.QueueSync()
-        end
     elseif U.active then
         U.Pause()
     end

@@ -288,11 +288,7 @@ local function TextOffset(c)
     return x, y
 end
 
-local function SetFont(fs, s, size)
-    local path = NS.Media.Fetch("font", s.font)
-    local outline = s.outline ~= "" and s.outline or nil
-    if not fs:SetFont(path, size, outline) then fs:SetFont(STANDARD_TEXT_FONT, size, outline) end
-end
+local function SetFont(fs, s, size) NS.Media.SetFont(fs, s.font, size, s.outline) end
 
 local FRAME_NAMES = {
     power = "MyAuraBars_PowerBar", class = "MyAuraBars_ClassResource",
@@ -2869,7 +2865,7 @@ function R.Init()
                 R.Layout()
                 return true
             end,
-            options = function() NS.Options.Open("power") end,
+            options = function() NS.OpenOptions("power") end,
         })
     end
     QueueLayout()
