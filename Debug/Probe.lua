@@ -249,6 +249,110 @@ local function Steps(events)
     return parts
 end
 
+-- /mab perf start (T-388): a measuring window. It keeps the time, the addon memory and the
+-- profiler's over-1 / over-5 ms frame counts; /mab perf then prints the difference, plus how
+-- often the main passes ran. The counters are hooksecurefunc hooks on our own table functions,
+-- installed once, on the first start: they only add 1 to a plain number (no arguments kept,
+-- nothing read from the game). Everything here is plain numbers; no aura, duration or other
+-- game value is touched, and nothing protected is called, so it may be started in combat too.
+local counters = { dlight = 0, dlightrun = 0, dfull = 0, rlayout = 0, aupdate = 0, ascan = 0 }
+local hooked = false
+local win              -- the window: { t, mem, over1, over5, calls = { ... }, cd, gcd }
+
+local function PMetric(m)
+    local E = Enum and Enum.AddOnProfilerMetric
+    if not (E and E[m] and C_AddOnProfiler and C_AddOnProfiler.GetAddOnMetric) then return nil end
+    local ok, v = pcall(C_AddOnProfiler.GetAddOnMetric, ADDON, E[m])
+    if ok and type(v) == "number" and not issecret(v) then return v end
+    return nil
+end
+
+local function AddonKB()
+    if not (UpdateAddOnMemoryUsage and GetAddOnMemoryUsage) then return nil end
+    UpdateAddOnMemoryUsage()
+    local v = GetAddOnMemoryUsage(ADDON)
+    if type(v) == "number" and not issecret(v) then return v end
+    return nil
+end
+
+local function Hook(tbl, name, fn)
+    if type(tbl) ~= "table" or type(tbl[name]) ~= "function" then return end
+    local ok, err = pcall(hooksecurefunc, tbl, name, fn)
+    if not ok then NS.Error("perf hook " .. name, err) end
+end
+
+local function InstallCounters()
+    if hooked then return end
+    hooked = true
+    -- light: D.Layout(true) only asks (a request, many per frame); the flush calls
+    -- D.Layout(true, true) (a run, at most one per frame)
+    Hook(NS.Display, "Layout", function(light, now)
+        if light == true then
+            if now == true then counters.dlightrun = counters.dlightrun + 1
+            else counters.dlight = counters.dlight + 1 end
+        else
+            counters.dfull = counters.dfull + 1
+        end
+    end)
+    Hook(NS.Resources, "Layout", function() counters.rlayout = counters.rlayout + 1 end)
+    Hook(NS.Auras, "Update", function() counters.aupdate = counters.aupdate + 1 end)
+    Hook(NS.Auras, "ScanOwn", function() counters.ascan = counters.ascan + 1 end)
+end
+
+function NS.PerfStart()
+    InstallCounters()
+    local CD, CB = NS.Cooldowns, NS.Castbars
+    win = {
+        t = GetTime(), mem = AddonKB(), over1 = PMetric("CountTimeOver1Ms"), over5 = PMetric("CountTimeOver5Ms"),
+        calls = { dlight = counters.dlight, dlightrun = counters.dlightrun, dfull = counters.dfull, rlayout = counters.rlayout,
+            aupdate = counters.aupdate, ascan = counters.ascan },
+        cd = CD and CD.updates, gcd = CB and CB.gcdReads,
+    }
+    NS.Print("perf window started. Fight, then leave combat and use /mab perf.")
+end
+
+-- the window's numbers now (taken at the start of /mab perf, before its own passes run: those
+-- call the hooked functions too and would count as the player's)
+local function WindowNow()
+    if not win then return nil end
+    local CD, CB = NS.Cooldowns, NS.Castbars
+    return {
+        t = GetTime(), mem = AddonKB(), over1 = PMetric("CountTimeOver1Ms"), over5 = PMetric("CountTimeOver5Ms"),
+        c = { dlight = counters.dlight, dlightrun = counters.dlightrun, dfull = counters.dfull, rlayout = counters.rlayout,
+            aupdate = counters.aupdate, ascan = counters.ascan },
+        cd = CD and CD.updates, gcd = CB and CB.gcdReads,
+    }
+end
+
+local function PrintWindow(print, now)
+    if not (win and now) then return end
+    local secs = math.max(0.001, now.t - win.t)
+    print(string.format("window: %.1f s since /mab perf start", secs))
+    if now.mem and win.mem then
+        local d = now.mem - win.mem
+        print(string.format("  addon memory: %+.0f KB, %+.1f KB/s%s", d, d / secs,
+            d < 0 and " (a garbage collection ran: repeat the run)" or ""))
+    else
+        print("  addon memory: ? (not available)")
+    end
+    print(string.format("  frames over 1 ms: %s, over 5 ms: %s",
+        (now.over1 and win.over1) and tostring(now.over1 - win.over1) or "?",
+        (now.over5 and win.over5) and tostring(now.over5 - win.over5) or "?"))
+    local function Line(label, n)
+        print(string.format("  %s: %d calls, %.1f/s", label, n, n / secs))
+    end
+    local c, w = now.c, win.calls
+    print("  calls:")
+    Line("Display.Layout light requests", c.dlight - w.dlight)
+    Line("Display.Layout light runs", c.dlightrun - w.dlightrun)
+    Line("Display.Layout full", c.dfull - w.dfull)
+    Line("Resources.Layout", c.rlayout - w.rlayout)
+    Line("Auras.Update", c.aupdate - w.aupdate)
+    Line("Auras.ScanOwn", c.ascan - w.ascan)
+    if now.cd then Line("cooldown passes", now.cd - (win.cd or 0)) end
+    if type(now.gcd) == "number" then Line("GCD reads", now.gcd - (win.gcd or 0)) end
+end
+
 function NS.Perf()
     local print = NS.Print
     if InCombatLockdown() then
@@ -266,6 +370,7 @@ function NS.Perf()
     end
     -- looked up now, so a later replacement of these functions is measured
     -- container buttons styled / skipped by the first rebuild run
+    local winNow = WindowNow()
     local K, runs, styled, skipped = NS.Containers, 0, nil, nil
     local passes = {
         { "Display.Rebuild", function()
@@ -307,7 +412,10 @@ function NS.Perf()
         print(string.format("cooldown passes: %d in %.0f s (%.1f/s) since login or /reload", CD.updates, secs, CD.updates / secs))
     end
     local E = Enum and Enum.AddOnProfilerMetric
-    if not (E and C_AddOnProfiler.GetAddOnMetric) then return end
+    if not (E and C_AddOnProfiler.GetAddOnMetric) then
+        PrintWindow(print, winNow)
+        return
+    end
     local function Metric(m)
         local ok, v = pcall(C_AddOnProfiler.GetAddOnMetric, ADDON, m)
         if ok and type(v) == "number" and not issecret(v) then return v end
@@ -321,6 +429,7 @@ function NS.Perf()
         c[#c + 1] = tostring(Metric(E[k]) or "?")
     end
     print("frames over 1 / 5 / 10 / 50 / 100 ms: " .. table.concat(c, " / "))
+    PrintWindow(print, winNow)
 end
 
 -- appended to /mab debug: the Doom Winds block while its bar is on (rule, state,
