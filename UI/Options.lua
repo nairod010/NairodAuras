@@ -5088,7 +5088,7 @@ local function BuildProfilesPage()
     -- Share: export / import, one at a time
     ------------------------------------------------------------------------
     f:Section("Share: export / import")
-    local share = { mode = "export", what = "spec", looks = true }
+    local share = { mode = "export", what = "spec", looks = true, style = "current" }
     local panes = {}
     local tabs = {}
     f:Block(34, function(fr, w)
@@ -5133,11 +5133,14 @@ local function BuildProfilesPage()
     local function ClassLabel() return NS.Profiles.ClassName(select(3, UnitClass("player"))) end
     local function MakeExport()
         local P = NS.Profiles
-        local payload
+        local payload, perr
         if share.what == "spec" then payload = P.BuildSpec(Spec(), share.looks)
         elseif share.what == "class" then payload = P.BuildClass(share.looks)
+        elseif share.what == "style" then
+            payload, perr = P.BuildStyle(share.style ~= "current" and share.style or nil)
         else payload = P.BuildProfile() end
-        local text, err = P.Encode(payload)
+        local text, err
+        if payload then text, err = P.Encode(payload) else err = perr end
         if not text then
             exInfo = "|cffff6060Export failed: " .. tostring(err) .. "|r"
             exArea.eb:SetText("")
@@ -5155,11 +5158,34 @@ local function BuildProfilesPage()
                 { "This spec: " .. NS.SpecName(Spec()), "spec" },
                 { "Every " .. ClassLabel() .. " spec", "class" },
                 { "The whole profile (\"" .. NS.ProfileName() .. "\", every class)", "profile" },
+                { "A style (no spells: works on every class)", "style" },
             }
         end, function() return share.what end, function(v) share.what = v; exInfo = ""; exArea.eb:SetText("") end)
     end, nil, true)
+    -- T-274: which style: my current setup, a saved style, or a copy of a built-in one
+    ef:Row("Which style", function(cell)
+        return UI.Dropdown(cell, 280, function()
+            local out = { { "My current setup (this spec)", "current" } }
+            if NS.Styles then
+                for _, e in ipairs(NS.Styles.List()) do
+                    out[#out + 1] = { e.preset and (e.name:sub(1, 1):upper() .. e.name:sub(2) .. " (copy of the built-in)") or e.name, e.name }
+                end
+            end
+            return out
+        end, function() return share.style end, function(v) share.style = v; exInfo = ""; exArea.eb:SetText("") end)
+    end, function() return share.what == "style" end, true)
     ef:Row("Include the shared looks (text layout, glows)", Toggle(function() return share.what == "profile" or share.looks end,
-        function(v) share.looks = v; exInfo = ""; exArea.eb:SetText("") end), function() return share.what ~= "profile" end, true)
+        function(v) share.looks = v; exInfo = ""; exArea.eb:SetText("") end),
+        function() return share.what ~= "profile" and share.what ~= "style" end, true)
+    -- T-274: the General page's "Share..." sends a style here
+    UI.refreshers[#UI.refreshers + 1] = function()
+        local want = O.pendingShare
+        if not want or not f.parent:IsVisible() then return end
+        O.pendingShare = nil
+        share.mode, share.what, share.style = "export", "style", want
+        for id, pane in pairs(panes) do pane:SetShown(id == "export") end      -- (shown before the string is selected)
+        MakeExport()
+    end
     ef:Buttons({
         { "Create export string", MakeExport, nil, 190, "accent" },
         { "Select all", function()
@@ -5180,7 +5206,7 @@ local function BuildProfilesPage()
 
     -- Import ---------------------------------------------------------------
     local imf = Pane("import")
-    local imp = { target = "new", name = "", tag = nil, looks = true }
+    local imp = { target = "new", name = "", tag = nil, looks = true, default = true }
     local parsed, why
     local inArea
     local function Parse()
@@ -5190,6 +5216,7 @@ local function BuildProfilesPage()
             imp.name = NS.Profiles.SuggestName(parsed)
             if parsed.kind == "profile" and imp.target == "add" then imp.target = "new" end
             imp.looks = true
+            imp.default = true
         end
         UI.RefreshAll()
     end
@@ -5237,6 +5264,13 @@ local function BuildProfilesPage()
         end
     end)
     local function Ready() return parsed ~= nil end
+    local function IsStyle() return parsed ~= nil and parsed.kind == "style" end
+    -- T-274: a style string is kept as a saved style (nothing in the profile changes)
+    imf:Row("Style name", function(cell)
+        return UI.Edit(cell, 220, function() return imp.name end, function(v) imp.name = v or "" end)
+    end, IsStyle, true)
+    imf:Row("Use it for new groups", Toggle(function() return imp.default end, function(v) imp.default = v == true end),
+        IsStyle, true)
     imf:Row("Import into", function(cell)
         return UI.Dropdown(cell, 300, function()
             local out = { { "A new profile (safest: nothing of yours changes)", "new" } }
@@ -5246,10 +5280,10 @@ local function BuildProfilesPage()
             out[#out + 1] = { "This profile: replace what it covers", "replace" }
             return out
         end, function() return imp.target end, function(v) imp.target = v end)
-    end, Ready, true)
+    end, function() return Ready() and not IsStyle() end, true)
     imf:Row("New profile's name", function(cell)
         return UI.Edit(cell, 220, function() return imp.name end, function(v) imp.name = v or "" end)
-    end, function() return Ready() and imp.target == "new" end, true)
+    end, function() return Ready() and not IsStyle() and imp.target == "new" end, true)
     imf:Row("Into spec", function(cell)
         return UI.Dropdown(cell, 220, function()
             local out = {}
@@ -5262,6 +5296,9 @@ local function BuildProfilesPage()
         function() return Ready() and parsed.kind ~= "profile" and type(parsed.looks) == "table" end, true)
     imf:Note(function()
         if not parsed then return "" end
+        if parsed.kind == "style" then
+            return "The style is saved on this account. Your profile and groups don't change: apply it later under General > My style."
+        end
         if imp.target == "new" then
             return "A new profile is made with it and this character switches to it. Your current profile stays as it is: switch back any time above."
         elseif imp.target == "add" then
@@ -5276,7 +5313,32 @@ local function BuildProfilesPage()
     imf:Buttons({
         { "Import", function()
             if not parsed then return end
-            local opts = { target = imp.target, name = imp.name, tag = imp.tag or Spec(), looks = imp.looks }
+            local opts = { target = imp.target, name = imp.name, tag = imp.tag or Spec(), looks = imp.looks,
+                default = imp.default }
+            if parsed.kind == "style" then
+                -- (the name of a saved style asks first; presets and "none" are refused by Save)
+                local name, exists = (imp.name or ""):match("^%s*(.-)%s*$"), false
+                if NS.Styles then
+                    for _, e in ipairs(NS.Styles.List()) do
+                        if not e.preset and e.name == name then exists = true end
+                    end
+                end
+                local function GoStyle()
+                    local ok, msg = NS.Profiles.Import(parsed, opts)
+                    NS.Print(msg)
+                    if ok then
+                        inArea.eb:SetText("")
+                        parsed, why = nil, nil
+                        UI.RefreshAll()
+                    end
+                end
+                if exists then
+                    Confirm("Replace style?", "A style called \"" .. name .. "\" exists. Replace it with the imported one?", GoStyle, "Replace")
+                else
+                    GoStyle()
+                end
+                return
+            end
             local function Go()
                 local ok, msg = NS.Profiles.Import(parsed, opts)
                 NS.Print(msg)
@@ -5423,10 +5485,17 @@ local function BuildStyleSection(f)
                 if S.Delete(name) then sel = nil; Say("Style deleted.") else Say(Why("not deleted"), true) end
             end, "Delete")
         end, function() local e = Sel(); return e ~= nil and not e.preset end, 90 },
+        -- T-274: the Profiles page's export box, with this style in it (a built-in one as a copy)
+        { "Share...", function()
+            local e = Sel()
+            if not e then return end
+            O.pendingShare = e.name
+            O.ShowPage("profiles")
+        end, function() return Sel() ~= nil and not InCombatLockdown() end, 90 },
     })
     f:Note(function()
-        return "Built-in styles: a later version may change them; a style you saved never changes by itself."
-    end, 18)
+        return "Built-in styles: a later version may change them; a style you saved never changes by itself. Share... makes an export string (no spells: it works on every class); import one on the Profiles page."
+    end, 30)
     f:Note(function() return O.styleMsg end, 18)
     -- leaving the page clears the line
     f.parent:HookScript("OnHide", function() O.styleMsg = "" end)
