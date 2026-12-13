@@ -1033,14 +1033,9 @@ local function UseLook()
         return
     end
     local shown = NS.Styles.PRESETS[name] and (name:sub(1, 1):upper() .. name:sub(2)) or name
-    UI.Dialog({
-        owner = F,
-        title = "Apply this style?",
-        text = "Apply " .. shown .. " to every group of this spec? This replaces the look (fonts, textures, colours and sizes) of all of them and of the resource, cast and GCD bars. Your spells stay, and so do groups you moved. You can undo it in the options (General).",
-        accept = "Apply",
-        cancel = "Cancel",
-        danger = true,
-        onAccept = function()
+    UI.Confirm("Apply this style?",
+        "Apply " .. shown .. " to every group of this spec? This replaces the look (fonts, textures, colours and sizes) of all of them and of the resource, cast and GCD bars. Your spells stay, and so do groups you moved. You can undo it in the options (General).",
+        function()
             if not (F and F:IsShown() and active) then return end
             if not CanBuild() then return end
             if RunBuild(nil) == "failed" then W.Update() return end
@@ -1055,8 +1050,7 @@ local function UseLook()
             FreeBuilt(false)                     -- (groups made before were freed again by Styles.Apply)
             ST.Note()
             W.Go(2)
-        end,
-    })
+        end, "Apply", true, F)
 end
 
 -- is every list unreadable now (the Cooldown Manager's data not loaded, or combat)?

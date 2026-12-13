@@ -221,10 +221,7 @@ function SD.New(parent, opts)
         msg = ""
     end
     local function Ask(title, text, accept, fn, danger)
-        UI.Dialog({
-            owner = opts.owner or root, title = title, text = text, accept = accept, cancel = "Cancel",
-            danger = danger, onAccept = function() fn() UI.RefreshAll() end,
-        })
+        UI.Confirm(title, text, fn, accept, danger, opts.owner or root)
     end
 
     local function Slot() return type(sel) == "number" and work and work.slots[sel] or nil end
