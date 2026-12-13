@@ -2290,7 +2290,8 @@ local function MakeExtras(opts, tag, res)
     end
     res.extras = {}
     for _, slot in ipairs(opts.style.slots) do
-        if (slot.role == "extraIcons" or slot.role == "extraBars") and slot.id and not have[slot.id] then
+        if (slot.role == "extraIcons" or slot.role == "extraBars") and slot.id and not have[slot.id]
+            and not slot.noBuild then                -- (noBuild: a captured look for hand-made groups, T-278)
             local name = slot.role == "extraIcons" and "Extra icons" or "Extra bars"
             local id = NS.AddGroup(name, nil, tag, true)
             local style = NS.StyleOf(id)
