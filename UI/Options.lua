@@ -2694,74 +2694,11 @@ local function ResClassPos()
 end
 local function BuildResourceSample(fr, W, edit)
     local R_ = NS.Resources
-    local WHITE = "Interface\\Buttons\\WHITE8x8"
     local S = { pct = 60, buffOn = false, pick = {} }
     local function RR() return NS.db.resources end
 
-    -- one bordered bar: the border colour behind, an inset fill and background, text and marks over
-    local function MakeBar(parent)
-        local b = { marks = {} }
-        b.frame = CreateFrame("Frame", nil, parent)
-        b.edge = b.frame:CreateTexture(nil, "BACKGROUND")
-        b.edge:SetTexture(WHITE)
-        b.edge:SetAllPoints()
-        b.inner = CreateFrame("Frame", nil, b.frame)
-        b.bg = b.inner:CreateTexture(nil, "BACKGROUND")
-        b.bg:SetAllPoints()
-        b.sb = CreateFrame("StatusBar", nil, b.inner)
-        b.sb:SetAllPoints()
-        b.over = CreateFrame("Frame", nil, b.inner)
-        b.over:SetAllPoints()
-        b.over:SetFrameLevel(b.inner:GetFrameLevel() + 6)
-        b.text = b.over:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")   -- a font from the start: SetText on a fresh FontString errors
-        return b
-    end
-    local function StyleBar(b, s, w, h, bpx)
-        b.frame:SetSize(math.max(1, w), math.max(1, h))
-        b.edge:SetVertexColor(unpack(s.borderColor))
-        b.edge:SetShown(bpx > 0)
-        b.inner:ClearAllPoints()
-        b.inner:SetPoint("TOPLEFT", bpx, -bpx)
-        b.inner:SetPoint("BOTTOMRIGHT", -bpx, bpx)
-        b.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
-        b.bg:SetVertexColor(unpack(s.bgColor))
-        b.sb:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
-        b.sb:SetMinMaxValues(0, 1)
-    end
-    -- dx, dy: the bar's text X / Y offset (T-239: cfg.textX / textY)
-    local function SetText(fs, s, size, text, pos, anchor, dx, dy)
-        local path = NS.Media.Fetch("font", s.font)
-        local outline = s.outline ~= "" and s.outline or nil
-        if not fs:SetFont(path, size, outline) then fs:SetFont(STANDARD_TEXT_FONT, size, outline) end
-        fs:SetText(text or "")
-        fs:ClearAllPoints()
-        pos = pos or "CENTER"
-        dx, dy = tonumber(dx) or 0, tonumber(dy) or 0
-        if pos == "ABOVE" then fs:SetPoint("BOTTOM", anchor, "TOP", dx, 3 + dy)
-        elseif pos == "OUTRIGHT" then fs:SetPoint("LEFT", anchor, "RIGHT", 4 + dx, dy)
-        elseif pos == "OUTLEFT" then fs:SetPoint("RIGHT", anchor, "LEFT", -4 + dx, dy)
-        else fs:SetPoint(pos, anchor, pos, (pos == "LEFT" and 4 or (pos == "RIGHT" and -4 or 0)) + dx, dy) end
-        fs:SetShown(text ~= nil and text ~= "")
-    end
-    -- vertical marks (lines, dividers) on `host`, from its left, over `h`; list = { { x, w, color } }
-    -- dx / dy: where the span starts (the border's width for a bar's inside)
-    local function Marks(pool, host, list, h, dx, dy)
-        for i, m in ipairs(list) do
-            local t = pool[i]
-            if not t then
-                t = host:CreateTexture(nil, "OVERLAY", nil, 3)
-                t:SetTexture(WHITE)
-                pool[i] = t
-            end
-            t:ClearAllPoints()
-            t:SetPoint("TOPLEFT", host, "TOPLEFT", m[1] + (dx or 0), -(dy or 0))
-            t:SetSize(math.max(1, m[2]), h)
-            local c = m[3] or { 1, 1, 1, 1 }
-            t:SetVertexColor(c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1)
-            t:Show()
-        end
-        for i = #list + 1, #pool do pool[i]:Hide() end
-    end
+    -- (T-372: every bar, power and class too, is drawn by Resources.lua: NewSample / StyleSample /
+    -- PaintSample; this function places them, fills them and hooks the clicks and the text drag)
 
     -- the sample's own controls
     local function BuffColor(key)
@@ -2838,7 +2775,7 @@ local function BuildResourceSample(fr, W, edit)
             it.hov = hv
         end
         it.hovHit = hit
-        it.hov:SetFrameLevel(it.box:GetFrameLevel() + 40)
+        it.hov:SetFrameLevel(fr:GetFrameLevel() + 55)
         it.hov:ClearAllPoints()
         it.hov:SetPoint("TOPLEFT", hit, "TOPLEFT", -1, 1)
         it.hov:SetPoint("BOTTOMRIGHT", hit, "BOTTOMRIGHT", 1, -1)
@@ -2851,7 +2788,7 @@ local function BuildResourceSample(fr, W, edit)
         ClearHover(it)
         for _, h in ipairs(it.hits) do h:Hide() end
     end
-    -- the hit frame over point j (a segment's frame)
+    -- the hit frame over point j (a segment's frame, o.segs[j] of the class sample)
     local function PointHit(it, j, seg)
         local hit = it.hits[j]
         if not hit then
@@ -2867,21 +2804,16 @@ local function BuildResourceSample(fr, W, edit)
             it.hits[j] = hit
         end
         hit.point = j
-        hit:SetFrameLevel(it.box:GetFrameLevel() + 30)
+        hit:SetFrameLevel(fr:GetFrameLevel() + 50)
         hit:ClearAllPoints()
-        hit:SetAllPoints(seg.frame)
+        hit:SetAllPoints(seg)
         hit:Show()
     end
     local function Item(i)
         local it = items[i]
         if not it then
-            it = { label = UI.Text(pbox, "", 11, C.dim), bar = MakeBar(fr), segs = {}, lines = {}, divs = {}, plines = {},
-                sliceFill = {}, sliceBG = {}, hits = {}, ex = {} }
-            it.box = CreateFrame("Frame", nil, fr)
-            it.lineHost = CreateFrame("Frame", nil, it.box)
-            it.lineHost:SetAllPoints()
-            it.lineHost:SetFrameLevel(it.box:GetFrameLevel() + 12)
-            it.boxText = it.lineHost:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            it = { label = UI.Text(pbox, "", 11, C.dim), hits = {}, ex = {} }
+            it.box = CreateFrame("Frame", nil, fr)      -- the parent of the point hits and the hover outline
             items[i] = it
         end
         return it
@@ -3157,107 +3089,7 @@ local function BuildResourceSample(fr, W, edit)
         if txt.drag then EndText(false) else txt.press = nil; watcher:SetScript("OnUpdate", nil) end
     end)
 
-    -- the colour of a sample: a buff beats an amount step beats the normal colour
-    local function Colour(key, cfg, base, x, plainMax, mod)
-        if S.buffOn then
-            local c = BuffColor(key)
-            if c then return c end
-        end
-        if R_ and R_.StepPoints then
-            local ok, steps = pcall(R_.StepPoints, cfg, plainMax, mod)
-            if ok and type(steps) == "table" then
-                local pick
-                for _, st in ipairs(steps) do
-                    if type(st[1]) == "number" and st[1] <= x then pick = st[2] end
-                end
-                if pick then return pick end
-            end
-        end
-        return base
-    end
-    -- the lines for a bar of inner width w: { { x, width, color } }, the reached colour once the
-    -- sample is up to the line
-    -- LinePlaces: x = the amount, frac = 0..1 across the bar, off = frac * w (UI units). `frac` here
-    -- is the sample's fill (0..1): a line shows its reached colour once the fill is up to it.
-    local function Lines(cfg, plainMax, mod, w, frac)
-        local out = {}
-        if R_ and R_.LinePlaces then
-            local ok, list = pcall(R_.LinePlaces, cfg, plainMax, mod, w)
-            if ok and type(list) == "table" then
-                for _, ln in ipairs(list) do
-                    if type(ln.off) == "number" and type(ln.frac) == "number" then
-                        local lw = math.max(1, ln.width or 1)
-                        local c = (ln.reached and frac >= ln.frac) and ln.reached or ln.color
-                        out[#out + 1] = { math.max(0, math.min(w - lw, ln.off - lw / 2)), lw, c }
-                    end
-                end
-            end
-        end
-        return out
-    end
-    local function PlainMax(pt)
-        local ok, mx = pcall(UnitPowerMax, "player", pt)
-        if ok and not issecretvalue(mx) and type(mx) == "number" and mx > 0 then return mx end
-        return 100
-    end
-    local function PowerText(cfg, token, v, mx, frac)
-        local mode = cfg.text or "auto"
-        if mode == "auto" then mode = token == "MANA" and "percent" or "value" end
-        if mode == "none" then return "" end
-        local num = AbbreviateNumbers and AbbreviateNumbers(v) or tostring(math.floor(v))
-        if mode == "percent" then return ("%d%%"):format(frac * 100 + 0.5) end
-        if mode == "both" then return ("%s  |cffb0b4bc%d%%|r"):format(num, frac * 100 + 0.5) end
-        return num
-    end
-
-    -- T-211: the one-bar look's per-point colours: a background and a fill texture per slice
-    local function HideSlices(it)
-        for _, t in ipairs(it.sliceFill) do t:Hide() end
-        for _, t in ipairs(it.sliceBG) do t:Hide() end
-    end
-    local function Slices(it, b, n, innerW, innerH, pts, PC)
-        for i = 1, n do
-            local pf, pb = PC(i)
-            local x0 = math.floor(innerW * (i - 1) / n + 0.5)
-            local x1 = math.floor(innerW * i / n + 0.5)
-            local bgT = it.sliceBG[i]
-            if pb then
-                if not bgT then
-                    bgT = b.inner:CreateTexture(nil, "BACKGROUND", nil, 2)
-                    bgT:SetTexture(WHITE)
-                    it.sliceBG[i] = bgT
-                end
-                bgT:ClearAllPoints()
-                bgT:SetPoint("TOPLEFT", b.inner, "TOPLEFT", x0, 0)
-                bgT:SetSize(math.max(1, x1 - x0), innerH)
-                bgT:SetVertexColor(pb[1], pb[2], pb[3], pb[4] or 1)
-                bgT:Show()
-            elseif bgT then
-                bgT:Hide()
-            end
-            local fT = it.sliceFill[i]
-            local amount = math.max(0, math.min(1, pts - (i - 1)))
-            if pf and amount > 0 then
-                if not fT then
-                    fT = b.sb:CreateTexture(nil, "ARTWORK", nil, 2)
-                    fT:SetTexture(WHITE)
-                    it.sliceFill[i] = fT
-                end
-                fT:ClearAllPoints()
-                fT:SetPoint("TOPLEFT", b.sb, "TOPLEFT", x0, 0)
-                fT:SetSize(math.max(1, (x1 - x0) * amount), innerH)
-                fT:SetVertexColor(pf[1], pf[2], pf[3], pf[4] or 1)
-                fT:Show()
-            elseif fT then
-                fT:Hide()
-            end
-        end
-        for i = n + 1, math.max(#it.sliceBG, #it.sliceFill) do
-            if it.sliceBG[i] then it.sliceBG[i]:Hide() end
-            if it.sliceFill[i] then it.sliceFill[i]:Hide() end
-        end
-    end
-    local EXTRA_NAME = { souls = "Soul Fragments", salvo = "Arcane Salvo", stagger = "Stagger", doomwinds = "Doom Winds", dominion = "Dominion of Argus" }
+    local EXTRA_NAME = { souls = "Soul Fragments", salvo = "Arcane Salvo", mana = "Extra mana bar", stagger = "Stagger", doomwinds = "Doom Winds", dominion = "Dominion of Argus" }
     local noneNote = UI.Text(pbox, "No resource bar is on for this spec", 12, C.dim)
     noneNote:SetPoint("CENTER", pbox, "CENTER", 0, 0)
     noneNote:Hide()
@@ -3278,19 +3110,18 @@ local function BuildResourceSample(fr, W, edit)
         for _, key in ipairs(order) do
             if IsOn(key) then
                 local sp
-                if key == "power" then
-                    local pt, token = UnitPowerType("player")
-                    sp = { key = "power", name = "Power bar", cfg = s.power, pt = pt, token = token or "MANA" }
-                elseif key == "mana" then
-                    sp = { key = "mana", name = "Extra mana bar", cfg = s.mana, pt = 0, token = "MANA" }
+                if not (R_ and R_.NewSample and R_.StyleSample and R_.PaintSample) then
+                    sp = nil          -- an older core without the sample API: no sample (the page still works)
                 elseif key == "class" then
-                    local cn, cRGB
-                    if R_ and R_.ClassSample then
-                        local ok, n, rgb = pcall(R_.ClassSample)
-                        if ok and n then cn, cRGB = n, rgb end
+                    local cn
+                    if R_.ClassSample then
+                        local ok, n = pcall(R_.ClassSample)
+                        if ok and n then cn = n end
                     end
-                    if cn then sp = { key = "class", name = "Class resource", cfg = s.class, class = true, n = cn, rgb = cRGB } end
-                elseif R_ and R_.NewExtraSample and s[key] then
+                    if cn then sp = { key = "class", name = "Class resource", cfg = s.class, class = true } end
+                elseif key == "power" then
+                    sp = { key = "power", name = "Power bar", cfg = s.power }
+                elseif s[key] then
                     sp = { key = key, name = EXTRA_NAME[key] or key, cfg = s[key], extra = true }
                 end
                 if sp and sp.cfg then table.insert(specs, 1, sp) end
@@ -3315,18 +3146,17 @@ local function BuildResourceSample(fr, W, edit)
             local it = Item(i)
             sp.w = math.max(20, math.floor((sp.cfg.width or 240) * kw))
             sp.h = math.max(2 * bpx + 2, math.floor((sp.cfg.height or 10) * k + 0.5))
-            if sp.extra then
-                stage = sp.name
-                local o = it.ex[sp.key]
-                if not o then
-                    o = R_.NewExtraSample(sp.key, fr)
-                    it.ex[sp.key] = o
-                end
-                -- (the object is laid out at its scaled size here; what it draws tells the stack its height)
-                if o then
-                    local dw, dh = R_.StyleExtraSample(o, sp.key, sp.w, sp.h)
-                    sp.o, sp.dw, sp.dh = o, tonumber(dw), tonumber(dh)
-                end
+            stage = sp.name
+            local o = it.ex[sp.key]
+            if not o then
+                o = R_.NewSample(sp.key, fr)
+                it.ex[sp.key] = o
+            end
+            -- (the object is laid out at its scaled size here; what it draws tells the stack its height;
+            -- a class with no resource, or a bar that failed to draw, gives nil and is left out)
+            if o then
+                local dw, dh = R_.StyleSample(o, sp.key, sp.w, sp.h)
+                if tonumber(dw) then sp.o, sp.dw, sp.dh = o, tonumber(dw), tonumber(dh) end
             end
             stack = stack + 16 + (sp.dh or sp.h) + 8
         end
@@ -3343,164 +3173,52 @@ local function BuildResourceSample(fr, W, edit)
             it.label:SetText(sp.name)
             it.label:Show()
             y = y - 16
-            local innerW = w - 2 * bpx
-            local fontSize = math.max(8, math.min(s.fontSize or 12, h))
-            if sp.extra then
-                -- an extra bar: Resources draws it, the sample places it (centred) and fills it
-                it.bar.frame:Hide()
-                it.box:Hide()
-                HideHits(it)
-                if it.textHit then it.textHit:Hide() end
-                for key, o in pairs(it.ex) do o.anchor:SetShown(key == sp.key and sp.o ~= nil) end
-                local o = sp.o
-                if o then
-                    o.anchor:ClearAllPoints()
-                    o.anchor:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
-                    R_.PaintExtraSample(o, sp.key, frac)
-                    ExtraHit(it, sp.key, sp.name, o.anchor)
-                    -- the text: the bar's own, or Doom Winds' left number (the right one follows the same offsets);
-                    -- only Soul Fragments and Stagger have a position list to snap to
-                    -- (Doom Winds draws its numbers in left / right: its o.text stays empty)
-                    local fs = (sp.key == "doomwinds" and o.left) or o.text or o.left
-                    if fs then
-                        TextHit(it, sp.key, fs, o.bar or o.anchor, (sp.key == "souls" or sp.key == "salvo" or sp.key == "stagger") and ResPowerPos or nil)
-                    end
-                else
-                    HideExtras(it)
-                end
-            elseif not sp.class then
-                local mx = PlainMax(sp.pt)
-                local v = frac * mx
-                local base = cfg.color or { 0.3, 0.65, 1, 1 }
-                if cfg.colorByType and R_ and R_.PowerRGB then
-                    local r, g, b2 = R_.PowerRGB(sp.token, sp.pt)
-                    base = { r, g, b2, 1 }
-                end
-                local col = Colour(sp.key, cfg, base, v, mx, 1)
-                local b = it.bar
-                it.box:Hide()
-                HideHits(it)
-                Marks(it.lines, it.lineHost, {}, 1)
-                Marks(it.divs, b.over, {}, 1)
-                HideSlices(it)
-                for _, sg in ipairs(it.segs) do sg.frame:Hide() end
-                StyleBar(b, s, w, h, bpx)
-                b.frame:SetParent(fr)
-                b.frame:ClearAllPoints()
-                b.frame:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
-                b.frame:Show()
-                b.sb:SetValue(frac)
-                b.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
-                SetText(b.text, s, fontSize, PowerText(cfg, sp.token, v, mx, frac), cfg.textPos, b.sb, cfg.textX, cfg.textY)
-                TextHit(it, sp.key, b.text, b.sb, ResPowerPos)
-                Marks(it.plines, b.over, Lines(cfg, mx, 1, innerW, frac), h - 2 * bpx)
-                it.boxText:SetText("")
-            else
-                -- the class resource: whole points, partial for a spec with a display mod (Destruction)
-                local cpt = R_ and R_.ClassPower and R_.ClassPower()
-                local n, mod = sp.n, 1
-                if cpt and R_.Segments then
-                    local ok, nn, mm = pcall(R_.Segments, cpt)
-                    if ok and type(mm) == "number" and mm >= 1 then mod = mm end
-                    if ok and type(nn) == "number" then n = nn end
-                end
-                -- (amt: the sample amount in points. Not `x`: that is the bar's centred left offset)
-                local amt = frac * n * mod
-                if mod == 1 then amt = math.floor(amt + 0.0001) end
-                local pts = amt / mod
-                local col = Colour("class", cfg, sp.rgb and { sp.rgb[1], sp.rgb[2], sp.rgb[3], 1 } or { 1, 0.82, 0.2, 1 }, amt, n, mod)
-                local look = (R_ and R_.ClassLook and R_.ClassLook()) or "segments"
-                -- per-point colours (T-211): { [i] = { fill, bg } } from Resources.PointColours; while
-                -- "Buff up" is on the buffs of the class rules count as up
-                local pcs
-                if R_ and R_.PointColours then
+            if not sp.class then HideHits(it) end
+            if it.textHit then it.textHit:Hide() end
+            for key, o in pairs(it.ex) do o.anchor:SetShown(key == sp.key and sp.o ~= nil) end
+            local o = sp.o
+            if o then
+                -- Resources draws the bar (power, class or an extra); the sample places it (centred) and fills it
+                o.anchor:ClearAllPoints()
+                o.anchor:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
+                local opts = { buff = S.buffOn and BuffColor(sp.key) or nil }
+                if sp.class and S.buffOn then
+                    -- "Buff up": the buffs of the class rules count as up (per-point rules)
                     local up = {}
-                    if S.buffOn then
-                        local key = ResClassKey()
-                        local ptab = key and type(cfg.points) == "table" and cfg.points[key]
-                        for _, r in ipairs(ptab and type(ptab.rules) == "table" and ptab.rules or {}) do
-                            if r.buff and not r.off then up[#up + 1] = r.buff; up[r.buff] = true end
-                        end
+                    local key = ResClassKey()
+                    local ptab = key and type(cfg.points) == "table" and cfg.points[key]
+                    for _, r in ipairs(ptab and type(ptab.rules) == "table" and ptab.rules or {}) do
+                        if r.buff and not r.off then up[#up + 1] = r.buff; up[r.buff] = true end
                     end
-                    local okP, res = pcall(R_.PointColours, cfg, n, mod, amt, up)
-                    if okP and type(res) == "table" then pcs = res end
+                    opts.buffsUp = up
                 end
-                local function PC(i)
-                    local e = pcs and pcs[i]
-                    if type(e) ~= "table" then return nil, nil end
-                    return e.fill or e[1], e.bg or e[2]
+                R_.PaintSample(o, sp.key, frac, opts)
+                if not (sp.class or sp.key == "power") then ExtraHit(it, sp.key, sp.name, o.anchor) end
+                -- the text: the bar's own, or Doom Winds' left number (the right one follows the same offsets);
+                -- Soul Fragments, Arcane Salvo, Stagger and the power bar snap to the power list, the class resource
+                -- to its own (Doom Winds draws its numbers in left / right: its o.text stays empty)
+                local fs = (sp.key == "doomwinds" and o.left) or o.text or o.left
+                if fs then
+                    local spots = (sp.key == "souls" or sp.key == "salvo" or sp.key == "stagger" or sp.key == "power") and ResPowerPos
+                        or (sp.class and ResClassPos) or nil
+                    TextHit(it, sp.key, fs, o.bar or o.anchor, spots)
                 end
-                it.bar.frame:Hide()
-                Marks(it.plines, it.bar.over, {}, 1)
-                it.bar.text:SetText("")
-                it.box:ClearAllPoints()
-                it.box:SetPoint("TOPLEFT", pbox, "TOPLEFT", x, y)
-                it.box:SetSize(w, h)
-                it.box:Show()
-                -- lines as Resources.lua places them: inside the border in the one-bar look, over the
-                -- whole row (no inset) in segments
-                local lw, lx, ly, lh = w, 0, 0, h
-                if look == "bar" then
-                    lw, lx, ly, lh = innerW, bpx, bpx, h - 2 * bpx
-                end
-                if look == "bar" then
-                    HideHits(it)         -- (the one-bar look has no single points to click)
-                    for _, sg in ipairs(it.segs) do sg.frame:Hide() end
-                    local b = it.bar
-                    StyleBar(b, s, w, h, bpx)
-                    b.frame:SetParent(it.box)
-                    b.frame:ClearAllPoints()
-                    b.frame:SetPoint("TOPLEFT")
-                    b.frame:Show()
-                    b.sb:SetValue(math.max(0, math.min(1, pts / n)))
-                    b.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
-                    b.text:SetText("")
-                    Slices(it, b, n, innerW, h - 2 * bpx, pts, PC)
-                    local dw = math.max(1, math.floor((cfg.dividerWidth or 1) * k + 0.5))
-                    local dc = cfg.dividerColor or { 0, 0, 0, 1 }
-                    local divs = {}
-                    for d = 1, n - 1 do
-                        divs[d] = { math.floor(innerW * d / n + 0.5) - math.floor(dw / 2), dw, dc }
-                    end
-                    Marks(it.divs, b.over, divs, h - 2 * bpx)
-                else
-                    it.bar.frame:Hide()
-                    HideSlices(it)
-                    Marks(it.divs, it.bar.over, {}, 1)
-                    local canPoint = ResClassKey() ~= nil
-                    local gap = math.max(0, math.floor((cfg.gap or 0) * kw + 0.5))
-                    local shared = gap == 0
-                    local segW = shared and (w + (n - 1) * bpx) / n or (w - gap * (n - 1)) / n
-                    local step = shared and (segW - bpx) or (segW + gap)
+                -- the points of the class resource (segments look) are clickable: a "point N" colour rule
+                if sp.class and o.look ~= "bar" and ResClassKey() ~= nil then
+                    local n = tonumber(o.n) or 0
                     for j = 1, n do
-                        local sg = it.segs[j]
-                        if not sg then
-                            sg = MakeBar(it.box)
-                            it.segs[j] = sg
-                        end
-                        StyleBar(sg, s, segW, h, bpx)
-                        sg.frame:SetParent(it.box)
-                        sg.frame:ClearAllPoints()
-                        sg.frame:SetPoint("TOPLEFT", (j - 1) * step, 0)
-                        sg.frame:Show()
-                        sg.sb:SetValue(math.max(0, math.min(1, pts - (j - 1))))
-                        sg.sb:SetStatusBarColor(col[1], col[2], col[3], col[4] or 1)
-                        local pf, pb = PC(j)
-                        if pf then sg.sb:SetStatusBarColor(pf[1], pf[2], pf[3], pf[4] or 1) end
-                        if pb then sg.bg:SetVertexColor(pb[1], pb[2], pb[3], pb[4] or 1) end
-                        sg.text:SetText("")
-                        if canPoint then PointHit(it, j, sg) elseif it.hits[j] then it.hits[j]:Hide() end
+                        if o.segs[j] then PointHit(it, j, o.segs[j]) end
                     end
-                    for j = n + 1, #it.segs do it.segs[j].frame:Hide() end
                     for j = n + 1, #it.hits do
                         if it.hovHit == it.hits[j] then ClearHover(it) end
                         it.hits[j]:Hide()
                     end
+                else
+                    HideHits(it)         -- (the one-bar look has no single points to click)
                 end
-                Marks(it.lines, it.lineHost, Lines(cfg, n, mod, lw, pts / n), lh, lx, ly)
-                SetText(it.boxText, s, math.max(8, math.min(cfg.fontSize or s.fontSize or 12, h + 6)),
-                    cfg.showText and tostring(math.floor(pts + 0.0001)) or "", cfg.textPos, it.box, cfg.textX, cfg.textY)
-                TextHit(it, "class", it.boxText, it.box, ResClassPos)
+            else
+                HideExtras(it)
+                HideHits(it)
             end
             y = y - (sp.dh or h) - 8
         end
@@ -3509,8 +3227,6 @@ local function BuildResourceSample(fr, W, edit)
             HideHits(items[i])
             if items[i].textHit then items[i].textHit:Hide() end
             items[i].label:Hide()
-            items[i].bar.frame:Hide()
-            items[i].box:Hide()
         end
     end
     fr:HookScript("OnHide", function() for _, it in pairs(items) do ClearHover(it) end end)
