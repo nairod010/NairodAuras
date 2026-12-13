@@ -2401,7 +2401,7 @@ local function BuildDisplayPage(kind)
         f:Row("Width", Slider(60, 600, 1, StyleGet("width"), StyleSet("width")), function() return not Matching() end)
         f:Row("Height", Slider(6, 60, 1, StyleGet("height"), StyleSet("height")))
         f:Row("Spacing", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")))
-        f:Row("Grow", Drop(function() return { { "Down", "DOWN" }, { "Up", "UP" } } end, StyleGet("grow"), StyleSet("grow")))
+        f:Row("Grow", Drop(function() return NS.GROW_V end, StyleGet("grow"), StyleSet("grow")))
     else
         f:Section("Icon size and growth")
         -- square: one size (iconSize) for both sides; otherwise iconWidth / iconHeight
@@ -2452,13 +2452,11 @@ local function BuildDisplayPage(kind)
             end, 200))
         f:Row("Icons per row / column", Slider(1, 20, 1, StyleGet("perRow"), StyleSet("perRow")))
         f:Row("Icons grow", Drop(function()
-            if Cols() then return { { "Down", "DOWN" }, { "Up", "UP" }, { "From the center", "CENTER" } } end
-            return { { "Right", "RIGHT" }, { "Left", "LEFT" }, { "From the center", "CENTER" } }
+            return Cols() and NS.GROW_V_CENTER or NS.GROW_H_CENTER
         end, function() return Cols() and (Style().growV or "DOWN") or Style().growH end,
             function(v) StyleSet(Cols() and "growV" or "growH")(v) end))
         f:Row("New rows / columns grow", Drop(function()
-            if Cols() then return { { "Right", "RIGHT" }, { "Left", "LEFT" } } end
-            return { { "Down", "DOWN" }, { "Up", "UP" } }
+            return Cols() and NS.GROW_H or NS.GROW_V
         end, function()
             if Cols() then return Style().growH == "LEFT" and "LEFT" or "RIGHT" end
             return Style().growV == "UP" and "UP" or "DOWN"
@@ -2598,7 +2596,7 @@ local function BuildResourceGroupPage()
     f:Row("Height", Slider(4, 60, 1, StyleGet("height"), StyleSet("height")))
     f:Row("Gap between segments", Slider(0, 12, 1, function() return Style().pipGap or 2 end, StyleSet("pipGap")))
     f:Row("Spacing between bars", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")))
-    f:Row("Grow", Drop(function() return { { "Down", "DOWN" }, { "Up", "UP" } } end, StyleGet("grow"), StyleSet("grow")))
+    f:Row("Grow", Drop(function() return NS.GROW_V end, StyleGet("grow"), StyleSet("grow")))
     f:Row("Fill from the right", Toggle(StyleGet("reverseFill"), StyleSet("reverseFill")))
     f:Note(function() return "The number of segments is set per aura (aura page > General > Segments)." end)
     f:Finish()

@@ -25,9 +25,7 @@ local U = NS.Unlock
 local UI = NS.UI
 local C = UI.C
 
-local POINTS = { "TOPLEFT", "TOP", "TOPRIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOMLEFT", "BOTTOM", "BOTTOMRIGHT" }
-local POINT_NAMES = { TOPLEFT = "Top left", TOP = "Top", TOPRIGHT = "Top right", LEFT = "Left", CENTER = "Center",
-    RIGHT = "Right", BOTTOMLEFT = "Bottom left", BOTTOM = "Bottom", BOTTOMRIGHT = "Bottom right" }
+local POINT_NAMES = NS.ANCHOR_POINT_NAME      -- (the lists are Core/Data.lua's: NS.ANCHOR_POINTS, NS.GROW_*)
 local SNAP = 8
 
 -- what the position half hands to the window
@@ -250,15 +248,6 @@ local function StopDrag(m)
     guides[2]:Hide()
     Commit(before)                              -- one entry per drag (none if it did not move)
     U.Refresh()
-end
-
--- flat: the nine points are the menu itself (the panel's buttons), not a submenu
-local function PointMenu(root, title, current, onPick, flat)
-    local sub = flat and root or root:CreateButton(title)
-    if flat then root:CreateTitle(title) end
-    for _, p in ipairs(POINTS) do
-        sub:CreateRadio(POINT_NAMES[p], function() return current() == p end, function() onPick(p) end, p)
-    end
 end
 
 -- ask for a frame's name; a missing or unknown name keeps the dialog open
@@ -500,10 +489,11 @@ local function AnchorMenu(root, gid)
         end
     end
     to:CreateButton("Type a frame name...", function() AskFrameName(gid) end)
-    PointMenu(root, "My point: " .. POINT_NAMES[g.pos.point or "CENTER"], function() return g.pos.point or "CENTER" end,
-        function(p) U.Reanchor(gid, nil, p, nil) end)
-    PointMenu(root, "Their point: " .. POINT_NAMES[g.pos.relPoint or g.pos.point or "CENTER"],
-        function() return g.pos.relPoint or g.pos.point or "CENTER" end, function(p) U.Reanchor(gid, nil, nil, p) end)
+    UI.PointMenu(root, NS.ANCHOR_POINTS, function() return g.pos.point or "CENTER" end,
+        function(p) U.Reanchor(gid, nil, p, nil) end, { title = "My point: " .. POINT_NAMES[g.pos.point or "CENTER"] })
+    UI.PointMenu(root, NS.ANCHOR_POINTS, function() return g.pos.relPoint or g.pos.point or "CENTER" end,
+        function(p) U.Reanchor(gid, nil, nil, p) end,
+        { title = "Their point: " .. POINT_NAMES[g.pos.relPoint or g.pos.point or "CENTER"] })
     AttachOptions(root, gid)
 end
 
@@ -521,24 +511,16 @@ local function GrowMenu(root, gid)
         sub:CreateRadio("Columns (vertical)", function() return NS.IconColumns(s) end, function() Set("iconFlow", "COLUMN") end)
         sub:CreateDivider()
         if NS.IconColumns(s) then
-            for _, e in ipairs({ { "Down", "DOWN" }, { "Up", "UP" }, { "From the center", "CENTER" } }) do
-                sub:CreateRadio("Icons: " .. e[1], function() return s.growV == e[2] end, function() Set("growV", e[2]) end)
-            end
-            for _, e in ipairs({ { "Right", "RIGHT" }, { "Left", "LEFT" } }) do
-                sub:CreateRadio("New columns: " .. e[1], function() return (s.growH == "LEFT" and "LEFT" or "RIGHT") == e[2] end, function() Set("growH", e[2]) end)
-            end
+            UI.PointMenu(sub, NS.GROW_V_CENTER, function() return s.growV end, function(v) Set("growV", v) end, { prefix = "Icons: " })
+            UI.PointMenu(sub, NS.GROW_H, function() return s.growH == "LEFT" and "LEFT" or "RIGHT" end,
+                function(v) Set("growH", v) end, { prefix = "New columns: " })
         else
-            for _, e in ipairs({ { "Right", "RIGHT" }, { "Left", "LEFT" }, { "From the center", "CENTER" } }) do
-                sub:CreateRadio("Icons: " .. e[1], function() return s.growH == e[2] end, function() Set("growH", e[2]) end)
-            end
-            for _, e in ipairs({ { "Down", "DOWN" }, { "Up", "UP" } }) do
-                sub:CreateRadio("New rows: " .. e[1], function() return (s.growV == "UP" and "UP" or "DOWN") == e[2] end, function() Set("growV", e[2]) end)
-            end
+            UI.PointMenu(sub, NS.GROW_H_CENTER, function() return s.growH end, function(v) Set("growH", v) end, { prefix = "Icons: " })
+            UI.PointMenu(sub, NS.GROW_V, function() return s.growV == "UP" and "UP" or "DOWN" end,
+                function(v) Set("growV", v) end, { prefix = "New rows: " })
         end
     else
-        for _, e in ipairs({ { "Down", "DOWN" }, { "Up", "UP" } }) do
-            sub:CreateRadio(e[1], function() return s.grow == e[2] end, function() Set("grow", e[2]) end)
-        end
+        UI.PointMenu(sub, NS.GROW_V, function() return s.grow end, function(v) Set("grow", v) end)
     end
 end
 
@@ -996,8 +978,8 @@ local function BuildToolbar()
         if not gid then return end
         local g = Grp(gid)
         UI.Menu(b, function(root)
-            PointMenu(root, "My point", function() return g.pos.point or "CENTER" end,
-                function(p) U.Reanchor(gid, nil, p, nil) end, true)
+            UI.PointMenu(root, NS.ANCHOR_POINTS, function() return g.pos.point or "CENTER" end,
+                function(p) U.Reanchor(gid, nil, p, nil) end, { title = "My point", flat = true })
         end)
     end)
     panel.theirs = PanelButton(152, 330, function(b)
@@ -1005,8 +987,8 @@ local function BuildToolbar()
         if not gid then return end
         local g = Grp(gid)
         UI.Menu(b, function(root)
-            PointMenu(root, "Their point", function() return g.pos.relPoint or g.pos.point or "CENTER" end,
-                function(p) U.Reanchor(gid, nil, nil, p) end, true)
+            UI.PointMenu(root, NS.ANCHOR_POINTS, function() return g.pos.relPoint or g.pos.point or "CENTER" end,
+                function(p) U.Reanchor(gid, nil, nil, p) end, { title = "Their point", flat = true })
         end)
     end)
     panel.anchor = PanelButton(204, 488, function(b)
