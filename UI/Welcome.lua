@@ -363,104 +363,34 @@ local function BuildNew()
     -- bars below. A style that is gone since (deleted meanwhile) builds as Clean.
     local styleName = ST.Name()
     if styleName and not NS.Styles.Get(styleName) then state.look = NS.Looks.DEFAULT; styleName = ST.Name() end
-    local r = RunBuild(nil, styleName)
-    if r == "failed" then W.Update() return end
-    -- (nothing ticked in part 1, but part 2 was changed: the look chosen still goes on the
-    -- resource, cast and GCD bars, as for any new player's build)
-    if r == "nothing" and not state.partial and not (CastDirty() or ResDirty()) then
+    -- (the core's styled build: the lists, NS.Styles.Apply (the groups, the resource, cast and GCD bars, and
+    -- where the style has them the places; its Undo is the options' "Undo"), the fit, the extra resource
+    -- bars, the cast bar and the GCD bar, then everything is freed. Nothing ticked in part 1 but part 2
+    -- changed, or a retry after a partial build: it goes on, the look still goes on the bars.)
+    local r, step, why = G.StyledBuild(styleName, NS.SpecKey(), again, state.partial or CastDirty() or ResDirty())
+    if r == "nothing" then
         state.msg = Red("Nothing new to add.")
         W.Update()
         return
     end
-    -- (T-307) NS.Styles.Apply puts the style on the groups, the resource, cast and GCD bars and, where the
-    -- style has them, the places (resPos, castPlace, castPos, the texts); its Undo is the options' "Undo"
-    local ok, why = NS.Styles.Apply(styleName, NS.SpecKey())
-    if not ok then
-        state.msg = Red("Your bars are built, but the style couldn't be set on the resource and cast bars (" .. tostring(why) .. "). Try again.")
+    if not r then
+        -- (what was made stays, for a retry: no undo and no FreeBuilt here, as before)
+        -- (on a failure the second value is the step: "build" | "style" | "resources" | "cast")
+        if step == "style" then
+            state.msg = Red("Your bars are built, but the style couldn't be set on the resource and cast bars (" .. tostring(why) .. "). Try again.")
+        elseif why == "combat" then
+            state.msg = Red("Not in combat. Try again when it ends.")
+        elseif not state.msg then            -- (an error: RunBuild, ApplyResources and ApplyCast set their own message)
+            state.msg = Red("Something went wrong while building. Nothing more was added.")
+        end
         W.Update()
         return
     end
-    -- the bars as wide as the main icon row, the class resource a pixel above the
-    -- power bar (what the look has not already done); then everything is freed
-    local okF, errF = pcall(NS.Layouts.Fit, NS.SpecKey(), true)
-    if not okF then NS.Error("welcome", errF) end
-    -- the extra resource bars (between the points and the cast bar), then the cast bar's
-    -- place and the GCD bar (the bars are as wide as they will be now): the buffs and
-    -- the cast bar end up above the extras in one go
-    if not ApplyResources(again, ST.LookId()) then W.Update() return end
-    if not ApplyCast(again) then W.Update() return end
-    FreeBuilt(true)                             -- the look is on: now they can be plain places
     ST.Note()
     W.Go(2)
 end
 
--- "bars" or "icons" (a resource group is neither): what Layouts matches on
-local function DisplayOf(style)
-    local d = style and style.display
-    return d == "icons" and "icons" or (d ~= "resources" and "bars" or nil)
-end
-
--- the style of one of your groups in ANOTHER spec to copy for a new group of
--- this list, when this spec has no group shown that way (Layouts only looks
--- in the spec it builds in, and would fall back to the plain defaults). The
--- same list first, else any group shown that way; specs in a fixed order.
-local function OtherSpecStyle(key)
-    local display = key == "bars" and "bars" or "icons"
-    local here = NS.SpecKey()
-    for _, gid in ipairs(NS.GroupIDs(here)) do
-        local g = NS.Group(gid)
-        -- (the groups of the resource bars are not the player's own bars or icons)
-        if g and not NS.Layouts.IsExtraGroup(g) and DisplayOf(g.style) == display then return nil end    -- Layouts copies from it
-    end
-    local specs = NS.db and NS.db.specs
-    if type(specs) ~= "table" then return nil end
-    local names = {}
-    for name in pairs(specs) do if tostring(name) ~= here then names[#names + 1] = tostring(name) end end
-    table.sort(names)
-    local any, plain
-    for _, name in ipairs(names) do
-        local spec = specs[name] or specs[tonumber(name)]
-        for _, gid in ipairs(type(spec) == "table" and spec.groupOrder or {}) do
-            local g = NS.Group(gid)
-            if g and not NS.Layouts.IsExtraGroup(g) and type(g.style) == "table" and DisplayOf(g.style) == display then
-                if g.cdmList == key then return g.style, g.cdmList == "utility", g.cdmList end
-                if not any then any = g end
-                -- Utility icons are a step smaller and Buffs icons smaller still: neither is
-                -- the model of a main icon group while a plain one exists
-                if not plain and g.cdmList ~= "utility" and g.cdmList ~= "buffs" then plain = g end
-            end
-        end
-    end
-    local pick = plain or any
-    if not pick then return nil end
-    return pick.style, pick.cdmList == "utility", pick.cdmList
-end
-
--- The step between Essential and Utility icons of ANOTHER spec of the profile
--- (the sizes "Keep my own look" copies): its real difference, or nil when no
--- spec has both groups (then the step of this screen is used).
-local function SourceStep()
-    local specs = NS.db and NS.db.specs
-    if type(specs) ~= "table" then return nil end
-    local here = NS.SpecKey()
-    local names = {}
-    for name in pairs(specs) do if tostring(name) ~= here then names[#names + 1] = tostring(name) end end
-    table.sort(names)
-    local function Size(s) return math.max(s.iconWidth or s.iconSize or 36, s.iconHeight or s.iconSize or 36) end
-    for _, name in ipairs(names) do
-        local spec = specs[name] or specs[tonumber(name)]
-        local e, u
-        for _, gid in ipairs(type(spec) == "table" and spec.groupOrder or {}) do
-            local g = NS.Group(gid)
-            if g and type(g.style) == "table" and g.style.display == "icons" then
-                if g.cdmList == "essential" and not e then e = Size(g.style) end
-                if g.cdmList == "utility" and not u then u = Size(g.style) end
-            end
-        end
-        if e and u and e - u >= 0 then return e - u end
-    end
-    return nil
-end
+-- (the other-spec finders, DisplayOf, OtherSpecStyle and SourceStep, are the core's: G.* in Core/Setup.lua)
 
 -- groups exist, "Keep my own look": build what is ticked with the look you
 -- already have: a spec with no group of a kind takes it from your other specs
@@ -468,13 +398,13 @@ local function KeepLook()
     if not CanBuild() then return end
     local sources, small, kinds = {}, {}, {}     -- found before building, so a new group is never one
     for _, card in ipairs(CARDS) do
-        local style, isUtility, kind = OtherSpecStyle(card.key)
+        local style, isUtility, kind = G.OtherSpecStyle(card.key)
         sources[card.key], small[card.key], kinds[card.key] = style or false, isUtility == true, kind
     end
     -- (T-360: the copy itself is the core's, G.CopyLook; RunBuild hands it the new group's live style)
     -- the copied sizes keep the step they have between Essential and Utility
     -- (Layouts Place and the add-back above both use the held step)
-    NS.Looks.UseStep(SourceStep())
+    NS.Looks.UseStep(G.SourceStep())
     local okR, r = pcall(RunBuild, function(style, key)
         G.CopyLook(style, sources[key], key, { kind = kinds[key], small = small[key] })
     end)
@@ -683,11 +613,11 @@ local function OwnStyle()
     end
     local fromOther = false
     if not icons then
-        local other, _, kind = OtherSpecStyle("essential")
+        local other, _, kind = G.OtherSpecStyle("essential")
         icons, iconsKind = other, kind
         fromOther = icons ~= nil
     end
-    bars = bars or OtherSpecStyle("bars")
+    bars = bars or G.OtherSpecStyle("bars")
     local look = NS.Looks.DEFAULT
     if icons then
         -- The preview draws Utility one step smaller than the main icons. For a
@@ -708,19 +638,13 @@ local function OwnStyle()
             -- build makes a main group a step bigger (Looks.FromUtility; another
             -- spec's sizes with the step they have: KeepLook holds it too), so
             -- the preview draws that, and Utility the same step below it
-            if fromOther then NS.Looks.UseStep(SourceStep()) end
+            if fromOther then NS.Looks.UseStep(G.SourceStep()) end
             utilStep = NS.Looks.UtilityStep()
             NS.Looks.FromUtility(own)
             if fromOther then NS.Looks.UseStep(nil) end
         end
         local step = utilStep or NS.Looks.UtilityStep()
-        local ug = NS.Layouts.CdmGroup("utility", tag)
-        if g and ug then
-            local es, us = NS.StyleOf(g), NS.StyleOf(ug)
-            local e = math.max(es.iconWidth or es.iconSize or 36, es.iconHeight or es.iconSize or 36)
-            local u = math.max(us.iconWidth or us.iconSize or 36, us.iconHeight or us.iconSize or 36)
-            if e - u >= 0 then step = e - u end
-        end
+        step = G.StepOf(tag) or step
         own.utilityStep = step
         -- The Buffs row: this spec's own Buffs group at its real size; else
         -- another spec's Buffs group exactly (what "Keep my own look" copies);
@@ -728,10 +652,10 @@ local function OwnStyle()
         local bg = NS.Layouts.CdmGroup("buffs", tag)
         local bst = bg and NS.StyleOf(bg)
         if not bst then
-            local other, _, kind = OtherSpecStyle("buffs")
+            local other, _, kind = G.OtherSpecStyle("buffs")
             if other and kind == "buffs" then bst = other end
         end
-        if bst and DisplayOf(bst) == "icons" then
+        if bst and G.DisplayOf(bst) == "icons" then
             own.buffW = bst.iconWidth or bst.iconSize
             own.buffH = bst.iconHeight or bst.iconSize
         end

@@ -702,7 +702,10 @@ end
 -- Returns "done" or "nothing" and the record { fit, res, cast } for the Undo;
 -- or nil, step ("build" | "style" | "resources" | "cast"), why, and the record of
 -- what was made so far. The building flag is cleared on every way out.
-function G.StyledBuild(name, tag, afterLook)
+-- When the lists add nothing new it returns "nothing" at once, unless goOnNothing is
+-- true: then the style, fit, resources and cast bar still go on and it returns "done"
+-- (the guide's part 2 changed, or groups were made by an earlier try).
+function G.StyledBuild(name, tag, afterLook, goOnNothing)
     if InCombatLockdown() then return nil, "build", "combat" end
     local S = NS.Styles
     local rec = {}
@@ -712,7 +715,7 @@ function G.StyledBuild(name, tag, afterLook)
         step = "build"
         local r = RunBuild(nil, name)
         if r == "failed" then why = tostring(state.msg or "the lists could not be built") return end
-        if r == "nothing" then result = "nothing" return end
+        if r == "nothing" and not goOnNothing then result = "nothing" return end
         step = "style"
         local okA, whyA = S.Apply(name, tag)
         if not okA then why = "the style could not be applied (" .. tostring(whyA) .. ")" return end
