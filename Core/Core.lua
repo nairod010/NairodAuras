@@ -596,18 +596,20 @@ function NS.GuideOpenFailed()
 end
 
 -- /mab probe | perf | docs (Debug/Probe.lua). Loads the part only if the tool is not there.
-function NS.RunProbe(cmd)
-    local run = (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
+-- (T-423) also perfnocontainers; arg goes to the tool ("dispatch" for /mab perf start dispatch)
+local function ProbeFn(cmd)
+    return (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
+        or (cmd == "perfnocontainers" and NS.PerfNoContainers)
         or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
-    if not run and NS.EnsureOptions() then
-        run = (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
-            or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
-    end
+end
+function NS.RunProbe(cmd, arg)
+    local run = ProbeFn(cmd)
+    if not run and NS.EnsureOptions() then run = ProbeFn(cmd) end
     if not run then
         NS.Print("the diagnostics are not available.")
         return false
     end
-    run()
+    run(arg)
     return true
 end
 
@@ -1078,6 +1080,12 @@ SlashCmdList.MYAURABARS = function(msg)
         NS.RunProbe("perf")
     elseif msg == "perf start" then
         NS.RunProbe("perfstart")
+    elseif msg == "perf start dispatch" then
+        -- (T-423) the window plus the OnUpdate dispatch measure (Debug/Probe.lua)
+        NS.RunProbe("perfstart", "dispatch")
+    elseif msg == "perf nocontainers" then
+        -- (T-423) our aura containers off until /reload, out of combat only (Debug/Probe.lua)
+        NS.RunProbe("perfnocontainers")
     elseif msg == "docs" then
         NS.RunProbe("docs")
     elseif msg == "trace" then
