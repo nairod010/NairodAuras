@@ -5839,6 +5839,12 @@ end
 
 local function Build()
     win = CreateFrame("Frame", "MyAuraBarsOptions", UIParent)
+    -- NS.optionsShown follows our own Show / Hide calls (the core reads it, never NS.Options).
+    -- Not OnShow / OnHide: the game skips OnHide for a Hide() on a frame that is already
+    -- invisible (interface hidden with Alt-Z, then combat starts and hides it). Nothing may
+    -- call win:SetShown (the hooks would not see it).
+    hooksecurefunc(win, "Show", function() NS.optionsShown = true end)
+    hooksecurefunc(win, "Hide", function() NS.optionsShown = false end)
     win:SetSize(WIN_W, WIN_H)
     win:SetPoint("CENTER")
     win:SetFrameStrata("DIALOG")
@@ -6200,7 +6206,6 @@ local function Build()
     NS.Profiles.Toggle = function() O.Open("profiles") end
 
     win:SetScript("OnShow", function()
-        NS.optionsShown = true                   -- (the core reads the flag, never NS.Options)
         -- never both windows at once (the guide isn't finished by this)
         if NS.Welcome and NS.Welcome.Hide then NS.Welcome.Hide() end
         O.spec = NS.SpecKey()
@@ -6210,7 +6215,6 @@ local function Build()
         NS.Display.UpdatePreview()
     end)
     win:SetScript("OnHide", function()
-        NS.optionsShown = win:IsShown()
         NS.Display.UpdatePreview()
         -- really closed, not just hidden with the rest of the interface: the guide
         -- may come now if a new profile / switch / reset / delete made it due (NS.GuideMayBeDue)
@@ -6245,7 +6249,8 @@ end
 
 function O.Toggle()
     if not win then Build() end
-    win:SetShown(not win:IsShown())
+    -- (Show / Hide, not SetShown: the flag hooks below follow those two)
+    if win:IsShown() then win:Hide() else win:Show() end
 end
 
 -- open the window on a group's customisation (unlock mode's cog)
