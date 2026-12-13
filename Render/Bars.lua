@@ -1643,7 +1643,7 @@ end)
 function D.Init()
     D.ready = true
     -- always start locked: unlock mode is for when you open it
-    NS.db.locked = true
+    NS.Unlock.SetLocked(true)
     -- Rebuild makes the spec's groups (and waits if the spec isn't known yet)
     D.Rebuild()
 end
