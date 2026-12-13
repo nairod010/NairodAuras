@@ -299,8 +299,128 @@ local function InstallCounters()
     Hook(NS.Auras, "ScanOwn", function() counters.ascan = counters.ascan + 1 end)
 end
 
+-- (T-401) Per-area CPU times for the window. While the window is open, each area's table function is
+-- swapped for a timed wrapper (debugprofilestop before and after); WindowNow puts the originals back,
+-- so nothing is timed once /mab perf has printed (and nothing at all before the first start).
+-- A wrapper passes the arguments and the results through untouched (`return Leave(a, orig(...))`: no
+-- table per call, nothing read or compared but debugprofilestop numbers and plain counters). Nested
+-- areas (Cooldowns.UpdateAll -> Bar:Tick, Display.Layout -> Containers.Place) are counted in both
+-- totals; "own" is the time without the timed areas inside. A probe frame counts the frames and adds
+-- up the outermost times per frame (its OnUpdate runs once a frame, in no fixed order with ours, so a
+-- frame boundary is approximate).
+-- { key, label, the table (looked up at start), function name }
+local AREAS = {
+    { "tick", "Bar:Tick (all bars)", function() return NS.Display and NS.Display.Bar end, "Tick" },
+    { "poll", "Resources poll", function() return NS.Resources end, "Poll" },
+    { "rclass", "Resources.UpdateClass", function() return NS.Resources end, "UpdateClass" },
+    { "rshown", "Resources.ApplyShown", function() return NS.Resources end, "ApplyShown" },
+    { "rlayout", "Resources.Layout", function() return NS.Resources end, "Layout" },
+    { "cond", "Display.CheckConditions", function() return NS.Display end, "CheckConditions" },
+    { "dlayout", "Display.Layout", function() return NS.Display end, "Layout" },
+    { "cd", "Cooldowns.UpdateAll", function() return NS.Cooldowns end, "UpdateAll" },
+    { "item", "Items.UpdateAll", function() return NS.Items end, "UpdateAll" },
+    { "aupd", "Auras.Update", function() return NS.Auras end, "Update" },
+    { "ascan", "Auras.ScanOwn", function() return NS.Auras end, "ScanOwn" },
+    { "kstyle", "Containers.StyleButton", function() return NS.Containers end, "StyleButton" },
+    { "kplace", "Containers.Place", function() return NS.Containers end, "Place" },
+    { "krefresh", "Containers.Refresh", function() return NS.Containers end, "Refresh" },
+    { "kovl", "Containers.StyleOverlays", function() return NS.Containers end, "StyleOverlays" },
+    { "cast", "Cast bar tick", function() return NS.Castbars end, "CastTick" },
+    { "gcd", "GCD bar tick", function() return NS.Castbars end, "GCDTick" },
+    { "gcdstart", "Castbars.StartGCD", function() return NS.Castbars end, "StartGCD" },
+}
+local T = {
+    on = false, swapped = {},                    -- swapped: { tbl, name, orig, wrapper } per installed area
+    rec = {},                                    -- key -> { label, ms, own, n, max, over }
+    depth = 0, t0 = {}, kids = {},               -- the nesting stack (numbers only)
+    frameSum = 0, frames = 0, worst = 0, over05 = 0, over1 = 0, outer = 0, unbalanced = 0, cost = 0,
+}
+local dps = debugprofilestop
+
+local function Leave(a, ...)
+    local d = dps() - T.t0[T.depth]
+    local own = d - T.kids[T.depth]
+    T.depth = T.depth - 1
+    if T.depth > 0 then
+        T.kids[T.depth] = T.kids[T.depth] + d
+    else
+        T.frameSum = T.frameSum + d
+        T.outer = T.outer + d
+    end
+    a.ms, a.own, a.n = a.ms + d, a.own + own, a.n + 1
+    if d > a.max then a.max = d end
+    if d > 0.5 then a.over = a.over + 1 end
+    return ...
+end
+
+local function Timed(a, orig)
+    return function(...)
+        if not T.on then return orig(...) end
+        local depth = T.depth + 1
+        T.depth = depth
+        T.kids[depth] = 0
+        T.t0[depth] = dps()
+        return Leave(a, orig(...))
+    end
+end
+
+-- once a frame while the window is open: the frame count and the outermost time of the last frame
+local probe = CreateFrame("Frame")
+local function ProbeTick()
+    T.frames = T.frames + 1
+    if T.depth ~= 0 then                         -- an error left a call open: start the stack again
+        T.unbalanced = T.unbalanced + 1
+        T.depth = 0
+    end
+    local f = T.frameSum
+    T.frameSum = 0
+    if f > T.worst then T.worst = f end
+    if f > 0.5 then T.over05 = T.over05 + 1 end
+    if f > 1 then T.over1 = T.over1 + 1 end
+end
+
+-- about what one timed call adds (two debugprofilestop reads), in ms
+local function TimerCost()
+    local t = dps()
+    for _ = 1, 2000 do dps(); dps() end
+    return (dps() - t) / 2000
+end
+
+local function StopTiming()
+    T.on = false
+    probe:SetScript("OnUpdate", nil)
+    for _, s in ipairs(T.swapped) do
+        -- put back only what is still ours (a later replacement keeps its place; our wrapper then just passes through)
+        if s.tbl[s.name] == s.wrapper then s.tbl[s.name] = s.orig end
+    end
+    wipe(T.swapped)
+end
+
+local function StartTiming()
+    StopTiming()
+    if not dps then return end
+    wipe(T.rec)
+    T.depth, T.frameSum, T.frames, T.worst, T.over05, T.over1, T.outer, T.unbalanced = 0, 0, 0, 0, 0, 0, 0, 0
+    T.cost = TimerCost()
+    for _, area in ipairs(AREAS) do
+        local tbl = area[3]()
+        local name = area[4]
+        local orig = type(tbl) == "table" and tbl[name]
+        if type(orig) == "function" then
+            local a = { label = area[2], ms = 0, own = 0, n = 0, max = 0, over = 0 }
+            T.rec[area[1]] = a
+            local w = Timed(a, orig)
+            tbl[name] = w
+            T.swapped[#T.swapped + 1] = { tbl = tbl, name = name, orig = orig, wrapper = w }
+        end
+    end
+    T.on = true
+    probe:SetScript("OnUpdate", ProbeTick)
+end
+
 function NS.PerfStart()
-    InstallCounters()
+    InstallCounters()                            -- (the counter hooks first: the timed wrappers go around them)
+    StartTiming()
     local CD, CB = NS.Cooldowns, NS.Castbars
     win = {
         t = GetTime(), mem = AddonKB(), over1 = PMetric("CountTimeOver1Ms"), over5 = PMetric("CountTimeOver5Ms"),
@@ -315,6 +435,7 @@ end
 -- call the hooked functions too and would count as the player's)
 local function WindowNow()
     if not win then return nil end
+    StopTiming()                                 -- (T-401) before /mab perf's own passes, which call the timed areas too
     local CD, CB = NS.Cooldowns, NS.Castbars
     return {
         t = GetTime(), mem = AddonKB(), over1 = PMetric("CountTimeOver1Ms"), over5 = PMetric("CountTimeOver5Ms"),
@@ -351,6 +472,34 @@ local function PrintWindow(print, now)
     Line("Auras.ScanOwn", c.ascan - w.ascan)
     if now.cd then Line("cooldown passes", now.cd - (win.cd or 0)) end
     if type(now.gcd) == "number" then Line("GCD reads", now.gcd - (win.gcd or 0)) end
+    -- (T-401) CPU by area, busiest first (own time per frame)
+    local frames = T.frames
+    if frames == 0 then
+        print("  CPU by area: no frames timed (debugprofilestop missing, or the window was not started)")
+        return
+    end
+    print(string.format("  CPU by area (ms per frame over %d frames, ~%.0f fps; own = without timed areas inside):",
+        frames, frames / secs))
+    local list, idle, calls = {}, {}, 0
+    for _, area in ipairs(AREAS) do
+        local a = T.rec[area[1]]
+        if a and a.n > 0 then
+            list[#list + 1] = a
+            calls = calls + a.n
+        elseif a then
+            idle[#idle + 1] = a.label
+        end
+    end
+    table.sort(list, function(x, y) return x.own > y.own end)
+    for _, a in ipairs(list) do
+        print(string.format("    %s: %.4f ms/frame (own %.4f), %d calls, max %.3f ms%s", a.label, a.ms / frames,
+            a.own / frames, a.n, a.max, a.over > 0 and string.format(", %d calls over 0.5 ms", a.over) or ""))
+    end
+    if #idle > 0 then print("    not called: " .. table.concat(idle, ", ")) end
+    print(string.format("  timed total: %.4f ms/frame; worst frame %.3f ms; frames over 0.5 ms: %d, over 1 ms: %d",
+        T.outer / frames, T.worst, T.over05, T.over1))
+    print(string.format("  timer cost: ~%.2f us per timed call, ~%.4f ms/frame of the numbers above%s",
+        T.cost * 1000, T.cost * calls / frames, T.unbalanced > 0 and string.format(" (%d frames reset after an error)", T.unbalanced) or ""))
 end
 
 function NS.Perf()
@@ -366,6 +515,7 @@ function NS.Perf()
     local M = C_AddOnProfiler and C_AddOnProfiler.MeasureCall
     if not M then
         print("perf: C_AddOnProfiler.MeasureCall is not available in this client.")
+        PrintWindow(print, WindowNow())          -- (T-401) the window's numbers still print, and its timing stops
         return
     end
     -- looked up now, so a later replacement of these functions is measured

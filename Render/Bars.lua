@@ -30,6 +30,7 @@ local function Icons(o) return S(o).display == "icons" end
 
 local Bar = {}
 Bar.__index = Bar
+D.Bar = Bar     -- (T-401) the class table: /mab perf start times Bar.Tick through it (Debug/Probe.lua)
 
 -- the format for our own time texts ("blizzard" falls back to whole seconds)
 local function TimeFmt(s)

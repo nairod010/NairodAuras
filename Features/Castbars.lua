@@ -558,6 +558,10 @@ local function OnUpdate(_, dt)
     end
 end
 
+-- (T-401) the driver's script looks the tick up in CB each frame, so /mab perf start can time it
+CB.CastTick = OnUpdate
+local function CastDriver(f, dt) return CB.CastTick(f, dt) end
+
 local function Driver()
     if not C.driver then
         C.driver = CreateFrame("Frame")
@@ -660,7 +664,7 @@ function CB.Start(kind)
     Latency()
     CB.Repaint()
     C.anchor:Show()
-    Driver():SetScript("OnUpdate", OnUpdate)
+    Driver():SetScript("OnUpdate", CastDriver)
     OnUpdate(nil, 0)
 end
 
@@ -827,6 +831,9 @@ local function GCDTick()
         GCDValue(G.start, G.dur)
     end
 end
+-- (T-401) as CastDriver: the script looks the tick up in CB, so /mab perf start can time it
+CB.GCDTick = GCDTick
+local function GCDDriver() return CB.GCDTick() end
 
 local function GCDWanted()
     local s = DB().gcd
@@ -886,7 +893,7 @@ function CB.StartGCD()
         end
     end
     G.spark:SetShown(s.spark and s.orientation == "HORIZONTAL")
-    G.anchor:SetScript("OnUpdate", GCDTick)
+    G.anchor:SetScript("OnUpdate", GCDDriver)
     GCDTick()
     CB.UpdateGCD()
 end

@@ -3292,8 +3292,9 @@ end)
 -- UNIT_POWER_FREQUENT only arrives in steps, so reading it each frame (as
 -- Blizzard's own player frame does) gives a smooth fill. A few SetValue calls
 -- per frame, and the values may stay secret: nothing is compared here.
+-- (T-401) the body is R.Poll, looked up each frame, so /mab perf start can time it (Debug/Probe.lua)
 local poll = CreateFrame("Frame")
-poll:SetScript("OnUpdate", function()
+function R.Poll()
     if not NS.db then return end
     -- the text part is due about every TEXT_EVERY seconds (T-397); the fills run every frame
     local now = GetTime()
@@ -3316,7 +3317,8 @@ poll:SetScript("OnUpdate", function()
     if P and P.anchor and P.anchor:IsShown() then R.UpdatePower() end
     if F and F.anchor and F.anchor:IsShown() and F.pt and F.pt ~= PT.Runes then R.UpdateClass() end
     textDue = true      -- calls from outside the poll write the text at once
-end)
+end
+poll:SetScript("OnUpdate", function() R.Poll() end)
 
 function R.Init()
     -- new buff-colour slots start empty: fed once the container has configured them (T-203)
