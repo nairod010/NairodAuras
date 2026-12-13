@@ -9,7 +9,9 @@
 --     name,                         -- the saved name ("Clean" / "Compact" for the presets)
 --     from,                         -- "clean" | "compact" | "blank" | "capture"
 --     slots = { slot, ... },        -- see below
---     res  = { [key] = value },     -- the keys of Looks KEYS.res  (a dot is a step: "power.height")
+--     res  = { [key] = value },     -- the keys of Looks KEYS.res  (a dot is a step: "power.height"), and the
+--                                   -- heights of the extra bars ("souls.height", "salvo.", "mana.", "stagger.",
+--                                   -- "doomwinds.", "dominion."): one look for every resource bar (T-273)
 --     cast = { ... }, gcd = { ... },-- Looks KEYS.cast / KEYS.gcd
 --     castPlace, gcdOn,             -- "above" | "below" | "free" and a boolean (Layouts.SetCast), or nil
 --     looks = { textLayout, glowLook, pandemicLook },   -- copies, as Profiles.lua exports them; nil = leave
@@ -75,6 +77,21 @@ local function Copy(v)
     if type(v) ~= "table" then return v end
     return NS.CopyTable(v)
 end
+
+-- The extra resource bars (Resources.lua R.ORDER: souls, salvo, mana, stagger, doomwinds, dominion)
+-- draw with the root texture, background, border and font of NS.db.resources, which Looks KEYS.res
+-- already holds; only their heights are their own. A style keeps those too (sizes at k = 1, scaled
+-- like power.height). Widths stay (a style never sets the width of a bar), and so do the colours that
+-- identify a bar (Dominion's, Salvo's, the stagger levels).
+local RES_HEIGHTS = { "souls.height", "salvo.height", "mana.height", "stagger.height", "doomwinds.height",
+    "dominion.height" }
+local EXTRA_H = {}
+for _, key in ipairs(RES_HEIGHTS) do EXTRA_H[key] = true end
+local function IsScaledKey(key) return NS.Looks.SCALED[key] or EXTRA_H[key] end
+local function CapKey(key) return EXTRA_H[key] and "power.height" or key end   -- (the slider's top value)
+-- the keys of a "resources" group (stack segments) a style gives: Looks.lua SEGMENT_KEYS
+local SEGMENT_KEYS = { "texture", "bgTexture", "fillColor", "bgColor", "classColor", "border", "borderSize",
+    "borderColor", "font", "outline" }
 local function Plain(v) return type(v) == "number" and not (issecretvalue and issecretvalue(v)) end
 local function LooksLib() return NS.Looks end
 
@@ -91,6 +108,19 @@ local function Merged(src, extra)
     local out = Copy(src)
     for k, v in pairs(extra or {}) do out[k] = v end
     return out
+end
+
+-- the extra bars' heights for a preset's res values: two above the class resource's height for the
+-- bars that are 12 high by default (souls, salvo, doomwinds, dominion), the class height for mana and
+-- stagger (10): with Clean's 10 these are exactly the defaults
+local function ExtraHeights(res)
+    local ch = res["class.height"]
+    if type(ch) ~= "number" then return res end
+    for _, key in ipairs(RES_HEIGHTS) do
+        local small = key == "mana.height" or key == "stagger.height"
+        res[key] = small and ch or ch + 2
+    end
+    return res
 end
 
 -- The four lists as today's build makes them: the look's values (Looks.lua), then Layouts.lua
@@ -112,7 +142,7 @@ local function PresetFrom(lookId, name, tweak)
             Slot("buffs", "icons", Merged(icons, up), "buffs"),
             Slot("bars", "bars", Merged(bars, { grow = "UP" })),
         },
-        res = Copy(d.res), cast = Copy(d.cast), gcd = Copy(d.gcd),
+        res = ExtraHeights(Copy(d.res)), cast = Copy(d.cast), gcd = Copy(d.gcd),
     }
 end
 
@@ -305,7 +335,7 @@ end
 ----------------------------------------------------------------------------
 
 local function Unscaled(v, k, key)
-    if k == 1 or not Plain(v) or not NS.Looks.SCALED[key] then return v end
+    if k == 1 or not Plain(v) or not IsScaledKey(key) then return v end
     return math.floor(v / k + 0.5)
 end
 
@@ -373,7 +403,10 @@ function S.Capture(tag)
     local k = L.ScreenFactor()
     local style = { name = nil, from = "capture", slots = CaptureSlots(tag, k) }
     local db = NS.db
-    style.res = ReadKeys(db and db.resources, L.KEYS.res, k)
+    local resKeys = {}
+    for _, key in ipairs(L.KEYS.res) do resKeys[#resKeys + 1] = key end
+    for _, key in ipairs(RES_HEIGHTS) do resKeys[#resKeys + 1] = key end
+    style.res = ReadKeys(db and db.resources, resKeys, k)
     local cb = db and db.castbars
     style.cast = ReadKeys(cb and cb.cast, L.KEYS.cast, k)
     style.gcd = ReadKeys(cb and cb.gcd, L.KEYS.gcd, k)
@@ -449,7 +482,7 @@ local function WriteBars(snap, t, values, k, gcd)
     for _, key in ipairs(keys) do
         local v = values[key]
         if type(v) == "table" then v = Copy(v) end
-        if L.SCALED[key] then v = L.Scaled(v, k, key) end
+        if IsScaledKey(key) then v = L.Scaled(v, k, CapKey(key)) end
         L.PathSet(t, key, v)
     end
     if gcd and type(t.pos) == "table" and t.pos.auto and (t.orientation == nil or t.orientation == "HORIZONTAL") then
@@ -462,14 +495,37 @@ local function SameClass(g, slot)
     return (d == "icons") == (slot.display == "icons") and (d == "icons" or d == "bars")
 end
 
+-- The two groups of extra resources (Layouts.lua MakeExtraGroup) look like the resource bars, the way
+-- Looks.Apply styles them: the stacks (display "resources") take the segment keys, the timers the bar
+-- keys, from the style's Tracked bars slot, else (stacks) from its res values. SizeExtras (DoApply)
+-- sets their widths and heights afterwards. Recorded in snap before it is written.
+local function RestyleExtra(snap, g, gid, slots, style, k)
+    local L = NS.Looks
+    local bars = slots.bars
+    local src = bars and bars.style
+    local keys = g.cdmList == "resStacks" and SEGMENT_KEYS or L.KEYS.bars
+    if g.cdmList == "resStacks" and not src then src = style.res end
+    if not src then return end
+    snap.groups[#snap.groups + 1] = { gid = gid, g = g, style = g.style, copy = Copy(g.style) }
+    for _, key in ipairs(keys) do
+        local v = Copy(src[key])
+        if v ~= nil then
+            if L.SCALED[key] then v = L.Scaled(v, k, key) end
+            g.style[key] = v
+        end
+    end
+end
+
 -- the style of every group of the spec that has a slot for its role
-local function RestyleGroups(snap, tag, slots, k, noLayout)
+local function RestyleGroups(snap, tag, slots, k, noLayout, style)
     local L = NS.Looks
     local essential, utilities, done = nil, {}, {}
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local g = NS.Group(gid)
         local slot = g and g.style and MAIN[g.cdmList] and slots[g.cdmList]
-        if slot and not NS.Layouts.IsExtraGroup(g) and SameClass(g, slot) then
+        if g and g.style and NS.Layouts.IsExtraGroup(g) then
+            RestyleExtra(snap, g, gid, slots, style, k)
+        elseif slot and SameClass(g, slot) then
             local rec = { gid = gid, g = g, style = g.style, copy = Copy(g.style), laid = NS.Layouts.IsLaid(g) }
             snap.groups[#snap.groups + 1] = rec
             S.WriteSlot(g.style, slot, k, noLayout)
@@ -512,7 +568,7 @@ end
 -- take back whatever was done when one of the steps fails
 local function DoApply(snap, style, tag, k)
     local slots = S.SlotsByRole(style)
-    local done = RestyleGroups(snap, tag, slots, k, S.PRESETS[style.from] ~= nil)
+    local done = RestyleGroups(snap, tag, slots, k, S.PRESETS[style.from] ~= nil, style)
     local cb = NS.db.castbars
     WriteBars(snap, NS.db.resources, style.res, k)
     WriteBars(snap, cb.cast, style.cast, k)
