@@ -1457,6 +1457,13 @@ function K.RowFailed(gid, why)
     end
 end
 
+-- T-390: file-level, so a placement makes no table or closure (D.Layout calls it for every group)
+local rowChain = {}
+local function Put(f, point, rel, relPoint, x, y)
+    f:ClearAllPoints()
+    f:SetPoint(point, rel, relPoint, x, y)
+end
+
 -- Place a group's containers as one row. Errors (a refused anchor) go up to
 -- K.Place, which then falls back.
 local function PlaceRow(gid, slot, shown, plan, s)
@@ -1467,7 +1474,8 @@ local function PlaceRow(gid, slot, shown, plan, s)
     local gap = NS.IconGap(s)
     local step = (NS.IconDims(s)) + gap
     local ownW = slot * step                    -- our own icons, plain numbers
-    local chain = {}
+    local chain = rowChain
+    wipe(chain)
     for _, unit in ipairs(K.UNITS) do
         local box = units[unit]
         if box then
@@ -1476,10 +1484,6 @@ local function PlaceRow(gid, slot, shown, plan, s)
         end
     end
     if #chain == 0 then return end
-    local function Put(f, point, rel, relPoint, x, y)
-        f:ClearAllPoints()
-        f:SetPoint(point, rel, relPoint, x, y)
-    end
     local start, startPoint, x0 = anchor, v .. "LEFT", ownW
     if plan.mode == "center" then
         -- the measuring containers, from the centre leftwards (alpha 0, no widget)
@@ -1728,20 +1732,19 @@ function K.Place(gid, slot, shown)
         if box then
             local f = box.frame
             pcall(f.SetAlpha, f, shown and box.used > 0 and 1 or 0)
-            local ok = pcall(function()
-                f:ClearAllPoints()
+            -- direct pcalls: no closure per container (T-390)
+            local ok = pcall(f.ClearAllPoints, f)
+            if ok then
                 if prev then
-                    f:SetPoint(corner, prev, far, fx, fy)
+                    ok = pcall(f.SetPoint, f, corner, prev, far, fx, fy)
                 else
-                    f:SetPoint(corner, anchor, corner, dx, dy)
+                    ok = pcall(f.SetPoint, f, corner, anchor, corner, dx, dy)
                 end
-            end)
+            end
             if not ok then
                 -- anchoring to another container may be refused: stand alone
-                pcall(function()
-                    f:ClearAllPoints()
-                    f:SetPoint(corner, anchor, corner, dx, dy)
-                end)
+                pcall(f.ClearAllPoints, f)
+                pcall(f.SetPoint, f, corner, anchor, corner, dx, dy)
             end
             if box.used > 0 then prev = f end
         end

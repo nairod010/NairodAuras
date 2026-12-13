@@ -82,6 +82,24 @@ function A.SpellSecret(id)
     return not ok or issecret(v) or v == true
 end
 
+-- T-390: lists kept per bar config instead of made on every lookup (weak keys: a deleted bar's
+-- config takes its entries with it).
+--   singleIDs[cfg] = { cfg.spellID }   the list of a bar that has no spellIDs (checked against spellID)
+--   scanCache[cfg] = the want / names ScanOwn matches by, with the IDs and name they were made from
+local singleIDs = setmetatable({}, { __mode = "k" })
+local scanCache = setmetatable({}, { __mode = "k" })
+
+local function IDList(cfg)
+    local l = cfg.spellIDs
+    if l then return l end
+    local one = singleIDs[cfg]
+    if not one or one[1] ~= cfg.spellID then
+        one = { cfg.spellID }
+        singleIDs[cfg] = one
+    end
+    return one
+end
+
 -- Returns the aura (a table, fields maybe secret), false when it's not there,
 -- or nil when the game won't say.
 function A.Find(unit, cfg)
@@ -89,7 +107,7 @@ function A.Find(unit, cfg)
     local lookup = C_UnitAuras and C_UnitAuras.GetUnitAuraBySpellID
     if not lookup then return nil end
     local blocked, rejected = false, false
-    local ids = cfg.spellIDs or { cfg.spellID }
+    local ids = IDList(cfg)
     for _, id in ipairs(ids) do
         local ok, aura = pcall(lookup, unit, id)
         -- 12.2 answers a secret aura's lookup with a plain nil: no answer at all
@@ -125,17 +143,46 @@ local function Learn(cfg, sid)
         if id == sid then return end
     end
     cfg.spellIDs[#cfg.spellIDs + 1] = sid
+    scanCache[cfg] = nil      -- the next scan makes its lists again (T-390)
     if A.trace then NS.Print(("learned aura ID %d for %s"):format(sid, tostring(cfg.name))) end
 end
 
+-- the names of the bar's IDs and its own name; complete = every ID gave a readable name
+-- (an incomplete answer is not kept: the spell data may not be loaded yet)
 local function NamesOf(cfg)
-    local names = {}
-    for _, id in ipairs(cfg.spellIDs or {}) do
-        local ok, n = pcall(C_Spell.GetSpellName, id)
-        if ok and Readable(n) and n then names[n] = true end
+    local names, complete = {}, true
+    local ids = cfg.spellIDs
+    if ids then
+        for _, id in ipairs(ids) do
+            local ok, n = pcall(C_Spell.GetSpellName, id)
+            if ok and Readable(n) and n then names[n] = true else complete = false end
+        end
     end
     if cfg.name then names[cfg.name] = true end
-    return names
+    return names, complete
+end
+
+-- ScanOwn's want (IDs) and names, from the cache while the bar's IDs and name are what they
+-- were made from (a settings change or Learn makes new ones)
+local function ScanLists(cfg)
+    local ids = cfg.spellIDs
+    local n = ids and #ids or 0
+    local c = scanCache[cfg]
+    if c and c.name == cfg.name and c.n == n then
+        local same = true
+        for i = 1, n do
+            if c.src[i] ~= ids[i] then same = false break end
+        end
+        if same then return c.want, c.names end
+    end
+    local want, src = {}, {}
+    for i = 1, n do
+        want[ids[i]] = true
+        src[i] = ids[i]
+    end
+    local names, complete = NamesOf(cfg)
+    scanCache[cfg] = complete and { want = want, names = names, name = cfg.name, n = n, src = src } or nil
+    return want, names
 end
 
 -- Your own auras on the unit, matched by readable spell ID or name. Returns
@@ -143,9 +190,7 @@ end
 function A.ScanOwn(unit, cfg)
     local byIndex = C_UnitAuras and C_UnitAuras.GetAuraDataByIndex
     if not byIndex then return nil end
-    local want = {}
-    for _, id in ipairs(cfg.spellIDs or {}) do want[id] = true end
-    local names = NamesOf(cfg)
+    local want, names = ScanLists(cfg)
     local harmful = unit ~= "player" or cfg.source == "selfdebuff"
     local filter = harmful and "HARMFUL" or "HELPFUL"
     if OnlyMine(cfg) then filter = filter .. "|PLAYER" end
@@ -164,8 +209,11 @@ function A.ScanOwn(unit, cfg)
     return false
 end
 
+-- file-level getter: pcall(Get, ...) makes no closure per read (T-390)
+local function Get(t, k) return t[k] end
+
 local function Field(aura, key)
-    local ok, v = pcall(function() return aura[key] end)
+    local ok, v = pcall(Get, aura, key)
     if ok then return v end
     return nil
 end
