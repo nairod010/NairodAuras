@@ -51,21 +51,55 @@ end
 -- Every spell ID a bar's cooldown may live on: what the spell has turned into
 -- right now (Command Demon becomes Axe Toss with a Felguard out), the spell
 -- itself, and any extra IDs typed in (a pet's own ability, say).
+--
+-- T-334: the list is cached per bar config and handed out as it is (callers only read it; a
+-- shared list is rebuilt in place). It is built again only when its plain inputs change: the
+-- spell ID, the game's override of it (one cheap call, a plain number, asked every time so a
+-- proc's swap is seen at once) or the typed-in IDs. Nothing about cooldown values is cached.
+local EMPTY = {}        -- shared "nothing" for `x or {}`; never written
+C.EMPTY = EMPTY
+local candCache = setmetatable({}, { __mode = "k" })
+
 function C.Candidates(cfg)
-    local out, seen = {}, {}
+    local base = C.SpellOf(cfg)
+    local ov = false
+    if base and C_Spell.GetOverrideSpell then
+        local ok, o = pcall(C_Spell.GetOverrideSpell, base)
+        if ok and o ~= nil and not issecret(o) then ov = o end
+    end
+    local ids = cfg.cdIDs or EMPTY
+    local n = #ids
+    local e = candCache[cfg]
+    if e and e.base == base and e.ov == ov and e.n == n then
+        local same = true
+        local src = e.src
+        for i = 1, n do
+            if src[i] ~= ids[i] then same = false break end
+        end
+        if same then return e.list end
+    end
+    if not e then
+        e = { list = {}, src = {} }
+        candCache[cfg] = e
+    end
+    e.base, e.ov, e.n = base, ov, n
+    local out, src = e.list, e.src
+    wipe(out)
+    wipe(src)
     local function Add(id)
-        if type(id) == "number" and id > 0 and not seen[id] then
-            seen[id] = true
+        if type(id) == "number" and id > 0 then
+            for i = 1, #out do
+                if out[i] == id then return end
+            end
             out[#out + 1] = id
         end
     end
-    local base = C.SpellOf(cfg)
-    if base and C_Spell.GetOverrideSpell then
-        local ok, o = pcall(C_Spell.GetOverrideSpell, base)
-        if ok and not issecret(o) then Add(o) end
-    end
+    if ov then Add(ov) end
     Add(base)
-    for _, id in ipairs(cfg.cdIDs or {}) do Add(id) end
+    for i = 1, n do
+        src[i] = ids[i]
+        Add(ids[i])
+    end
     return out
 end
 
@@ -145,7 +179,7 @@ local function Swapped(bar, base, o)
     if not o then return false end
     if Check(bar, o, true) ~= "ready" then return false end
     if Check(bar, base, true) ~= "cooldown" then return false end
-    for _, id in ipairs(cfg.cdIDs or {}) do
+    for _, id in ipairs(cfg.cdIDs or EMPTY) do
         if type(id) == "number" and id ~= o and id ~= base and Check(bar, id, true) == "cooldown" then
             return false
         end
@@ -301,7 +335,11 @@ end
 
 C.state = setmetatable({}, { __mode = "k" })
 
+-- passes counted for /mab perf (Debug/Probe.lua): a plain counter, since login
+C.updates, C.updatesSince = 0, GetTime()
+
 function C.UpdateAll()
+    C.updates = C.updates + 1
     for _, bar in ipairs(C.bars) do
         local ok, res = pcall(C.UpdateBar, bar)
         if ok then
