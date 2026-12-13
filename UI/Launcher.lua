@@ -60,7 +60,7 @@ function L.OpenFromSettings()
             NS.openAfterCombat = true
             return
         end
-        if not (SettingsPanel and SettingsPanel:IsShown()) then NS.Options.Open() end
+        if not (SettingsPanel and SettingsPanel:IsShown()) then NS.OpenOptions() end
     end)
 end
 

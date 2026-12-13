@@ -556,25 +556,29 @@ end
 -- Stubs: each loads the part first. They return what the real function returns, or
 -- false when the part is not there (in combat, missing, failed).
 function NS.OpenOptions(page)
-    if not NS.EnsureOptions() or not NS.Options.Open then return false end
-    NS.Options.Open(page)
+    local O = NS.EnsureOptions() and NS.Options
+    if not (O and O.Open) then return false end
+    O.Open(page)
     return true
 end
 
 function NS.ToggleOptions()
-    if not NS.EnsureOptions() or not NS.Options.Toggle then return false end
-    NS.Options.Toggle()
+    local O = NS.EnsureOptions() and NS.Options
+    if not (O and O.Toggle) then return false end
+    O.Toggle()
     return true
 end
 
 function NS.OpenWelcome(...)
-    if not NS.EnsureOptions() or not (NS.Welcome and NS.Welcome.Open) then return false end
-    return NS.Welcome.Open(...)
+    local W = NS.EnsureOptions() and NS.Welcome
+    if not (W and W.Open) then return false end
+    return W.Open(...)
 end
 
 function NS.OfferGuide(...)
-    if not NS.EnsureOptions() or not (NS.Welcome and NS.Welcome.OfferGuide) then return false end
-    return NS.Welcome.OfferGuide(...)
+    local W = NS.EnsureOptions() and NS.Welcome
+    if not (W and W.OfferGuide) then return false end
+    return W.OfferGuide(...)
 end
 
 -- Never loads anything: is the guide open (or hidden for a while and coming back)?
