@@ -14,15 +14,40 @@
     .\build.ps1 -Check                    checks only (non-zero exit on a failure)
     .\build.ps1                           checks, builds into --Build\, zip on your Desktop
     .\build.ps1 -OutDir D:\Backups        zip somewhere else
-    .\build.ps1 -Install retail,ptr       also copy every built part into those game
-                                          folders (retail, ptr, xptr, beta, ...: the _name_ folders)
+    .\build.ps1 -Install xptr             also copy every built part into that game folder
+                                          (_xptr_\Interface\AddOns), replacing the folders there
+    .\build.ps1 -Install xptr -GameRoot "D:\Games\World of Warcraft"
+                                          the same, for a game installed elsewhere
+
+  -Install takes only the names in $installTargets (today: xptr; retail is to be
+  added later as one more entry). Any other name stops the script before it
+  checks, builds or copies anything. Before the first copy it prints the game
+  folder it found and every folder it is about to replace.
     .\build.ps1 -Toc _scratch\test.toc    use another .toc (file paths stay relative to this folder)
+
+  Where -Install finds the game (the folder that holds _retail_, _xptr_, ...),
+  first match wins:
+    1. -GameRoot "C:\Program Files (x86)\World of Warcraft"
+    2. the environment variable MAB_GAME_ROOT (set it once for a repo kept
+       outside the game, e.g. setx MAB_GAME_ROOT "C:\Program Files (x86)\World of Warcraft")
+    3. this folder itself sitting in <game>\_name_\Interface\AddOns\ (the old way)
+  None of them: -Install stops (exit 1) and copies nothing. There is no guessed
+  default, so a worktree or a test run never writes into a live game by itself.
+  The script says which one it used. Whatever the source, it never replaces
+  this folder, a folder inside it or one holding it, and never deletes through
+  a junction or symlink.
+
+  The addon's name (My_Aura_Bars) is the one .toc next to this script, so the
+  repo folder itself may have any name (a worktree, a clone elsewhere).
 
   The checks: every listed file exists; every .lua/.xml in the code folders is
   listed; no file is listed twice or in two parts; markers are well formed;
   luac -p (Lua 5.1) on each .lua when a luac is on PATH; a warning for core
   lines that index a part's NS table (NS.Options.Open()) without a guard on
   the same line (a rough regex: it lists file:line to look at, it never fails).
+  A part's NS tables are not listed by hand: they are read from the part's own
+  files, every line that starts with "NS.<Name> =" (UIKit's NS.UI, Options'
+  NS.Options, ...), so the list follows the .toc markers and can't go stale.
 
   Left out of the build: editor and tool settings (.vscode, .idea, .claude),
   git, the working copies (.work), scratch folders, --Build and --Install,
@@ -32,15 +57,25 @@ param(
     [switch]$Check,
     [string]$OutDir = [Environment]::GetFolderPath('Desktop'),
     [string[]]$Install = @(),
-    [string]$Toc = ''
+    [string]$Toc = '',
+    [string]$GameRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
-# "-Install retail,ptr" arrives as one string through powershell -File
-$Install = @($Install | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+# "-Install a,b" arrives as one string through powershell -File
+$Install = @($Install | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().Trim('_') } | Where-Object { $_ })
+# the game folders -Install may write into (user, T-345: xptr only for now; add 'retail' here later)
+$installTargets = @('xptr')
+$refused = @($Install | Where-Object { $installTargets -notcontains $_.ToLower() })
+if ($refused.Count -gt 0) {
+    Write-Host "-Install refused: $($refused -join ', '). Allowed: $($installTargets -join ', '). Nothing was built or copied." -ForegroundColor Red
+    exit 1
+}
 
 $src  = $PSScriptRoot
-$name = Split-Path $src -Leaf
+# the addon's name: the one .toc next to this script (the folder's own name when there isn't exactly one)
+$rootTocs = @(Get-ChildItem -LiteralPath $src -Filter '*.toc' -File)
+if ($rootTocs.Count -eq 1) { $name = $rootTocs[0].BaseName } else { $name = Split-Path $src -Leaf }
 if (-not $Toc) { $Toc = Join-Path $src "$name.toc" }
 elseif (-not [IO.Path]::IsPathRooted($Toc)) { $Toc = Join-Path (Get-Location).Path $Toc }
 if (-not (Test-Path -LiteralPath $Toc -PathType Leaf)) { Write-Host "No .toc at $Toc" -ForegroundColor Red; exit 1 }
@@ -49,8 +84,8 @@ $Toc = (Resolve-Path -LiteralPath $Toc).Path
 $skipDirs  = @('.vscode', '.git', '.idea', '.claude', '.work', 'scratch', '_scratch', '--Build', '--Install')
 $skipExt   = @('.zip', '.ps1', '.py', '.bak', '.tmp', '.gitignore', '.out')
 $buildDir  = Join-Path $src '--Build'
-# NS tables that belong to the Options part (a core line using one needs a guard)
-$partApis  = @('Options', 'Welcome', 'Preview', 'StyleDesigner', 'LookPicker', 'Layouts')
+# the NS tables of the parts (a core line indexing one needs a guard) are read
+# from the part files after the .toc (see "guard check" below)
 
 # ---------------------------------------------------------------- helpers
 
@@ -290,9 +325,27 @@ if ($luac) {
 
 # core lines that call a part's API without a guard on the same line
 $guardNote = 'skipped (no #@module blocks: every file is core)'
+$partApis = @()
 if ($blockNames.Count -gt 0) {
+    # the part's NS tables: every "NS.<Name> =" at the start of a line of a part file
+    $partFiles = @(foreach ($m in $modules.Keys) { $modules[$m].files })
+    if ($script:orphan) { foreach ($o in $script:orphan.Keys) { $partFiles += @($script:orphan[$o]) } }
+    foreach ($k in $partFiles) {
+        if (-not $k.ToLower().EndsWith('.lua')) { continue }
+        $p = Join-Path $src $k
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        foreach ($line in [IO.File]::ReadAllLines($p)) {
+            if ($line -match '^NS\.([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)' -and $partApis -notcontains $Matches[1]) {
+                $partApis += $Matches[1]
+            }
+        }
+    }
+}
+if ($blockNames.Count -gt 0 -and $partApis.Count -eq 0) {
+    $guardNote = 'skipped (no part file sets an NS table)'
+} elseif ($blockNames.Count -gt 0) {
     $hits = 0
-    # only uses that index the table (NS.Options.Open(), NS.Layouts[x]); a plain
+    # only uses that index the table (NS.Options.Open(), NS.UI[x]); a plain
     # read like "local W = NS.Welcome" is fine when the part isn't loaded
     $api = '\bNS\.(' + ($partApis -join '|') + ')\b(?=\s*[\.:\[])'
     foreach ($k in $coreFiles) {
@@ -313,7 +366,7 @@ if ($blockNames.Count -gt 0) {
             }
         }
     }
-    $guardNote = "$hits unguarded line(s)"
+    $guardNote = "$hits unguarded line(s) (part tables: NS.$($partApis -join ', NS.'))"
 }
 
 Write-Host "Check $Toc"
@@ -404,26 +457,68 @@ Write-Host "Made $zipPath  ($($zipFiles.Count) files, $size KB)" -ForegroundColo
 
 if ($Install.Count -gt 0) {
     $srcReal  = Resolve-RealPath $src
-    $gameRoot = Split-Path (Split-Path (Split-Path (Split-Path $src -Parent) -Parent) -Parent) -Parent
+    # the game folder (holds _retail_, _xptr_, ...): -GameRoot, then MAB_GAME_ROOT, then the
+    # folder this repo sits in (<game>\_name_\Interface\AddOns\<repo>); nothing else is guessed.
+    # (PowerShell names ignore case: $root, never $gameRoot, or the -GameRoot value is lost)
+    $root, $from = $null, $null
+    if ($GameRoot) { $root, $from = $GameRoot, '-GameRoot' }
+    elseif ($env:MAB_GAME_ROOT) { $root, $from = $env:MAB_GAME_ROOT, 'MAB_GAME_ROOT' }
+    else {
+        $addonsDir = Split-Path $src -Parent
+        $ifaceDir  = Split-Path $addonsDir -Parent
+        $flavor    = Split-Path $ifaceDir -Parent
+        if ((Split-Path $addonsDir -Leaf) -ieq 'AddOns' -and (Split-Path $ifaceDir -Leaf) -ieq 'Interface' -and
+            $flavor -and (Split-Path $flavor -Leaf) -match '^_.+_$') {
+            $root, $from = (Split-Path $flavor -Parent), 'the game folder this repo is in'
+        }
+        # no guessed default: a repo elsewhere (a clone, a worktree) installs only where it is told
+    }
+    if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) {
+        $why = 'none found'
+        if ($root) { $why = "$root (from $from) doesn't exist" }
+        Write-Host "Install skipped: no game folder ($why). Give -GameRoot <folder holding _retail_, _xptr_...> or set MAB_GAME_ROOT." -ForegroundColor Red
+        exit 1
+    }
+    $root = (Resolve-Path -LiteralPath $root).Path
+    Write-Host "Game folder: $root (from $from)"
+
+    # first the plan: every target folder, and why one is skipped; nothing is touched yet
+    $plan = New-Object System.Collections.Generic.List[object]
     foreach ($v in $Install) {
-        $gf = '_' + $v.Trim().Trim('_') + '_'
-        if (-not (Test-Path -LiteralPath (Join-Path $gameRoot $gf))) {
+        $gf = '_' + $v + '_'
+        if (-not (Test-Path -LiteralPath (Join-Path $root $gf))) {
             Write-Host "Skipped ${gf}: no such game folder" -ForegroundColor Yellow
             continue
         }
-        $addons = Join-Path $gameRoot "$gf\Interface\AddOns"
-        foreach ($part in $built) {
+        $addons = Join-Path $root "$gf\Interface\AddOns"
+        $selfThere = $false
+        $mine = New-Object System.Collections.Generic.List[object]   # this game folder's copies
+        $blocked = $false
+        foreach ($part in $built) {             # the core comes first
             $dest = Join-Path $addons $part
             $destReal = Resolve-RealPath $dest
             if ((Test-Inside $destReal $srcReal) -or (Test-Inside $srcReal $destReal)) {
                 Write-Host "Skipped ${gf}\${part}: that's this copy" -ForegroundColor Yellow
+                if ($part -eq $name) { $selfThere = $true }
                 continue
             }
-            $err = Remove-TreeSafe $dest
-            if ($err) { Write-Host "Skipped ${gf}\${part}: $err" -ForegroundColor Yellow; continue }
-            if (-not (Test-Path -LiteralPath $addons)) { New-Item -ItemType Directory -Path $addons -Force | Out-Null }
-            Copy-Item -LiteralPath (Join-Path $buildDir $part) -Destination $dest -Recurse
-            Write-Host "Installed into $dest" -ForegroundColor Green
+            # this repo is that game's core: it loads every file already, so a part
+            # copied next to it would load its files a second time
+            if ($selfThere) {
+                Write-Host "Skipped ${gf}\${part}: this repo is ${gf}'s $name and loads every file itself" -ForegroundColor Yellow
+                continue
+            }
+            if (Test-Path -LiteralPath $dest) {
+                $link = Find-Link $dest
+                if ($link) { Write-Host "Skipped ${gf}\${part}: it holds a junction or symlink ($link); remove it by hand" -ForegroundColor Yellow; $blocked = $true; continue }
+            }
+            $mine.Add(@{ gf = $gf; part = $part; dest = $dest; addons = $addons })
+        }
+        # all parts or none: a new core next to an old part (or the reverse) would not work together
+        if ($blocked -and $mine.Count -gt 0) {
+            Write-Host "Skipped ${gf}: one of its folders can't be replaced, so none is" -ForegroundColor Yellow
+        } else {
+            foreach ($m in $mine) { $plan.Add($m) }
         }
         # a part this build doesn't make would still load there (left alone)
         $known = @("${name}_Options") + @(foreach ($m in $modules.Keys) { $modules[$m].folder }) | Select-Object -Unique
@@ -432,6 +527,22 @@ if ($Install.Count -gt 0) {
                 Write-Host "  note: ${gf} still has $f, which this build doesn't make" -ForegroundColor Yellow
             }
         }
+    }
+    if ($plan.Count -eq 0) { Write-Host "Nothing to install."; exit 0 }
+    Write-Host "Folders to replace:"
+    foreach ($p in $plan) {
+        $state = 'new'
+        if (Test-Path -LiteralPath $p.dest) { $state = 'replaced' }
+        Write-Host "  $($p.dest)  ($state)"
+    }
+
+    # then the copies
+    foreach ($p in $plan) {
+        $err = Remove-TreeSafe $p.dest
+        if ($err) { Write-Host "Skipped $($p.gf)\$($p.part): $err" -ForegroundColor Yellow; continue }
+        if (-not (Test-Path -LiteralPath $p.addons)) { New-Item -ItemType Directory -Path $p.addons -Force | Out-Null }
+        Copy-Item -LiteralPath (Join-Path $buildDir $p.part) -Destination $p.dest -Recurse
+        Write-Host "Installed into $($p.dest)" -ForegroundColor Green
     }
 }
 exit 0
