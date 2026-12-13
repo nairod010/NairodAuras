@@ -35,6 +35,17 @@ function Mx.WantHidden()
     return #ids > 0
 end
 
+-- the viewer's SetAlpha hook: keeps the game's own alpha (when plain) and puts 0 back while hidden
+function Mx.OnViewerAlpha(self, alpha)
+    if Mx.writing then return end
+    if not issecret(alpha) then Mx.ownAlpha = alpha end
+    if Mx.hidden and not InEditMode() then
+        Mx.writing = true
+        self:SetAlpha(0)
+        Mx.writing = false
+    end
+end
+
 -- Writes the alpha of the viewer (the first call hooks its SetAlpha so the game's
 -- own writes are put back to 0 while hidden). Called when the setting, the groups
 -- or Edit Mode change, and after combat: it is cheap to repeat.
@@ -47,18 +58,12 @@ function Mx.ApplyHide()
         Mx.alphaHooked = true
         local a = v:GetAlpha()
         Mx.ownAlpha = issecret(a) and 1 or a
-        hooksecurefunc(v, "SetAlpha", function(self, alpha)
-            if Mx.writing then return end
-            if not issecret(alpha) then Mx.ownAlpha = alpha end
-            if Mx.hidden and not InEditMode() then
-                Mx.writing = true
-                self:SetAlpha(0)
-                Mx.writing = false
-            end
-        end)
+        -- (T-409) the hooks call Mx.OnViewerAlpha / Mx.ApplyHide looked up at each call, so
+        -- /mab perf start can time them (Debug/Probe.lua); a hook itself can't be removed
+        hooksecurefunc(v, "SetAlpha", function(self, alpha) Mx.OnViewerAlpha(self, alpha) end)
         if EditModeManagerFrame then
-            EditModeManagerFrame:HookScript("OnShow", Mx.ApplyHide)
-            EditModeManagerFrame:HookScript("OnHide", Mx.ApplyHide)
+            EditModeManagerFrame:HookScript("OnShow", function() Mx.ApplyHide() end)
+            EditModeManagerFrame:HookScript("OnHide", function() Mx.ApplyHide() end)
         end
     end
     Mx.writing = true
