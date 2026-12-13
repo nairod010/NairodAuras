@@ -866,6 +866,32 @@ end
 -- asking at most every GCD_POLL seconds (GetTime only).
 local GCD_POLL = 0.1
 
+-- (T-429) No always-on OnUpdate on the GCD anchor. With plain times a NS.NewWake fires at the GCD's end
+-- (G.start + G.dur: plain numbers only; the game's timer moves the fill meanwhile); with secret times it
+-- fires every GCD_POLL (GetTime + a constant) to look for the end. The wake calls CB.GCDTick through the
+-- table (timed by /mab perf). Only when the game refuses the plain timer (G.fillGame false) the per-frame
+-- GCDDriver script stays, to move the fill by hand, for that GCD.
+local function GCDDriver() return CB.GCDTick() end
+local gcdWake = NS.NewWake("castbars gcd", function() CB.GCDTick() end)
+CB.gcdWake = gcdWake
+
+local function SetDriver(on)
+    if G.driving == on then return end
+    G.driving = on
+    G.anchor:SetScript("OnUpdate", on and GCDDriver or nil)
+end
+
+-- arms what the running GCD needs next (G.start / G.dur are plain whenever G.plain and set)
+local function ArmGCD()
+    if G.plain and G.start and G.dur then
+        gcdWake:At(G.start + G.dur)
+        SetDriver(not G.fillGame)
+    else
+        gcdWake:At(G.nextRead or (GetTime() + GCD_POLL))
+        SetDriver(false)
+    end
+end
+
 -- T-404: the range is set only when the plain duration changes (G.mmDur; anything else that sets
 -- the bar's range clears it)
 local function GCDValue(start, dur)
@@ -886,6 +912,7 @@ function FeedGCD()      -- (assigns the local declared above CB.LayoutGCD)
     G.sb:SetMinMaxValues(0, G.dur)
     G.fillGame = PlainTimer(G.sb, G, G.start, G.dur, DB().gcd.deplete and true or false)
     if not G.fillGame then GCDValue(G.start, G.dur) end
+    ArmGCD()        -- T-429: the wake at this GCD's end (and the fallback script when the timer was refused)
 end
 
 local function GCDTick()
@@ -894,9 +921,11 @@ local function GCDTick()
         if now - G.start < G.dur then
             -- T-418: the game moves the fill; the tick only waits for the end (one compare)
             if not G.fillGame then GCDValue(G.start, G.dur) end
+            ArmGCD()        -- T-429: a tick that came before the end waits for it again
             return
         end
     elseif G.nextRead and now < G.nextRead then
+        ArmGCD()
         return
     end
     if G.restart then
@@ -909,18 +938,20 @@ local function GCDTick()
     if not active then
         G.active = false
         G.start, G.dur = nil, nil
-        G.anchor:SetScript("OnUpdate", nil)
+        SetDriver(false)
+        gcdWake:Stop()
         CB.UpdateGCD()
         return
     end
     if G.plain and Num(info.startTime) and Num(info.duration) and info.duration > 0 then
         G.start, G.dur = info.startTime, info.duration
-        FeedGCD()       -- T-418: a new plain GCD right after the last one: the game timer again
+        FeedGCD()       -- T-418: a new plain GCD right after the last one: the game timer again (arms the wake)
+    else
+        ArmGCD()        -- T-429: secret times: look again in GCD_POLL
     end
 end
--- (T-401) as CastDriver: the script looks the tick up in CB, so /mab perf start can time it
+-- (T-401) as CastDriver: the wake and the fallback script look the tick up in CB, so /mab perf start can time it
 CB.GCDTick = GCDTick
-local function GCDDriver() return CB.GCDTick() end
 
 local function GCDWanted()
     local s = DB().gcd
@@ -937,7 +968,11 @@ end
 function CB.UpdateGCD()
     BuildGCD()
     local s = DB().gcd
+    if CB.SyncGCDEvents then CB.SyncGCDEvents() end
     if not GCDWanted() then
+        -- (T-429) a hidden frame no longer stops anything by itself: stop the wake and the fallback script
+        gcdWake:Stop()
+        SetDriver(false)
         G.anchor:Hide()
         return
     end
@@ -951,6 +986,7 @@ function CB.UpdateGCD()
     end
     if G.active then
         G.anchor:Show()
+        ArmGCD()            -- T-429: wanted again after a stop: the wake is armed again (a past end fires at once)
         return
     end
     ClearTimer(G.sb)        -- T-418: plain writes
@@ -1003,7 +1039,7 @@ function CB.StartGCD()
         FeedGCD()       -- T-418: plain times: the game timer from the one read
     end
     G.spark:SetShown(s.spark and s.orientation == "HORIZONTAL")
-    G.anchor:SetScript("OnUpdate", GCDDriver)
+    ArmGCD()        -- T-429: the wake (no always-on OnUpdate)
     GCDTick()
     CB.UpdateGCD()
 end
@@ -1286,7 +1322,27 @@ function CB.SetPreview(on)
 end
 
 local ev = CreateFrame("Frame")
-ev:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
+
+-- (T-429) SPELL_UPDATE_COOLDOWN and UNIT_SPELLCAST_SUCCEEDED serve only the GCD bar here (both go to
+-- CB.StartGCD, which returns at once when the GCD bar is off), so they are registered only while it is
+-- enabled. Called from CB.UpdateGCD (every layout and settings change goes through it) and CB.Init.
+local gcdEvents = false
+function CB.SyncGCDEvents()
+    if not NS.db then return end
+    local want = DB().gcd.enabled == true
+    if want == gcdEvents then return end
+    gcdEvents = want
+    if want then
+        ev:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+        pcall(ev.RegisterUnitEvent, ev, "UNIT_SPELLCAST_SUCCEEDED", "player")
+    else
+        ev:UnregisterEvent("SPELL_UPDATE_COOLDOWN")
+        ev:UnregisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+    end
+end
+
+-- (T-429) the handler is CB.OnEvent, looked up at each event, so /mab perf can time it (Debug/Probe.lua)
+function CB.OnEvent(_, event, unit, castGUID, spellID)
     local e = event
     if e == "UNIT_SPELLCAST_START" or e == "UNIT_SPELLCAST_DELAYED" then
         CB.Start("cast")
@@ -1331,7 +1387,8 @@ ev:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         -- makes it a C function, which C_Timer.After refuses)
         C_Timer.After(0, function() CB.Layout() end)
     end
-end)
+end
+ev:SetScript("OnEvent", function(...) CB.OnEvent(...) end)
 
 function CB.Init()
     -- the old default place (under the screen centre) becomes the new one
@@ -1343,10 +1400,10 @@ function CB.Init()
     for _, e in ipairs({ "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED",
         "UNIT_SPELLCAST_DELAYED", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_UPDATE", "UNIT_SPELLCAST_CHANNEL_STOP",
         "UNIT_SPELLCAST_EMPOWER_START", "UNIT_SPELLCAST_EMPOWER_UPDATE", "UNIT_SPELLCAST_EMPOWER_STOP",
-        "UNIT_SPELLCAST_INTERRUPTIBLE", "UNIT_SPELLCAST_NOT_INTERRUPTIBLE", "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED" }) do
+        "UNIT_SPELLCAST_INTERRUPTIBLE", "UNIT_SPELLCAST_NOT_INTERRUPTIBLE", "UNIT_SPELLCAST_SENT" }) do
         pcall(ev.RegisterUnitEvent, ev, e, "player")
     end
-    ev:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+    CB.SyncGCDEvents()      -- T-429: SPELL_UPDATE_COOLDOWN and UNIT_SPELLCAST_SUCCEEDED, only with the GCD bar on
     ev:RegisterEvent("PLAYER_ENTERING_WORLD")
     ev:RegisterEvent("PLAYER_REGEN_ENABLED")
     ev:RegisterEvent("UI_SCALE_CHANGED")
