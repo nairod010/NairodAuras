@@ -1,0 +1,618 @@
+-- Styles ("My Style", T-267): a whole setup, kept account-wide, that a new build starts from.
+-- A style is a plain table with NO spell ids: how the Cooldown Manager's lists (Essential, Utility,
+-- Buffs, Tracked bars) look and where they sit, plus the resource, cast and GCD bars and the
+-- text / glow / pandemic looks. It is a snapshot: saving, changing or deleting a style moves
+-- nothing that is already on screen. Only Layouts.Build / Make (a new group) and S.Apply (asked
+-- for) write a style into the profile.
+--
+--   style = {
+--     name,                         -- the saved name ("Clean" / "Compact" for the presets)
+--     from,                         -- "clean" | "compact" | "blank" | "capture"
+--     slots = { slot, ... },        -- see below
+--     res  = { [key] = value },     -- the keys of Looks KEYS.res  (a dot is a step: "power.height")
+--     cast = { ... }, gcd = { ... },-- Looks KEYS.cast / KEYS.gcd
+--     castPlace, gcdOn,             -- "above" | "below" | "free" and a boolean (Layouts.SetCast), or nil
+--     looks = { textLayout, glowLook, pandemicLook },   -- copies, as Profiles.lua exports them; nil = leave
+--   }
+--   slot = {
+--     id,                           -- the role for the four lists, "extra1", "extra2", ... for the others
+--     role,                         -- "essential" | "utility" | "buffs" | "bars" | "extraIcons" | "extraBars"
+--     display,                      -- "icons" | "bars"
+--     style = { ... },              -- a group's style keys, sizes at k = 1 (screen factor, see below)
+--     place = { point, relTo, relPoint, x, y }  or { auto = true },
+--                                   -- relTo: "screen" | "res" (the top resource bar) | <another slot's id>
+--                                   -- auto: the place Layouts.lua PosFor works out (the presets use it)
+--     sizeRule,                     -- presets only: "utility" (the Essential size minus Looks.UtilityStep)
+--                                   -- or "buffs" (Looks.BuffSize of the main size): as today's build
+--   }
+-- Sizes in `style`, `res`, `cast` and `gcd` are stored at k = 1 and written back multiplied by
+-- Looks.ScreenFactor() with the Looks helpers (the same keys as Looks: icon / text sizes, bar
+-- widths and heights); borders, spacing, zoom, colours and places are never scaled.
+--
+-- API (NS.Styles):
+--   S.List()               { { name, preset, from }, ... }: the presets first, then the saved ones by name
+--   S.Get(name)            a copy of the style, or nil ("clean" / "compact" are the presets)
+--   S.Save(name, style)    out of combat: keeps a copy under the name (not a preset's); true, or false and why
+--   S.Delete(name)         true when a saved style was removed (when it was the default, there is none)
+--   S.Default()            a copy of the default style: the saved one, else the Clean preset
+--   S.DefaultName()        the name of the default that was set (a preset's id or a saved name), or nil
+--                          when none is set
+--   S.HasDefault()         true only once a default was set (/mab style default <name>). New groups
+--                          (Layouts.Build / Make with no look, NS.AddGroup, GroupStyle) start from the
+--                          default style ONLY then; with none set they are built exactly as before
+--                          styles existed. Default() itself still answers Clean for Apply and the UI.
+--   S.SetDefault(name)     "clean", "compact" or a saved name: that style is the default from now on.
+--                          nil, "" or "none": no default (the builds of before styles); true, or false and why
+--   S.PRESETS              { clean = style, compact = style } built from Looks.lua, never saved
+--   S.Preset(id)           a copy of a preset, or nil
+--   S.Capture(tag)         a style of the spec's groups now (tag nil: the spec being played) and the
+--                          profile's resource / cast / GCD bars and looks: sizes back at k = 1
+--   S.Apply(name | style, tag)  restyles the spec's groups by role, the bars and the looks, out of
+--                          combat; true, or false and why. S.CanUndo() / S.Undo() take it back
+--                          (this session only, like Looks.Undo)
+--   S.Command(text)        the /mab style ... subcommand
+--   -- for Layouts.lua / Data.lua:
+--   S.SlotsByRole(style)   { [role] = first slot of the role }
+--   S.WriteSlot(style, slot, k)  writes the slot's style onto a group style (sizes times k)
+--   S.GroupStyle(display)  a complete style for a group made by hand (the default style's first
+--                          slot of that display), or nil
+--
+-- Saved data (account level, Core.lua LoadStore): NS.acct.styles = { [name] = style },
+-- NS.acct.defaultStyle (a name; nil = the Clean preset), NS.acct.styleVersion = 1. The profile's
+-- data version does not change. Group data gets one optional field, g.styleSlot (the id of the
+-- extra slot an empty extra group was made for), so a second build does not make it again.
+local ADDON, NS = ...
+
+local S = {}
+NS.Styles = S
+
+local MAIN = { essential = true, utility = true, buffs = true, bars = true }
+local ROLES = { essential = true, utility = true, buffs = true, bars = true, extraIcons = true, extraBars = true }
+local LOOK_KEYS = { "textLayout", "glowLook", "pandemicLook" }   -- the same as Profiles.lua
+
+local function Copy(t) return NS.CopyTable(t) end
+local function Plain(v) return type(v) == "number" and not (issecretvalue and issecretvalue(v)) end
+local function LooksLib() return NS.Looks end
+
+----------------------------------------------------------------------------
+-- Presets (built once from the looks in Looks.lua; never saved until picked)
+----------------------------------------------------------------------------
+
+local function Slot(role, display, style, sizeRule)
+    return { id = role, role = role, display = display, style = style, place = { auto = true }, sizeRule = sizeRule }
+end
+
+-- the values of a look, flattened and copied; extra = the keys today's layout adds (Layouts.lua Place)
+local function Merged(src, extra)
+    local out = Copy(src)
+    for k, v in pairs(extra or {}) do out[k] = v end
+    return out
+end
+
+-- The four lists as today's build makes them: the look's values (Looks.lua), then Layouts.lua
+-- Place: icons grow from the centre, Essential and Utility go down 8 to a row, Buffs go up, the bars
+-- go up; icon groups count the way the game does (mmss). tweak(icons, bars) lets a preset change them.
+local function PresetFrom(lookId, name, tweak)
+    local look = LooksLib().Get(lookId)
+    if not look then return nil end                -- (the look was taken out of Looks.LIST: no such preset)
+    local d = look.data
+    local icons, bars = Copy(d.icons), Copy(d.bars)
+    if tweak then tweak(icons, bars) end
+    local row = { growH = "CENTER", growV = "DOWN", perRow = 8, timeFormat = "mmss" }
+    local up = { growH = "CENTER", growV = "UP", timeFormat = "mmss" }
+    return {
+        name = name, from = lookId,
+        slots = {
+            Slot("essential", "icons", Merged(icons, row)),
+            Slot("utility", "icons", Merged(icons, row), "utility"),
+            Slot("buffs", "icons", Merged(icons, up), "buffs"),
+            Slot("bars", "bars", Merged(bars, { grow = "UP" })),
+        },
+        res = Copy(d.res), cast = Copy(d.cast), gcd = Copy(d.gcd),
+    }
+end
+
+S.PRESETS = {
+    clean = PresetFrom("clean", "Clean"),
+    -- Compact: the look's small sizes, and the gaps closed (Looks.lua Compact has 1)
+    compact = PresetFrom("compact", "Compact", function(icons, bars)
+        icons.iconSpacing = 0
+        bars.spacing = 0
+    end),
+}
+
+function S.Preset(id)
+    local p = S.PRESETS[id]
+    return p and Copy(p) or nil
+end
+
+----------------------------------------------------------------------------
+-- Saved styles (account level)
+----------------------------------------------------------------------------
+
+local function Store()
+    local a = NS.acct
+    if not a then return nil end
+    if type(a.styles) ~= "table" then a.styles = {} end
+    return a
+end
+
+local function CleanName(name)
+    if type(name) ~= "string" then return nil end
+    name = name:match("^%s*(.-)%s*$")
+    if name == "" or #name > 40 then return nil end
+    return name
+end
+
+-- a usable style: slots with a known role and display, and a style table each
+local function Valid(style)
+    if type(style) ~= "table" or type(style.slots) ~= "table" then return false end
+    for _, s in ipairs(style.slots) do
+        if type(s) ~= "table" or not ROLES[s.role] or (s.display ~= "icons" and s.display ~= "bars")
+            or type(s.style) ~= "table" then
+            return false
+        end
+    end
+    return true
+end
+S.Valid = Valid
+
+function S.Get(name)
+    if type(name) ~= "string" then return nil end
+    local p = S.PRESETS[name:lower()]
+    if p then return Copy(p) end
+    local a = Store()
+    local st = a and a.styles[name]
+    return Valid(st) and Copy(st) or nil
+end
+
+function S.List()
+    local out = {}
+    for _, id in ipairs({ "clean", "compact" }) do
+        if S.PRESETS[id] then out[#out + 1] = { name = id, preset = true, from = id } end
+    end
+    local a = Store()
+    local names = {}
+    if a then for n in pairs(a.styles) do names[#names + 1] = n end end
+    table.sort(names, function(x, y) return x:lower() < y:lower() end)
+    for _, n in ipairs(names) do out[#out + 1] = { name = n, preset = false, from = a.styles[n].from } end
+    return out
+end
+
+function S.Save(name, style)
+    if InCombatLockdown() then return false, "in combat" end
+    local a = Store()
+    if not a then return false, "not ready" end
+    name = CleanName(name)
+    if not name then return false, "give the style a name (1 to 40 letters)" end
+    if S.PRESETS[name:lower()] then return false, name .. " is a preset's name" end
+    if name:lower() == "none" then return false, "\"none\" is kept for \"no default\"" end
+    if not Valid(style) then return false, "not a style" end
+    local c = Copy(style)
+    c.name = name
+    a.styles[name] = c
+    a.styleVersion = 1
+    return true
+end
+
+function S.Delete(name)
+    if InCombatLockdown() then return false end
+    local a = Store()
+    if not (a and type(name) == "string" and a.styles[name]) then return false end
+    a.styles[name] = nil
+    if a.defaultStyle == name then a.defaultStyle = nil end
+    return true
+end
+
+-- the saved default's name when it names a preset or a valid saved style, else nil
+local function SetName()
+    local a = Store()
+    local n = a and a.defaultStyle
+    if type(n) == "string" and (S.PRESETS[n] or Valid(a.styles[n])) then return n end
+    return nil
+end
+
+-- Has the player set a default style? Only then do new groups start from it (Layouts.lua
+-- WithStyle, GroupStyle below): with none set nothing looks different from before styles.
+function S.HasDefault() return SetName() ~= nil end
+
+-- the name of the default that was set, or nil when none is set
+function S.DefaultName() return SetName() end
+
+-- (Clean when none is set: for Apply and the UI; new groups ask HasDefault first)
+function S.Default()
+    local n = SetName()
+    return (n and S.Get(n)) or S.Preset("clean")
+end
+
+function S.SetDefault(name)
+    local a = Store()
+    if not a then return false, "not ready" end
+    if name == nil or name == "" or (type(name) == "string" and name:lower() == "none") then
+        a.defaultStyle = nil                     -- none: the builds of before styles
+        return true
+    end
+    if type(name) ~= "string" or not S.Get(name) then return false, "no style called " .. tostring(name) end
+    -- a preset is the default by its id ("compact"); it is never copied into the saved table
+    a.defaultStyle = S.PRESETS[name:lower()] and name:lower() or name
+    a.styleVersion = 1
+    return true
+end
+
+----------------------------------------------------------------------------
+-- Reading a style into groups (Layouts.lua, Data.lua)
+----------------------------------------------------------------------------
+
+function S.SlotsByRole(style)
+    local out = {}
+    for _, s in ipairs(style and style.slots or {}) do
+        if MAIN[s.role] and not out[s.role] then out[s.role] = s end
+    end
+    return out
+end
+
+-- the slot's style onto a group style: sizes times k (Looks.Scaled), tables copied
+-- noLayout: leave the grow directions, icons per row and time format alone (a preset's slot carries
+-- the ones today's build gives a new list; a group that exists, or one made by hand, keeps its own)
+local LAYOUT = { grow = true, growH = true, growV = true, perRow = true, timeFormat = true }
+function S.WriteSlot(style, slot, k, noLayout)
+    local L = LooksLib()
+    for key, v in pairs(slot.style) do
+        if not (noLayout and LAYOUT[key]) then
+            if type(v) == "table" then v = Copy(v) end
+            if L.SCALED[key] then v = L.Scaled(v, k, key) end
+            style[key] = v
+        end
+    end
+    -- the Buffs icons follow the main size, the way a build without a style sizes them
+    if slot.sizeRule == "buffs" then L.SetIconSize(style, L.BuffSize(style.iconSize or 36)) end
+end
+
+-- the default style's first slot of a display (extra slot first, else the main role)
+local function SlotFor(style, display)
+    local extra = display == "icons" and "extraIcons" or "extraBars"
+    local mains = display == "icons" and { "essential", "utility", "buffs" } or { "bars" }
+    for _, s in ipairs(style.slots) do
+        if s.role == extra and s.display == display then return s end
+    end
+    for _, role in ipairs(mains) do
+        for _, s in ipairs(style.slots) do
+            if s.role == role and s.display == display then return s end
+        end
+    end
+end
+
+function S.GroupStyle(display)
+    if InCombatLockdown() or not NS.Looks or not S.HasDefault() then return nil end
+    display = display == "icons" and "icons" or "bars"
+    local ok, style = pcall(S.Default)
+    if not ok or not Valid(style) then return nil end
+    local slot = SlotFor(style, display)
+    if not slot then return nil end
+    local out = Copy(NS.DEFAULTS.style)
+    NS.Looks.ScaleStyle(out)
+    S.WriteSlot(out, slot, NS.Looks.ScreenFactor(), S.PRESETS[style.from] ~= nil)
+    out.display = slot.display
+    return out
+end
+
+----------------------------------------------------------------------------
+-- Capture: the spec's groups and the bars as a style
+----------------------------------------------------------------------------
+
+local function Unscaled(v, k, key)
+    if k == 1 or not Plain(v) or not NS.Looks.SCALED[key] then return v end
+    return math.floor(v / k + 0.5)
+end
+
+-- the keys of a bars table as a flat, copied, k = 1 table
+local function ReadKeys(t, keys, k)
+    local L = NS.Looks
+    local out = {}
+    if type(t) ~= "table" then return out end
+    for _, key in ipairs(keys) do
+        local v = L.PathGet(t, key)
+        if type(v) == "table" then v = Copy(v) end
+        if v ~= nil then out[key] = Unscaled(v, k, key) end
+    end
+    return out
+end
+
+local function PlaceOf(pos, idOf)
+    if type(pos) ~= "table" then return { auto = true } end
+    local rt, rel = pos.relTo, nil
+    if rt == nil or rt == "UIParent" then
+        rel = "screen"
+    elseif type(rt) == "string" and rt:find("^group:res:") then
+        rel = "res"
+    elseif type(rt) == "string" then
+        rel = idOf[rt:match("^group:(.+)$") or ""]
+    end
+    if not rel or not (Plain(pos.x or 0) and Plain(pos.y or 0)) then return { auto = true } end
+    local pt = pos.point or "CENTER"
+    return { point = pt, relTo = rel, relPoint = pos.relPoint or pt, x = pos.x or 0, y = pos.y or 0 }
+end
+
+-- the slots: the first group of each list (g.cdmList), then the groups made by hand
+local function CaptureSlots(tag, k)
+    local L = NS.Looks
+    local slots, idOf, groups, extras, seenRole = {}, {}, {}, 0, {}
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = NS.Group(gid)
+        local st = g and g.style
+        if type(st) == "table" and not NS.Layouts.IsExtraGroup(g) then
+            local role, id
+            if MAIN[g.cdmList] then
+                if not seenRole[g.cdmList] then role, id = g.cdmList, g.cdmList; seenRole[g.cdmList] = true end
+            elseif g.cdmList == nil and (st.display == "icons" or st.display == "bars") then
+                extras = extras + 1
+                role, id = st.display == "icons" and "extraIcons" or "extraBars", "extra" .. extras
+            end
+            if role then
+                local style = Copy(st)
+                for key in pairs(L.SCALED) do
+                    if not key:find(".", 1, true) then style[key] = Unscaled(style[key], k, key) end
+                end
+                slots[#slots + 1] = { id = id, role = role, display = st.display, style = style }
+                idOf[gid] = id
+                groups[#groups + 1] = g
+            end
+        end
+    end
+    for i, slot in ipairs(slots) do slot.place = PlaceOf(groups[i].pos, idOf) end
+    return slots
+end
+
+function S.Capture(tag)
+    local L = NS.Looks
+    tag = tag or NS.SpecKey()
+    local k = L.ScreenFactor()
+    local style = { name = nil, from = "capture", slots = CaptureSlots(tag, k) }
+    local db = NS.db
+    style.res = ReadKeys(db and db.resources, L.KEYS.res, k)
+    local cb = db and db.castbars
+    style.cast = ReadKeys(cb and cb.cast, L.KEYS.cast, k)
+    style.gcd = ReadKeys(cb and cb.gcd, L.KEYS.gcd, k)
+    if NS.Layouts and NS.Layouts.CastState then
+        local cs = NS.Layouts.CastState()
+        if cs.castOn and cs.place then style.castPlace, style.gcdOn = cs.place, cs.gcdAuto == true end
+    end
+    local keys = (NS.Profiles and NS.Profiles.LOOK_KEYS) or LOOK_KEYS
+    style.looks = {}
+    for _, key in ipairs(keys) do
+        if db and type(db[key]) == "table" then style.looks[key] = Copy(db[key]) end
+    end
+    return style
+end
+
+----------------------------------------------------------------------------
+-- Apply and undo
+----------------------------------------------------------------------------
+
+local snapshot                                  -- the last Apply, for Undo (not saved)
+
+local function Try(fn, ...)
+    if not fn then return end
+    local ok, err = pcall(fn, ...)
+    if not ok then NS.Error("styles", err) end
+end
+
+local function Redraw()
+    if NS.Display and NS.Display.built then Try(NS.Display.StyleAll) end
+    if NS.Preview then Try(NS.Preview.RestyleAll) end
+    if NS.Resources then Try(NS.Resources.Layout) end
+    if NS.Castbars then Try(NS.Castbars.Layout) end
+    if NS.Unlock then Try(NS.Unlock.QueueSync) end
+    if NS.UI then Try(NS.UI.RefreshAll) end
+end
+
+-- the values of keys in t, to put back (a false stays false)
+local function SaveKeys(t, keys)
+    local L = NS.Looks
+    local rec = { t = t, keys = keys, vals = {}, had = {} }
+    for _, key in ipairs(keys) do
+        local v = L.PathGet(t, key)
+        if v ~= nil then rec.had[key] = true; rec.vals[key] = Copy(v) end
+    end
+    return rec
+end
+local function RestoreKeys(rec)
+    local L = NS.Looks
+    for _, key in ipairs(rec.keys) do
+        if rec.had[key] then L.PathSet(rec.t, key, Copy(rec.vals[key])) else L.PathSet(rec.t, key, nil) end
+    end
+end
+
+local function KeysOf(values)
+    local keys = {}
+    for key in pairs(values or {}) do keys[#keys + 1] = key end
+    table.sort(keys)
+    return keys
+end
+
+-- flat values (a style's res / cast / gcd) onto one of the profile's tables
+local function WriteBars(snap, t, values, k, gcd)
+    if type(t) ~= "table" or type(values) ~= "table" then return end
+    local L = NS.Looks
+    local keys = KeysOf(values)
+    -- a vertical GCD bar: "height" is its length, which a style never changes
+    if gcd and t.orientation ~= nil and t.orientation ~= "HORIZONTAL" then
+        local own = {}
+        for _, key in ipairs(keys) do if key ~= "height" then own[#own + 1] = key end end
+        keys = own
+    end
+    snap.bars[#snap.bars + 1] = SaveKeys(t, keys)
+    for _, key in ipairs(keys) do
+        local v = values[key]
+        if type(v) == "table" then v = Copy(v) end
+        if L.SCALED[key] then v = L.Scaled(v, k, key) end
+        L.PathSet(t, key, v)
+    end
+    if gcd and type(t.pos) == "table" and t.pos.auto and (t.orientation == nil or t.orientation == "HORIZONTAL") then
+        t.height = L.GCDHeight(k)
+    end
+end
+
+local function SameClass(g, slot)
+    local d = g.style.display
+    return (d == "icons") == (slot.display == "icons") and (d == "icons" or d == "bars")
+end
+
+-- the style of every group of the spec that has a slot for its role
+local function RestyleGroups(snap, tag, slots, k, noLayout)
+    local L = NS.Looks
+    local essential, utilities, done = nil, {}, {}
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = NS.Group(gid)
+        local slot = g and g.style and MAIN[g.cdmList] and slots[g.cdmList]
+        if slot and not NS.Layouts.IsExtraGroup(g) and SameClass(g, slot) then
+            local rec = { gid = gid, g = g, style = g.style, copy = Copy(g.style), laid = NS.Layouts.IsLaid(g) }
+            snap.groups[#snap.groups + 1] = rec
+            S.WriteSlot(g.style, slot, k, noLayout)
+            if g.cdmList == "essential" and not essential then essential = g.style end
+            if g.cdmList == "utility" then utilities[#utilities + 1] = g.style end
+            done[#done + 1] = { gid = gid, g = g, slot = slot, rec = rec }
+        end
+    end
+    for _, st in ipairs(utilities) do
+        local slot = slots.utility
+        if slot and slot.sizeRule == "utility" then L.UtilitySize(st, essential) end
+    end
+    return done
+end
+
+-- groups that were still where a setup put them and whose slot has a place of its own
+local function PlaceGroups(snap, tag, done)
+    local gids = {}
+    for _, d in ipairs(done) do
+        if d.rec.laid and d.slot.place and not d.slot.place.auto then
+            local pos = NS.Layouts.SlotPos(d.slot, d.gid, d.g.cdmList, tag)
+            if pos then
+                snap.places[#snap.places + 1] = { g = d.g, pos = d.g.pos, laid = d.g.laid, toFree = d.g.toFree }
+                d.g.pos = pos
+                d.g.laid, d.g.toFree = nil, nil
+                gids[#gids + 1] = d.gid
+            end
+        end
+    end
+    return gids
+end
+
+local function Ready()
+    if InCombatLockdown() then return false, "in combat" end
+    if not (NS.db and NS.db.resources and NS.db.castbars) then return false, "not ready" end
+    return true
+end
+
+function S.Apply(arg, tag)
+    local ok, why = Ready()
+    if not ok then return false, why end
+    local style = type(arg) == "string" and S.Get(arg) or arg
+    if not Valid(style) then return false, "unknown style" end
+    local L = NS.Looks
+    tag = tag or NS.SpecKey()
+    local k = L.ScreenFactor()
+    local snap = { db = NS.db, tag = tag, groups = {}, bars = {}, places = {}, looks = {} }
+    local slots = S.SlotsByRole(style)
+    local done = RestyleGroups(snap, tag, slots, k, S.PRESETS[style.from] ~= nil)
+    local cb = NS.db.castbars
+    WriteBars(snap, NS.db.resources, style.res, k)
+    WriteBars(snap, cb.cast, style.cast, k)
+    WriteBars(snap, cb.gcd, style.gcd, k, true)
+    for key, v in pairs(style.looks or {}) do
+        if type(v) == "table" then
+            snap.looks[#snap.looks + 1] = { key = key, old = NS.db[key] }
+            NS.db[key] = Copy(v)
+        end
+    end
+    if NS.Layouts.SizeExtras then Try(NS.Layouts.SizeExtras, tag) end
+    -- a group still exactly where a setup put it is laid out again for the new sizes (Layouts.Relay)
+    snap.relay = NS.Layouts.Relay(tag)
+    snap.fit = NS.Layouts.Refit(tag)
+    if not (snap.fit and snap.fit.cls) then snap.stack = NS.Layouts.Separate() end
+    -- (a slot with a place of its own, for a group that was still laid: after the Relay)
+    local gids = PlaceGroups(snap, tag, done)
+    if #gids > 0 then
+        Try(NS.Layouts.Free, gids)
+        if NS.Display and NS.Display.ApplyPositions then Try(NS.Display.ApplyPositions) end
+    end
+    if style.castPlace then
+        local okC, rec = pcall(NS.Layouts.SetCast, tag, style.castPlace, style.gcdOn)
+        if okC then snap.cast = rec else NS.Error("styles", rec) end
+    end
+    snapshot = snap
+    Redraw()
+    if snap.relay then NS.Layouts.Free(snap.relay.gids, { cast = snap.relay.cast ~= nil }) end
+    return true
+end
+
+function S.CanUndo()
+    return snapshot ~= nil and snapshot.db == NS.db and NS.db ~= nil
+end
+
+function S.Undo()
+    if not snapshot then return false, "nothing to undo" end
+    if snapshot.db ~= NS.db then snapshot = nil return false, "the profile changed" end
+    local ok, why = Ready()
+    if not ok then return false, why end
+    local snap = snapshot
+    snapshot = nil
+    if snap.cast then Try(NS.Layouts.UndoCast, snap.cast) end
+    -- (the places this Apply gave; the old tables were replaced, not changed, so they are as they were)
+    for i = #snap.places, 1, -1 do
+        local p = snap.places[i]
+        p.g.pos, p.g.laid, p.g.toFree = p.pos, p.laid, p.toFree
+    end
+    NS.Layouts.UndoRelay(snap.relay)
+    NS.Layouts.UndoSeparate(snap.stack)
+    NS.Layouts.UndoFit(snap.fit)
+    for _, r in ipairs(snap.groups) do
+        if NS.Group(r.gid) == r.g and r.g.style == r.style then
+            for key in pairs(r.style) do r.style[key] = nil end
+            for key, v in pairs(r.copy) do r.style[key] = Copy(v) end
+        end
+    end
+    for _, rec in ipairs(snap.bars) do RestoreKeys(rec) end
+    for _, l in ipairs(snap.looks) do NS.db[l.key] = l.old end
+    Redraw()
+    return true
+end
+
+----------------------------------------------------------------------------
+-- /mab style ...  (for testing without a window)
+----------------------------------------------------------------------------
+
+local USAGE = "/mab style [list | save <name> | apply <name> | default <name | none> | delete <name> | undo]"
+
+function S.Command(text)
+    text = text or ""
+    local sub, rest = text:match("^(%S*)%s*(.-)$")
+    sub = (sub or ""):lower()
+    local say = NS.Print
+    if sub == "" or sub == "list" then
+        local parts, set = {}, S.DefaultName()
+        for _, e in ipairs(S.List()) do
+            parts[#parts + 1] = e.name .. (e.preset and " (preset)" or "") .. (e.name == set and " *" or "")
+        end
+        say("styles: " .. table.concat(parts, ", ") .. ". " .. (set and "* = the default." or "no default set.") .. " " .. USAGE)
+    elseif sub == "save" then
+        local ok, why = S.Save(rest, S.Capture())
+        say(ok and ("saved the setup of this spec as the style \"" .. rest .. "\".") or ("not saved: " .. tostring(why)))
+    elseif sub == "apply" then
+        local ok, why = S.Apply(rest)
+        say(ok and ("applied \"" .. rest .. "\". /mab style undo takes it back.") or ("not applied: " .. tostring(why)))
+    elseif sub == "default" then
+        local ok, why = S.SetDefault(rest)
+        local set = S.DefaultName()
+        say(not ok and ("not set: " .. tostring(why))
+            or (set and ("the default style is " .. set .. ": new groups start from it.")
+                or "no default style: new groups are made as before."))
+    elseif sub == "delete" then
+        say(S.Delete(rest) and ("deleted \"" .. rest .. "\".") or ("no saved style called \"" .. rest .. "\" (or in combat)."))
+    elseif sub == "undo" then
+        local ok, why = S.Undo()
+        say(ok and "put back." or ("not undone: " .. tostring(why)))
+    else
+        say(USAGE)
+    end
+end

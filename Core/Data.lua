@@ -658,15 +658,28 @@ end
 
 -- A new group starts with the look of `copyFrom` (or the defaults), a little
 -- below it so the two don't overlap.
-function NS.AddGroup(name, copyFrom, tag)
+-- T-267: with no group to copy, a hand-made group starts from the default style (UI/Styles.lua
+-- GroupStyle: its first slot of the bars display, else the plain defaults), out of combat only.
+-- plain = true: the plain defaults, whatever the default style is (the builds that work the
+-- style out themselves, and the extra resource groups). display: "icons" | "bars" (nil: "bars"), the
+-- display the caller will give the group; any other value (e.g. "resources") is the plain defaults.
+-- Returns the id and `styled`: true when the style came from the default style, whose sizes are
+-- already those of this screen (the caller must not scale them again).
+function NS.AddGroup(name, copyFrom, tag, plain, display)
     local order = NS.GroupIDs(tag)
     local src = copyFrom and db().groups[copyFrom]
     local pos = NS.CopyTable(src and src.pos or NS.DEFAULTS.pos)
     pos.y = (pos.y or 0) - 120
-    local id = NewGroup((name and name ~= "") and name or ("Group " .. (#order + 1)), pos, src and src.style)
+    local style, styled = src and src.style, false
+    display = display or "bars"
+    if not src and not plain and (display == "bars" or display == "icons") and NS.Styles and NS.Styles.GroupStyle then
+        local ok, st = pcall(NS.Styles.GroupStyle, display)
+        if ok then style, styled = st, st ~= nil else NS.Error("styles", st) end
+    end
+    local id = NewGroup((name and name ~= "") and name or ("Group " .. (#order + 1)), pos, style)
     order[#order + 1] = id
     RebuildIfCurrent(tag)
-    return id
+    return id, styled
 end
 
 -- A spec's last group can't go; its bars move to the spec's first group.

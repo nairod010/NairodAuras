@@ -313,9 +313,54 @@ EssentialBase = function(tag)
     return nil
 end
 
+-- Utility's icons: a step smaller than the Essential icons (or than its own size): 5 px at
+-- k = 1, round(5 * k) on a big screen (Looks.lua). Used by Place and by a style's Utility slot.
+local function UtilityStyleSize(st, tag, gid)
+    local above = CdmGroup("essential", tag)
+    local step = NS.Looks.UtilityStep()
+    local ref = above and above ~= gid and NS.StyleOf(above) or st
+    local w = (ref.iconWidth or ref.iconSize or 36)
+    local h = (ref.iconHeight or ref.iconSize or 36)
+    if ref.iconWidth == nil and ref.iconHeight == nil then
+        st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - step), nil, nil
+    else
+        st.iconWidth, st.iconHeight = math.max(12, w - step), math.max(12, h - step)
+    end
+end
+
+-- T-267: the place a style's slot gives a group, or nil (no slot, an automatic place, or a place
+-- that can't be worked out now: the caller uses PosFor). relTo: "screen", "res" (the top resource
+-- bar), or the id of another slot, which is that list's group (only the four lists).
+local function SlotPos(slot, gid, key, tag)
+    local p = slot and slot.place
+    if type(p) ~= "table" or p.auto or not (Plain(p.x or 0) and Plain(p.y or 0)) then return nil end
+    local rel
+    if p.relTo == "screen" then
+        rel = "UIParent"
+    elseif p.relTo == "res" then
+        local top = NS.Resources and NS.Resources.Stack and NS.Resources.Stack()
+        rel = top
+    elseif type(p.relTo) == "string" then
+        local other = (p.relTo == "essential" or p.relTo == "utility" or p.relTo == "buffs" or p.relTo == "bars")
+            and p.relTo ~= key and CdmGroup(p.relTo, tag) or nil
+        rel = other and other ~= gid and ("group:" .. other) or nil
+    end
+    if not rel then return nil end
+    local pt = p.point or "CENTER"
+    return { point = pt, relTo = rel, relPoint = p.relPoint or pt, x = p.x or 0, y = p.y or 0, box = true }
+end
+L.SlotPos = function(slot, gid, key, tag) return SlotPos(slot, gid, key, tag) end
+
 -- A new group's grow directions, icons per row and (Utility) size, then its place.
-local function Place(gid, key, tag, opts)
+-- slot: the group was made from a style's slot (T-267): the grow directions and sizes are
+-- already in its style, only the Utility step and the place are left.
+local function Place(gid, key, tag, opts, slot)
     local g, st = NS.Group(gid), NS.StyleOf(gid)
+    if slot then
+        if slot.sizeRule == "utility" then UtilityStyleSize(st, tag, gid) end
+        g.pos = SlotPos(slot, gid, key, tag) or PosFor(gid, key, tag, opts)
+        return
+    end
     if key == "bars" then
         st.grow = "UP"
     else
@@ -325,20 +370,7 @@ local function Place(gid, key, tag, opts)
         else
             st.growV = "DOWN"
             st.perRow = 8
-            if key == "utility" then
-                local above = CdmGroup("essential", tag)
-                -- a step smaller than the Essential icons (or than its own
-                -- size): 5 px at k = 1, round(5 * k) on a big screen (Looks.lua)
-                local step = NS.Looks.UtilityStep()
-                local ref = above and NS.StyleOf(above) or st
-                local w = (ref.iconWidth or ref.iconSize or 36)
-                local h = (ref.iconHeight or ref.iconSize or 36)
-                if ref.iconWidth == nil and ref.iconHeight == nil then
-                    st.iconSize, st.iconWidth, st.iconHeight = math.max(12, w - step), nil, nil
-                else
-                    st.iconWidth, st.iconHeight = math.max(12, w - step), math.max(12, h - step)
-                end
-            end
+            if key == "utility" then UtilityStyleSize(st, tag, gid) end
         end
     end
     g.pos = PosFor(gid, key, tag, opts)
@@ -360,22 +392,63 @@ local function ApplyLook(style, key, gid, opts)
 end
 
 -- one group, no rebuild: the caller holds NS.holdRebuild and rebuilds
-local function MakeRaw(key, name, chosen, tag, opts)
-    local display = key == "bars" and "bars" or "icons"
-    -- the last group shown that way: the new one starts with its look
+-- the last group of the spec shown that way (display: "bars" | "icons"): a new one starts with its look
+-- (the extra resource groups are nobody's model)
+local function LastOf(display, tag)
     local last
     for _, gid in ipairs(NS.GroupIDs(tag)) do
         local d = NS.StyleOf(gid).display
-        -- (the extra resource groups are nobody's model)
         if not L.IsExtraGroup(gid) and ((d == "icons" or d == "resources") and d or "bars") == display then last = gid end
     end
+    return last
+end
+
+-- T-267: opts for Make / Build with the style the build starts from. opts.look (a look, as
+-- today) wins and nothing changes. Else opts.style (a style table or a saved name) or, with
+-- neither, the account's default style, but only once one was set (Styles.HasDefault); with none
+-- set opts come back as they are and the build is the one of before styles.
+-- Returns opts itself, or a copy with .style, .styleExplicit (the caller asked for it) and .slots
+-- (role -> slot). An explicit style's cast place stands in for opts.castPlace / castGcd.
+local function WithStyle(opts)
+    if (opts and opts.look) or not NS.Styles then return opts end
+    local S = NS.Styles
+    local style, explicit = opts and opts.style, true
+    if type(style) == "string" then style = S.Get(style) end
+    -- (no style asked for and none set as the default: opts as they are, the build of before styles)
+    if style == nil then
+        if not S.HasDefault() then return opts end
+        style, explicit = S.Default(), false
+    end
+    if not S.Valid(style) then return opts end
+    local o = {}
+    for k, v in pairs(opts or {}) do o[k] = v end
+    o.style, o.styleExplicit, o.slots = style, explicit, S.SlotsByRole(style)
+    if explicit and not o.castPlace and style.castPlace then o.castPlace, o.castGcd = style.castPlace, style.gcdOn end
+    return o
+end
+
+local function MakeRaw(key, name, chosen, tag, opts)
+    local display = key == "bars" and "bars" or "icons"
+    local last = LastOf(display, tag)
     local added = 0
-    local id = NS.AddGroup(name, last, tag)
+    -- T-267: a style's slot for this list (opts.slots, from WithStyle), when there is no look.
+    -- A style the caller asked for (opts.style) always fills it; the default style (none asked
+    -- for) only when no group of this display exists yet: after that the new group copies the
+    -- last one, as before ("keep my own look").
+    local slot = opts and opts.slots and opts.slots[key]
+    if slot and opts.styleExplicit and slot.display ~= display then
+        display, last = slot.display, LastOf(slot.display, tag)
+    end
+    if slot and not (opts.styleExplicit or last == nil) then slot = nil end
+    -- (a group made from a slot starts from the plain defaults, never a copy)
+    -- (true: the plain defaults when nothing is copied; this function styles the group itself)
+    local id = NS.AddGroup(name, (not slot) and last or nil, tag, true)
     local style = NS.StyleOf(id)
     -- a group that starts from the defaults gets the sizes of the screen (a
     -- look, applied below, writes its own); one that copies another keeps that
     -- group's sizes: no scaling twice
-    if last == nil then NS.Looks.ScaleStyle(style) end
+    if last == nil or slot then NS.Looks.ScaleStyle(style) end
+    if slot then last = nil end                  -- (no copy: none of the copy rules below)
     -- The Buffs group's icons are smaller than the main ones (Looks.lua BuffSize):
     -- from the defaults, or a copy of a main / hand-made icon group, they shrink
     -- once; a copy of a Buffs group keeps its size (never twice). A copy of a
@@ -417,8 +490,13 @@ local function MakeRaw(key, name, chosen, tag, opts)
     -- the group copied the style of the spec's last icon group: its choice stays
     if display == "icons" and last == nil then style.timeFormat = "mmss" end
     NS.Group(id).cdmList = key
-    ApplyLook(style, key, id, opts)
-    Place(id, key, tag, opts)
+    if slot then
+        NS.Styles.WriteSlot(style, slot, NS.Looks.ScreenFactor())
+        style.display = display
+    else
+        ApplyLook(style, key, id, opts)
+    end
+    Place(id, key, tag, opts, slot)
     for _, e in ipairs(chosen) do
         if not NS.HasBar(e, tag) and NS.AddBar(e, key, id, tag) then added = added + 1 end
     end
@@ -474,6 +552,7 @@ IsLaid = function(t)
     if p.relTo ~= "UIParent" or p.relPoint ~= "CENTER" or p.point ~= l.point then return false end
     return math.abs((p.x or 0) - l.x) < 0.01 and math.abs((p.y or 0) - l.y) < 0.01
 end
+L.IsLaid = function(g) return IsLaid(g) end      -- (UI/Styles.lua: "still where the setup put it")
 
 -- a group laid out by a setup or a look that L.Free has not made a plain place
 -- yet: its place is still the one toFree holds (the test Scan uses)
@@ -1675,7 +1754,7 @@ local RES_STYLE_KEYS = { "texture", "bgTexture", "bgColor", "border", "borderSiz
 
 local function MakeExtraGroup(key, tag, opts)
     local info = EXTRA[key]
-    local id = NS.AddGroup(info.name, nil, tag)
+    local id = NS.AddGroup(info.name, nil, tag, true)       -- (true: the plain defaults, not the default style)
     local g, style = NS.Group(id), NS.StyleOf(id)
     NS.Looks.ScaleStyle(style)
     style.display = info.display
@@ -2168,6 +2247,7 @@ end
 -- is freed (see above) unless opts.noFree: then the caller frees it with
 -- L.Free once the look is applied.
 function L.Make(key, name, chosen, tag, opts)
+    opts = WithStyle(opts)
     NS.holdRebuild = true
     local ok, gid, added = pcall(MakeRaw, key, name, chosen, tag, opts)
     NS.holdRebuild = nil
@@ -2198,7 +2278,40 @@ end
 -- reason: "empty" (the Manager has nothing under it), "nothing new" (all
 -- tracked already), "error" (why: the error). A list that can't be read
 -- stops the build (aborted; the groups made before it stay).
+-- T-267: the empty groups an explicit style asks for (its extraIcons / extraBars slots), once each
+-- (g.styleSlot remembers the slot). Only when every list is built (no `keys`). Their ids go to
+-- res.extras and, so that they are freed with the others, to res.gids by the caller.
+local function MakeExtras(opts, tag, res)
+    if not (opts and opts.styleExplicit and opts.style) then return end
+    local have = {}
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = NS.Group(gid)
+        if g and g.styleSlot then have[g.styleSlot] = true end
+    end
+    res.extras = {}
+    for _, slot in ipairs(opts.style.slots) do
+        if (slot.role == "extraIcons" or slot.role == "extraBars") and slot.id and not have[slot.id] then
+            local name = slot.role == "extraIcons" and "Extra icons" or "Extra bars"
+            local id = NS.AddGroup(name, nil, tag, true)
+            local style = NS.StyleOf(id)
+            NS.Looks.ScaleStyle(style)
+            NS.Styles.WriteSlot(style, slot, NS.Looks.ScreenFactor())
+            style.display = slot.display
+            local g = NS.Group(id)
+            g.styleSlot = slot.id
+            local pos = SlotPos(slot, id, slot.role, tag)
+            if pos then g.pos = pos end
+            res.extras[#res.extras + 1] = id
+        end
+    end
+end
+
 function L.Build(keys, tag, opts)
+    opts = WithStyle(opts)
+    if InCombatLockdown() then
+        return { made = {}, joined = {}, entries = 0, skipped = {}, gids = {},
+            aborted = { key = "", name = "", why = "in combat" } }
+    end
     local want
     if keys then
         want = {}
@@ -2271,12 +2384,14 @@ function L.Build(keys, tag, opts)
                 end
             end
         end
+        if not want then MakeExtras(opts, tag, res) end
     end)
     NS.holdRebuild = nil
     if not ok then geterrorhandler()(err) end
     res.gids = {}
     for _, m in ipairs(res.made) do res.gids[#res.gids + 1] = m.gid end
-    if #res.made > 0 or #res.joined > 0 then
+    for _, gid in ipairs(res.extras or {}) do res.gids[#res.gids + 1] = gid end
+    if #res.made > 0 or #res.joined > 0 or (res.extras and #res.extras > 0) then
         Rebuild()
         if #res.made > 0 and not (opts and opts.noFree) then L.Free(res.gids) end
     end

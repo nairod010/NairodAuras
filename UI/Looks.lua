@@ -285,6 +285,8 @@ local function Scaled(v, k, key)
     return s
 end
 L.Scaled = Scaled
+-- for UI/Styles.lua (T-267): the key lists, the scaled keys and the path helpers, read only
+L.KEYS, L.SCALED, L.PathGet, L.PathSet = KEYS, SCALED, PathGet, PathSet
 
 -- the Utility step: 5 px smaller than Essential at k = 1, round(5 * k) otherwise.
 -- Layouts.lua Place, SetIconSize / UtilitySize here and the guide all use this.

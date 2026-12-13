@@ -25,6 +25,7 @@ NS.Profiles = P
 P.PREFIX = "!MAB:1!"
 local VERSION = 2
 local LOOK_KEYS = { "textLayout", "glowLook", "pandemicLook" }
+P.LOOK_KEYS = LOOK_KEYS                          -- (UI/Styles.lua keeps the same looks in a style)
 
 local function ClassID() return select(3, UnitClass("player")) end
 local function ClassName(id)

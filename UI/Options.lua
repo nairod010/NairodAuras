@@ -2053,9 +2053,10 @@ local function AuraCount(gid)
 end
 
 local function NewGroupOfKind(kind)
-    local gid = NS.AddGroup(nil, nil, Spec())
+    -- (T-267: "icons" / "bars" start from the default style, whose sizes are the screen's already)
+    local gid, styled = NS.AddGroup(nil, nil, Spec(), kind == "resources", kind)
     local st = NS.StyleOf(gid)
-    NS.Looks.ScaleStyle(st)                  -- from the defaults: the sizes of this screen
+    if not styled then NS.Looks.ScaleStyle(st) end   -- from the defaults: the sizes of this screen
     st.display = kind
     if kind == "resources" then
         st.height, st.spacing, st.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
@@ -5757,10 +5758,11 @@ local function Build()
     sep:SetHeight(1)
     local newGroup = UI.Button(side, "+ New group", (SIDE_W - 42) / 2, 24, function()
         local from = CurrentGroup()
-        local gid = NS.AddGroup(nil, from, Spec())
+        local gid, styled = NS.AddGroup(nil, from, Spec(), nil, "bars")
         -- a copy keeps its sizes; only a group from the defaults gets the screen's
+        -- (one from the default style has them already)
         if not (from and NS.Group(from)) then
-            NS.Looks.ScaleStyle(NS.StyleOf(gid))
+            if not styled then NS.Looks.ScaleStyle(NS.StyleOf(gid)) end
             NS.Display.Rebuild()
         end
         O.SelectGroup(gid)
