@@ -759,8 +759,9 @@ local function FeedTints(key, i, lo, hi, v, smooth)
 end
 
 -- each update: the lines with a reached colour take their colour from the amount
+local NO_LINES = {}   -- (T-419) shared and never written: no table per call while a bar has no lines
 local function UpdateLineColours(F, cur)
-    for _, o in ipairs(F.lineObjs or {}) do
+    for _, o in ipairs(F.lineObjs or NO_LINES) do
         local cv = o.curve
         if cv then
             local ok, r, g, b, a = pcall(cv.EvaluateUnpacked, cv, cur)
