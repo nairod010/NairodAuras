@@ -415,8 +415,11 @@ function Get-Indent([string]$line) { return ($line.Length - $line.TrimStart().Le
 $settingsHits = New-Object System.Collections.Generic.List[string]
 $settingsNote = 'skipped (no #@module blocks)'
 if ($blockNames.Count -gt 0) {
-    $scanFiles = @(foreach ($m in $modules.Keys) { $modules[$m].files })
-    if ($script:orphan) { foreach ($o in $script:orphan.Keys) { $scanFiles += @($script:orphan[$o]) } }
+    # (T-363) every variable here has a scan name of its own: this block runs in script scope, and a
+    # plain name ($all, $k, $p, $n, $m...) would overwrite the build's own (T-357 replaced $all, the
+    # file list of step 3, with the lines of the last scanned file, and every build crashed in Rel)
+    $scanFiles = @(foreach ($scanMod in $modules.Keys) { $modules[$scanMod].files })
+    if ($script:orphan) { foreach ($scanOrphan in $script:orphan.Keys) { $scanFiles += @($script:orphan[$scanOrphan]) } }
     $rule1 = $scanStart + 'NS\.(db|acct)' + $scanTarget + $scanMore
     $rule1t = '(' + $scanTblFn + '|' + $scanLooksFn + ')NS\.(db|acct)\b'
     $rule2 = $scanStart + '(' + $scanGetters + ')\([^()]*(\([^()]*\)[^()]*)*\)' + $scanTarget + $scanMore
@@ -424,56 +427,56 @@ if ($blockNames.Count -gt 0) {
     $bindRx = '\blocal\s+([A-Za-z_]\w*(\s*,\s*[A-Za-z_]\w*)*)\s*=\s*([^;]*)'
     $loopRx = '\bfor\s+[A-Za-z_]\w*\s*,\s*([A-Za-z_]\w*)\s+in\s+i?pairs\(\s*(NS\.BarList|NS\.SharedBars)\('
     $getterStart = '^\s*\(?\s*((' + $scanGetters + ')\(|NS\.(db|acct)\b)'
-    foreach ($k in $scanFiles) {
-        if (-not $k.ToLower().EndsWith('.lua')) { continue }
-        $p = Join-Path $src $k
-        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
-        $all = [IO.File]::ReadAllLines($p)
-        $bound = @()                               # @{ name; indent; line; inline }
-        for ($n = 0; $n -lt $all.Count; $n++) {
-            $raw = $all[$n]
-            $code = Get-ScanCode $raw
-            if (-not $code.Trim()) { continue }
-            $ind = Get-Indent $raw
+    foreach ($scanFile in $scanFiles) {
+        if (-not $scanFile.ToLower().EndsWith('.lua')) { continue }
+        $scanPath = Join-Path $src $scanFile
+        if (-not (Test-Path -LiteralPath $scanPath -PathType Leaf)) { continue }
+        $scanLines = [IO.File]::ReadAllLines($scanPath)
+        $scanBound = @()                           # @{ name; indent; line; inline }
+        for ($scanNo = 0; $scanNo -lt $scanLines.Count; $scanNo++) {
+            $scanRaw = $scanLines[$scanNo]
+            $scanCode = Get-ScanCode $scanRaw
+            if (-not $scanCode.Trim()) { continue }
+            $scanInd = Get-Indent $scanRaw
             # locals out of scope: a later line indented less than the binding, or any later line for an inline one
-            $bound = @($bound | Where-Object { $_.line -eq $n -or (-not $_.inline -and $ind -ge $_.indent) })
-            if ($raw -match '--\s*settings-ok:') { continue }
-            $hit = $null
-            if ($code -match $rule1 -or $code -match $rule1t) { $hit = 'NS.db / NS.acct' }
-            elseif ($code -match $rule2 -or $code -match $rule2t) { $hit = 'getter call' }
+            $scanBound = @($scanBound | Where-Object { $_.line -eq $scanNo -or (-not $_.inline -and $scanInd -ge $_.indent) })
+            if ($scanRaw -match '--\s*settings-ok:') { continue }
+            $scanHit = $null
+            if ($scanCode -match $rule1 -or $scanCode -match $rule1t) { $scanHit = 'NS.db / NS.acct' }
+            elseif ($scanCode -match $rule2 -or $scanCode -match $rule2t) { $scanHit = 'getter call' }
             # new bindings on this line (a write later on the same line is caught below)
-            foreach ($m in [regex]::Matches($code, $bindRx)) {
-                $rhs = $m.Groups[3].Value
-                $names = @($m.Groups[1].Value -split '\s*,\s*')
-                $isGetter = $rhs -match $getterStart
-                if (-not $isGetter) {
+            foreach ($scanBind in [regex]::Matches($scanCode, $bindRx)) {
+                $scanRhs = $scanBind.Groups[3].Value
+                $scanNames = @($scanBind.Groups[1].Value -split '\s*,\s*')
+                $scanIsGetter = $scanRhs -match $getterStart
+                if (-not $scanIsGetter) {
                     # a field of a bound local: "local e = layout and layout[key]", "local g = c.glowAura or {}"
-                    foreach ($b in $bound) {
-                        $bx = [regex]::Escape($b.name)
-                        if ($rhs -match ('^\s*\(?\s*' + $bx + '(\s*[\.\[]|\s+and\s+' + $bx + '\s*[\.\[])')) { $isGetter = $true; break }
+                    foreach ($scanB in $scanBound) {
+                        $scanBx = [regex]::Escape($scanB.name)
+                        if ($scanRhs -match ('^\s*\(?\s*' + $scanBx + '(\s*[\.\[]|\s+and\s+' + $scanBx + '\s*[\.\[])')) { $scanIsGetter = $true; break }
                     }
                 }
-                $inline = $code.Substring(0, $m.Index).Trim().Length -gt 0
-                foreach ($nm in $names) {
-                    $bound = @($bound | Where-Object { $_.name -ne $nm })       # a new local hides an older one
-                    if ($isGetter -and $nm -ne 'w' -and $nm -ne '_') {
-                        $bound += @{ name = $nm; indent = $ind; line = $n; inline = $inline; at = $m.Index }
+                $scanInline = $scanCode.Substring(0, $scanBind.Index).Trim().Length -gt 0
+                foreach ($scanNm in $scanNames) {
+                    $scanBound = @($scanBound | Where-Object { $_.name -ne $scanNm })       # a new local hides an older one
+                    if ($scanIsGetter -and $scanNm -ne 'w' -and $scanNm -ne '_') {
+                        $scanBound += @{ name = $scanNm; indent = $scanInd; line = $scanNo; inline = $scanInline; at = $scanBind.Index }
                     }
                 }
             }
-            $lm = [regex]::Match($code, $loopRx)
-            if ($lm.Success) { $bound += @{ name = $lm.Groups[1].Value; indent = $ind + 1; line = $n; inline = $false; at = $lm.Index } }
-            if (-not $hit) {
-                foreach ($b in $bound) {
-                    $x = [regex]::Escape($b.name)
-                    $rx = $scanStart + $x + $scanTarget + $scanMore
-                    $rxt = '(' + $scanTblFn + '|' + $scanLooksFn + ')' + $x + '\b'
-                    $text = $code
-                    if ($b.line -eq $n) { $text = $code.Substring($b.at) }       # only after the binding
-                    if ($text -match $rx -or $text -match $rxt) { $hit = "local $($b.name)"; break }
+            $scanLoop = [regex]::Match($scanCode, $loopRx)
+            if ($scanLoop.Success) { $scanBound += @{ name = $scanLoop.Groups[1].Value; indent = $scanInd + 1; line = $scanNo; inline = $false; at = $scanLoop.Index } }
+            if (-not $scanHit) {
+                foreach ($scanB in $scanBound) {
+                    $scanX = [regex]::Escape($scanB.name)
+                    $scanRx = $scanStart + $scanX + $scanTarget + $scanMore
+                    $scanRxt = '(' + $scanTblFn + '|' + $scanLooksFn + ')' + $scanX + '\b'
+                    $scanText = $scanCode
+                    if ($scanB.line -eq $scanNo) { $scanText = $scanCode.Substring($scanB.at) }       # only after the binding
+                    if ($scanText -match $scanRx -or $scanText -match $scanRxt) { $scanHit = "local $($scanB.name)"; break }
                 }
             }
-            if ($hit) { $settingsHits.Add("${k}:$($n + 1) ($hit): $($raw.Trim())") }
+            if ($scanHit) { $settingsHits.Add("${scanFile}:$($scanNo + 1) ($scanHit): $($scanRaw.Trim())") }
         }
     }
     $settingsNote = "$($settingsHits.Count) direct saved-setting writes in the options part"
