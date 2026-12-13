@@ -257,7 +257,8 @@ end
 
 -- the search index must list every setting: build whatever is still missing,
 -- then put the entries back in page order (the order the pages used to be built in)
-local PAGE_RANK = { castbars = 1, bars = 2, icons = 3, resources = 4, power = 5, aura = 6, add = 7, profiles = 8, general = 9 }
+local PAGE_RANK = { castbars = 1, bars = 2, icons = 3, resources = 4, power = 5, aura = 6, add = 7, profiles = 8, general = 9,
+    styledesigner = 10 }
 local function EnsureAllPages()
     if next(builders) == nil then return end
     for id in pairs(PAGE_RANK) do EnsurePage(id) end
@@ -5485,6 +5486,13 @@ local function BuildStyleSection(f)
                 if S.Delete(name) then sel = nil; Say("Style deleted.") else Say(Why("not deleted"), true) end
             end, "Delete")
         end, function() local e = Sel(); return e ~= nil and not e.preset end, 90 },
+        -- T-277: open it in the style designer (a built-in one as a copy to change)
+        { "Design...", function()
+            local e = Sel()
+            if not e then return end
+            O.designerLoad = e.name
+            O.ShowPage("styledesigner")
+        end, function() return Sel() ~= nil and not InCombatLockdown() end, 90 },
         -- T-274: the Profiles page's export box, with this style in it (a built-in one as a copy)
         { "Share...", function()
             local e = Sel()
@@ -5567,6 +5575,29 @@ local function BuildLooksSection(f)
         return t
     end, 30)
     f:Note(function() return O.lookMsg end, 18)
+end
+
+-- T-277: the style designer page (UI/StyleDesigner.lua hosts the widget). O.designerLoad = a saved
+-- style's name to open in it (the General page's "Design..." button); the page loads it on its next refresh.
+local function BuildDesignerPage()
+    local p = NewPage("styledesigner", "Style designer",
+        "Design a style: pick a starting point, change its groups, save it. Nothing changes until you save or apply it.")
+    if not NS.StyleDesigner then return end
+    local sf, content = UI.ScrollBody(p, FORM_W)
+    CtrlWheel(sf)
+    sf:SetPoint("TOPLEFT", 20, -10)
+    sf:SetPoint("BOTTOMRIGHT", -28, 8)
+    local d = NS.StyleDesigner.New(content, { width = FORM_W, spec = Spec, owner = win })
+    d.frame:SetPoint("TOPLEFT", 0, 0)
+    content:SetHeight(d.height + 10)
+    O.designer = d
+    UI.refreshers[#UI.refreshers + 1] = function()
+        local want = O.designerLoad
+        if want and p:IsVisible() then
+            O.designerLoad = nil
+            d:Load("s:" .. want)
+        end
+    end
 end
 
 local function BuildGeneralPage()
@@ -5692,7 +5723,7 @@ end
 ----------------------------------------------------------------------------
 
 local PAGE_NAMES = { bars = "Bar groups", icons = "Icon groups", resources = "Resource groups", power = "Resources", castbars = "Cast bars",
-    aura = "Aura", add = "Add aura", profiles = "Profiles", general = "General" }
+    aura = "Aura", add = "Add aura", profiles = "Profiles", general = "General", styledesigner = "Style designer" }
 local TAB_NAMES = { layout = "Layout", appearance = "Appearance", text = "Text", effects = "Effects",
     general = "General", load = "Load", stacks = "Stacks & effects", look = "Look", bars = "Bars", icons = "Icons", pandemic = "Pandemic", procs = "Procs" }
 
@@ -5876,8 +5907,10 @@ local function Build()
     -- bottom: new group / add aura, then Profiles and General
     local general = NavButton(side, "General", 136243, function() O.ShowPage("general") end)
     general:SetPoint("BOTTOMLEFT", 0, 10)
+    local designer = NavButton(side, "Style designer", "Interface\\Icons\\Trade_Engraving", function() O.ShowPage("styledesigner") end)
+    designer:SetPoint("BOTTOMLEFT", general, "TOPLEFT", 0, 0)
     local profiles = NavButton(side, "Profiles", 133743, function() O.ShowPage("profiles") end)
-    profiles:SetPoint("BOTTOMLEFT", general, "TOPLEFT", 0, 0)
+    profiles:SetPoint("BOTTOMLEFT", designer, "TOPLEFT", 0, 0)
     -- Bar groups / Icon groups, each with a small drawn sign instead of an icon
     local function Glyph(b, icons)
         b.icon:SetTexture(nil)
@@ -6125,6 +6158,7 @@ local function Build()
     builders.add = BuildAddPage
     builders.profiles = BuildProfilesPage
     builders.general = BuildGeneralPage
+    builders.styledesigner = BuildDesignerPage
 
     UI.onRefresh = function()
         if not win:IsShown() then return end
@@ -6152,6 +6186,7 @@ local function Build()
         powerNav.sel:SetShown(O.page == "power"); powerNav.bar:SetShown(O.page == "power")
         castNav.sel:SetShown(O.page == "castbars"); castNav.bar:SetShown(O.page == "castbars")
         general.sel:SetShown(O.page == "general"); general.bar:SetShown(O.page == "general")
+        designer.sel:SetShown(O.page == "styledesigner"); designer.bar:SetShown(O.page == "styledesigner")
         RefreshTree()
     end
 

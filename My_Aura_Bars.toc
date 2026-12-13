@@ -32,6 +32,7 @@ Features\Dominion.lua
 Features\ResourceChoices.lua
 Features\Castbars.lua
 UI\Preview.lua
+UI\StyleDesigner.lua
 UI\Looks.lua
 UI\Styles.lua
 UI\LookPicker.lua
