@@ -367,6 +367,7 @@ local function BuildNew()
     -- where the style has them the places; its Undo is the options' "Undo"), the fit, the extra resource
     -- bars, the cast bar and the GCD bar, then everything is freed. Nothing ticked in part 1 but part 2
     -- changed, or a retry after a partial build: it goes on, the look still goes on the bars.)
+    state.msg = nil                              -- (a failure shows the message of THIS try, never an old one)
     local r, step, why = G.StyledBuild(styleName, NS.SpecKey(), again, state.partial or CastDirty() or ResDirty())
     if r == "nothing" then
         state.msg = Red("Nothing new to add.")

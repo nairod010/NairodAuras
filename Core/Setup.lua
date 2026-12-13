@@ -734,7 +734,10 @@ function G.StyledBuild(name, tag, afterLook, goOnNothing)
         result = "done"
     end)
     SetBuilding(was)                             -- (the flag as it was, also after an error)
-    if not ok then return nil, step, tostring(err), rec end
+    if not ok then
+        NS.Error("styled build", err)            -- (an error is logged here once: callers only show a message)
+        return nil, step, tostring(err), rec
+    end
     if why then return nil, step, why, rec end
     return result, rec
 end
