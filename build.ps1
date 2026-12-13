@@ -14,10 +14,15 @@
     .\build.ps1 -Check                    checks only (non-zero exit on a failure)
     .\build.ps1                           checks, builds into --Build\, zip on your Desktop
     .\build.ps1 -OutDir D:\Backups        zip somewhere else
-    .\build.ps1 -Install retail,ptr       also copy every built part into those game
-                                          folders (retail, ptr, xptr, beta, ...: the _name_ folders)
+    .\build.ps1 -Install xptr             also copy every built part into that game folder
+                                          (_xptr_\Interface\AddOns), replacing the folders there
     .\build.ps1 -Install xptr -GameRoot "D:\Games\World of Warcraft"
                                           the same, for a game installed elsewhere
+
+  -Install takes only the names in $installTargets (today: xptr; retail is to be
+  added later as one more entry). Any other name stops the script before it
+  checks, builds or copies anything. Before the first copy it prints the game
+  folder it found and every folder it is about to replace.
     .\build.ps1 -Toc _scratch\test.toc    use another .toc (file paths stay relative to this folder)
 
   Where -Install finds the game (the folder that holds _retail_, _xptr_, ...),
@@ -57,8 +62,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# "-Install retail,ptr" arrives as one string through powershell -File
-$Install = @($Install | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+# "-Install a,b" arrives as one string through powershell -File
+$Install = @($Install | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().Trim('_') } | Where-Object { $_ })
+# the game folders -Install may write into (user, T-345: xptr only for now; add 'retail' here later)
+$installTargets = @('xptr')
+$refused = @($Install | Where-Object { $installTargets -notcontains $_.ToLower() })
+if ($refused.Count -gt 0) {
+    Write-Host "-Install refused: $($refused -join ', '). Allowed: $($installTargets -join ', '). Nothing was built or copied." -ForegroundColor Red
+    exit 1
+}
 
 $src  = $PSScriptRoot
 # the addon's name: the one .toc next to this script (the folder's own name when there isn't exactly one)
@@ -445,8 +457,8 @@ Write-Host "Made $zipPath  ($($zipFiles.Count) files, $size KB)" -ForegroundColo
 
 if ($Install.Count -gt 0) {
     $srcReal  = Resolve-RealPath $src
-    # the game folder (holds _retail_, _xptr_, ...): -GameRoot, MAB_GAME_ROOT, the
-    # folder this repo sits in (<game>\_name_\Interface\AddOns\<repo>), the usual place.
+    # the game folder (holds _retail_, _xptr_, ...): -GameRoot, then MAB_GAME_ROOT, then the
+    # folder this repo sits in (<game>\_name_\Interface\AddOns\<repo>); nothing else is guessed.
     # (PowerShell names ignore case: $root, never $gameRoot, or the -GameRoot value is lost)
     $root, $from = $null, $null
     if ($GameRoot) { $root, $from = $GameRoot, '-GameRoot' }
@@ -469,14 +481,19 @@ if ($Install.Count -gt 0) {
     }
     $root = (Resolve-Path -LiteralPath $root).Path
     Write-Host "Game folder: $root (from $from)"
+
+    # first the plan: every target folder, and why one is skipped; nothing is touched yet
+    $plan = New-Object System.Collections.Generic.List[object]
     foreach ($v in $Install) {
-        $gf = '_' + $v.Trim().Trim('_') + '_'
+        $gf = '_' + $v + '_'
         if (-not (Test-Path -LiteralPath (Join-Path $root $gf))) {
             Write-Host "Skipped ${gf}: no such game folder" -ForegroundColor Yellow
             continue
         }
         $addons = Join-Path $root "$gf\Interface\AddOns"
         $selfThere = $false
+        $mine = New-Object System.Collections.Generic.List[object]   # this game folder's copies
+        $blocked = $false
         foreach ($part in $built) {             # the core comes first
             $dest = Join-Path $addons $part
             $destReal = Resolve-RealPath $dest
@@ -491,11 +508,17 @@ if ($Install.Count -gt 0) {
                 Write-Host "Skipped ${gf}\${part}: this repo is ${gf}'s $name and loads every file itself" -ForegroundColor Yellow
                 continue
             }
-            $err = Remove-TreeSafe $dest
-            if ($err) { Write-Host "Skipped ${gf}\${part}: $err" -ForegroundColor Yellow; continue }
-            if (-not (Test-Path -LiteralPath $addons)) { New-Item -ItemType Directory -Path $addons -Force | Out-Null }
-            Copy-Item -LiteralPath (Join-Path $buildDir $part) -Destination $dest -Recurse
-            Write-Host "Installed into $dest" -ForegroundColor Green
+            if (Test-Path -LiteralPath $dest) {
+                $link = Find-Link $dest
+                if ($link) { Write-Host "Skipped ${gf}\${part}: it holds a junction or symlink ($link); remove it by hand" -ForegroundColor Yellow; $blocked = $true; continue }
+            }
+            $mine.Add(@{ gf = $gf; part = $part; dest = $dest; addons = $addons })
+        }
+        # all parts or none: a new core next to an old part (or the reverse) would not work together
+        if ($blocked -and $mine.Count -gt 0) {
+            Write-Host "Skipped ${gf}: one of its folders can't be replaced, so none is" -ForegroundColor Yellow
+        } else {
+            foreach ($m in $mine) { $plan.Add($m) }
         }
         # a part this build doesn't make would still load there (left alone)
         $known = @("${name}_Options") + @(foreach ($m in $modules.Keys) { $modules[$m].folder }) | Select-Object -Unique
@@ -504,6 +527,22 @@ if ($Install.Count -gt 0) {
                 Write-Host "  note: ${gf} still has $f, which this build doesn't make" -ForegroundColor Yellow
             }
         }
+    }
+    if ($plan.Count -eq 0) { Write-Host "Nothing to install."; exit 0 }
+    Write-Host "Folders to replace:"
+    foreach ($p in $plan) {
+        $state = 'new'
+        if (Test-Path -LiteralPath $p.dest) { $state = 'replaced' }
+        Write-Host "  $($p.dest)  ($state)"
+    }
+
+    # then the copies
+    foreach ($p in $plan) {
+        $err = Remove-TreeSafe $p.dest
+        if ($err) { Write-Host "Skipped $($p.gf)\$($p.part): $err" -ForegroundColor Yellow; continue }
+        if (-not (Test-Path -LiteralPath $p.addons)) { New-Item -ItemType Directory -Path $p.addons -Force | Out-Null }
+        Copy-Item -LiteralPath (Join-Path $buildDir $p.part) -Destination $p.dest -Recurse
+        Write-Host "Installed into $($p.dest)" -ForegroundColor Green
     }
 }
 exit 0
