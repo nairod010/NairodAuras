@@ -654,30 +654,16 @@ end
 -- and refreshes the controls. The -/%/+ group in the top bar, the slider and Ctrl + mouse wheel use it.
 ----------------------------------------------------------------------------
 local SCALE_MIN, SCALE_MAX, SCALE_STEP = 0.5, 2.0, 0.05
-local function ScaleFit()
-    local fit = math.min(UIParent:GetWidth() / WIN_W, UIParent:GetHeight() / WIN_H)
-    return math.max(SCALE_MIN, math.floor(fit * 20 + 0.0001) / 20)
-end
 -- fromBuild: the saved value is only clamped to the range (a screen that fits less shows it smaller
 -- for now, without changing what was saved)
 function O.SetScale(v, fromBuild)
     v = tonumber(v) or 1
     v = math.max(SCALE_MIN, math.min(SCALE_MAX, math.floor(v * 20 + 0.5) / 20))
-    local shown = math.min(v, ScaleFit())
+    local shown = UI.FitScale(WIN_W, WIN_H, v, 0, 0, SCALE_STEP)
     if not fromBuild then v = shown end
     NS.acct.optScale = v
     if not win then return end
-    local old = win:GetScale()
-    local cx, cy = win:GetCenter()
-    win:SetScale(shown)
-    if cx and cy and old and old > 0 then
-        local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
-        local hw, hh = win:GetWidth() * shown / 2, win:GetHeight() * shown / 2
-        local ux = math.max(hw, math.min(sw - hw, cx * old))
-        local uy = math.max(hh, math.min(sh - hh, cy * old))
-        win:ClearAllPoints()
-        win:SetPoint("CENTER", UIParent, "BOTTOMLEFT", ux / shown, uy / shown)
-    end
+    UI.FitWindow(win, v, { w = WIN_W, h = WIN_H, step = SCALE_STEP, keepOnScreen = true })
     if win:IsShown() then UI.RefreshAll() end
 end
 -- Ctrl + wheel steps the scale by one notch
