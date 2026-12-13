@@ -46,8 +46,8 @@
   lines that index a part's NS table (NS.Options.Open()) without a guard on
   the same line (a rough regex: it lists file:line to look at, it never fails);
   a settings-writes scan of the part files (writes to saved settings that do
-  not go through NS.Set / NS.SetEach / NS.Edit, Core/Settings.lua; warnings for
-  now, file:line each, rules in the code below).
+  not go through NS.Set / NS.SetEach / NS.Edit, Core/Settings.lua; an error,
+  file:line each, rules in the code below).
   A part's NS tables are not listed by hand: they are read from the part's own
   files, every line that starts with "NS.<Name> =" (UIKit's NS.UI, Options'
   NS.Options, ...), so the list follows the .toc markers and can't go stale.
@@ -374,7 +374,7 @@ if ($blockNames.Count -gt 0 -and $partApis.Count -eq 0) {
 
 # settings-writes scan (T-357, plan T-354): only the core writes MyAuraBarsDB (arch.ownership); the
 # part writes through NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua). A rough, line-based scan of
-# the part files (warnings only for now; it becomes an error once the part is converted):
+# the part files (an error since T-360):
 #   1. a write to NS.db... / NS.acct... (assignment, table.insert / table.remove / tinsert / tremove / wipe);
 #   2. a write whose target starts with a getter call: Style().x = v, NS.StyleOf(gid)[k] = v, R()[t][k] = v;
 #   3. a write through a local bound to a getter or to NS.db / NS.acct (local c = Sel() ... c.x = v),
@@ -476,7 +476,9 @@ if ($blockNames.Count -gt 0) {
             if ($hit) { $settingsHits.Add("${k}:$($n + 1) ($hit): $($raw.Trim())") }
         }
     }
-    $settingsNote = "$($settingsHits.Count) direct saved-setting write(s) in the options part (warnings until the part writes through NS.Set)"
+    $settingsNote = "$($settingsHits.Count) direct saved-setting writes in the options part"
+    # (T-360) an error since the part writes through NS.Set / NS.SetEach / NS.Edit everywhere
+    if ($settingsHits.Count -gt 0) { $errors.Add("$($settingsHits.Count) direct saved-setting write(s) in the options part: use NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua), or add '-- settings-ok: <reason>' for a frame table") }
 }
 
 Write-Host "Check $Toc"

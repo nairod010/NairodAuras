@@ -32,7 +32,7 @@ local SNAP = 8
 
 -- what the position half hands to the window
 local K = U.shared
-local Grp, Frames, Placed, ApplyAll = K.Grp, K.Frames, K.Placed, K.ApplyAll
+local Grp, Frames, Placed = K.Grp, K.Frames, K.Placed
 local Capture, Commit, CheckSession, FlushNudge = K.Capture, K.Commit, K.CheckSession, K.FlushNudge
 local PointXY, RectUI, EffectiveGroup = K.PointXY, K.RectUI, K.EffectiveGroup
 local Settings = U.Settings
@@ -237,9 +237,7 @@ local function StartDrag(m)
         guides[2]:Hide()
         if gx then Guide(1, true, gx) end
         if gy then Guide(2, false, gy) end
-        g.pos.x = math.floor(d.px + mx + sx + 0.5)
-        g.pos.y = math.floor(d.py + my + sy + 0.5)
-        ApplyAll()
+        U.DragTo(gid, math.floor(d.px + mx + sx + 0.5), math.floor(d.py + my + sy + 0.5))   -- (core: writes pos and applies at once)
         U.RefreshMover(gid)
     end)
 end
@@ -513,8 +511,8 @@ local function GrowMenu(root, gid)
     if U.extra[gid] then return end
     local s = NS.StyleOf(gid)
     local function Set(k, v)
-        s[k] = v
-        NS.Display.StyleAll()
+        NS.Set(s, k, v, "style")
+        NS.FlushSettings()      -- U.Refresh reads the frames: the redraw runs first (as the old StyleAll)
         U.Refresh()
     end
     local sub = root:CreateButton("Grow")
