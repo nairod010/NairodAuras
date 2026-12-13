@@ -1,5 +1,6 @@
 -- Core: saved settings, per-spec bar lists, events and the slash command.
 local ADDON, NS = ...
+NS.ADDON = ADDON                                 -- (T-347) the core addon's name, always "My_Aura_Bars": the options part reads the version through it
 
 NS.TITLE = "|cff4fc3f7NairodCDM|r"
 

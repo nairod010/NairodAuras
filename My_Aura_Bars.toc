@@ -4,6 +4,8 @@
 ## Version: 1.42.0
 ## SavedVariables: MyAuraBarsDB
 ## OptionalDeps: LibSharedMedia-3.0, SharedMedia
+## AllowAddOnTableAccess: 1
+## X-Module-Options: My_Aura_Bars_Options, LoadOnDemand
 
 # Core
 Core\Core.lua
@@ -27,23 +29,29 @@ Sources\Items.lua
 Sources\Talents.lua
 # Render
 Render\Bars.lua
-# UI and standalone bars
-UI\UIKit.lua
-UI\Unlock.lua
+# Standalone bars
 Features\Resources.lua
 Features\DoomWinds.lua
 Features\Dominion.lua
 Features\ResourceChoices.lua
 Features\Castbars.lua
-UI\Preview.lua
-UI\StyleDesigner.lua
+# Data the options and the core share (no frames)
 UI\Looks.lua
 UI\Styles.lua
-UI\LookPicker.lua
 UI\Layouts.lua
-UI\Options.lua
-UI\Welcome.lua
-UI\Profiles.lua
+# Settings page, compartment, minimap button
 UI\Launcher.lua
 # Debug
 Debug\Probe.lua
+# The options window: its own addon in a build (LoadOnDemand), the last files here
+#@module Options
+UI\OptionsBridge.lua
+UI\UIKit.lua
+UI\Unlock.lua
+UI\Preview.lua
+UI\StyleDesigner.lua
+UI\LookPicker.lua
+UI\Options.lua
+UI\Welcome.lua
+UI\Profiles.lua
+#@end
