@@ -369,6 +369,7 @@ local function LayoutCastObj(o, s)
     o.latency:SetVertexColor(unpack(s.latencyColor))
 
     SetFont(o.name, s, s.nameSize)
+    o.fitCur = nil          -- (T-465) the layout set the base size: ApplyName's remembered size is not on the text any more
     SetFont(o.time, s, s.timerSize)
     SetFont(o.lat, s, math.max(7, math.floor(s.timerSize * 0.75 + 0.5)))
     o.name:SetTextColor(unpack(s.nameColor))
@@ -449,7 +450,12 @@ local function ApplyName(o, s, text)
         local key = type(text) == "string" and text or nil
         local known = key and memo[key]
         if known then
-            SetFont(o.name, s, known)
+            -- (T-465) o.fitCur is the size this function last set (cleared where the layout sets the base size):
+            -- the same size again is not written
+            if o.fitCur ~= known then
+                SetFont(o.name, s, known)
+                o.fitCur = known
+            end
             return
         end
         local size = s.nameSize
@@ -458,6 +464,7 @@ local function ApplyName(o, s, text)
             size = size - 1
             SetFont(o.name, s, size)
         end
+        o.fitCur = size
         if key then
             if o.fitN >= FIT_MAX then wipe(memo) o.fitN = 0 end
             memo[key] = size
@@ -919,10 +926,23 @@ end
 -- T-390: how many times the game was asked for the GCD (a plain counter; /mab perf start window)
 CB.gcdReads = 0
 
-local function GCDInfo()
+-- (T-465 K2) why each read happened, and whether the answer's times were plain: plain counters, printed by
+-- /mab perf (Debug/Probe.lua, the window's difference).
+--   idle         StartGCD, no GCD known (or one with no plain times to compare)
+--   window       StartGCD, a known plain GCD within GCD_SKIP of its end or past it
+--   secretStart  StartGCD, a GCD with secret times and the poll interval passed
+--   tickEnd      GCDTick, a plain GCD's end came
+--   poll         GCDTick, a secret-times GCD looked at again (GCD_POLL)
+--   plain / secret  the answer's start and duration were / were not plain numbers
+CB.gcdWhy = { idle = 0, window = 0, secretStart = 0, tickEnd = 0, poll = 0, plain = 0, secret = 0 }
+
+local function GCDInfo(cause)
     CB.gcdReads = CB.gcdReads + 1
+    local why = CB.gcdWhy
+    why[cause] = why[cause] + 1
     local ok, info = pcall(C_Spell.GetSpellCooldown, GCD_SPELL)
     if not (ok and type(info) == "table") then return false end
+    if not issecret(info.startTime) and not issecret(info.duration) then why.plain = why.plain + 1 else why.secret = why.secret + 1 end
     local active = info.isActive
     if issecret(active) then active = nil end
     if active == nil and Num(info.duration) then active = info.duration > 0 end
@@ -1004,7 +1024,7 @@ local function GCDTick()
         return CB.StartGCD()
     end
     G.nextRead = now + GCD_POLL
-    local active, info = GCDInfo()
+    local active, info = GCDInfo((G.plain and G.start) and "tickEnd" or "poll")
     if not active then
         G.active = false
         G.start, G.dur = nil, nil
@@ -1082,29 +1102,39 @@ function CB.CastSyncGCD()
 end
 
 function CB.StartGCD()
-    local s = DB().gcd
-    if not s.enabled then return end
-    BuildGCD()
     -- T-404: UNIT_SPELLCAST_SUCCEEDED and SPELL_UPDATE_COOLDOWN come ~20 times a second, often
     -- several in one frame. No repeat work for the same GCD:
     --  * once a GCD has started this frame, later calls in the frame stop here (GetTime, plain);
     --  * secret times while one runs: no read before GCD_POLL (T-390 limit); G.restart asks the
     --    tick to start over at its next read, so a GCD that began meanwhile is not missed;
     --  * plain times: the read is compared with G.start / G.dur, only when every value is plain.
+    -- (T-465 K1) These early-outs only look at our own plain fields (G.active is set only after the GCD bar was
+    -- built and enabled), so they run first: most calls (1619 of 2282 in one window) end here with no DB() and
+    -- no BuildGCD(). The decisions are the ones that came after them before.
     local now = GetTime()
-    if G.active and G.startedAt == now then return end
-    if G.active and not G.plain and G.nextRead and now < G.nextRead then
-        G.restart = true
-        return
+    if G.active then
+        if G.startedAt == now then return end
+        if not G.plain and G.nextRead and now < G.nextRead then
+            G.restart = true
+            return
+        end
+        -- (T-432) a plain GCD that is known and still running (not within GCD_SKIP of its end): no read. A
+        -- new GCD cannot start before it ends (an off-GCD spell starts none; a queued spell starts its GCD
+        -- at the end of this one, and its events come within GCD_SKIP of the end or after it, where the
+        -- read below runs). The wake at G.start + G.dur reads again at the end (GCDTick). What the read
+        -- would have caught inside the window: a GCD the game changes while it runs (reset or cut), which
+        -- the old read saw only as "not the same" and restarted; that shows at the next end now.
+        if G.plain and G.start and G.dur and now < G.start + G.dur - GCD_SKIP then return end
     end
-    -- (T-432) a plain GCD that is known and still running (not within GCD_SKIP of its end): no read. A
-    -- new GCD cannot start before it ends (an off-GCD spell starts none; a queued spell starts its GCD
-    -- at the end of this one, and its events come within GCD_SKIP of the end or after it, where the
-    -- read below runs). The wake at G.start + G.dur reads again at the end (GCDTick). What the read
-    -- would have caught inside the window: a GCD the game changes while it runs (reset or cut), which
-    -- the old read saw only as "not the same" and restarted; that shows at the next end now.
-    if G.active and G.plain and G.start and G.dur and now < G.start + G.dur - GCD_SKIP then return end
-    local active, info = GCDInfo()
+    local s = DB().gcd
+    if not s.enabled then return end
+    BuildGCD()
+    local cause = "idle"
+    if G.active then
+        if not G.plain then cause = "secretStart"
+        elseif G.start and G.dur then cause = "window" end
+    end
+    local active, info = GCDInfo(cause)
     if not active then return end
     if G.active and G.plain and G.start and G.dur and Num(info.startTime) and Num(info.duration)
         and info.startTime == G.start and info.duration == G.dur then

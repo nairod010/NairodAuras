@@ -266,6 +266,21 @@ end
 -- The memory is in bar.cdSigState ("cd" | "ready"), cdSigId, cdSigStart, cdSigLen, cdSigCfg,
 -- cdSigSwap; bar.cdEnd is the plain end time of a running cooldown (the sweep's schedule).
 local soft = false
+-- (T-465 P-B) why the pass that is running was made, for /mab perf's count of secret feeds by pass: "forced" (a
+-- direct C.UpdateAll() or UpdateBar), "ids", "uncertain", "charges", "override", "follow", "sweep", "safety". Set by
+-- the caller before UpdateAll (C.Flush, C.Sweep), put back to "forced" when the pass ends. A plain string.
+local passWhy = "forced"
+-- (T-468) the event that started the pass, for /mab perf's worst pass: evLast / evN are the last event name and the
+-- number of events since the last flush (set in C.OnEvent while prof is set); C.Flush hands them to the pass as
+-- passEv / passEvN, which UpdateAll reads and clears. Plain strings and numbers only.
+local evLast, evN = nil, 0
+local passEv, passEvN = nil, 0
+-- a secret feed, counted for the window (prof only; the keys are the fixed strings above, set in Debug/Probe.lua)
+local function CountSecretFeed(p)
+    local sf = p.sf
+    local n = sf and sf[passWhy]
+    if n then sf[passWhy] = n + 1 end
+end
 
 -- (T-459) PlainNum and SwapKey were helper functions; both are inline now (see Check and UpdateBar). The
 -- swap key is the swapped / replaced flags as one number: (swapped and 2 or 0) + (replaced and 1 or 0), a
@@ -329,7 +344,7 @@ local function Check(bar, id, test, swapKey)
                     bar:FeedCooldown(dur, cst, cln)
                     if p then
                         p.feeds = p.feeds + (dps() - t0)
-                        if cplain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 end
+                        if cplain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
                     end
                     NoteFeed(bar, id, cst, cln, cplain)
                 end
@@ -363,7 +378,7 @@ local function Check(bar, id, test, swapKey)
                 bar:FeedCooldown(dur, st, ln)
                 if p then
                     p.feeds = p.feeds + (dps() - t0)
-                    if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 end
+                    if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
                 end
                 if plain then
                     bar.cdSigState, bar.cdSigId, bar.cdSigStart, bar.cdSigLen = "cd", id, st, ln
@@ -691,9 +706,17 @@ function C.UpdateAll(mode, selective)
     C.updates = C.updates + 1
     local p = prof
     local tStart = p and dps()
+    -- (T-468) the worst single pass of a /mab perf window: the counters at the start, so the end can say what this
+    -- pass alone spent (plain numbers), the longest single bar read, and the heap at the start
+    local b0, r0, nr0, f0, sw0, nv0, fp0, fs0, kb0, rx0
+    local longMs, longBar, longRes = 0, nil, nil
+    if p then
+        b0, r0, nr0, f0, sw0, nv0, fp0, fs0 = p.bars, p.reads, p.nreads, p.feeds, p.swap, p.nov, p.fplain, p.fsecret
+        kb0 = collectgarbage("count")
+    end
     if stale or mode == nil then
         Reindex()
-        if p then p.reindex = p.reindex + (dps() - tStart) end
+        if p then rx0 = dps() - tStart p.reindex = p.reindex + rx0 end
     end
     soft = mode ~= nil
     -- (T-459) the memos are emptied at the end of every pass; only a pass that was cut short by an error
@@ -732,7 +755,9 @@ function C.UpdateAll(mode, selective)
                 -- (M1) the whole of the bar's read, for the split of the pass's rest
                 local t0 = dps()
                 ok, res = pcall(C.UpdateBar, bar)
-                p.body = p.body + (dps() - t0)
+                local dt = dps() - t0
+                p.body = p.body + dt
+                if dt > longMs then longMs, longBar, longRes = dt, bar, res end
             else
                 ok, res = pcall(C.UpdateBar, bar)
             end
@@ -748,11 +773,40 @@ function C.UpdateAll(mode, selective)
     wipe(cdMemo)
     wipe(chMemo)
     soft = false
+    local why, evName, evCount = passWhy, passEv, passEvN
+    passWhy = "forced"      -- (T-465) the next pass says again what it is for
+    passEv, passEvN = nil, 0
     if need then ArmSweep() end
     if p then
+        local ms = dps() - tStart
         p.passes = p.passes + 1
-        p.total = p.total + (dps() - tStart)
+        p.total = p.total + ms
         p.nbars = p.nbars + #C.bars
+        local w = p.worst
+        if w and ms > w.ms then
+            -- (T-468) a new worst single pass: kept as plain numbers and our own strings (the event's name is the
+            -- game's plain string; the spell is the bar's own configured id, a plain number)
+            w.ms, w.why, w.mode = ms, why, mode or "all"
+            w.ev, w.evN = evName or "", evCount
+            w.combat = InCombatLockdown() and true or false
+            w.bars, w.nbars = p.bars - b0, #C.bars
+            w.reads, w.nreads = p.reads - r0, p.nreads - nr0
+            w.feeds, w.swap, w.nov = p.feeds - f0, p.swap - sw0, p.nov - nv0
+            w.fplain, w.fsecret = p.fplain - fp0, p.fsecret - fs0
+            w.reindex = rx0 or 0
+            w.kb = collectgarbage("count") - kb0
+            w.longMs = longMs
+            local id = longBar and longBar.cfg and C.SpellOf(longBar.cfg)
+            w.longId = (type(id) == "number" and not issecret(id)) and id or 0
+            w.longRes = longRes or "none"
+            w.longOv = longBar and longBar.cdOv ~= nil or false
+            w.longCh = longBar and longBar.cdCharges == true or false
+            w.caller = ""
+            if mode == nil and debugstack then
+                local okS, s = pcall(debugstack, 2, 1, 0)
+                if okS and type(s) == "string" then w.caller = s:sub(1, 160) end
+            end
+        end
     end
 end
 
@@ -847,12 +901,32 @@ local function FlushScript()
 end
 
 function C.OnEvent(_, event, spellID, baseSpellID, category)
+    if prof then evLast, evN = event, evN + 1 end
     if event == "SPELL_UPDATE_COOLDOWN" then
         -- the plain flags first: asked of a possibly secret payload before anything else
         local named = not issecret(spellID) and type(spellID) == "number"
         if named then AddId(spellID) end
         if not issecret(baseSpellID) then AddId(baseSpellID) end
-        if not named or issecret(category) or category ~= nil then uncertain = true end
+        if not named or issecret(category) or category ~= nil then
+            uncertain = true
+            local p = prof
+            if p then
+                -- (T-465 P-B) why it is uncertain: no plain spell, a secret category, or a plain one (its value
+                -- counted, plain numbers only as keys, at most 16 different ones)
+                if not named then
+                    p.unamed = p.unamed + 1
+                elseif issecret(category) then
+                    p.usecret = p.usecret + 1
+                else
+                    p.uplain = p.uplain + 1
+                    if type(category) == "number" then
+                        local cc = p.ucat
+                        local n = cc[category]
+                        if n then cc[category] = n + 1 elseif p.ucatN < 16 then cc[category] = 1 p.ucatN = p.ucatN + 1 end
+                    end
+                end
+            end
+        end
     elseif event == "SPELL_UPDATE_CHARGES" then
         chargesSeen = true
     elseif event == "SPELL_UPDATE_ICON" or event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" then
@@ -893,6 +967,7 @@ end
 -- the event burst's pass(es): one per frame, however many events came
 function C.Flush()
     if dirty or idsDirty or uncertain or chargesSeen or overrideSeen then
+        passEv, passEvN = evLast, evN       -- (T-468) read by the pass below
         local all, charges, unc, ovr, ids = dirty, chargesSeen, uncertain, overrideSeen, idsDirty
         dirty, chargesSeen, uncertain, overrideSeen, idsDirty = false, false, false, false, false
         -- (T-445) a charges event: a spell's charges may have appeared or gone, so "no charges" is asked again
@@ -902,6 +977,7 @@ function C.Flush()
             C.event = charges and "SPELL_UPDATE_CHARGES" or nil
             if all then
                 K.forced = K.forced + 1
+                passWhy = "forced"
                 C.UpdateAll("soft")
             else
                 if stale then Reindex() end
@@ -911,7 +987,11 @@ function C.Flush()
                 for _, bar in ipairs(C.bars) do
                     if Wants(bar) then want = true break end
                 end
-                if want then C.UpdateAll("soft", true) end
+                if want then
+                    -- (T-465 P-B) what the pass is counted as: the most uncertain reason first
+                    passWhy = unc and "uncertain" or (charges and "charges") or (ovr and "override") or "ids"
+                    C.UpdateAll("soft", true)
+                end
                 selRunning, selCharges, selWide = false, false, false
                 if ids then K.ids = K.ids + 1 end
                 if unc then K.uncertain = K.uncertain + 1 followUp = true uncertainAt = GetTime() end
@@ -922,6 +1002,7 @@ function C.Flush()
         end
         wipe(passIds)
     end
+    evLast, evN, passEv, passEvN = nil, 0, nil, 0
     -- an uncertain event left a follow-up: the sweep does it in about 0.5 s
     if followUp then ArmSweep() end
 end
@@ -936,6 +1017,7 @@ function C.Sweep(now)
         safetyAt = nil
         if #C.bars > 0 then
             C.causes.followup = C.causes.followup + 1
+            passWhy = "follow"
             C.UpdateAll("follow")
         end
         Wake():At(now + 0.5)
@@ -964,9 +1046,11 @@ function C.Sweep(now)
         safetyAt = now + SAFETY
         stale = true
         C.causes.safety = C.causes.safety + 1
+        passWhy = "safety"
         C.UpdateAll("soft")
     elseif due then
         C.causes.sweep = C.causes.sweep + 1
+        passWhy = "sweep"
         C.UpdateAll("sweep")
     end
     -- a bar is still recovering (or swap-gated): look again in 0.5 s

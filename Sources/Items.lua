@@ -14,9 +14,14 @@ NS.Items = I
 
 local issecret = issecretvalue or function() return false end
 local function Readable(v) return not issecret(v) end
+-- (T-465) the built-ins the pass uses, as upvalues; C_Container / C_Item stay the tables themselves (a hook on a
+-- field is still seen)
+local pcall, ipairs, type, wipe, GetTime = pcall, ipairs, type, wipe, GetTime
+local C_Item = C_Item
 
 I.bars = {}
 I.state = setmetatable({}, { __mode = "k" })
+local state = I.state       -- (T-465) the same table (made once, never replaced)
 I.SLOTS = { [13] = "Trinket 1", [14] = "Trinket 2" }
 
 -- (T-427) the events are registered only while there are item bars (SyncEvents, below)
@@ -31,12 +36,22 @@ function I.Add(bar)
     SyncEvents()
 end
 
+-- (T-465) what is worn in a slot, kept per slot (slotItem[slot] = the plain item id, or false for an empty
+-- slot; a secret answer is never kept). Only a worn item changes it, and that comes with
+-- PLAYER_EQUIPMENT_CHANGED; the cache is emptied there, on login and bag events (I.OnEvent: every event that sets
+-- countDue) and by a forced pass (I.UpdateAll with no argument), so the next read asks the game again.
+local slotItem = {}
+
 -- the item a bar follows now
 function I.ItemOf(cfg)
-    if cfg.slot then
-        local id = GetInventoryItemID("player", cfg.slot)
-        if Readable(id) then return id end
-        return nil
+    local slot = cfg.slot
+    if slot then
+        local c = slotItem[slot]
+        if c ~= nil then return c or nil end
+        local id = GetInventoryItemID("player", slot)
+        if issecret(id) then return nil end        -- never kept: asked again next time
+        slotItem[slot] = id or false
+        return id
     end
     return cfg.itemID
 end
@@ -89,7 +104,8 @@ function I.UpdateBar(bar)
 
     local ok, start, duration, enabled = pcall(C_Item.GetItemCooldown, id)
     if not ok then start, duration, enabled = nil, nil, nil end
-    local running = Readable(start) and Readable(duration) and type(start) == "number" and type(duration) == "number"
+    -- (T-465) Readable(start) and Readable(duration), inline: both secrecy checks before either type test
+    local running = not issecret(start) and not issecret(duration) and type(start) == "number" and type(duration) == "number"
         and start > 0 and duration > 1.5 and enabled ~= false and enabled ~= 0
     local res, fed
     if running then
@@ -129,7 +145,7 @@ end
 -- Is a bar worth looking at in the sweep? A running cooldown with a plain end only once that
 -- time has come.
 local function Due(bar, now)
-    if I.state[bar] ~= "cooldown" then return false end
+    if state[bar] ~= "cooldown" then return false end
     local e = bar.itEnd
     return e == nil or now >= e
 end
@@ -145,16 +161,21 @@ local PASS_GAP = 0.5
 I.causes = { events = 0, spell = 0, late = 0, sweep = 0 }
 
 function I.UpdateAll(mode)
-    passAt = GetTime()
+    local tNow = GetTime()
+    passAt = tNow
     soft = mode ~= nil
-    local now = mode == "sweep" and GetTime() or nil
+    local now = mode == "sweep" and tNow or nil
+    if mode == nil then wipe(slotItem) end      -- (T-465) a forced pass asks what is worn again
     local need = false      -- (T-427) an item is left on cooldown: the sweep must run
-    for _, bar in ipairs(I.bars) do
+    local bars = I.bars
+    for i = 1, #bars do
+        local bar = bars[i]
+        if not bar then break end
         if mode == nil then bar.itSigState = nil end
         if not now or Due(bar, now) then
             local ok, res = pcall(I.UpdateBar, bar)
-            if ok then I.state[bar] = res else NS.Error("item " .. tostring(I.ItemOf(bar.cfg)), res) end
-            if I.state[bar] == "cooldown" then need = true end
+            if ok then state[bar] = res else NS.Error("item " .. tostring(I.ItemOf(bar.cfg)), res) end
+            if state[bar] == "cooldown" then need = true end
         end
     end
     soft = false
@@ -224,7 +245,10 @@ function I.OnEvent(_, event)
         I.causes.spell = I.causes.spell + 1
     else
         I.causes.events = I.causes.events + 1
-        if event ~= "BAG_UPDATE_COOLDOWN" then countDue = true end
+        if event ~= "BAG_UPDATE_COOLDOWN" then
+            countDue = true
+            wipe(slotItem)      -- (T-465) equipment, login, bags: what is worn is asked again
+        end
     end
     dirty = true
     if not armed then
@@ -268,7 +292,7 @@ function I.Sweep(now)
     end
     local any, due = false, false
     for _, bar in ipairs(I.bars) do
-        if I.state[bar] == "cooldown" then
+        if state[bar] == "cooldown" then
             any = true
             if Due(bar, now) then due = true break end
         end

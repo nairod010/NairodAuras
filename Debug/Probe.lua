@@ -1068,7 +1068,23 @@ local function StartTiming(mode)
     T.cost = TimerCost()
     -- (T-413) the cooldown pass split (plain numbers added up inside Cooldowns.lua while this is set) and
     -- the causes counters at the start (the window prints the difference)
-    T.cdp = { reindex = 0, reads = 0, nreads = 0, feeds = 0, bars = 0, nbars = 0, passes = 0, total = 0, fplain = 0, fsecret = 0, fskip = 0, swap = 0, body = 0, nov = 0 }
+    T.cdp = { reindex = 0, reads = 0, nreads = 0, feeds = 0, bars = 0, nbars = 0, passes = 0, total = 0, fplain = 0, fsecret = 0, fskip = 0, swap = 0, body = 0, nov = 0,
+        -- (T-465 P-B) secret feeds by the pass they ran in; why an event was uncertain (unnamed / secret category / plain
+        -- category, with the plain category values counted in ucat, ucatN of them)
+        sf = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, follow = 0, sweep = 0, safety = 0 },
+        unamed = 0, usecret = 0, uplain = 0, ucat = {}, ucatN = 0,
+        -- (T-468) the worst single Cooldowns.UpdateAll of the window (every field set by Cooldowns.lua when a pass beats ms)
+        worst = { ms = 0, why = "", mode = "", ev = "", evN = 0, combat = false, bars = 0, nbars = 0, reads = 0, nreads = 0,
+            feeds = 0, swap = 0, nov = 0, fplain = 0, fsecret = 0, reindex = 0, kb = 0, longMs = 0, longId = 0,
+            longRes = "", longOv = false, longCh = false, caller = "" } }
+    -- (T-465 P-A) the Items pass causes and the GCD read causes at the start (the window prints the difference)
+    T.itcause0, T.gcdwhy0 = {}, {}
+    if NS.Items and type(NS.Items.causes) == "table" then
+        for k, v in pairs(NS.Items.causes) do T.itcause0[k] = v end
+    end
+    if NS.Castbars and type(NS.Castbars.gcdWhy) == "table" then
+        for k, v in pairs(NS.Castbars.gcdWhy) do T.gcdwhy0[k] = v end
+    end
     T.cdcause0 = {}
     local CDm = NS.Cooldowns
     if CDm and type(CDm.causes) == "table" then
@@ -1208,6 +1224,10 @@ local function WindowNow()
         causes = CD and type(CD.causes) == "table" and { forced = CD.causes.forced, ids = CD.causes.ids, uncertain = CD.causes.uncertain,
             charges = CD.causes.charges, override = CD.causes.override, followup = CD.causes.followup,
             safety = CD.causes.safety, sweep = CD.causes.sweep } or nil,
+        itcauses = NS.Items and type(NS.Items.causes) == "table" and { events = NS.Items.causes.events, spell = NS.Items.causes.spell,
+            late = NS.Items.causes.late, sweep = NS.Items.causes.sweep } or nil,
+        gcdwhy = CB and type(CB.gcdWhy) == "table" and { idle = CB.gcdWhy.idle, window = CB.gcdWhy.window, secretStart = CB.gcdWhy.secretStart,
+            tickEnd = CB.gcdWhy.tickEnd, poll = CB.gcdWhy.poll, plain = CB.gcdWhy.plain, secret = CB.gcdWhy.secret } or nil,
     }
 end
 
@@ -1301,9 +1321,49 @@ local function PrintWindow(print, now)
         else
             print("  cooldown passes: none in the window")
         end
+        -- (T-468) the single worst pass: what it was for, where it ran, what it spent its time on
+        local w = cp.worst
+        if w and w.ms > 0 then
+            print(string.format("  worst cooldown pass: %.3f ms, %s, %s pass (mode %s), started by %s%s",
+                w.ms, w.combat and "in combat" or "out of combat", w.why, w.mode,
+                w.ev ~= "" and (w.ev .. " (" .. w.evN .. " events in the frame)") or "no event (timer or a direct call)",
+                w.caller ~= "" and ("; called from " .. w.caller:gsub("%s+", " ")) or ""))
+            print(string.format("    bars read %d of %d (override bars %d); game reads %.3f ms in %d calls; bar feeds %.3f ms (plain %d, secret %d); reindex %.3f ms; swap test %.3f ms; rest %.3f ms; heap %+.1f KB (a drop is a GC step)",
+                w.bars, w.nbars, w.nov, w.reads, w.nreads, w.feeds, w.fplain, w.fsecret, w.reindex, w.swap,
+                w.ms - w.reads - w.feeds - w.reindex - w.swap, w.kb))
+            print(string.format("    longest bar: spell %d, %.3f ms, answered %s%s%s",
+                w.longId, w.longMs, w.longRes, w.longOv and ", override bar" or "", w.longCh and ", charges" or ""))
+        end
         -- (T-415) were the start / length of the fed cooldowns readable: only a plain one can be skipped
         print(string.format("  cooldown feeds: plain %d, secret %d, skipped (T-456: same spell, start and length, bar still fed) %d",
             cp.fplain or 0, cp.fsecret or 0, cp.fskip or 0))
+        -- (T-465 P-B) the secret feeds by the pass they ran in, and why the uncertain events were uncertain
+        if cp.sf then
+            local order, parts = { "forced", "ids", "uncertain", "charges", "override", "follow", "sweep", "safety" }, {}
+            for _, k in ipairs(order) do parts[#parts + 1] = k .. " " .. tostring(cp.sf[k] or 0) end
+            print("  secret cooldown feeds by pass: " .. table.concat(parts, ", "))
+            local keys = {}
+            for v in pairs(cp.ucat or {}) do keys[#keys + 1] = v end
+            table.sort(keys, function(a, b) return (cp.ucat[a] or 0) > (cp.ucat[b] or 0) end)
+            local tops = {}
+            for i = 1, math.min(5, #keys) do tops[#tops + 1] = string.format("%s x%d", tostring(keys[i]), cp.ucat[keys[i]]) end
+            print(string.format("  uncertain cooldown events: unnamed %d, secret category %d, plain category %d%s",
+                cp.unamed or 0, cp.usecret or 0, cp.uplain or 0, #tops > 0 and ("; top categories: " .. table.concat(tops, ", ")) or ""))
+        end
+    end
+    -- (T-465 P-A) the Items pass causes and the GCD reads by cause, the window's difference
+    if now.itcauses then
+        local parts = {}
+        for _, k in ipairs({ "events", "spell", "late", "sweep" }) do
+            parts[#parts + 1] = k .. " " .. tostring((now.itcauses[k] or 0) - (T.itcause0[k] or 0))
+        end
+        print("  Items pass causes: " .. table.concat(parts, ", "))
+    end
+    if now.gcdwhy then
+        local g, g0 = now.gcdwhy, T.gcdwhy0
+        local function D(k) return (g[k] or 0) - (g0[k] or 0) end
+        print(string.format("  GCD reads by cause: StartGCD idle %d, StartGCD inside GCD_SKIP / past the end %d, StartGCD secret times %d, GCDTick end %d, secret polls %d; answers plain %d, secret %d",
+            D("idle"), D("window"), D("secretStart"), D("tickEnd"), D("poll"), D("plain"), D("secret")))
     end
     -- (T-450 P2) Bar:FeedCooldown's duration object: does a re-feed bring the same object back (by reference)?
     if T.p2on then
