@@ -21,10 +21,12 @@ A.UNITS = { target = true, player = true }
 A.bars = { target = {}, player = {} }
 A.state = {}   -- bar -> last result: "up" | "down" | "blocked"
 
+local SyncEvents     -- (T-452) defined with the event frame below
 function A.Clear()
     wipe(A.bars.target)
     wipe(A.bars.player)
     wipe(A.state)
+    SyncEvents()
 end
 
 -- Whether the Blizzard aura container can show this spell's debuff on you in
@@ -43,6 +45,7 @@ function A.Add(bar)
     if source == "selfdebuff" then source = "player" end
     local list = A.bars[source]
     if list then list[#list + 1] = bar end
+    SyncEvents()
 end
 
 -- Whether a readable aura belongs to the side and caster this bar wants.
@@ -319,8 +322,23 @@ local function Recheck(unit)
 end
 
 local ev = CreateFrame("Frame")
-ev:RegisterUnitEvent("UNIT_AURA", "target", "player")
-ev:RegisterEvent("PLAYER_TARGET_CHANGED")
+-- (T-452) UNIT_AURA and PLAYER_TARGET_CHANGED are registered only while there are bars that read auras
+-- (A.bars): with none, every UNIT_AURA (target and player, several a second) only ran the handler's empty
+-- test. A.Add / A.Clear call SyncEvents in the rebuild's own frame, and the rebuild runs A.UpdateAll for
+-- the new bars, so nothing is missed.
+local registered = false
+function SyncEvents()
+    local want = #A.bars.target > 0 or #A.bars.player > 0
+    if want == registered then return end
+    registered = want
+    if want then
+        ev:RegisterUnitEvent("UNIT_AURA", "target", "player")
+        ev:RegisterEvent("PLAYER_TARGET_CHANGED")
+    else
+        ev:UnregisterEvent("UNIT_AURA")
+        ev:UnregisterEvent("PLAYER_TARGET_CHANGED")
+    end
+end
 -- (T-409) the handler is A.OnEvent, looked up at each event, so /mab perf start can time it (Debug/Probe.lua)
 function A.OnEvent(_, event, unit)
     if event == "PLAYER_TARGET_CHANGED" then

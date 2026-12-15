@@ -135,6 +135,31 @@ local function EachBox()
     return list
 end
 
+-- (T-452) A container that holds nothing (no enabled aura group or slot: a group switched off, deleted, in
+-- another spec or hidden by its load rule; a measuring container of a group with no centred plan; an
+-- overlay or gate container with no slot in use) is hidden, not just made transparent: a hidden container
+-- unregisters every event the template listens to (container.template-cost). It is shown again, before
+-- its groups are set up, when it is wanted. Show / Hide only here, only on our own container frames,
+-- only out of combat (every caller is out-of-combat code: K.Apply, K.ApplyOverlays; the check is kept
+-- anyway), and never after the test switch (K.perfOff hid them for good). In combat a container that is
+-- shown stays shown and only alpha moves, as before: a container with anything in it is never hidden,
+-- so a group that can appear mid-fight (its own visibility rule, a proc) is registered all the time.
+-- holder.off is our own plain flag: true while we have it hidden.
+local function SetBoxShown(holder, want)
+    if K.perfOff or InCombatLockdown() then return end
+    local off = not want
+    if (holder.off == true) == off then return end
+    local f = holder.frame
+    if pcall(want and f.Show or f.Hide, f) then holder.off = off or nil end
+end
+
+-- how many slots / groups of a container are enabled now (our own bookkeeping, plain numbers)
+local function SlotsIn(box)
+    local n = 0
+    for _, list in pairs(box.entries) do n = n + #list end
+    return n
+end
+
 -- Whether the game's custom aura container can be used at all: tested by
 -- making the first one, not by looking for globals (those may live in
 -- Blizzard's secure environment only).
@@ -1199,6 +1224,7 @@ end
 -- Point every aura group of one container at the bars that want it.
 local function Configure(box, list)
     local f, gid, unit = box.frame, box.gid, box.unit
+    if #list > 0 then SetBoxShown(box, true) end        -- (T-452) shown before its groups are set up
     ApplyFlow(f, NS.StyleOf(gid), gid, unit)
     box.lsig = box.lsig or {}
     for i, cfg in ipairs(list) do
@@ -1225,6 +1251,7 @@ local function Configure(box, list)
         f:SetAuraGroupEnabled(key, false)
     end
     box.used = #list
+    if #list == 0 then SetBoxShown(box, false) end      -- (T-452) nothing in it: hidden, its events off
     return true
 end
 
@@ -1383,6 +1410,7 @@ end
 -- matches, it sizes both alike. Their keys are their own.
 local function ConfigureClone(cl, list)
     local f, gid, unit = cl.frame, cl.gid, cl.unit
+    if #list > 0 then SetBoxShown(cl, true) end         -- (T-452)
     ApplyFlow(f, NS.StyleOf(gid), gid, unit)
     cl.lsig = cl.lsig or {}
     for i, cfg in ipairs(list) do
@@ -1403,6 +1431,7 @@ local function ConfigureClone(cl, list)
     end
     for i = #list + 1, cl.made do f:SetAuraGroupEnabled("mab_measure_" .. i, false) end
     cl.used = #list
+    if #list == 0 then SetBoxShown(cl, false) end       -- (T-452) a clone of a group with no centred plan sleeps hidden
 end
 
 -- Configure every measuring container (spare ones sleep). Returns the groups
@@ -2668,6 +2697,7 @@ local function ApplyGates(gated)
         for i, e in ipairs(list) do
             local box = GateBox(unit, i)
             if box then
+                SetBoxShown(box, true)      -- (T-452) a gate with a bar is shown before its slot is set up
                 box.index = i
                 box.bar = e.bar
                 e.bar.swapGate = box
@@ -2681,6 +2711,7 @@ local function ApplyGates(gated)
             local box = K.gates[unit][i]
             box.entries.glow = {}
             DisableSlots(box, "glow", 1)
+            SetBoxShown(box, false)         -- (T-452) a spare gate holds nothing: hidden, its events off
         end
     end
     return assigned
@@ -2739,12 +2770,14 @@ function K.ApplyOverlays(entries)
         for _, l in pairs(kinds) do if #l > 0 then any = true end end
         local box = (any or K.ovl[unit]) and OverlayBox(unit)
         if box then
+            if any then SetBoxShown(box, true) end      -- (T-452) shown before its slots are set up
             for _, kind in ipairs(K.KINDS) do
                 local list = kinds[kind]
                 for i, e in ipairs(list) do ApplySlot(box, kind, i, e) end
                 DisableSlots(box, kind, #list + 1)
                 box.entries[kind] = list
             end
+            if not any then SetBoxShown(box, false) end -- nothing in it: hidden, its events off
         end
     end
     -- the gates last; the bars' own state is read again at once (a reused bar
@@ -2792,10 +2825,13 @@ ovlEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
 function K.OnOverlayEvent(_, event)
     if K.perfOff then return end    -- (T-422)
     if event == "PLAYER_TARGET_CHANGED" then
+        -- (T-452) a full template rebuild per container: only one that has something to show. The overlay
+        -- box needs an enabled slot (SlotsIn, our own lists); a gate needs the bar it serves (box.bar).
+        -- A box that gets its first slot / bar is configured then, which rebuilds it by itself.
         local box = K.ovl.target
-        if box then pcall(box.frame.UpdateAllAuras, box.frame) end
+        if box and SlotsIn(box) > 0 then pcall(box.frame.UpdateAllAuras, box.frame) end
         for _, gbox in ipairs(K.gates.target) do
-            pcall(gbox.frame.UpdateAllAuras, gbox.frame)
+            if gbox.bar then pcall(gbox.frame.UpdateAllAuras, gbox.frame) end
         end
     elseif K.ovlPending then
         K.ApplyOverlays(K.ovlPending)

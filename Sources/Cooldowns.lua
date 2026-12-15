@@ -27,14 +27,17 @@ local index = {}            -- [spellID] = { bar, ... } (the lists are kept and 
 local stale = true          -- the index is not what the bars are now
 local gen = 0               -- one number per Reindex: a bar's cdGen says which index it is in
 
+local SyncEvents     -- (T-452) defined with the event frame below
 function C.Clear()
     wipe(C.bars)
     for _, l in pairs(index) do wipe(l) end
     stale = true
+    SyncEvents()
 end
 function C.Add(bar)
     C.bars[#C.bars + 1] = bar
     stale = true
+    SyncEvents()
 end
 
 -- the spell whose cooldown a bar follows: the ability, not its aura
@@ -668,17 +671,30 @@ end
 local ev = CreateFrame("Frame")
 C.frame = ev   -- (T-412) read by Debug/Probe.lua
 -- pet abilities report their cooldowns with the pet bar's events
-for _, e in ipairs({ "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
+-- (T-452) registered only while cooldown bars exist (the Items pattern, T-427): C.Add / C.Clear call
+-- SyncEvents in the same frame as the rebuild, which then makes a forced pass of the new bars, so
+-- nothing an event would have said is missed. With no bar every one of these events was a wasted
+-- dispatch (the handler's first test is the bar count).
+local EVENTS = { "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
     "PET_BAR_UPDATE_COOLDOWN", "PET_BAR_UPDATE", "UNIT_PET",
     -- a swap (Darkglare's replacement) starts or ends: look at once, but only
     -- once per frame, as these come in bursts
     "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED", "SPELL_UPDATE_ICON",
     -- (T-407) what spell a bar stands for can change with talents and the spec: the index follows
-    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "PLAYER_SPECIALIZATION_CHANGED" }) do
-    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
-        -- only our own pet matters: other players' pets don't wake us
-        if e == "UNIT_PET" or e == "PLAYER_SPECIALIZATION_CHANGED" then ev:RegisterUnitEvent(e, "player")
-        else ev:RegisterEvent(e) end
+    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "PLAYER_SPECIALIZATION_CHANGED" }
+local registered = false
+function SyncEvents()
+    local want = #C.bars > 0
+    if want == registered then return end
+    registered = want
+    for _, e in ipairs(EVENTS) do
+        if not want then
+            ev:UnregisterEvent(e)
+        elseif not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
+            -- only our own pet matters: other players' pets don't wake us
+            if e == "UNIT_PET" or e == "PLAYER_SPECIALIZATION_CHANGED" then ev:RegisterUnitEvent(e, "player")
+            else ev:RegisterEvent(e) end
+        end
     end
 end
 -- T-397: every event only marks the bars dirty; the OnUpdate below runs one UpdateAll on the same

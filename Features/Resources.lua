@@ -3413,7 +3413,22 @@ end
 
 -- starts the ticker when a polled bar is shown, cancels it when none is; never two. Called where the
 -- shown state is decided (the end of R.Layout and R.ApplyShown).
+-- (T-452) UNIT_POWER_FREQUENT (several a second in combat) feeds only the class points (R.OnEvent: the other
+-- powers are filled by the ticker), so it is registered only while the class bar is shown. A bar that
+-- becomes shown is fed by the same ApplyShown / Layout that gets here, so no change is missed. Plain
+-- boolean: IsShown and the pt field.
+local powerEvent = false
+local function SyncPowerEvent()
+    local F = R.frames.class
+    local want = (F and F.pt ~= nil and F.anchor and F.anchor:IsShown()) and true or false
+    if want == powerEvent then return end
+    powerEvent = want
+    if want then ev:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")
+    else ev:UnregisterEvent("UNIT_POWER_FREQUENT") end
+end
+
 function R.SyncPoll()
+    SyncPowerEvent()
     if PollWanted() then
         if not R.pollTicker then R.pollTicker = C_Timer.NewTicker(1 / 30, PollTick) end
     elseif R.pollTicker then
@@ -3432,7 +3447,7 @@ function R.Init()
             R.UpdateClass()
         end
     end
-    ev:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")
+    -- (UNIT_POWER_FREQUENT: registered by R.SyncPoll while the class bar is shown, T-452)
     ev:RegisterUnitEvent("UNIT_MAXPOWER", "player")
     ev:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
     ev:RegisterEvent("RUNE_POWER_UPDATE")

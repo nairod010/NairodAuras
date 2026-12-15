@@ -1423,8 +1423,30 @@ local ev = CreateFrame("Frame")
 -- CB.StartGCD, which returns at once when the GCD bar is off), so they are registered only while it is
 -- enabled. Called from CB.UpdateGCD (every layout and settings change goes through it) and CB.Init.
 local gcdEvents = false
+
+-- (T-452) The cast events (14 player events) are registered only while something uses them: the cast bar
+-- (it is enabled), or the GCD bar with "instant spells only" (a cast starting or ending changes whether
+-- it is wanted). With both off, every start / stop / delayed / channel / empower / sent event was a
+-- dispatch that did nothing (CB.Start returns on a disabled cast bar). Called from CB.SyncGCDEvents, i.e.
+-- from every layout and settings change (all go through CB.Layout) and from CB.Init: the same frame.
+local CAST_EVENTS = { "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED",
+    "UNIT_SPELLCAST_DELAYED", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_UPDATE", "UNIT_SPELLCAST_CHANNEL_STOP",
+    "UNIT_SPELLCAST_EMPOWER_START", "UNIT_SPELLCAST_EMPOWER_UPDATE", "UNIT_SPELLCAST_EMPOWER_STOP",
+    "UNIT_SPELLCAST_INTERRUPTIBLE", "UNIT_SPELLCAST_NOT_INTERRUPTIBLE", "UNIT_SPELLCAST_SENT" }
+local castEvents = false
+local function SyncCastEvents()
+    local db = DB()
+    local want = db.cast.enabled == true or (db.gcd.enabled == true and db.gcd.instantOnly == true)
+    if want == castEvents then return end
+    castEvents = want
+    for _, e in ipairs(CAST_EVENTS) do
+        if want then pcall(ev.RegisterUnitEvent, ev, e, "player") else ev:UnregisterEvent(e) end
+    end
+end
+
 function CB.SyncGCDEvents()
     if not NS.db then return end
+    SyncCastEvents()
     local want = DB().gcd.enabled == true
     if want == gcdEvents then return end
     gcdEvents = want
@@ -1498,13 +1520,9 @@ function CB.Init()
         and (p.relTo == nil or p.relTo == "UIParent") then
         DB().cast.pos = { auto = true }
     end
-    for _, e in ipairs({ "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED",
-        "UNIT_SPELLCAST_DELAYED", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_UPDATE", "UNIT_SPELLCAST_CHANNEL_STOP",
-        "UNIT_SPELLCAST_EMPOWER_START", "UNIT_SPELLCAST_EMPOWER_UPDATE", "UNIT_SPELLCAST_EMPOWER_STOP",
-        "UNIT_SPELLCAST_INTERRUPTIBLE", "UNIT_SPELLCAST_NOT_INTERRUPTIBLE", "UNIT_SPELLCAST_SENT" }) do
-        pcall(ev.RegisterUnitEvent, ev, e, "player")
-    end
-    CB.SyncGCDEvents()      -- T-429: SPELL_UPDATE_COOLDOWN and UNIT_SPELLCAST_SUCCEEDED, only with the GCD bar on
+    -- (T-452) the cast events and (T-429) SPELL_UPDATE_COOLDOWN / UNIT_SPELLCAST_SUCCEEDED: registered by
+    -- what is switched on (SyncCastEvents, the GCD bar's two events)
+    CB.SyncGCDEvents()
     ev:RegisterEvent("PLAYER_ENTERING_WORLD")
     ev:RegisterEvent("PLAYER_REGEN_ENABLED")
     ev:RegisterEvent("UI_SCALE_CHANGED")
