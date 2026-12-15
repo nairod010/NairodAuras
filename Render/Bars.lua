@@ -127,9 +127,26 @@ local running, nRun, driverNext = {}, 0, 0
 function D.RunningBars() return nRun end         -- (T-411: /mab perf counts the running bars)
 local driver = CreateFrame("Frame")
 D.barDriver = driver                             -- (T-411: /mab perf reads whether its OnUpdate is on)
-local function DriverTick()
-    local now = GetTime()
-    if now < driverNext then return end
+-- (T-469) The driver sleeps between due times. driverOn: its OnUpdate is set. When a walk finds that no
+-- bar needs a frame before driverNext (every nextWork is a plain future time: a game-filled bar, an object
+-- clock, a text step), the OnUpdate comes off and one wake (NS.NewWake, a C_Timer) is armed at driverNext;
+-- it walks at the first frame at or after that time, the frame the OnUpdate's `now >= driverNext` would
+-- have picked (a whole-second text may so land one frame off). A bar that needs frames (a Lua-filled one:
+-- nextWork 0 every walk) keeps driverNext at 0, so the OnUpdate stays. Everything that lowers driverNext
+-- (RunClock, TickCache, JoinDriver) calls WakeDriver, which puts the OnUpdate back and drops the wake.
+-- Only our own plain numbers are compared here (GetTime, nextWork, driverNext).
+local SLEEP_MIN = 0.05                           -- (a shorter gap isn't worth a timer)
+local driverOn, driverWake = false, nil
+local DriverTick
+local function WakeDriver()
+    if not driverOn and nRun > 0 then
+        driverOn = true
+        driver:SetScript("OnUpdate", DriverTick)
+    end
+    if driverWake and driverWake.due then driverWake:Stop() end
+end
+
+local function Walk(now)
     driverNext = HUGE
     local m = HUGE
     -- backwards: a Tick that idles its bar (StopClock) swaps the last one into its slot, which was done already
@@ -142,6 +159,34 @@ local function DriverTick()
         end
     end
     if driverNext == HUGE then driverNext = m end    -- (0 if a bar was fed or styled meanwhile: walk again)
+    -- nothing due for a while: sleep (HUGE: nothing at all until a feed or restyle wakes the driver)
+    if nRun > 0 and driverNext > now + SLEEP_MIN then
+        driverOn = false
+        driver:SetScript("OnUpdate", nil)
+        if driverNext < HUGE then
+            if not driverWake then driverWake = NS.NewWake("bar driver", D.DriverWake) end
+            driverWake:At(driverNext)
+        end
+    elseif not driverOn and nRun > 0 then
+        driverOn = true                          -- (a walk from the wake that finds work due again: back to the OnUpdate)
+        driver:SetScript("OnUpdate", DriverTick)
+    end
+end
+
+function DriverTick()
+    local now = GetTime()
+    if now < driverNext then return end
+    Walk(now)
+end
+
+-- the wake's function (fn(now)): walk when due; a call a hair early arms again for driverNext
+function D.DriverWake(now)
+    if driverOn or nRun == 0 then return end         -- (woken or emptied meanwhile: the OnUpdate / nothing owns it)
+    if now >= driverNext then
+        Walk(now)
+    elseif driverNext < HUGE then
+        driverWake:At(driverNext)
+    end
 end
 
 -- (T-439) The game draws the time text of a duration-object clock: one C_DurationUtil text binding per bar,
@@ -206,6 +251,7 @@ function Bar:RunClock(kind, obj, start, length, ends, expires)
     self.clock = c
     self.textNext = 0                            -- a new clock writes its text on the first frame (Bar:Tick)
     self.nextWork, driverNext = 0, 0
+    WakeDriver()                                 -- (T-469) a fed bar needs the next frame
     -- a duration object: the game writes the time text (a re-feed replaces the object); anything else
     -- is ours, so the binding is off first
     if kind == "object" then
@@ -243,7 +289,11 @@ function Bar:LeaveDriver()
         running[nRun] = nil
         nRun = nRun - 1
         self.runIdx, self.tickSet = nil, false
-        if nRun == 0 then driver:SetScript("OnUpdate", nil) end
+        if nRun == 0 then
+            driverOn = false
+            driver:SetScript("OnUpdate", nil)
+            if driverWake and driverWake.due then driverWake:Stop() end   -- (T-469) an empty list: no OnUpdate and no wake
+        end
     end
 end
 
@@ -253,8 +303,9 @@ function Bar:JoinDriver()
         running[nRun] = self
         self.runIdx = nRun
         self.tickSet = true
-        if nRun == 1 then driver:SetScript("OnUpdate", DriverTick) end
+        driverNext = 0                           -- (T-469) a bar joined: the driver walks next frame
     end
+    WakeDriver()
 end
 
 function Bar:Tick()
@@ -400,6 +451,15 @@ end
 -- nothing (the icon still greys out and its text runs).
 function Bar:Swipe(dur, start, length)
     local cd = self.cd
+    -- (T-464) a swipe that is not drawn (bar groups, resource bars, hideOwnCooldown: alpha 0, swipeOn false
+    -- set by the styles) is not driven: the last feed is only kept (references, never read), and
+    -- Bar:TickCache applies it once when a restyle draws the swipe
+    if not self.swipeOn then
+        self.swStale = true
+        self.swDur, self.swStart, self.swLen = dur, start, length
+        return
+    end
+    self.swStale = nil
     if self.hideOwnCooldown then pcall(cd.Clear, cd) return end
     if (issecret(dur) or dur ~= nil) and pcall(cd.SetCooldownFromDurationObject, cd, dur) then return end
     if Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
@@ -409,6 +469,12 @@ function Bar:Swipe(dur, start, length)
 end
 
 function Bar:NoSwipe()
+    if not self.swipeOn then                     -- (T-464) not drawn: kept as "no swipe" (all nil clears it)
+        self.swStale = true
+        self.swDur, self.swStart, self.swLen = nil, nil, nil
+        return
+    end
+    self.swStale = nil
     pcall(self.cd.Clear, self.cd)
 end
 
@@ -445,6 +511,7 @@ function Bar:FeedIdle()
     self.timerOn, self.fillGame = false, false
     -- (T-436) a hidden fill (an icon, a resource bar) shows nothing: its range and value are not written;
     -- TickCache writes them once if a restyle shows the fill again (fillSkipped)
+    self.fillStale = nil                         -- (T-464) the idle write below replaces a skipped cooldown / ready one
     if self.fill:IsShown() then
         self.fillSkipped = nil
         self.fill:SetMinMaxValues(0, 1)
@@ -467,6 +534,7 @@ end
 -- 0 maximum; a running range may be secret, and the game may refuse a secret
 -- one to our bar: then the bar shows full and only the text runs.
 function Bar:FeedRange(lo, hi)
+    self.fillStale = nil                         -- (T-464) any feed that writes the fill replaces a skipped one
     if Readable(hi) and (hi == nil or hi <= 0) then
         self:FeedIdle()
         return
@@ -481,6 +549,7 @@ end
 
 function Bar:FeedValue(v)
     if not self.active then return end
+    self.fillStale = nil
     if Readable(v) and v == nil then return end
     self.cdOn = nil                              -- (T-416)
     if self.timerOn then                         -- (after a timer feed: the plain value must take over)
@@ -501,6 +570,7 @@ end
 -- A duration object (C_UnitAuras.GetAuraDuration, or the game's own bar):
 -- the StatusBar runs it by itself, draining as time runs out.
 function Bar:FeedDuration(dur, interpolation, direction)
+    self.fillStale = nil
     if Readable(dur) and dur == nil then
         self:FeedIdle()
         return
@@ -531,8 +601,23 @@ end
 function Bar:FeedCooldown(dur, start, length)
     local fill = self.fill
     local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
-    local ok = (issecret(dur) or dur ~= nil) and type(fill.SetTimerDuration) == "function"
-        and pcall(fill.SetTimerDuration, fill, dur, I and I.Immediate, T and T.ElapsedTime)
+    -- (T-464) a fill that is not drawn (an icon group) is not driven: no SetTimerDuration, no range or
+    -- value. Every decision is taken as if the call had worked (a duration object present = "duration
+    -- object", plain times = "plain times" with the game filling it), so cdPath, timerOn, fillGame, the clock
+    -- and the text are as before. The feed is kept (references only, never read) in fillStale, and
+    -- Bar:TickCache feeds it again once a restyle draws the fill.
+    local drawn = fill:IsShown()
+    local have = issecret(dur) or dur ~= nil
+    local ok
+    if drawn then
+        self.fillStale = nil
+        ok = have and type(fill.SetTimerDuration) == "function"
+            and pcall(fill.SetTimerDuration, fill, dur, I and I.Immediate, T and T.ElapsedTime)
+    else
+        ok = have
+        self.fillStale = "cd"
+        self.lfDur, self.lfStart, self.lfLen = dur, start, length
+    end
     self.refused = nil
     self.ready = false
     local plain = Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0
@@ -543,21 +628,27 @@ function Bar:FeedCooldown(dur, start, length)
         self:RunClock("object", dur, plain and start or nil, plain and length or nil)
     elseif Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         self.cdPath = "plain times"
-        -- the game fills it from our plain times; refused: Bar:Tick sets the value each frame
-        self.fillGame = PlainFill(self, false, start, length)
-        if not self.fillGame then
-            ClearTimer(fill)                     -- (an earlier timer must not keep running under the Lua fill)
-            self.timerOn = false
-            fill:SetMinMaxValues(0, length)
+        if drawn then
+            -- the game fills it from our plain times; refused: Bar:Tick sets the value each frame
+            self.fillGame = PlainFill(self, false, start, length)
+            if not self.fillGame then
+                ClearTimer(fill)                 -- (an earlier timer must not keep running under the Lua fill)
+                self.timerOn = false
+                fill:SetMinMaxValues(0, length)
+            end
+        else
+            self.fillGame, self.timerOn = true, false    -- (as if the game fills it: Tick moves nothing)
         end
         self:RunClock("elapsed", nil, start, length)
     else
         -- nothing usable: an empty bar, the text from the object if it answers
         self.cdPath = "none (refused)"
-        ClearTimer(fill)
         self.timerOn, self.fillGame = false, false
-        fill:SetMinMaxValues(0, 1)
-        fill:SetValue(0)
+        if drawn then
+            ClearTimer(fill)
+            fill:SetMinMaxValues(0, 1)
+            fill:SetValue(0)
+        end
         self:RunClock("object", dur)
     end
     self:Swipe(dur, start, length)               -- (every feed: the duration may have changed)
@@ -578,6 +669,7 @@ end
 -- duration object; start / length: plain stand-ins (cast time and the
 -- summon's known length) for when the object is refused to addon code.
 function Bar:FeedTotem(dur, start, length)
+    self.fillStale = nil
     local fill = self.fill
     local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
     local ok = (issecret(dur) or dur ~= nil) and type(fill.SetTimerDuration) == "function"
@@ -614,10 +706,15 @@ end
 -- ready cooldown stays on screen whatever the group's hide setting.
 function Bar:FeedReady()
     self:StopClock()
-    ClearTimer(self.fill)
     self.timerOn, self.fillGame = false, false
-    self.fill:SetMinMaxValues(0, 1)
-    self.fill:SetValue(1)
+    if self.fill:IsShown() then
+        self.fillStale = nil
+        ClearTimer(self.fill)
+        self.fill:SetMinMaxValues(0, 1)
+        self.fill:SetValue(1)
+    else
+        self.fillStale = "ready"                 -- (T-464) not drawn: Bar:TickCache writes it when a restyle draws the fill
+    end
     self.ready = true
     self:NoSwipe()
     self:Grey(false)
@@ -639,6 +736,7 @@ end
 -- Plain duration / expiration times (an aura when no duration object API).
 -- Duration 0 is an aura without an end: a full bar, no time.
 function Bar:FeedTimes(duration, expires)
+    self.fillStale = nil
     if not (Readable(duration) and Readable(expires)) or type(duration) ~= "number" or type(expires) ~= "number" then
         self:StopClock()
         ShowFull(self.fill)
@@ -868,6 +966,7 @@ function Bar:StyleIcon(s)
     self.cd:SetAllPoints(self.icon)
     -- hideOwnCooldown (buffSwipe.replace): our swipe and the widget's own numbers stay hidden
     self.cd:SetAlpha(self.hideOwnCooldown and 0 or 1)
+    self.swipeOn = not self.hideOwnCooldown      -- (T-464) Bar:Swipe drives it only while it is drawn
     pcall(self.cd.SetDrawSwipe, self.cd, s.iconSwipe ~= false and not self.hideOwnCooldown)
     local aura = cfg and (cfg.source == "player" or cfg.source == "target" or cfg.source == "selfdebuff")
     pcall(self.cd.SetReverse, self.cd, (aura and s.buffSwipeReverse ~= false) and true or false)
@@ -1048,6 +1147,7 @@ function Bar:StyleResource(s)
     self.fill:Hide()
     self.spark:Hide()
     self.cd:SetAlpha(0)
+    self.swipeOn = false
     self.time:Hide()
 
     self.pips = self.pips or {}
@@ -1142,6 +1242,7 @@ function Bar:TickCache()
     end
     self.textNext = 0
     self.nextWork, driverNext = 0, 0             -- (T-408) the driver walks again: the text follows a restyle at once
+    WakeDriver()                                 -- (T-469)
     -- (T-439) a restyle may change the format (the binding's formatter and interval) or hide / show the text
     local c = self.clock
     if c then self:JoinDriver() end              -- (T-442) a bar that left the list (nothing to tick) has work again
@@ -1156,6 +1257,26 @@ function Bar:TickCache()
         ClearTimer(self.fill)
         self.fill:SetMinMaxValues(0, 1)
         self.fill:SetValue(0)
+    end
+    -- (T-464) a restyle that draws the fill / the swipe again: the last feed that was skipped for it is
+    -- applied once (the cooldown feed again, or the ready fill; the swipe's last set or clear)
+    local stale = self.fillStale
+    if stale and self.fill:IsShown() then
+        self.fillStale = nil
+        if stale == "ready" then
+            ClearTimer(self.fill)
+            self.fill:SetMinMaxValues(0, 1)
+            self.fill:SetValue(1)
+        else
+            local d, st, ln = self.lfDur, self.lfStart, self.lfLen
+            self.lfDur, self.lfStart, self.lfLen = nil, nil, nil
+            self:FeedCooldown(d, st, ln)
+        end
+    end
+    if self.swStale and self.swipeOn then
+        local d, st, ln = self.swDur, self.swStart, self.swLen
+        self.swDur, self.swStart, self.swLen = nil, nil, nil
+        self:Swipe(d, st, ln)
     end
 end
 
@@ -1179,6 +1300,7 @@ function Bar:StyleNow()
     end
     self.fill:Show()
     self.cd:SetAlpha(0)
+    self.swipeOn = false
     self.icon:SetDesaturated(false)
     self.name:SetAlpha(1)
     self.time:SetJustifyH("RIGHT")
@@ -1275,7 +1397,18 @@ function Bar:StyleNow()
     self:ApplyGrey()
 end
 
+-- (T-469) The feeds kept for a half that was not drawn (T-464) belong to the cfg that was fed: a pooled bar
+-- bound to another one starts without them (Bind styles it before its first FeedIdle, and TickCache would
+-- feed the old cooldown again). swipeOn is not reset: every style sets it before TickCache reads it.
+function Bar:ResetKept()
+    self.fillStale = nil
+    self.lfDur, self.lfStart, self.lfLen = nil, nil, nil
+    self.swStale = nil
+    self.swDur, self.swStart, self.swLen = nil, nil, nil
+end
+
 function Bar:Bind(cfg)
+    self:ResetKept()
     self.cfg = cfg
     self.gid = NS.GroupOf(cfg)
     self.active = nil
@@ -1304,6 +1437,7 @@ end
 
 -- cfg: the aura to draw; gid: the group whose look it takes
 function Bar:BindPreview(cfg, gid)
+    self:ResetKept()
     self.cfg = cfg
     self.gid = gid
     self.alwaysShow = nil
@@ -1320,6 +1454,7 @@ end
 
 function Bar:Release()
     self.lyMode = nil
+    self:ResetKept()
     self:StopClock()
     self.f:Hide()
     self.cfg = nil
