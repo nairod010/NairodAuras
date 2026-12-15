@@ -57,18 +57,34 @@ function I.UpdateBar(bar)
     bar.itEnd = nil
     if not id then
         bar.itSigState = nil
+        bar.itIconId = nil      -- (T-449) an empty slot: the next item's icon is read again
         bar:FeedIdle()
         return "none"
     end
-    -- an item's name may only arrive after it was added
-    if not cfg.slot and cfg.name and cfg.name:find("^Item %d+$") then
-        local ok, name = pcall(C_Item.GetItemNameByID, id)
-        if ok and Readable(name) and name then cfg.name = name end
+    -- an item's name may only arrive after it was added. (T-449) Looked at once per bar and item: the
+    -- flag (bar.itNameId, the plain id whose name was settled) says the name is real or not a placeholder.
+    if not cfg.slot and bar.itNameId ~= id then
+        local name0 = cfg.name
+        if name0 and name0:find("^Item %d+$") then
+            local ok, name = pcall(C_Item.GetItemNameByID, id)
+            if ok and Readable(name) and name then
+                cfg.name = name
+                bar.itNameId = id
+            end
+        else
+            bar.itNameId = id
+        end
     end
-    -- a slot's item can change: keep the icon on what's worn (an item's own icon does not change)
-    if cfg.slot or not soft then
+    -- a slot's item can change: keep the icon on what's worn (an item's own icon does not change).
+    -- (T-449) The icon is asked only when the plain item id is not the one whose icon was set (an
+    -- equipment change, or the first pass); a forced pass (not soft: the callers that rebuild or
+    -- restyle) asks again, as before. An icon the game cannot answer yet is not remembered.
+    if bar.itIconId ~= id or not soft then
         local okI, icon = pcall(C_Item.GetItemIconByID, id)
-        if okI and icon and Readable(icon) then bar:FeedIcon(icon) end
+        if okI and icon and Readable(icon) then
+            bar:FeedIcon(icon)
+            bar.itIconId = id
+        end
     end
 
     local ok, start, duration, enabled = pcall(C_Item.GetItemCooldown, id)
@@ -103,7 +119,7 @@ function I.UpdateBar(bar)
     if not cfg.slot and (fed or countDue or not soft) then
         local okN, n = pcall(C_Item.GetItemCount, id, false, true)
         if okN and Readable(n) and type(n) == "number" then
-            bar:FeedText("stack", false, tostring(n))
+            bar:FeedText("stack", true, "%d", n)      -- (T-449) no string made per count
             if n == 0 then bar.icon:SetDesaturated(true) end
         end
     end
