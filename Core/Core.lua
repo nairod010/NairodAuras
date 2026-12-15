@@ -645,7 +645,7 @@ end
 -- (T-423) also perfnocontainers; arg goes to the tool ("dispatch" for /mab perf start dispatch)
 local function ProbeFn(cmd)
     return (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
-        or (cmd == "perfnocontainers" and NS.PerfNoContainers)
+        or (cmd == "perfnocontainers" and NS.PerfNoContainers) or (cmd == "perfmem" and NS.PerfMem)
         or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
 end
 function NS.RunProbe(cmd, arg)
@@ -1129,6 +1129,12 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "perf start dispatch" then
         -- (T-423) the window plus the OnUpdate dispatch measure (Debug/Probe.lua)
         NS.RunProbe("perfstart", "dispatch")
+    elseif msg == "perf start alloc" then
+        -- (T-444) the window plus KB allocated per timed area (Debug/Probe.lua)
+        NS.RunProbe("perfstart", "alloc")
+    elseif msg == "perf mem" then
+        -- (T-444) live addon memory after a full collect, out of combat only (Debug/Probe.lua)
+        NS.RunProbe("perfmem")
     elseif msg == "perf nocontainers" then
         -- (T-423) our aura containers off until /reload, out of combat only (Debug/Probe.lua)
         NS.RunProbe("perfnocontainers")
