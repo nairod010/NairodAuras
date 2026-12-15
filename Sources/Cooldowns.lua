@@ -159,6 +159,46 @@ local function CooldownOf(id)
     return m or nil
 end
 
+-- (T-445) GetSpellCharges answers nil for a spell without charges, and the same spell is asked by every
+-- read of every bar (and again by a swap test). Two savings, neither changes an answer:
+--   * a spell that answered "no charges" with a plain answer (nil, or a plain maxCharges of 1 or less) is
+--     remembered with the index generation (noChg[id] = gen) and not asked again until the next Reindex
+--     (spells, talents and spec changes make one) or a SPELL_UPDATE_CHARGES event (C.Flush clears it);
+--   * inside one UpdateAll pass a charge spell's table is asked once (chMemo), as cdMemo does for the
+--     cooldown table.
+-- An error or a secret answer is never remembered as "no charges". The counters in `prof` count real calls.
+local noChg = {}
+local chMemo = {}
+
+local function ChargesOf(id)
+    if noChg[id] == gen then return nil end
+    if inPass then
+        local m = chMemo[id]
+        if m ~= nil then return m or nil end
+    end
+    local p = prof
+    local t0 = p and dps()
+    local ok, c = pcall(C_Spell.GetSpellCharges, id)
+    if p then
+        p.reads = p.reads + (dps() - t0)
+        p.nreads = p.nreads + 1
+    end
+    if not ok then return nil end
+    if not issecret(c) then
+        local none = c == nil
+        if not none and type(c) == "table" then
+            local m = c.maxCharges
+            none = not issecret(m) and type(m) == "number" and m <= 1
+        end
+        if none then
+            noChg[id] = gen
+            return c
+        end
+    end
+    if inPass then chMemo[id] = c or false end
+    return c
+end
+
 -- A readable table's NeverSecret field (nil when the table can't be read).
 local function Flag(t, key)
     if t == nil or issecret(t) or type(t) ~= "table" then return nil end
@@ -222,7 +262,7 @@ local function Check(bar, id, test)
     local S = C_Spell
 
     -- charge spells: the next charge's recharge, and the count
-    local charges = Call(S.GetSpellCharges, id)
+    local charges = ChargesOf(id)
     local maxCharges = Flag(charges, "maxCharges")
     if type(maxCharges) == "number" and maxCharges > 1 then
         if not test then
@@ -329,7 +369,7 @@ end
 -- Returns "cooldown" | "ready" | nil (not a charge spell / unanswered).
 local function FeedChargeBar(bar, id)
     local S = C_Spell
-    local charges = Call(S.GetSpellCharges, id)
+    local charges = ChargesOf(id)
     local maxC = Flag(charges, "maxCharges")
     if type(maxC) ~= "number" or maxC < 2 then
         -- no charges (the talent that gave the extra one is gone, or the game says
@@ -588,6 +628,7 @@ function C.UpdateAll(mode, selective)
     soft = mode ~= nil
     local now = mode == "sweep" and GetTime() or nil
     wipe(cdMemo)
+    wipe(chMemo)
     inPass = true
     local need = false      -- (T-427) a bar is left on cooldown or swap-gated: the sweep must run
     local tNow = GetTime()  -- (T-431) when each bar read in this pass was read (bar.cdReadAt)
@@ -612,6 +653,7 @@ function C.UpdateAll(mode, selective)
     end
     inPass = false
     wipe(cdMemo)
+    wipe(chMemo)
     soft = false
     if need then ArmSweep() end
     if p then
@@ -747,6 +789,8 @@ function C.Flush()
     if dirty or idsDirty or uncertain or chargesSeen or overrideSeen then
         local all, charges, unc, ovr, ids = dirty, chargesSeen, uncertain, overrideSeen, idsDirty
         dirty, chargesSeen, uncertain, overrideSeen, idsDirty = false, false, false, false, false
+        -- (T-445) a charges event: a spell's charges may have appeared or gone, so "no charges" is asked again
+        if charges then wipe(noChg) end
         if #C.bars > 0 then
             local K = C.causes
             C.event = charges and "SPELL_UPDATE_CHARGES" or nil
