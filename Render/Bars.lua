@@ -1961,6 +1961,9 @@ function D.Rebuild()
     -- or a phantom "spec 0" would take over the groups
     if not D.ready or not NS.SpecReady() then return end
     D.built = true
+    -- (T-453) what this build was made for (plain: the spec key and the profile table), so a zone-in can tell
+    -- whether a rebuild would change anything (Core.lua); builtOk below: the body ran without an error
+    D.builtSpec, D.builtDb, D.builtOk = NS.SpecKey(), NS.db, false
     for _, gid in ipairs(NS.GroupIDs()) do D.Group(gid) end
     D.ApplyPositions()      -- before the hold: resource bars hanging from a group need it placed
     Mark("positions")
@@ -1974,6 +1977,7 @@ function D.Rebuild()
         return geterrorhandler()(e)
     end)
     local done = ReleaseLayout()
+    D.builtOk = ok and true or false             -- (T-453)
     Mark("final layout")
     -- (T-428) a state shows at once, not 0.15 s later; also arms or stops the conditions wake-up
     local okC, errC = pcall(D.CheckConditions)
