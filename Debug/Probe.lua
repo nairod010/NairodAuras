@@ -1311,6 +1311,12 @@ function NS.Debug()
         local ok, err = pcall(RS.PointsDebug, NS.Print)
         if not ok then NS.Error("class points debug", err) end
     end
+    -- (T-447) plain-or-secret answers of the running cooldown bars (cooldown table, duration object, charges)
+    local CD = NS.Cooldowns
+    if CD and CD.DebugLines then
+        local ok, err = pcall(CD.DebugLines, NS.Print)
+        if not ok then NS.Error("cooldown answers debug", err) end
+    end
     -- the Dominion of Argus block while its bar is on: talent ranks, lengths used,
     -- the last events with the time since the Tyrant (replaces the in-game check)
     local DM = NS.Dominion

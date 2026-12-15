@@ -159,6 +159,46 @@ local function CooldownOf(id)
     return m or nil
 end
 
+-- (T-445) GetSpellCharges answers nil for a spell without charges, and the same spell is asked by every
+-- read of every bar (and again by a swap test). Two savings, neither changes an answer:
+--   * a spell that answered "no charges" with a plain answer (nil, or a plain maxCharges of 1 or less) is
+--     remembered with the index generation (noChg[id] = gen) and not asked again until the next Reindex
+--     (spells, talents and spec changes make one) or a SPELL_UPDATE_CHARGES event (C.Flush clears it);
+--   * inside one UpdateAll pass a charge spell's table is asked once (chMemo), as cdMemo does for the
+--     cooldown table.
+-- An error or a secret answer is never remembered as "no charges". The counters in `prof` count real calls.
+local noChg = {}
+local chMemo = {}
+
+local function ChargesOf(id)
+    if noChg[id] == gen then return nil end
+    if inPass then
+        local m = chMemo[id]
+        if m ~= nil then return m or nil end
+    end
+    local p = prof
+    local t0 = p and dps()
+    local ok, c = pcall(C_Spell.GetSpellCharges, id)
+    if p then
+        p.reads = p.reads + (dps() - t0)
+        p.nreads = p.nreads + 1
+    end
+    if not ok then return nil end
+    if not issecret(c) then
+        local none = c == nil
+        if not none and type(c) == "table" then
+            local m = c.maxCharges
+            none = not issecret(m) and type(m) == "number" and m <= 1
+        end
+        if none then
+            noChg[id] = gen
+            return c
+        end
+    end
+    if inPass then chMemo[id] = c or false end
+    return c
+end
+
 -- A readable table's NeverSecret field (nil when the table can't be read).
 local function Flag(t, key)
     if t == nil or issecret(t) or type(t) ~= "table" then return nil end
@@ -222,7 +262,7 @@ local function Check(bar, id, test)
     local S = C_Spell
 
     -- charge spells: the next charge's recharge, and the count
-    local charges = Call(S.GetSpellCharges, id)
+    local charges = ChargesOf(id)
     local maxCharges = Flag(charges, "maxCharges")
     if type(maxCharges) == "number" and maxCharges > 1 then
         if not test then
@@ -329,7 +369,7 @@ end
 -- Returns "cooldown" | "ready" | nil (not a charge spell / unanswered).
 local function FeedChargeBar(bar, id)
     local S = C_Spell
-    local charges = Call(S.GetSpellCharges, id)
+    local charges = ChargesOf(id)
     local maxC = Flag(charges, "maxCharges")
     if type(maxC) ~= "number" or maxC < 2 then
         -- no charges (the talent that gave the extra one is gone, or the game says
@@ -588,6 +628,7 @@ function C.UpdateAll(mode, selective)
     soft = mode ~= nil
     local now = mode == "sweep" and GetTime() or nil
     wipe(cdMemo)
+    wipe(chMemo)
     inPass = true
     local need = false      -- (T-427) a bar is left on cooldown or swap-gated: the sweep must run
     local tNow = GetTime()  -- (T-431) when each bar read in this pass was read (bar.cdReadAt)
@@ -612,6 +653,7 @@ function C.UpdateAll(mode, selective)
     end
     inPass = false
     wipe(cdMemo)
+    wipe(chMemo)
     soft = false
     if need then ArmSweep() end
     if p then
@@ -747,6 +789,8 @@ function C.Flush()
     if dirty or idsDirty or uncertain or chargesSeen or overrideSeen then
         local all, charges, unc, ovr, ids = dirty, chargesSeen, uncertain, overrideSeen, idsDirty
         dirty, chargesSeen, uncertain, overrideSeen, idsDirty = false, false, false, false, false
+        -- (T-445) a charges event: a spell's charges may have appeared or gone, so "no charges" is asked again
+        if charges then wipe(noChg) end
         if #C.bars > 0 then
             local K = C.causes
             C.event = charges and "SPELL_UPDATE_CHARGES" or nil
@@ -821,4 +865,86 @@ function C.Sweep(now)
     end
     -- a bar is still recovering (or swap-gated): look again in 0.5 s
     Wake():At(now + 0.5)
+end
+
+-- (T-447) /mab debug: which answers about a running cooldown are plain in combat. Run only when the
+-- command is typed (nothing per frame or per event). For up to 6 running cooldown bars (all bars if
+-- none runs) one line each: the cooldown table's isActive / isOnGCD / startTime / duration, the
+-- duration object's IsZero / HasSecretValues / GetRemainingDuration, and whether GetSpellCharges
+-- answers nil, a table or a secret. The duration object is asked as Check asks it:
+-- C_Spell.GetSpellCooldownDuration(id, true) (the second argument is the one the feed has always
+-- passed; its meaning is not in the annotations, so the probe keeps it identical).
+-- A value is shown only when issecret says it is plain; a secret prints as the word "secret".
+local function Show(v)
+    if issecret(v) then return "secret" end
+    return tostring(v)
+end
+
+local function Probe1(fn, ...)
+    local ok, a = pcall(fn, ...)
+    if not ok then return "error" end
+    return Show(a)
+end
+
+local function ProbeLine(bar, id)
+    local S = C_Spell
+    local parts = {}
+    local ok, info = pcall(S.GetSpellCooldown, id)
+    if not ok then
+        parts[1] = "cooldown table: error"
+    elseif issecret(info) then
+        parts[1] = "cooldown table: secret"
+    elseif info == nil then
+        parts[1] = "cooldown table: nil"
+    else
+        parts[1] = "isActive=" .. Show(info.isActive) .. " isOnGCD=" .. Show(info.isOnGCD)
+            .. " start=" .. Show(info.startTime) .. " duration=" .. Show(info.duration)
+    end
+    local okd, dur = pcall(S.GetSpellCooldownDuration, id, true)
+    if not okd then
+        parts[2] = "dur obj: error"
+    elseif issecret(dur) then
+        parts[2] = "dur obj: secret"
+    elseif dur == nil then
+        parts[2] = "dur obj: nil"
+    else
+        parts[2] = "IsZero=" .. Probe1(dur.IsZero, dur) .. " HasSecretValues=" .. Probe1(dur.HasSecretValues, dur)
+            .. " Remaining=" .. Probe1(dur.GetRemainingDuration, dur)
+    end
+    local okc, ch = pcall(S.GetSpellCharges, id)
+    local cs
+    if not okc then cs = "error"
+    elseif issecret(ch) then cs = "secret"
+    elseif ch == nil then cs = "nil"
+    else cs = "table" end
+    local name = bar.cfg and (bar.cfg.name or bar.cfg.label) or nil
+    local label = (type(name) == "string" and name or "?") .. " (" .. tostring(id) .. ")"
+    return label .. " [" .. (InCombatLockdown() and "combat" or "no combat") .. "] "
+        .. parts[1] .. " | " .. parts[2] .. " | charges=" .. cs
+end
+
+function C.DebugLines(print)
+    local list, running = {}, 0
+    for _, bar in ipairs(C.bars) do
+        if bar.cfg and C.state[bar] == "cooldown" then
+            running = running + 1
+            if #list < 6 then list[#list + 1] = bar end
+        end
+    end
+    if running == 0 then
+        for _, bar in ipairs(C.bars) do
+            if bar.cfg and #list < 6 then list[#list + 1] = bar end
+        end
+    end
+    if #list == 0 then return end
+    print("cooldown answers (T-447; run it in combat while a cooldown runs, during the GCD only, and right after it is ready; "
+        .. "duration object = GetSpellCooldownDuration(id, true)): " .. (running > 0 and "running bars" or "no bar running, all bars"))
+    for _, bar in ipairs(list) do
+        local id = (bar.cdList and bar.cdList[1]) or C.SpellOf(bar.cfg)
+        if type(id) == "number" then
+            local ok, line = pcall(ProbeLine, bar, id)
+            print(ok and line or ("spell " .. tostring(id) .. ": error"))
+            if not ok then NS.Error("cooldown answers debug", line) end
+        end
+    end
 end
