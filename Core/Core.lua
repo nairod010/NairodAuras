@@ -1187,6 +1187,9 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "perf start dispatch" then
         -- (T-423) the window plus the OnUpdate dispatch measure (Debug/Probe.lua)
         NS.RunProbe("perfstart", "dispatch")
+    elseif msg == "perf start detail" then
+        -- (T-457) the window plus the per-frame profiler read, its histogram and the worst frames (Debug/Probe.lua)
+        NS.RunProbe("perfstart", "detail")
     elseif msg == "perf start alloc" then
         -- (T-444) the window plus KB allocated per timed area (Debug/Probe.lua)
         NS.RunProbe("perfstart", "alloc")
