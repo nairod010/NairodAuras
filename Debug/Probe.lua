@@ -1048,7 +1048,7 @@ local function StartTiming(mode)
     T.cost = TimerCost()
     -- (T-413) the cooldown pass split (plain numbers added up inside Cooldowns.lua while this is set) and
     -- the causes counters at the start (the window prints the difference)
-    T.cdp = { reindex = 0, reads = 0, nreads = 0, feeds = 0, bars = 0, nbars = 0, passes = 0, total = 0, fplain = 0, fsecret = 0, fskip = 0 }
+    T.cdp = { reindex = 0, reads = 0, nreads = 0, feeds = 0, bars = 0, nbars = 0, passes = 0, total = 0, fplain = 0, fsecret = 0, fskip = 0, swap = 0, body = 0, nov = 0 }
     T.cdcause0 = {}
     local CDm = NS.Cooldowns
     if CDm and type(CDm.causes) == "table" then
@@ -1268,6 +1268,10 @@ local function PrintWindow(print, now)
             local rest = cp.total - cp.reindex - cp.reads - cp.feeds
             print(string.format("  cooldown passes: %d, bars read per pass avg %.1f of %.1f; per pass %.3f ms (max in the area list): reindex %.3f, game reads %.3f (%.1f calls), bar feeds %.3f, rest %.3f (loop, Wants, swap logic, pcall)",
                 n, cp.bars / n, cp.nbars / n, cp.total / n, cp.reindex / n, cp.reads / n, cp.nreads / n, cp.feeds / n, rest / n))
+            -- (T-459 M1) the rest split: the loop and selection (total - reindex - body), UpdateBar's own Lua (body - reads
+            -- - feeds - swap), the swap test of the override bars; the dps pairs cost about 0.4 us per read bar
+            print(string.format("    rest split per pass: loop and selection %.3f, UpdateBar's own Lua %.3f, swap test %.3f (override bars read per pass %.2f); read-body timing adds ~0.0004 per read bar",
+                (cp.total - cp.reindex - cp.body) / n, (cp.body - cp.reads - cp.feeds - cp.swap) / n, cp.swap / n, cp.nov / n))
         else
             print("  cooldown passes: none in the window")
         end
