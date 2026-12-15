@@ -210,50 +210,13 @@ local function RateOn()
 end
 D.RateOn = RateOn
 
--- Which way the game's BaseTime goes, found once out of combat on a throw-away duration object (the docs
--- disagree: "divisor from real to base" vs the widget "multiplied by modRate"): a 100 s span set with rate
--- 0.5 reads about 200 s of BaseTime when base = real / rate, about 50 s when base = real × rate.
--- baseDir: nil = not tried yet, "div" | "mul" = the answer, false = unusable (baseWhy says why). Plain only.
-local baseDir, baseWhy = nil, nil
-local function Calibrate()
-    if baseDir ~= nil then return baseDir end
-    if InCombatLockdown() then return nil end            -- (tried again out of combat; nothing is cached)
-    baseDir = false
-    local CU, E = C_DurationUtil, Enum and Enum.DurationTimeModifier
-    if not (CU and CU.CreateDuration and E and E.BaseTime) then baseWhy = "no C_DurationUtil / BaseTime" return false end
-    local ok, d = pcall(CU.CreateDuration)
-    if not (ok and d and type(d.SetTimeFromStart) == "function" and type(d.GetRemainingDuration) == "function") then
-        baseWhy = "no duration object API" return false
-    end
-    if not pcall(d.SetTimeFromStart, d, GetTime(), 100, 0.5) then baseWhy = "SetTimeFromStart refused" return false end
-    local okR, r = pcall(d.GetRemainingDuration, d, E.BaseTime)
-    if not okR or issecret(r) or type(r) ~= "number" then baseWhy = "BaseTime unreadable" return false end
-    if r > 150 and r < 250 then baseDir = "div"
-    elseif r > 30 and r < 70 then baseDir = "mul"
-    else baseWhy = "unexpected BaseTime " .. string.format("%.1f", r) end
-    return baseDir
-end
-function D.CalibrationLine()
-    return baseDir == nil and "not tried yet" or (baseDir and ("BaseTime = real " .. (baseDir == "div" and "/" or "×") .. " rate")
-        or ("unusable: " .. tostring(baseWhy)))
-end
-
--- the bar's own duration object (made once, reused) set from the RAW start / length of the feed and a plain
--- factor, so the game text can count base time. Returns the object, or nil and why.
-local function OwnRateObject(self, k)
-    local dir = Calibrate()
-    if not dir then return nil, dir == nil and "calibrating (combat)" or "calibration failed" end
-    if not self.rRaw then return nil, "no start / length" end
-    local d = self.rateDur
-    if not d then
-        local ok, nd = pcall(C_DurationUtil.CreateDuration)
-        if not (ok and nd) then return nil, "CreateDuration failed" end
-        d = nd
-        self.rateDur = d
-    end
-    local arg = dir == "div" and (1 / k) or k            -- (k is a plain number > 0)
-    if not pcall(d.SetTimeFromStart, d, self.rStart, self.rLen, arg) then return nil, "SetTimeFromStart refused" end
-    return d
+-- (T-483) whether the text binding can take a time modifier (BaseTime), for /mab debug
+function D.BaseTimeLine()
+    local CU = C_DurationUtil
+    local ok, b = false, nil
+    if CU and CU.CreateDurationTextBinding then ok, b = pcall(CU.CreateDurationTextBinding) end
+    local E = Enum and Enum.DurationTimeModifier
+    return (ok and b and type(b.SetTimeModifier) == "function" and E and E.BaseTime) and "available" or "missing"
 end
 
 function Bar:BindText(obj)
@@ -287,22 +250,22 @@ function Bar:BindText(obj)
         pcall(b.SetUpdateInterval, b, (fmt == "dec1" or fmt == "mmss1") and 0.1 or 0.25)
         self.bindFmt = fmt
     end
-    -- (T-481) the object the text counts: the game's (real time), or, when the option is on and the rate is
-    -- known (a plain number from the feed or the bar's last plain one), the bar's own object in BaseTime
-    local use, mode, mod = obj, "real", nil
+    -- (T-483) the game's own object always; BaseTime for a cooldown feed when the option is on (the object
+    -- carries the cooldown rate, so the text is the real left / modRate, the action button's number, with
+    -- no Lua arithmetic and in combat too); else RealTime. No modifier setter: real time, and the reason.
     local c = self.clock
-    local k = c and c.rate
     local E = Enum and Enum.DurationTimeModifier
-    if E and RateOn() and k and k ~= 1 and type(b.SetTimeModifier) == "function" then
-        local own, why = OwnRateObject(self, k)
-        if own then use, mode, mod = own, "base (own object)", E.BaseTime
-        else mode = "real (" .. why .. ")" end
+    local mode, mod = "real", E and E.RealTime
+    if c and c.cdFeed and RateOn() then
+        if E and E.BaseTime and type(b.SetTimeModifier) == "function" then
+            mode, mod = "base (game object)", E.BaseTime
+        else
+            mode = "real (no SetTimeModifier / BaseTime)"
+        end
     end
-    if E and type(b.SetTimeModifier) == "function" then
-        pcall(b.SetTimeModifier, b, mod or E.RealTime)
-    end
+    if mod and type(b.SetTimeModifier) == "function" then pcall(b.SetTimeModifier, b, mod) end
     self.textMode = mode
-    if not pcall(b.SetDuration, b, use) or not pcall(b.SetEnabled, b, true) then
+    if not pcall(b.SetDuration, b, obj) or not pcall(b.SetEnabled, b, true) then
         self:UnbindText()
         return false
     end
@@ -310,10 +273,10 @@ function Bar:BindText(obj)
     return true
 end
 
--- (T-481) rate: the PLAIN cooldown rate (modRate) the text follows, or nil (= 1). rawStart / rawLength: the
--- feed's own start and length, possibly secret, kept only to be handed to a game call (the bar's own
--- duration object); rRaw says they are there. Other feeds pass none of the three.
-function Bar:RunClock(kind, obj, start, length, ends, expires, rate, rawStart, rawLength)
+-- (T-483) rate: the PLAIN cooldown rate (modRate) a plain clock's text follows, or nil (= 1). cdFeed: a
+-- cooldown feed (FeedCooldown): its game-drawn text counts BaseTime of the game's own object (which carries
+-- the rate, so this works with secret values too). Other feeds pass neither.
+function Bar:RunClock(kind, obj, start, length, ends, expires, rate, cdFeed)
     if self.tFmt == nil then self:TickCache() end
     local c = self.clockT
     if not c then
@@ -322,11 +285,7 @@ function Bar:RunClock(kind, obj, start, length, ends, expires, rate, rawStart, r
     end
     c.kind, c.obj, c.start, c.length, c.ends, c.expires = kind, obj, start, length, ends, expires
     c.rate = rate
-    if issecret(rawStart) or rawStart ~= nil then
-        self.rRaw, self.rStart, self.rLen = true, rawStart, rawLength
-    else
-        self.rRaw, self.rStart, self.rLen = nil, nil, nil
-    end
+    c.cdFeed = cdFeed == true
     self.clock = c
     self.textNext = 0                            -- a new clock writes its text on the first frame (Bar:Tick)
     self.nextWork, driverNext = 0, 0
@@ -431,8 +390,8 @@ function Bar:Tick()
         if kind == "times" then
             self.textNext = now + TextStep(self.tFmt, c.expires - now)
         elseif kind == "elapsed" then
-            -- (T-481) the shown time is left × k: it changes every 1 / k real seconds per shown second
-            self.textNext = now + TextStep(self.tFmt, (c.length - (now - c.start)) * k) / k
+            -- (T-483) the shown time is left / k (the action button's number): it changes every k real seconds
+            self.textNext = now + TextStep(self.tFmt, (c.length - (now - c.start)) / k) * k
         else
             self.textNext = now + 0.1
         end
@@ -473,7 +432,7 @@ function Bar:Tick()
             return
         end
         if not self.fillGame then self.fill:SetValue(done) end
-        if due then NS.SetTimeText(self.time, self.tFmt, (c.length - done) * k) end
+        if due then NS.SetTimeText(self.time, self.tFmt, (c.length - done) / k) end
     elseif c.kind == "object" and due then
         local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
         if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
@@ -486,16 +445,16 @@ function Bar:Tick()
         -- one can't be looked at: the plain start / length that ride along give the boundary (written
         -- again 0.15 s after it, so a small drift between them and the object shows at most that late);
         -- with nothing plain, 0.1 s as before (tenths) or 0.2 s (whole seconds: at most one step late).
-        -- (T-481) with a rate (k ~= 1) the shown time is left × k. A readable left is scaled; a secret one can't
+        -- (T-483) with a rate (k ~= 1) the shown time is left / k. A readable left is scaled; a secret one can't
         -- be, so when the plain times are there they write the text instead (scaled), else it is real time.
         local step
         local lv                                 -- the readable left, scaled
-        if ok and Readable(left) and type(left) == "number" then lv = left * k end
+        if ok and Readable(left) and type(left) == "number" then lv = left / k end
         local plainOnly = k ~= 1 and not lv and c.start and c.length
         if lv then
-            step = TextStep(self.tFmt, lv) / k
+            step = TextStep(self.tFmt, lv) * k
         elseif c.start and c.length then
-            step = TextStep(self.tFmt, (c.length - (now - c.start)) * k) / k
+            step = TextStep(self.tFmt, (c.length - (now - c.start)) / k) * k
             if step > 0.11 then
                 if self.textTap then
                     self.textTap = false
@@ -524,7 +483,7 @@ function Bar:Tick()
                 return
             end
             self.textPath = "plain times"
-            NS.SetTimeText(self.time, self.tFmt, (rest > 0 and rest or 0) * k)
+            NS.SetTimeText(self.time, self.tFmt, (rest > 0 and rest or 0) / k)
         else
             self.textPath = ok and "none (no value)" or "none (refused)"
             self.time:SetText("")
@@ -702,9 +661,6 @@ function Bar:FeedCooldown(dur, start, length, rate)
         self.ratePlain = 1
     end
     if k == 1 then k = nil end
-    -- the raw start / length for the bar's own duration object (only handed to a game call)
-    local rawS, rawL = nil, nil
-    if (issecret(start) or start ~= nil) and (issecret(length) or length ~= nil) then rawS, rawL = start, length end
     local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
     -- (T-464) a fill that is not drawn (an icon group) is not driven: no SetTimerDuration, no range or
     -- value. Every decision is taken as if the call had worked (a duration object present = "duration
@@ -730,7 +686,7 @@ function Bar:FeedCooldown(dur, start, length, rate)
         self.cdPath = "duration object"
         self.timerOn, self.fillGame = true, false
         -- the plain times ride along for the text, if the object won't give it
-        self:RunClock("object", dur, plain and start or nil, plain and length or nil, nil, nil, k, rawS, rawL)
+        self:RunClock("object", dur, plain and start or nil, plain and length or nil, nil, nil, k, true)
     elseif Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         self.cdPath = "plain times"
         if drawn then
@@ -754,7 +710,7 @@ function Bar:FeedCooldown(dur, start, length, rate)
             fill:SetMinMaxValues(0, 1)
             fill:SetValue(0)
         end
-        self:RunClock("object", dur, nil, nil, nil, nil, k, rawS, rawL)
+        self:RunClock("object", dur, nil, nil, nil, nil, k, true)
     end
     self:Swipe(dur, start, length, rate)         -- (every feed: the duration may have changed)
     -- (T-416) a re-feed of a bar already shown this way (same path, grey on, active, spark set, nothing
@@ -1510,10 +1466,8 @@ function Bar:ResetKept()
     self.lfDur, self.lfStart, self.lfLen, self.lfRate = nil, nil, nil, nil
     self.swStale = nil
     self.swDur, self.swStart, self.swLen, self.swRate = nil, nil, nil, nil
-    -- (T-481) the cooldown rate state: the last plain rate, the raw start / length kept for the own
-    -- duration object, and the text mode (the object itself stays on the bar; the next feed sets it again)
+    -- (T-481 / T-483) the cooldown rate state: the last plain rate and the text mode
     self.ratePlain = nil
-    self.rRaw, self.rStart, self.rLen = nil, nil, nil
     self.textMode = nil
 end
 
@@ -1568,10 +1522,8 @@ end
 function D.WakeDriver() WakeDriver() end         -- (T-475: /mab perf nosleep wakes the driver at once)
 
 -- (T-481) the option "cooldown time follows the rate" changed (Settings step "cdrate", out of combat): the
--- BaseTime direction is found if not yet, and the cooldown and item bars are fed again so each one picks
--- up the new text mode
+-- cooldown and item bars are fed again so each one picks up the new text mode
 function D.RefreshCdRate()
-    Calibrate()
     if NS.Cooldowns and NS.Cooldowns.UpdateAll then pcall(NS.Cooldowns.UpdateAll) end
     if NS.Items and NS.Items.UpdateAll then pcall(NS.Items.UpdateAll) end
 end
@@ -1604,7 +1556,7 @@ function D.ClockLines(print)
     local now, n = GetTime(), 0
     print("bar clocks (T-475; running cooldown / item bars; plain-left = from the plain start / length, never the game's object): nosleep="
         .. tostring(NS.perfNoSleep == true) .. " drawfill=" .. tostring(NS.perfDrawFill == true))
-    print("  cooldown rate text (T-481): option=" .. tostring(RateOn()) .. "; BaseTime calibration: " .. D.CalibrationLine())
+    print("  cooldown rate text (T-481): option=" .. tostring(RateOn()) .. "; BaseTime modifier on the text binding: " .. D.BaseTimeLine())
     for _, o in ipairs(D.objs) do
         local cfg, c = o.cfg, o.clock
         if c and cfg and (cfg.source == "cooldown" or cfg.source == "item") and n < 12 then
