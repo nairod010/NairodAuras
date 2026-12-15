@@ -1128,6 +1128,7 @@ end
 -- BindPreview, D.StyleAll, the Preview's Restyle, D.StyleParts), which refreshes it. textNext (the next
 -- time the text may be written, plain GetTime() seconds) is reset too, so the text follows a restyle at once.
 function Bar:TickCache()
+    self.lyMode = nil                            -- (T-451) a restyle: the next layout anchors this bar again
     self.tFmt = TimeFmt(S(self))
     -- IsShown may be a secret boolean for a frame the game drives (an aura button's text through
     -- D.StyleParts): never tested then. Such a part has no clock of ours (Bar:Tick only runs for our own bars,
@@ -1318,6 +1319,7 @@ function Bar:BindPreview(cfg, gid)
 end
 
 function Bar:Release()
+    self.lyMode = nil
     self:StopClock()
     self.f:Hide()
     self.cfg = nil
@@ -1423,7 +1425,9 @@ local function LayoutBody(light)
         if o.resource then
             -- empty segments stay up; the game fills them while the aura is up
             show = o.loaded
-            o:ResourceSample()
+            -- (T-451) what it draws doesn't depend on who is active: a light layout (a bar starting or
+            -- ending) skips it; the full layout of a rebuild, restyle or preview draws it
+            if not light then o:ResourceSample() end
         elseif o.viaContainer then
             -- the game's aura container shows these; ours are preview stand-ins
             show = o.loaded and D.preview
@@ -1445,11 +1449,21 @@ local function LayoutBody(light)
     for gid, list in pairs(placed) do
         local G = D.groups[gid]
         local s = NS.StyleOf(gid)
+        -- (T-451) a light layout leaves a bar where it is when its anchor is the same as the last one
+        -- written (the plain fields lyMode / lyA / lyP / lyX / lyY of the bar: the mode, the anchor frame,
+        -- the point and the two offsets). A full layout (rebuild, restyle, preview, a move) always
+        -- anchors again, and Bar:TickCache / Release forget the key too.
+        local icons, n = s.display == "icons", #list
+        local barStep
+        if not icons then
+            local _, H, gap = NS.BarMetrics(s, G.anchor)        -- (the same for every bar of the group)
+            barStep = H + gap
+        end
         for slot0, o in ipairs(list) do
             local slot = slot0 - 1
-            o.f:ClearAllPoints()
-            if s.display == "icons" then
-                local x, y, point = D.IconCell(s, slot, #list, gid)
+            local f = o.f
+            if icons then
+                local x, y, point = D.IconCell(s, slot, n, gid)
                 -- a centred shared row: the icons hang from the point the row
                 -- starts at (Container.lua); a refused anchor ends the shared
                 -- row of this group
@@ -1459,24 +1473,41 @@ local function LayoutBody(light)
                 if not D.preview then H, hv, step = NS.Containers.RowStart(gid) end
                 local done = false
                 if H then
-                    done = pcall(o.f.SetPoint, o.f, hv .. "LEFT", H, hv, slot * step, 0)
-                    if not done then
-                        NS.Containers.RowFailed(gid, "own icon anchor refused")
-                        o.f:ClearAllPoints()
+                    local ox = slot * step
+                    if light and o.lyMode == "row" and o.lyA == H and o.lyP == hv and o.lyX == ox then
+                        done = true
+                    else
+                        f:ClearAllPoints()
+                        done = pcall(f.SetPoint, f, hv .. "LEFT", H, hv, ox, 0)
+                        if done then
+                            o.lyMode, o.lyA, o.lyP, o.lyX, o.lyY = "row", H, hv, ox, 0
+                        else
+                            NS.Containers.RowFailed(gid, "own icon anchor refused")
+                            o.lyMode = nil
+                        end
                     end
                 end
-                if not done then o.f:SetPoint(point, G.anchor, point, x, y) end
+                if not done then
+                    if light and o.lyMode == "cell" and o.lyA == G.anchor and o.lyP == point
+                        and o.lyX == x and o.lyY == y then
+                        -- (unchanged)
+                    else
+                        f:ClearAllPoints()
+                        f:SetPoint(point, G.anchor, point, x, y)
+                        o.lyMode, o.lyA, o.lyP, o.lyX, o.lyY = "cell", G.anchor, point, x, y
+                    end
+                end
             else
-                local _, H, gap = NS.BarMetrics(s, G.anchor)
-                local step = H + gap
-                if s.grow == "UP" then
-                    o.f:SetPoint("BOTTOM", G.anchor, "BOTTOM", 0, slot * step)
-                else
-                    o.f:SetPoint("TOP", G.anchor, "TOP", 0, -slot * step)
+                local point, oy = "TOP", -slot * barStep
+                if s.grow == "UP" then point, oy = "BOTTOM", slot * barStep end
+                if not (light and o.lyMode == "bar" and o.lyA == G.anchor and o.lyP == point and o.lyY == oy) then
+                    f:ClearAllPoints()
+                    f:SetPoint(point, G.anchor, point, 0, oy)
+                    o.lyMode, o.lyA, o.lyP, o.lyX, o.lyY = "bar", G.anchor, point, 0, oy
                 end
             end
         end
-        slots[gid] = #list
+        slots[gid] = n
     end
     if NS.Containers.ok then
         for gid in pairs(D.groups) do
@@ -1518,21 +1549,24 @@ end
 -- rounds to nearest or down. Returns the shift in UI units of the anchor.
 local SNAP_FRAC = 0.25
 local function PlainNum(v) return type(v) == "number" and not (issecretvalue and issecretvalue(v)) end
+local function GetEdges(ref)                     -- (T-451: one function, not a closure per call)
+    return ref:GetLeft(), ref:GetRight(), ref:GetTop(), ref:GetBottom()
+end
+local function Need(v, px)
+    local d = SNAP_FRAC - (v / px) % 1
+    d = (d - math.floor(d + 0.5)) * px
+    return math.abs(d) < px * 0.001 and 0 or d
+end
 local function SubPixelShift(ref, corner)
-    local ok, l, r, t, b = pcall(function() return ref:GetLeft(), ref:GetRight(), ref:GetTop(), ref:GetBottom() end)
+    local ok, l, r, t, b = pcall(GetEdges, ref)
     -- not laid out yet, or secret (anchored to a frame whose position is secret): leave it
     if not (ok and PlainNum(l) and PlainNum(r) and PlainNum(t) and PlainNum(b)) then return 0, 0 end
     local px = NS.PixelSize(ref)
     if not (PlainNum(px) and px > 0) then return 0, 0 end
-    local function Need(v)
-        local d = SNAP_FRAC - (v / px) % 1
-        d = (d - math.floor(d + 0.5)) * px
-        return math.abs(d) < px * 0.001 and 0 or d
-    end
     -- the point the icons hang from: a corner, a side's middle, or the middle of an edge
     local x = corner:find("LEFT", 1, true) and l or (corner:find("RIGHT", 1, true) and r or (l + r) / 2)
     local y = corner:find("TOP", 1, true) and t or (corner:find("BOTTOM", 1, true) and b or (t + b) / 2)
-    return Need(x), Need(y)
+    return Need(x, px), Need(y, px)
 end
 
 -- Size a group's box to what the group covers, and tie box and anchor
@@ -1714,7 +1748,32 @@ local function CondSpell(cfg)
     return type(o) == "number" and o or id
 end
 
-local function Unmet(cfg, key)
+-- (T-451) "On cooldown" from what Cooldowns already knows (its plain state per bar: "cooldown" / "ready",
+-- fed by the cooldown events and the sweep), so the 0.15 s check makes no read of its own. Returns true /
+-- false, or nil when Cooldowns can't say and the read below stays as before: a bar it doesn't track (an
+-- item, a summon), one not answered yet, a charges bar (its "cooldown" means a charge is recharging, not
+-- none left), a swap, a spell with an override or extra IDs (more than one candidate), and a cooldown
+-- whose plain end is unknown (secret length) or has come (the sweep may not have run yet).
+local function CooldownState(o)
+    local C = NS.Cooldowns
+    if not (o and C and C.state and o.cfg and o.cfg.source == "cooldown") then return nil end
+    if o.cdCharges or o.swapGate or o.swapped or o.charges then return nil end
+    local list = o.cdList
+    if not (list and #list == 1) then return nil end
+    local st = C.state[o]
+    if st == "ready" then return false end
+    if st == "cooldown" then
+        local e = o.cdEnd
+        if type(e) == "number" and GetTime() < e then return true end
+    end
+    return nil
+end
+
+local function Unmet(cfg, key, o)
+    if key == "cooldown" then
+        local known = CooldownState(o)
+        if known ~= nil then return known end
+    end
     local item = cfg.source == "item" and NS.Items.ItemOf(cfg) or nil
     local spell = not item and CondSpell(cfg) or nil
     if key == "noTarget" then
@@ -1763,7 +1822,7 @@ function D.CheckConditions()
             for key, on in pairs(cfg.greyIf) do
                 if on then
                     any = true
-                    if Unmet(cfg, key) then grey = true break end
+                    if Unmet(cfg, key, o) then grey = true break end
                 end
             end
         end
