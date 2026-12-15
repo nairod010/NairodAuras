@@ -200,6 +200,9 @@ NS.DEFAULTS = {
     roomSpecs = {},
     locked = true,
     hideBlizzard = true,
+    -- (T-481) the cooldown time text follows the cooldown rate (modRate) like the action buttons; the fill and
+    -- the swipe stay on real time. Merge fills the key into older profiles, so no migration.
+    cdRateText = true,
     -- a new group's starting position and look
     pos = { point = "CENTER", x = 0, y = -180 },
     style = {

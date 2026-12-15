@@ -202,6 +202,60 @@ function Bar:UnbindText()
     end
 end
 
+-- (T-481) "Cooldown time follows the cooldown rate" (profile option cdRateText, default on): the shown time is
+-- the real time left × the spell's modRate, as on the action button. The fill and the swipe stay on real time.
+local function RateOn()
+    local db = NS.db
+    return not (db and db.cdRateText == false)
+end
+D.RateOn = RateOn
+
+-- Which way the game's BaseTime goes, found once out of combat on a throw-away duration object (the docs
+-- disagree: "divisor from real to base" vs the widget "multiplied by modRate"): a 100 s span set with rate
+-- 0.5 reads about 200 s of BaseTime when base = real / rate, about 50 s when base = real × rate.
+-- baseDir: nil = not tried yet, "div" | "mul" = the answer, false = unusable (baseWhy says why). Plain only.
+local baseDir, baseWhy = nil, nil
+local function Calibrate()
+    if baseDir ~= nil then return baseDir end
+    if InCombatLockdown() then return nil end            -- (tried again out of combat; nothing is cached)
+    baseDir = false
+    local CU, E = C_DurationUtil, Enum and Enum.DurationTimeModifier
+    if not (CU and CU.CreateDuration and E and E.BaseTime) then baseWhy = "no C_DurationUtil / BaseTime" return false end
+    local ok, d = pcall(CU.CreateDuration)
+    if not (ok and d and type(d.SetTimeFromStart) == "function" and type(d.GetRemainingDuration) == "function") then
+        baseWhy = "no duration object API" return false
+    end
+    if not pcall(d.SetTimeFromStart, d, GetTime(), 100, 0.5) then baseWhy = "SetTimeFromStart refused" return false end
+    local okR, r = pcall(d.GetRemainingDuration, d, E.BaseTime)
+    if not okR or issecret(r) or type(r) ~= "number" then baseWhy = "BaseTime unreadable" return false end
+    if r > 150 and r < 250 then baseDir = "div"
+    elseif r > 30 and r < 70 then baseDir = "mul"
+    else baseWhy = "unexpected BaseTime " .. string.format("%.1f", r) end
+    return baseDir
+end
+function D.CalibrationLine()
+    return baseDir == nil and "not tried yet" or (baseDir and ("BaseTime = real " .. (baseDir == "div" and "/" or "×") .. " rate")
+        or ("unusable: " .. tostring(baseWhy)))
+end
+
+-- the bar's own duration object (made once, reused) set from the RAW start / length of the feed and a plain
+-- factor, so the game text can count base time. Returns the object, or nil and why.
+local function OwnRateObject(self, k)
+    local dir = Calibrate()
+    if not dir then return nil, dir == nil and "calibrating (combat)" or "calibration failed" end
+    if not self.rRaw then return nil, "no start / length" end
+    local d = self.rateDur
+    if not d then
+        local ok, nd = pcall(C_DurationUtil.CreateDuration)
+        if not (ok and nd) then return nil, "CreateDuration failed" end
+        d = nd
+        self.rateDur = d
+    end
+    local arg = dir == "div" and (1 / k) or k            -- (k is a plain number > 0)
+    if not pcall(d.SetTimeFromStart, d, self.rStart, self.rLen, arg) then return nil, "SetTimeFromStart refused" end
+    return d
+end
+
 function Bar:BindText(obj)
     if not self.tShow or self.hideOwnCooldown or not (issecret(obj) or obj ~= nil) then
         self:UnbindText()
@@ -233,7 +287,22 @@ function Bar:BindText(obj)
         pcall(b.SetUpdateInterval, b, (fmt == "dec1" or fmt == "mmss1") and 0.1 or 0.25)
         self.bindFmt = fmt
     end
-    if not pcall(b.SetDuration, b, obj) or not pcall(b.SetEnabled, b, true) then
+    -- (T-481) the object the text counts: the game's (real time), or, when the option is on and the rate is
+    -- known (a plain number from the feed or the bar's last plain one), the bar's own object in BaseTime
+    local use, mode, mod = obj, "real", nil
+    local c = self.clock
+    local k = c and c.rate
+    local E = Enum and Enum.DurationTimeModifier
+    if E and RateOn() and k and k ~= 1 and type(b.SetTimeModifier) == "function" then
+        local own, why = OwnRateObject(self, k)
+        if own then use, mode, mod = own, "base (own object)", E.BaseTime
+        else mode = "real (" .. why .. ")" end
+    end
+    if E and type(b.SetTimeModifier) == "function" then
+        pcall(b.SetTimeModifier, b, mod or E.RealTime)
+    end
+    self.textMode = mode
+    if not pcall(b.SetDuration, b, use) or not pcall(b.SetEnabled, b, true) then
         self:UnbindText()
         return false
     end
@@ -241,7 +310,10 @@ function Bar:BindText(obj)
     return true
 end
 
-function Bar:RunClock(kind, obj, start, length, ends, expires)
+-- (T-481) rate: the PLAIN cooldown rate (modRate) the text follows, or nil (= 1). rawStart / rawLength: the
+-- feed's own start and length, possibly secret, kept only to be handed to a game call (the bar's own
+-- duration object); rRaw says they are there. Other feeds pass none of the three.
+function Bar:RunClock(kind, obj, start, length, ends, expires, rate, rawStart, rawLength)
     if self.tFmt == nil then self:TickCache() end
     local c = self.clockT
     if not c then
@@ -249,6 +321,12 @@ function Bar:RunClock(kind, obj, start, length, ends, expires)
         self.clockT = c
     end
     c.kind, c.obj, c.start, c.length, c.ends, c.expires = kind, obj, start, length, ends, expires
+    c.rate = rate
+    if issecret(rawStart) or rawStart ~= nil then
+        self.rRaw, self.rStart, self.rLen = true, rawStart, rawLength
+    else
+        self.rRaw, self.rStart, self.rLen = nil, nil, nil
+    end
     self.clock = c
     self.textNext = 0                            -- a new clock writes its text on the first frame (Bar:Tick)
     self.nextWork, driverNext = 0, 0
@@ -320,6 +398,8 @@ function Bar:Tick()
     local showText = self.tShow and not self.hideOwnCooldown
     local due = showText and now >= self.textNext
     local kind = c.kind
+    local k = c.rate                             -- (T-481) a plain number > 0 or nil; the option can turn it off
+    if not (k and RateOn()) then k = 1 end
     if self.textBound then
         if kind == "object" and showText then
             -- (T-439) the game draws this text: nothing written here. Only an ending clock (a summon) is
@@ -351,7 +431,8 @@ function Bar:Tick()
         if kind == "times" then
             self.textNext = now + TextStep(self.tFmt, c.expires - now)
         elseif kind == "elapsed" then
-            self.textNext = now + TextStep(self.tFmt, c.length - (now - c.start))
+            -- (T-481) the shown time is left × k: it changes every 1 / k real seconds per shown second
+            self.textNext = now + TextStep(self.tFmt, (c.length - (now - c.start)) * k) / k
         else
             self.textNext = now + 0.1
         end
@@ -392,7 +473,7 @@ function Bar:Tick()
             return
         end
         if not self.fillGame then self.fill:SetValue(done) end
-        if due then NS.SetTimeText(self.time, self.tFmt, c.length - done) end
+        if due then NS.SetTimeText(self.time, self.tFmt, (c.length - done) * k) end
     elseif c.kind == "object" and due then
         local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
         if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
@@ -405,11 +486,16 @@ function Bar:Tick()
         -- one can't be looked at: the plain start / length that ride along give the boundary (written
         -- again 0.15 s after it, so a small drift between them and the object shows at most that late);
         -- with nothing plain, 0.1 s as before (tenths) or 0.2 s (whole seconds: at most one step late).
+        -- (T-481) with a rate (k ~= 1) the shown time is left × k. A readable left is scaled; a secret one can't
+        -- be, so when the plain times are there they write the text instead (scaled), else it is real time.
         local step
-        if ok and Readable(left) and type(left) == "number" then
-            step = TextStep(self.tFmt, left)
+        local lv                                 -- the readable left, scaled
+        if ok and Readable(left) and type(left) == "number" then lv = left * k end
+        local plainOnly = k ~= 1 and not lv and c.start and c.length
+        if lv then
+            step = TextStep(self.tFmt, lv) / k
         elseif c.start and c.length then
-            step = TextStep(self.tFmt, c.length - (now - c.start))
+            step = TextStep(self.tFmt, (c.length - (now - c.start)) * k) / k
             if step > 0.11 then
                 if self.textTap then
                     self.textTap = false
@@ -422,9 +508,9 @@ function Bar:Tick()
         end
         self.textNext = now + step
         self.nextWork = self.textNext
-        if ok and (issecret(left) or left ~= nil) then
+        if ok and (issecret(left) or left ~= nil) and not plainOnly then
             if self.textPath ~= "duration object" then self.textPath = "duration object" end
-            local okT = pcall(NS.SetTimeText, self.time, self.tFmt, left)
+            local okT = pcall(NS.SetTimeText, self.time, self.tFmt, lv or left)
             if okT then return end
             self.textPath = "duration object (text refused)"
         end
@@ -438,7 +524,7 @@ function Bar:Tick()
                 return
             end
             self.textPath = "plain times"
-            NS.SetTimeText(self.time, self.tFmt, rest > 0 and rest or 0)
+            NS.SetTimeText(self.time, self.tFmt, (rest > 0 and rest or 0) * k)
         else
             self.textPath = ok and "none (no value)" or "none (refused)"
             self.time:SetText("")
@@ -450,21 +536,23 @@ end
 -- displays; the group's display decides whether it's seen. A secret duration
 -- object may be refused to addon code: then the plain start and length, then
 -- nothing (the icon still greys out and its text runs).
-function Bar:Swipe(dur, start, length)
+function Bar:Swipe(dur, start, length, rate)
     local cd = self.cd
     -- (T-464) a swipe that is not drawn (bar groups, resource bars, hideOwnCooldown: alpha 0, swipeOn false
     -- set by the styles) is not driven: the last feed is only kept (references, never read), and
     -- Bar:TickCache applies it once when a restyle draws the swipe
     if not self.swipeOn then
         self.swStale = true
-        self.swDur, self.swStart, self.swLen = dur, start, length
+        self.swDur, self.swStart, self.swLen, self.swRate = dur, start, length, rate
         return
     end
     self.swStale = nil
     if self.hideOwnCooldown then pcall(cd.Clear, cd) return end
     if (issecret(dur) or dur ~= nil) and pcall(cd.SetCooldownFromDurationObject, cd, dur) then return end
     if Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
-        if pcall(cd.SetCooldown, cd, start, length) then return end
+        -- (T-481) the rate rides along as Blizzard does, only when it is a plain number
+        local r = (not issecret(rate) and type(rate) == "number" and rate > 0) and rate or nil
+        if pcall(cd.SetCooldown, cd, start, length, r) then return end
     end
     pcall(cd.Clear, cd)
 end
@@ -472,7 +560,7 @@ end
 function Bar:NoSwipe()
     if not self.swipeOn then                     -- (T-464) not drawn: kept as "no swipe" (all nil clears it)
         self.swStale = true
-        self.swDur, self.swStart, self.swLen = nil, nil, nil
+        self.swDur, self.swStart, self.swLen, self.swRate = nil, nil, nil, nil
         return
     end
     self.swStale = nil
@@ -599,8 +687,24 @@ end
 -- (elapsed time), the text counts down what's left. start / length: the plain
 -- start time and length when the game gives them, for when the bar refuses
 -- the duration object (SetTimerDuration takes secrets only from Blizzard code).
-function Bar:FeedCooldown(dur, start, length)
+function Bar:FeedCooldown(dur, start, length, rate)
     local fill = self.fill
+    -- (T-481) the plain factor the text follows: this feed's rate when it is a plain number > 0; nil = 1;
+    -- a secret one is never used (the bar's last plain rate stands in, else 1)
+    local k
+    if issecret(rate) then
+        k = self.ratePlain
+    elseif type(rate) == "number" and rate > 0 then
+        k = rate
+        self.ratePlain = rate
+    else
+        k = 1
+        self.ratePlain = 1
+    end
+    if k == 1 then k = nil end
+    -- the raw start / length for the bar's own duration object (only handed to a game call)
+    local rawS, rawL = nil, nil
+    if (issecret(start) or start ~= nil) and (issecret(length) or length ~= nil) then rawS, rawL = start, length end
     local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
     -- (T-464) a fill that is not drawn (an icon group) is not driven: no SetTimerDuration, no range or
     -- value. Every decision is taken as if the call had worked (a duration object present = "duration
@@ -617,7 +721,7 @@ function Bar:FeedCooldown(dur, start, length)
     else
         ok = have
         self.fillStale = "cd"
-        self.lfDur, self.lfStart, self.lfLen = dur, start, length
+        self.lfDur, self.lfStart, self.lfLen, self.lfRate = dur, start, length, rate
     end
     self.refused = nil
     self.ready = false
@@ -626,7 +730,7 @@ function Bar:FeedCooldown(dur, start, length)
         self.cdPath = "duration object"
         self.timerOn, self.fillGame = true, false
         -- the plain times ride along for the text, if the object won't give it
-        self:RunClock("object", dur, plain and start or nil, plain and length or nil)
+        self:RunClock("object", dur, plain and start or nil, plain and length or nil, nil, nil, k, rawS, rawL)
     elseif Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         self.cdPath = "plain times"
         if drawn then
@@ -640,7 +744,7 @@ function Bar:FeedCooldown(dur, start, length)
         else
             self.fillGame, self.timerOn = true, false    -- (as if the game fills it: Tick moves nothing)
         end
-        self:RunClock("elapsed", nil, start, length)
+        self:RunClock("elapsed", nil, start, length, nil, nil, k)
     else
         -- nothing usable: an empty bar, the text from the object if it answers
         self.cdPath = "none (refused)"
@@ -650,9 +754,9 @@ function Bar:FeedCooldown(dur, start, length)
             fill:SetMinMaxValues(0, 1)
             fill:SetValue(0)
         end
-        self:RunClock("object", dur)
+        self:RunClock("object", dur, nil, nil, nil, nil, k, rawS, rawL)
     end
-    self:Swipe(dur, start, length)               -- (every feed: the duration may have changed)
+    self:Swipe(dur, start, length, rate)         -- (every feed: the duration may have changed)
     -- (T-416) a re-feed of a bar already shown this way (same path, grey on, active, spark set, nothing
     -- restyled or fed otherwise since: cdOn) only refreshes the timer, the clock and the swipe above; the
     -- driver ticks it next frame (RunClock resets its nextWork)
@@ -1269,15 +1373,15 @@ function Bar:TickCache()
             self.fill:SetMinMaxValues(0, 1)
             self.fill:SetValue(1)
         else
-            local d, st, ln = self.lfDur, self.lfStart, self.lfLen
-            self.lfDur, self.lfStart, self.lfLen = nil, nil, nil
-            self:FeedCooldown(d, st, ln)
+            local d, st, ln, rt = self.lfDur, self.lfStart, self.lfLen, self.lfRate
+            self.lfDur, self.lfStart, self.lfLen, self.lfRate = nil, nil, nil, nil
+            self:FeedCooldown(d, st, ln, rt)
         end
     end
     if self.swStale and self.swipeOn then
-        local d, st, ln = self.swDur, self.swStart, self.swLen
-        self.swDur, self.swStart, self.swLen = nil, nil, nil
-        self:Swipe(d, st, ln)
+        local d, st, ln, rt = self.swDur, self.swStart, self.swLen, self.swRate
+        self.swDur, self.swStart, self.swLen, self.swRate = nil, nil, nil, nil
+        self:Swipe(d, st, ln, rt)
     end
 end
 
@@ -1403,9 +1507,14 @@ end
 -- feed the old cooldown again). swipeOn is not reset: every style sets it before TickCache reads it.
 function Bar:ResetKept()
     self.fillStale = nil
-    self.lfDur, self.lfStart, self.lfLen = nil, nil, nil
+    self.lfDur, self.lfStart, self.lfLen, self.lfRate = nil, nil, nil, nil
     self.swStale = nil
-    self.swDur, self.swStart, self.swLen = nil, nil, nil
+    self.swDur, self.swStart, self.swLen, self.swRate = nil, nil, nil, nil
+    -- (T-481) the cooldown rate state: the last plain rate, the raw start / length kept for the own
+    -- duration object, and the text mode (the object itself stays on the bar; the next feed sets it again)
+    self.ratePlain = nil
+    self.rRaw, self.rStart, self.rLen = nil, nil, nil
+    self.textMode = nil
 end
 
 function Bar:Bind(cfg)
@@ -1458,18 +1567,44 @@ end
 -- read from a duration object.
 function D.WakeDriver() WakeDriver() end         -- (T-475: /mab perf nosleep wakes the driver at once)
 
+-- (T-481) the option "cooldown time follows the rate" changed (Settings step "cdrate", out of combat): the
+-- BaseTime direction is found if not yet, and the cooldown and item bars are fed again so each one picks
+-- up the new text mode
+function D.RefreshCdRate()
+    Calibrate()
+    if NS.Cooldowns and NS.Cooldowns.UpdateAll then pcall(NS.Cooldowns.UpdateAll) end
+    if NS.Items and NS.Items.UpdateAll then pcall(NS.Items.UpdateAll) end
+end
+
 local function Yn(v) if issecret(v) then return "?" end return tostring(v) end
 local function PlainLeft(c, now)
     local v
-    if c.kind == "times" and type(c.expires) == "number" then v = c.expires - now
-    elseif type(c.start) == "number" and type(c.length) == "number" then v = c.length - (now - c.start) end
-    if type(v) == "number" and not issecret(v) then return string.format("%.1fs", v) end
+    -- (T-481) secrecy is checked on the operands before any arithmetic
+    if c.kind == "times" then
+        if not issecret(c.expires) and type(c.expires) == "number" then v = c.expires - now end
+    elseif not issecret(c.start) and not issecret(c.length) and type(c.start) == "number" and type(c.length) == "number" then
+        v = c.length - (now - c.start)
+    end
+    if v then return string.format("%.1fs", v) end
     return "-"
+end
+local function Num(v)
+    if issecret(v) then return "secret" end
+    return type(v) == "number" and string.format("%.4f", v) or "nil"
+end
+-- the text mode of a bar, from our own plain fields
+local function TextMode(o, c)
+    if o.textBound then return o.textMode or "real" end
+    if not RateOn() then return "real" end
+    local k = c.rate
+    if k and k ~= 1 then return "base (plain ÷ rate)" end
+    return "real"
 end
 function D.ClockLines(print)
     local now, n = GetTime(), 0
     print("bar clocks (T-475; running cooldown / item bars; plain-left = from the plain start / length, never the game's object): nosleep="
         .. tostring(NS.perfNoSleep == true) .. " drawfill=" .. tostring(NS.perfDrawFill == true))
+    print("  cooldown rate text (T-481): option=" .. tostring(RateOn()) .. "; BaseTime calibration: " .. D.CalibrationLine())
     for _, o in ipairs(D.objs) do
         local cfg, c = o.cfg, o.clock
         if c and cfg and (cfg.source == "cooldown" or cfg.source == "item") and n < 12 then
@@ -1478,11 +1613,11 @@ function D.ClockLines(print)
             if cfg.source == "item" then id = NS.Items and NS.Items.ItemOf and NS.Items.ItemOf(cfg)
             else id = NS.Cooldowns and NS.Cooldowns.SpellOf and NS.Cooldowns.SpellOf(cfg) end
             local shown = o.fill:IsShown()
-            print(("%s %s: kind=%s cdPath=%s textPath=%s textBound=%s fillGame=%s fill=%s swipeOn=%s tickSet=%s plain-left=%s"):format(
+            print(("%s %s: kind=%s cdPath=%s textPath=%s textBound=%s fillGame=%s fill=%s swipeOn=%s tickSet=%s plain-left=%s rate=%s ratePlain=%s text=%s"):format(
                 cfg.source, type(id) == "number" and not issecret(id) and tostring(id) or "?", tostring(c.kind),
                 tostring(o.cdPath), tostring(o.textPath), tostring(o.textBound == true), tostring(o.fillGame == true),
                 issecret(shown) and "?" or (shown and "shown" or "hidden"), Yn(o.swipeOn == true),
-                tostring(o.tickSet == true), PlainLeft(c, now)))
+                tostring(o.tickSet == true), PlainLeft(c, now), Num(c.rate), Num(o.ratePlain), TextMode(o, c)))
         end
     end
     if n == 0 then print("  no running cooldown or item bar") end

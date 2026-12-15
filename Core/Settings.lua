@@ -45,6 +45,7 @@ local STEPS = {
     { flag = "media",   mod = "Media",     fn = "Changed" },
     { flag = "stack",   mod = "Layouts",   fn = "QueueStackChange" }, -- debounced by Layouts itself
     { flag = "sync",    mod = "Unlock",    fn = "QueueSync" },        -- groups matching an anchor's width re-fit
+    { flag = "cdrate",  mod = "Display",   fn = "RefreshCdRate" },    -- (T-481) cooldown and item bars fed again for the time-rate option
 }
 
 -- hint name -> the step flags it sets (static: a mark makes no garbage)
@@ -56,6 +57,7 @@ local HINTS = {
     res     = { "res", "sync" },                  -- the power bar, class resource and the extra bars
     cast    = { "cast", "sync" },                 -- the cast bar and the GCD bar
     blizz   = { "blizz" },                        -- hide / show Blizzard's Tracked Bars
+    cdrate  = { "cdrate" },                       -- (T-481) cooldown time follows the cooldown rate
     media   = { "media" },                        -- the account's own fonts and textures
     none    = {},
 }
