@@ -259,6 +259,28 @@ local function SwapKey(bar)
     return (bar.swapped and 2 or 0) + (bar.replaced and 1 or 0)
 end
 
+-- (T-456) A plain re-feed of exactly what the bar was last fed is skipped. bar.cdFedId / cdFedStart / cdFedLen
+-- are the spell and the plain start and length of the last real FeedCooldown from here (nil after a secret or
+-- a missing one, and after a forced pass). The bar must still be in the state that feed left it in, the same
+-- test Bar:FeedCooldown makes to take its short way: cdOn (the path it set; FeedIdle, FeedReady, FeedRange,
+-- FeedValue, StopClock, a restyle and Release all clear it), active, grey and the swapped flag. Exact ==
+-- on numbers that issecret said are plain (the caller checks), no tolerance: a moved start or length feeds.
+-- What a feed does besides (the bar's timer, clock and swipe) would be rewritten with the same numbers.
+local function SameFeed(bar, id, st, ln)
+    local on = bar.cdOn
+    return on ~= nil and on == bar.cdPath and bar.cdFedId == id and bar.cdFedStart == st and bar.cdFedLen == ln
+        and bar.active == true and bar.cdGrey == true and bar.cdOnSwap == (bar.swapped == true)
+end
+
+-- remembers a real feed (call it right after bar:FeedCooldown; `plain`: start and length are plain numbers)
+local function NoteFeed(bar, id, st, ln, plain)
+    if plain then
+        bar.cdFedId, bar.cdFedStart, bar.cdFedLen = id, st, ln
+    else
+        bar.cdFedId = nil
+    end
+end
+
 -- One spell: "cooldown" (already fed to the bar, unless `test`) | "ready" |
 -- nil (the game won't say). With test = true nothing is fed: a read-only look.
 local function Check(bar, id, test)
@@ -281,17 +303,21 @@ local function Check(bar, id, test)
         end
         if Flag(charges, "isActive") == true then
             if not test then
-                local dur = Call(S.GetSpellChargeDuration, id)
+                local cst, cln = charges.cooldownStartTime, charges.cooldownDuration
+                local cplain = PlainNum(cst) and PlainNum(cln)
                 local p = prof
-                local t0 = p and dps()
-                bar:FeedCooldown(dur, charges.cooldownStartTime, charges.cooldownDuration)
-                if p then
-                    p.feeds = p.feeds + (dps() - t0)
-                    if PlainNum(charges.cooldownStartTime) and PlainNum(charges.cooldownDuration) then
-                        p.fplain = p.fplain + 1
-                    else
-                        p.fsecret = p.fsecret + 1
+                if cplain and SameFeed(bar, id, cst, cln) then
+                    -- (T-456) the same recharge, already running on the bar: nothing to feed
+                    if p then p.fskip = p.fskip + 1 end
+                else
+                    local dur = Call(S.GetSpellChargeDuration, id)
+                    local t0 = p and dps()
+                    bar:FeedCooldown(dur, cst, cln)
+                    if p then
+                        p.feeds = p.feeds + (dps() - t0)
+                        if cplain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 end
                     end
+                    NoteFeed(bar, id, cst, cln, cplain)
                 end
             end
             return "cooldown"
@@ -310,6 +336,11 @@ local function Check(bar, id, test)
             if soft and plain and bar.cdSigState == "cd" and bar.cdSigId == id and bar.cdSigStart == st
                 and bar.cdSigLen == ln and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == SwapKey(bar) then
                 -- the same cooldown, already running on the bar
+            elseif plain and SameFeed(bar, id, st, ln) then
+                -- (T-456) the same spell, start and length as the last feed, and the bar still in that state
+                -- (what the soft memory above cannot say when it was cleared: a charge spell, a forced pass)
+                local p = prof
+                if p then p.fskip = p.fskip + 1 end
             else
                 local dur = Call(S.GetSpellCooldownDuration, id, true)
                 local p = prof
@@ -325,6 +356,7 @@ local function Check(bar, id, test)
                 else
                     bar.cdSigState = nil
                 end
+                NoteFeed(bar, id, st, ln, plain)
             end
             bar.cdEnd = plain and (st + ln) or nil
         end
@@ -636,7 +668,7 @@ function C.UpdateAll(mode, selective)
     local need = false      -- (T-427) a bar is left on cooldown or swap-gated: the sweep must run
     local tNow = GetTime()  -- (T-431) when each bar read in this pass was read (bar.cdReadAt)
     for _, bar in ipairs(C.bars) do
-        if mode == nil then bar.cdSigState = nil end
+        if mode == nil then bar.cdSigState, bar.cdFedId = nil, nil end     -- (T-456) a forced pass feeds every bar
         local skip = false
         if now then skip = not Due(bar, now)
         elseif mode == "follow" then skip = not FollowWants(bar, tNow)
