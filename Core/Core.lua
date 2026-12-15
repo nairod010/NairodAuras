@@ -1281,6 +1281,20 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "perf nocontainers" then
         -- (T-423) our aura containers off until /reload, out of combat only (Debug/Probe.lua)
         NS.RunProbe("perfnocontainers")
+    elseif msg == "perf nosleep" or msg == "perf drawfill" then
+        -- (T-475) timer A/B switches: plain NS flags, session only (never saved, off after /reload)
+        local D = NS.Display
+        if msg == "perf nosleep" then
+            NS.perfNoSleep = not NS.perfNoSleep
+            if D and D.WakeDriver then D.WakeDriver() end
+            NS.Print("perf nosleep " .. (NS.perfNoSleep and "ON: the bar driver never sleeps" or "off: the bar driver sleeps between due times"))
+        else
+            NS.perfDrawFill = not NS.perfDrawFill
+            NS.Print("perf drawfill " .. (NS.perfDrawFill and "ON: a hidden fill takes the drawn feed path" or "off: a hidden fill skips its timer calls"))
+            -- bars fed on the other path are fed again: one cooldown pass and one items pass
+            if NS.Cooldowns and NS.Cooldowns.UpdateAll then pcall(NS.Cooldowns.UpdateAll) end
+            if NS.Items and NS.Items.UpdateAll then pcall(NS.Items.UpdateAll) end
+        end
     elseif msg == "docs" then
         NS.RunProbe("docs")
     elseif msg == "trace" then
