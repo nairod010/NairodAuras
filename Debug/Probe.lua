@@ -1092,9 +1092,12 @@ local function StartTiming(mode)
     end
     for i = T.recN + 1, #T.recList do T.recList[i] = nil end
     -- (T-450 P2 / P3) the counting wrappers, put around whatever is there now (the timed wrapper of
-    -- Bar:FeedCooldown; Cooldowns.UpdateBar is called through the table by UpdateAll and Bars.lua)
+    -- Bar:FeedCooldown; Cooldowns.UpdateBar is called through the table by UpdateAll and Bars.lua).
+    -- (T-457) only in mode "detail": they run inside the cooldown pass, whose own split (Cooldowns.lua's prof)
+    -- cannot take their time out, so in the default window they would show as the pass's "rest"
     local Bar = NS.Display and NS.Display.Bar
-    for _, c in ipairs({ { Bar, "FeedCooldown", WrapFeedCooldown }, { CDm, "UpdateBar", WrapUpdateBar } }) do
+    local counting = T.detail and { { Bar, "FeedCooldown", WrapFeedCooldown }, { CDm, "UpdateBar", WrapUpdateBar } } or {}
+    for _, c in ipairs(counting) do
         local tbl, name = c[1], c[2]
         local orig = type(tbl) == "table" and tbl[name]
         if type(orig) == "function" then
@@ -1103,8 +1106,8 @@ local function StartTiming(mode)
             T.swapped[#T.swapped + 1] = { tbl = tbl, name = name, orig = orig, wrapper = w }
         end
     end
-    T.p2on = type(Bar) == "table" and type(Bar.FeedCooldown) == "function"
-    T.p3on = type(CDm) == "table" and type(CDm.UpdateBar) == "function"
+    T.p2on = T.detail and type(Bar) == "table" and type(Bar.FeedCooldown) == "function"
+    T.p3on = T.detail and type(CDm) == "table" and type(CDm.UpdateBar) == "function"
     T.on = true
     probe:SetScript("OnUpdate", ProbeTick)
 end
@@ -1130,7 +1133,7 @@ function NS.PerfStart(mode)
         NS.Print("perf window started with the allocation measure (KB per area). It slows every timed call: read the CPU figures from a normal window. Fight, then /mab perf.")
     elseif mode == "detail" then
         -- (T-457)
-        NS.Print("perf window started with the per-frame detail (the game profiler's figure each frame, its histogram, the worst frames). The probe costs more in this mode: compare with AddonPulse from a normal window. Fight, then /mab perf.")
+        NS.Print("perf window started with the per-frame detail (the game profiler's figure each frame, its histogram, the worst frames, the cooldown feed counts). The probe costs more in this mode: compare with AddonPulse from a normal window. Fight, then /mab perf.")
     else
         NS.Print("perf window started. Fight, then leave combat and use /mab perf. (Also: /mab perf start detail, /mab perf start dispatch, /mab perf start alloc, /mab perf mem, /mab perf nocontainers)")
     end
@@ -1360,7 +1363,7 @@ local function PrintWindow(print, now)
     elseif T.detail and T.profOn then
         print("  game profiler per frame: no plain LastTime read in the window")
     elseif not T.detail then
-        print("  game profiler per frame, its histogram and the worst frames: not in this window (/mab perf start detail)")
+        print("  game profiler per frame, its histogram, the worst frames and the cooldown feed counts (P2/P3): not in this window (/mab perf start detail)")
     end
     -- (T-444) the session peak: the game has no reset for it, so it is only compared with its value at the start
     local peak1 = PMetric("PeakTime")
