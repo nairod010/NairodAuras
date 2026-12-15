@@ -423,7 +423,8 @@ local T = {
     ph = { A = { sum = 0, n = 0, phases = 0 }, B = { sum = 0, n = 0, phases = 0 } },
     -- (T-423) event counts: ev[event][unit] = { c = in combat, o = out of combat }; combat seconds
     evc = {}, inCombat = false, combatSince = nil, combatSecs = 0,
-    -- (T-444) the game profiler's LastTime read once a frame (the per-frame figure AddonPulse's peak is built on):
+    -- (T-444) the game profiler's LastTime read once a frame (one frame at a time; AddonPulse's peak is the max of
+    -- RecentAverageTime instead, T-450 P1):
     -- per side (c = in combat, o = out of combat) the frames, sum, max (and when), and cumulative counts of frames
     -- over each HIST threshold. All tables made here once and reused: the probe makes no garbage per frame.
     lastE = nil, winT = 0, selfMs = 0, peak0 = nil,
@@ -434,11 +435,34 @@ local T = {
     fid = 1, touched = {}, nTouched = 0, evName = {}, evCnt = {}, nEv = 0, evMore = 0, wf = {},
     -- (T-444) /mab perf start alloc: KB allocated per area (collectgarbage("count") around each timed call)
     alloc = false, a0 = {}, akids = {},
+    -- (T-450 P1) RecentAverageTime 4x a second (the figure AddonPulse's "CPU peak" is the max of), with a ring of
+    -- QN quarter-second buckets: each area's own time (a.q[i]) and the counted events (qName[i] / qCnt[i] / qN[i] /
+    -- qMore[i], EV_SLOTS each). recList: the area records of the window (an array, made at start). At a new max
+    -- the second before it is summed into the fixed pk* tables. All made once (or at start) and reused.
+    recNext = 0, qi = 1, recList = {}, recN = 0, recMax = nil, recMaxAt = 0, recMaxCombat = false, recSamples = 0,
+    qName = {}, qCnt = {}, qN = {}, qMore = {},
+    pkN = 0, pkLabel = {}, pkOwn = {}, pkEN = 0, pkEName = {}, pkECnt = {}, pkEMore = 0,
+    -- (T-450 P2) Bar.FeedCooldown's duration object: plain and the same reference as the bar's last plain one
+    -- (rawequal on references, never a value), plain and new, secret, none; c = in combat, o = out of combat
+    p2 = { same = { c = 0, o = 0 }, new = { c = 0, o = 0 }, secret = { c = 0, o = 0 }, none = { c = 0, o = 0 } },
+    -- (T-450 P3) plain feeds through Cooldowns.UpdateBar of the spell the bar was last fed plainly: end moved < 0.05 s
+    -- (and of those, not at all), out of all such same-spell plain feeds; p3bar / p3s / p3l: the feed of the call
+    p3 = { near = { c = 0, o = 0 }, zero = { c = 0, o = 0 }, all = { c = 0, o = 0 } }, p3bar = nil, p3s = nil, p3l = nil,
 }
 local HIST = { 0.05, 0.1, 0.25, 0.5, 1 }        -- (T-444) the histogram's thresholds, ms
+local QN, REC_EVERY, PK_AREAS, PK_EVENTS = 4, 0.25, 5, 12   -- (T-450 P1) buckets x REC_EVERY = the second before a sample
+local P3_NEAR = 0.05                            -- (T-450 P3) seconds
+-- (T-450) bar -> its last plain duration object (P2) / last plain-fed spell and end (P3). Weak keys and values:
+-- a released object or bar takes its entry along (a collected object can't be rawequal to a new one)
+local p2Last = setmetatable({}, { __mode = "kv" })
+local p3Id = setmetatable({}, { __mode = "k" })
+local p3End = setmetatable({}, { __mode = "k" })
 local WORST, TOP_AREAS, EV_SLOTS = 3, 3, 8      -- (T-444) worst frames kept, areas and event names per frame
 for i = 1, WORST do
     T.wf[i] = { total = 0, at = 0, combat = false, nA = 0, aLabel = {}, aOwn = {}, nE = 0, eName = {}, eCnt = {}, eMore = 0 }
+end
+for i = 1, QN do                                -- (T-450 P1) the event slots of each bucket
+    T.qName[i], T.qCnt[i], T.qN[i], T.qMore[i] = {}, {}, 0, 0
 end
 
 -- (T-423) the dispatch measure: 20 of the Probe's own frames, made on the first dispatch run, whose
@@ -476,6 +500,9 @@ local function Leave(a, ...)
     a.ms, a.own, a.n = a.ms + d, a.own + own, a.n + 1
     if d > a.max then a.max = d end
     if d > 0.5 then a.over = a.over + 1 end
+    -- (T-450 P1) this quarter second's own time per area (the ring the AddonPulse-style peak looks back over)
+    local q, qi = a.q, T.qi
+    q[qi] = q[qi] + own
     -- (T-444) this frame's own time per area, for the worst-frame list (the record is listed once per frame)
     local fid = T.fid
     if a.fMark ~= fid then
@@ -645,8 +672,28 @@ local function FrameEvent(name)
     end
 end
 
+-- (T-450 P1) the same, into the current quarter-second bucket
+local function BucketEvent(name)
+    local qi = T.qi
+    local names, cnt, n = T.qName[qi], T.qCnt[qi], T.qN[qi]
+    for i = 1, n do
+        if names[i] == name then
+            cnt[i] = cnt[i] + 1
+            return
+        end
+    end
+    if n < EV_SLOTS then
+        n = n + 1
+        T.qN[qi] = n
+        names[n], cnt[n] = name, 1
+    else
+        T.qMore[qi] = T.qMore[qi] + 1
+    end
+end
+
 local function OnCountEvent(_, event, unit)
     FrameEvent(event)
+    BucketEvent(event)
     if event == "PLAYER_REGEN_DISABLED" then
         if not T.inCombat then T.inCombat, T.combatSince = true, GetTime() end
         return
@@ -744,6 +791,153 @@ local function PeakSample(now)
     end
 end
 
+-- (T-450 P1) at a new max of RecentAverageTime: the second before it (all QN buckets, the current one included)
+-- summed into the fixed pk* tables: the PK_AREAS areas with the most own time, and up to PK_EVENTS event names
+local function SnapPeak()
+    local pkOwn, pkLabel = T.pkOwn, T.pkLabel
+    T.pkN = 0
+    for r = 1, T.recN do
+        local a = T.recList[r]
+        local q = a.q
+        local own = 0
+        for i = 1, QN do own = own + q[i] end
+        if own > 0 then
+            local k = T.pkN
+            if k < PK_AREAS then
+                k = k + 1
+                T.pkN = k
+            elseif own <= pkOwn[PK_AREAS] then
+                k = nil
+            end
+            if k then
+                while k > 1 and pkOwn[k - 1] < own do
+                    pkOwn[k], pkLabel[k] = pkOwn[k - 1], pkLabel[k - 1]
+                    k = k - 1
+                end
+                pkOwn[k], pkLabel[k] = own, a.label
+            end
+        end
+    end
+    local eName, eCnt = T.pkEName, T.pkECnt
+    T.pkEN, T.pkEMore = 0, 0
+    for i = 1, QN do
+        local names, cnt = T.qName[i], T.qCnt[i]
+        T.pkEMore = T.pkEMore + T.qMore[i]
+        for j = 1, T.qN[i] do
+            local name, found = names[j], false
+            for k = 1, T.pkEN do
+                if eName[k] == name then
+                    eCnt[k] = eCnt[k] + cnt[j]
+                    found = true
+                    break
+                end
+            end
+            if not found then
+                if T.pkEN < PK_EVENTS then
+                    local n = T.pkEN + 1
+                    T.pkEN = n
+                    eName[n], eCnt[n] = name, cnt[j]
+                else
+                    T.pkEMore = T.pkEMore + cnt[j]
+                end
+            end
+        end
+    end
+end
+
+-- (T-450 P1) RecentAverageTime every REC_EVERY seconds (plain numbers only): its max and when, the second before
+-- it; then the ring moves on one bucket (the oldest is emptied for the next quarter second)
+local function RecSample(now)
+    local ok, v = pcall(GetMetric, ADDON, T.recE)
+    if ok and type(v) == "number" and not issecret(v) then
+        T.recSamples = T.recSamples + 1
+        if not T.recMax or v > T.recMax then
+            T.recMax, T.recMaxAt, T.recMaxCombat = v, now - T.winT, T.inCombat
+            SnapPeak()
+        end
+    end
+    local qi = T.qi % QN + 1
+    T.qi = qi
+    for r = 1, T.recN do T.recList[r].q[qi] = 0 end
+    T.qN[qi], T.qMore[qi] = 0, 0
+end
+
+-- (T-450) the count's own time is the probe's: it goes to T.selfMs and is taken out of every timed area still
+-- open around it (their start moves on by the same amount), so no area's time includes it
+local function ProbeOwn(s0)
+    local dt = dps() - s0
+    T.selfMs = T.selfMs + dt
+    for i = 1, T.depth do T.t0[i] = T.t0[i] + dt end
+end
+
+-- (T-450 P2) around Bar.FeedCooldown while a window is open (outside its timed wrapper): the object is compared
+-- by reference only after issecret said it is plain
+local function FeedCooldownCount(bar, dur, start, length)
+    local s0 = dps()
+    local side = T.inCombat and "c" or "o"
+    local p2 = T.p2
+    if issecret(dur) then
+        p2.secret[side] = p2.secret[side] + 1
+        p2Last[bar] = nil
+    elseif dur == nil then
+        p2.none[side] = p2.none[side] + 1
+        p2Last[bar] = nil
+    else
+        if rawequal(dur, p2Last[bar]) then p2.same[side] = p2.same[side] + 1 else p2.new[side] = p2.new[side] + 1 end
+        p2Last[bar] = dur
+    end
+    -- (P3) the feed's plain start and length, for the UpdateBar call around it (checked before any arithmetic)
+    if not issecret(start) and not issecret(length) and type(start) == "number" and type(length) == "number" and length > 0 then
+        T.p3bar, T.p3s, T.p3l = bar, start, length
+    else
+        T.p3bar, T.p3s, T.p3l = nil, nil, nil
+    end
+    ProbeOwn(s0)
+end
+
+-- (T-450 P3) after Cooldowns.UpdateBar: did it feed this bar plainly, and the same spell as its last plain feed?
+-- bar.cdSpell is the spell UpdateBar found on cooldown (a number from the bar's list); checked plain anyway
+local function UpdateBarAfter(bar, ...)
+    local s0 = dps()
+    if T.p3bar == bar and T.p3s then
+        local id = bar.cdSpell
+        if not issecret(id) and type(id) == "number" then
+            local e = T.p3s + T.p3l
+            local side = T.inCombat and "c" or "o"
+            local p3 = T.p3
+            local pe = p3End[bar]
+            if p3Id[bar] == id and pe then
+                p3.all[side] = p3.all[side] + 1
+                local dd = e - pe
+                if dd < 0 then dd = -dd end
+                if dd < P3_NEAR then
+                    p3.near[side] = p3.near[side] + 1
+                    if dd == 0 then p3.zero[side] = p3.zero[side] + 1 end
+                end
+            end
+            p3Id[bar], p3End[bar] = id, e
+        end
+    end
+    T.p3bar, T.p3s, T.p3l = nil, nil, nil
+    ProbeOwn(s0)
+    return ...
+end
+
+-- the two wrappers (made at start; they pass arguments and results through untouched)
+local function WrapFeedCooldown(orig)
+    return function(bar, dur, start, length, ...)
+        if T.on then FeedCooldownCount(bar, dur, start, length) end
+        return orig(bar, dur, start, length, ...)
+    end
+end
+local function WrapUpdateBar(orig)
+    return function(bar, ...)
+        if not T.on then return orig(bar, ...) end
+        T.p3bar = nil
+        return UpdateBarAfter(bar, orig(bar, ...))
+    end
+end
+
 local function ProbeTick()
     local s0 = dps()
     local now = GetTime()
@@ -772,6 +966,11 @@ local function ProbeTick()
     if f > 0 and f > T.wf[WORST].total then KeepWorst(f, now) end
     T.fid, T.nTouched, T.nEv, T.evMore = T.fid + 1, 0, 0, 0
     if T.lastE then PeakSample(now) end
+    -- (T-450 P1) RecentAverageTime 4x a second (GetTime only), with the ring of the second before it
+    if T.recE and now >= T.recNext then
+        T.recNext = now + REC_EVERY
+        RecSample(now)
+    end
     T.selfMs = T.selfMs + (dps() - s0)
 end
 
@@ -791,7 +990,9 @@ local function StopTiming()
         T.dispatch = false
         SetDummies(false)
     end
-    for _, s in ipairs(T.swapped) do
+    -- (T-450) newest first: a counting wrapper put around a timed one comes off before it
+    for i = #T.swapped, 1, -1 do
+        local s = T.swapped[i]
         -- put back only what is still ours (a later replacement keeps its place; our wrapper then just passes through)
         if s.tbl[s.name] == s.wrapper then s.tbl[s.name] = s.orig end
     end
@@ -824,6 +1025,15 @@ local function StartTiming(mode)
     end
     T.nTouched, T.nEv, T.evMore = 0, 0, 0
     T.alloc = mode == "alloc"
+    -- (T-450 P1-P3) the 4x-a-second RecentAverageTime, its ring and peak, and the feed counts
+    T.recE = (T.profOn and GetMetric and E and type(E.RecentAverageTime) == "number") and E.RecentAverageTime or nil
+    T.recNext, T.qi, T.recN, T.recMax, T.recMaxAt, T.recMaxCombat, T.recSamples = 0, 1, 0, nil, 0, false, 0
+    T.pkN, T.pkEN, T.pkEMore = 0, 0, 0
+    for i = 1, QN do T.qN[i], T.qMore[i] = 0, 0 end
+    for _, k in ipairs({ "same", "new", "secret", "none" }) do T.p2[k].c, T.p2[k].o = 0, 0 end
+    for _, k in ipairs({ "near", "zero", "all" }) do T.p3[k].c, T.p3[k].o = 0, 0 end
+    T.p3bar, T.p3s, T.p3l = nil, nil, nil
+    wipe(p2Last); wipe(p3Id); wipe(p3End)
     StartEvents()
     wipe(T.rec)
     T.depth, T.frameSum, T.frames, T.worst, T.over05, T.over1, T.outer, T.unbalanced = 0, 0, 0, 0, 0, 0, 0, 0
@@ -850,13 +1060,31 @@ local function StartTiming(mode)
         local name = area[4]
         local orig = type(tbl) == "table" and tbl[name]
         if type(orig) == "function" then
-            local a = { label = area[2], ms = 0, own = 0, n = 0, max = 0, over = 0, kb = 0, fMark = 0, fOwn = 0 }
+            local a = { label = area[2], ms = 0, own = 0, n = 0, max = 0, over = 0, kb = 0, fMark = 0, fOwn = 0,
+                q = { 0, 0, 0, 0 } }     -- (T-450 P1: one slot per bucket, QN = 4)
             T.rec[area[1]] = a
+            T.recN = T.recN + 1
+            T.recList[T.recN] = a
             local w = (T.alloc and TimedAlloc or Timed)(a, orig)
             tbl[name] = w
             T.swapped[#T.swapped + 1] = { tbl = tbl, name = name, orig = orig, wrapper = w }
         end
     end
+    for i = T.recN + 1, #T.recList do T.recList[i] = nil end
+    -- (T-450 P2 / P3) the counting wrappers, put around whatever is there now (the timed wrapper of
+    -- Bar:FeedCooldown; Cooldowns.UpdateBar is called through the table by UpdateAll and Bars.lua)
+    local Bar = NS.Display and NS.Display.Bar
+    for _, c in ipairs({ { Bar, "FeedCooldown", WrapFeedCooldown }, { CDm, "UpdateBar", WrapUpdateBar } }) do
+        local tbl, name = c[1], c[2]
+        local orig = type(tbl) == "table" and tbl[name]
+        if type(orig) == "function" then
+            local w = c[3](orig)
+            tbl[name] = w
+            T.swapped[#T.swapped + 1] = { tbl = tbl, name = name, orig = orig, wrapper = w }
+        end
+    end
+    T.p2on = type(Bar) == "table" and type(Bar.FeedCooldown) == "function"
+    T.p3on = type(CDm) == "table" and type(CDm.UpdateBar) == "function"
     T.on = true
     probe:SetScript("OnUpdate", ProbeTick)
 end
@@ -1046,24 +1274,51 @@ local function PrintWindow(print, now)
         -- (T-415) were the start / length of the fed cooldowns readable: only a plain one can be skipped
         print(string.format("  cooldown feeds: plain %d, secret %d", cp.fplain or 0, cp.fsecret or 0))
     end
+    -- (T-450 P2) Bar:FeedCooldown's duration object: does a re-feed bring the same object back (by reference)?
+    if T.p2on then
+        local p = T.p2
+        print(string.format("  cooldown feed objects (Bar:FeedCooldown, in combat / out of combat): plain and the same object as the bar's last one %d / %d; plain, a new object %d / %d; secret object %d / %d; no object %d / %d",
+            p.same.c, p.same.o, p.new.c, p.new.o, p.secret.c, p.secret.o, p.none.c, p.none.o))
+    end
+    -- (T-450 P3) plain re-feeds of the same spell whose end hardly moved
+    if T.p3on then
+        local p = T.p3
+        print(string.format("  plain cooldown re-feeds of the same spell (Cooldowns.UpdateBar, in combat / out of combat): end moved < %.2f s %d / %d (not at all %d / %d), of %d / %d same-spell plain re-feeds",
+            P3_NEAR, p.near.c, p.near.o, p.zero.c, p.zero.o, p.all.c, p.all.o))
+    end
     print(string.format("  timed total: %.4f ms/frame; worst frame %.3f ms; frames over 0.5 ms: %d, over 1 ms: %d",
         T.outer / frames, T.worst, T.over05, T.over1))
     -- (T-423) the game profiler's own average for the addon (everything charged to it), and the gap
     if T.profN > 0 then
         local avg, timed, fps = T.profSum / T.profN, T.outer / frames, frames / secs
-        print(string.format("  game profiler: avg %.4f ms/frame (min %.4f / max %.4f, %d samples of RecentAverageTime)%s",
+        print(string.format("  game profiler: avg %.4f ms/frame (min %.4f / max %.4f, %d samples of RecentAverageTime, once a second)%s",
             avg, T.profMin or 0, T.profMax or 0, T.profN, T.ph.B.n > 0 and "; includes the dispatch measure's phase B" or ""))
         print(string.format("  untimed: %.4f - %.4f = %.4f ms/frame (%.2f ms/s at ~%.0f fps)",
             avg, timed, avg - timed, (avg - timed) * fps, fps))
     else
         print("  game profiler: not available (C_AddOnProfiler is off or gave no plain number)")
     end
+    -- (T-450 P1) AddonPulse's "CPU peak" is the max of RecentAverageTime (a moving average of recent frames), so
+    -- the peak is a burst, not one frame: its max at 4 samples a second, and what ran in the second before it
+    if T.recMax then
+        print(string.format("  AddonPulse-style peak: %.4f ms at +%.1f s (%s) (max of RecentAverageTime, %d samples at 4 a second; AddonPulse's \"CPU peak\" is this figure)",
+            T.recMax, T.recMaxAt, T.recMaxCombat and "in combat" or "out of combat", T.recSamples))
+        local ap = {}
+        for k = 1, T.pkN do ap[k] = string.format("%s %.3f ms", T.pkLabel[k], T.pkOwn[k]) end
+        local ep = {}
+        for k = 1, T.pkEN do ep[k] = string.format("%s x%d", T.pkEName[k], T.pkECnt[k]) end
+        if T.pkEMore > 0 then ep[#ep + 1] = string.format("+%d more", T.pkEMore) end
+        print(string.format("    the second before it (1 to 1.25 s; top %d areas by own time; the moving average may still carry a burst from a little earlier): %s; events: %s",
+            PK_AREAS, #ap > 0 and table.concat(ap, ", ") or "no timed area ran", #ep > 0 and table.concat(ep, ", ") or "none"))
+    elseif T.profOn then
+        print("  AddonPulse-style peak: no plain RecentAverageTime read in the window")
+    end
     -- (T-444) the game profiler's per-frame figure (LastTime, read once a frame): window peak, average, histogram
     local pc, po = T.pc, T.po
     local pn = pc.n + po.n
     if pn > 0 then
         local top = pc.max >= po.max and pc or po
-        print(string.format("  game profiler per frame (LastTime, read each frame; the game's per-frame figure, what AddonPulse's peak is built on): window peak %.3f ms at +%.1f s (%s); avg %.4f ms/frame over %d frames",
+        print(string.format("  game profiler per frame (LastTime, read each frame; one frame at a time, not what AddonPulse's peak shows): highest frame %.3f ms at +%.1f s (%s); avg %.4f ms/frame over %d frames",
             top.max, top.maxAt, top == pc and "in combat" or "out of combat", (pc.sum + po.sum) / pn, pn))
         local function Side(label, s)
             if s.n == 0 then
@@ -1074,7 +1329,7 @@ local function PrintWindow(print, now)
             for i = 1, #HIST do
                 parts[i] = string.format("%d (%.1f%%)", s.h[i], 100 * s.h[i] / s.n)
             end
-            print(string.format("    %s (%d frames): avg %.4f ms, peak %.3f ms; frames over 0.05 / 0.1 / 0.25 / 0.5 / 1 ms: %s",
+            print(string.format("    %s (%d frames): avg %.4f ms, highest frame %.3f ms; frames over 0.05 / 0.1 / 0.25 / 0.5 / 1 ms: %s",
                 label, s.n, s.sum / s.n, s.max, table.concat(parts, " / ")))
         end
         Side("in combat", pc)
