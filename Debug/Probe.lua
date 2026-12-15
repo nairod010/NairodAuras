@@ -1668,6 +1668,12 @@ function NS.Debug()
         local ok, err = pcall(CD.DebugLines, NS.Print)
         if not ok then NS.Error("cooldown answers debug", err) end
     end
+    -- (T-480) the action slot and rate of each shown item
+    local IT = NS.Items
+    if IT and IT.DebugLines then
+        local ok, err = pcall(IT.DebugLines, NS.Print)
+        if not ok then NS.Error("item rate debug", err) end
+    end
     -- (T-475) the clock line of each running cooldown / item bar (Render/Bars.lua)
     local DD = NS.Display
     if DD and DD.ClockLines then

@@ -293,16 +293,20 @@ end
 -- FeedValue, StopClock, a restyle and Release all clear it), active, grey and the swapped flag. Exact ==
 -- on numbers that issecret said are plain (the caller checks), no tolerance: a moved start or length feeds.
 -- What a feed does besides (the bar's timer, clock and swipe) would be rewritten with the same numbers.
-local function SameFeed(bar, id, st, ln)
+-- (T-480) The cooldown rate (modRate, chargeModRate) rides along: `rate` is a plain number or nil (the caller checked
+-- issecret; a secret rate makes the feed "not plain", as a secret start does), kept in bar.cdFedRate / cdSigRate. A
+-- changed plain rate feeds again.
+local function SameFeed(bar, id, st, ln, rate)
     local on = bar.cdOn
     return on ~= nil and on == bar.cdPath and bar.cdFedId == id and bar.cdFedStart == st and bar.cdFedLen == ln
+        and bar.cdFedRate == rate
         and bar.active == true and bar.cdGrey == true and bar.cdOnSwap == (bar.swapped == true)
 end
 
--- remembers a real feed (call it right after bar:FeedCooldown; `plain`: start and length are plain numbers)
-local function NoteFeed(bar, id, st, ln, plain)
+-- remembers a real feed (call it right after bar:FeedCooldown; `plain`: start, length and rate are plain)
+local function NoteFeed(bar, id, st, ln, plain, rate)
     if plain then
-        bar.cdFedId, bar.cdFedStart, bar.cdFedLen = id, st, ln
+        bar.cdFedId, bar.cdFedStart, bar.cdFedLen, bar.cdFedRate = id, st, ln, rate
     else
         bar.cdFedId = nil
     end
@@ -333,20 +337,23 @@ local function Check(bar, id, test, swapKey)
         if Flag(charges, "isActive") == true then
             if not test then
                 local cst, cln = charges.cooldownStartTime, charges.cooldownDuration
-                local cplain = not issecret(cst) and not issecret(cln) and type(cst) == "number" and type(cln) == "number"
+                -- (T-480) the recharge's rate, raw to the bar; plain (a number or nil) only when issecret says so
+                local crate = charges.chargeModRate
+                local cplain = not issecret(cst) and not issecret(cln) and not issecret(crate)
+                    and type(cst) == "number" and type(cln) == "number"
                 local p = prof
-                if cplain and SameFeed(bar, id, cst, cln) then
+                if cplain and SameFeed(bar, id, cst, cln, crate) then
                     -- (T-456) the same recharge, already running on the bar: nothing to feed
                     if p then p.fskip = p.fskip + 1 end
                 else
                     local dur = Call(S.GetSpellChargeDuration, id)
                     local t0 = p and dps()
-                    bar:FeedCooldown(dur, cst, cln)
+                    bar:FeedCooldown(dur, cst, cln, crate)
                     if p then
                         p.feeds = p.feeds + (dps() - t0)
                         if cplain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
                     end
-                    NoteFeed(bar, id, cst, cln, cplain)
+                    NoteFeed(bar, id, cst, cln, cplain, crate)
                 end
             end
             return "cooldown"
@@ -362,11 +369,14 @@ local function Check(bar, id, test, swapKey)
         if not test then
             local st, ln = info.startTime, info.duration
             -- (T-459) PlainNum(st) and PlainNum(ln), inline: both checked for secrecy before either type test
-            local plain = not issecret(st) and not issecret(ln) and type(st) == "number" and type(ln) == "number"
+            -- (T-480) the cooldown's rate, raw to the bar; "plain" also needs it to be a number or nil (issecret first)
+            local rate = info.modRate
+            local plain = not issecret(st) and not issecret(ln) and not issecret(rate)
+                and type(st) == "number" and type(ln) == "number"
             if soft and plain and bar.cdSigState == "cd" and bar.cdSigId == id and bar.cdSigStart == st
-                and bar.cdSigLen == ln and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == swapKey then
+                and bar.cdSigLen == ln and bar.cdSigRate == rate and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == swapKey then
                 -- the same cooldown, already running on the bar
-            elseif plain and SameFeed(bar, id, st, ln) then
+            elseif plain and SameFeed(bar, id, st, ln, rate) then
                 -- (T-456) the same spell, start and length as the last feed, and the bar still in that state
                 -- (what the soft memory above cannot say when it was cleared: a charge spell, a forced pass)
                 local p = prof
@@ -375,18 +385,18 @@ local function Check(bar, id, test, swapKey)
                 local dur = Call(S.GetSpellCooldownDuration, id, true)
                 local p = prof
                 local t0 = p and dps()
-                bar:FeedCooldown(dur, st, ln)
+                bar:FeedCooldown(dur, st, ln, rate)
                 if p then
                     p.feeds = p.feeds + (dps() - t0)
                     if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
                 end
                 if plain then
                     bar.cdSigState, bar.cdSigId, bar.cdSigStart, bar.cdSigLen = "cd", id, st, ln
-                    bar.cdSigCfg, bar.cdSigSwap = bar.cfg, swapKey
+                    bar.cdSigCfg, bar.cdSigSwap, bar.cdSigRate = bar.cfg, swapKey, rate
                 else
                     bar.cdSigState = nil
                 end
-                NoteFeed(bar, id, st, ln, plain)
+                NoteFeed(bar, id, st, ln, plain, rate)
             end
             bar.cdEnd = plain and (st + ln) or nil
         end
@@ -1084,6 +1094,7 @@ local function ProbeLine(bar, id)
     else
         parts[1] = "isActive=" .. Show(info.isActive) .. " isOnGCD=" .. Show(info.isOnGCD)
             .. " start=" .. Show(info.startTime) .. " duration=" .. Show(info.duration)
+            .. " modRate=" .. Show(info.modRate)       -- (T-480)
     end
     local okd, dur = pcall(S.GetSpellCooldownDuration, id, true)
     if not okd then
@@ -1095,6 +1106,15 @@ local function ProbeLine(bar, id)
     else
         parts[2] = "IsZero=" .. Probe1(dur.IsZero, dur) .. " HasSecretValues=" .. Probe1(dur.HasSecretValues, dur)
             .. " Remaining=" .. Probe1(dur.GetRemainingDuration, dur)
+        -- (T-480) does the game's duration object carry the rate, and which way does BaseTime go? Out of combat only.
+        if not InCombatLockdown() then
+            local M = Enum and Enum.DurationTimeModifier
+            parts[2] = parts[2] .. " objRate=" .. Probe1(dur.GetModRate, dur)
+            if M then
+                parts[2] = parts[2] .. " realLeft=" .. Probe1(dur.GetRemainingDuration, dur, M.RealTime)
+                    .. " baseLeft=" .. Probe1(dur.GetRemainingDuration, dur, M.BaseTime)
+            end
+        end
     end
     local okc, ch = pcall(S.GetSpellCharges, id)
     local cs

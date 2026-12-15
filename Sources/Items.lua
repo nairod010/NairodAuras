@@ -56,6 +56,43 @@ function I.ItemOf(cfg)
     return cfg.itemID
 end
 
+-- (T-480) The cooldown rate (modRate) of an item. No item API returns one; the action button gets it from
+-- C_ActionBar.GetActionCooldown(slot) on the bar slot that holds the item. actionOf[itemID] = the first action
+-- slot (1..ACTION_SLOTS) that holds it, or false for none. Built from GetActionInfo by one scan of the slots, made only
+-- when a running item is fed and the map is empty (scanned = false): never a scan per pass. Emptied by
+-- ACTIONBAR_SLOT_CHANGED and UPDATE_BONUS_ACTIONBAR (I.OnEvent); those events do not ask for a pass.
+-- The rate is handed on raw: a plain number, a secret value or nil, never read or compared here.
+local ACTION_SLOTS = 180
+local actionOf = {}
+local scanned = false
+I.actionOf = actionOf       -- read by Debug/Probe.lua
+
+local function ActionSlotOf(id)
+    if not scanned then
+        scanned = true
+        if type(GetActionInfo) == "function" then
+            for slot = 1, ACTION_SLOTS do
+                local ok, kind, aid = pcall(GetActionInfo, slot)
+                if ok and not issecret(kind) and not issecret(aid) and kind == "item" and type(aid) == "number"
+                    and actionOf[aid] == nil then
+                    actionOf[aid] = slot
+                end
+            end
+        end
+    end
+    return actionOf[id] or nil
+end
+I.ActionSlotOf = ActionSlotOf
+
+-- the raw rate of the action slot that holds item `id`, or nil (no slot, no answer, an unreadable table)
+function I.RateOf(id)
+    local slot = ActionSlotOf(id)
+    if not slot or not C_ActionBar or not C_ActionBar.GetActionCooldown then return nil end
+    local ok, info = pcall(C_ActionBar.GetActionCooldown, slot)
+    if not ok or issecret(info) or type(info) ~= "table" then return nil end
+    return info.modRate
+end
+
 -- T-403: a pass from an event or the sweep (soft) leaves a bar alone whose state is the one it was
 -- fed: the same item on cooldown with the same plain start and length, or ready again. Only plain
 -- numbers are compared (after issecret said so); anything else feeds, as before. A forced pass
@@ -115,7 +152,7 @@ function I.UpdateBar(bar)
             and bar.itSigLen == duration and bar.itSigCfg == cfg then
             -- the same cooldown, already running on the bar
         else
-            bar:FeedCooldown(nil, start, duration)
+            bar:FeedCooldown(nil, start, duration, I.RateOf(id))      -- (T-480) the action slot's rate, raw, or nil
             bar.itSigState, bar.itSigId, bar.itSigStart, bar.itSigLen, bar.itSigCfg = "cd", id, start, duration, cfg
             fed = true
         end
@@ -193,7 +230,9 @@ I.frame = ev   -- (T-412) read by Debug/Probe.lua
 -- (T-427) registered only while item bars exist: with none, Items gets no SPELL_UPDATE_COOLDOWN at all
 -- (T-471) SPELL_UPDATE_COOLDOWN comes through Core's one dispatcher (NS.CdEvent), subscribed here
 local EVENTS = { "BAG_UPDATE_COOLDOWN", "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED",
-    "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED" }
+    "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED",
+    -- (T-480) the action slots that hold the items changed: the slot map is emptied (no pass)
+    "ACTIONBAR_SLOT_CHANGED", "UPDATE_BONUS_ACTIONBAR" }
 local registered = false
 function SyncEvents()
     local want = #I.bars > 0
@@ -241,6 +280,9 @@ function I.OnEvent(_, event)
             return
         end
         I.causes.spell = I.causes.spell + 1
+    elseif event == "ACTIONBAR_SLOT_CHANGED" or event == "UPDATE_BONUS_ACTIONBAR" then
+        if scanned then wipe(actionOf) scanned = false end      -- (T-480) no pass: only the rate's slot lookup is stale
+        return
     else
         I.causes.events = I.causes.events + 1
         if event ~= "BAG_UPDATE_COOLDOWN" then
@@ -297,4 +339,33 @@ function I.Sweep(now)
         I.UpdateAll("sweep")
     end
     if any then Wake():At(now + 0.5) end
+end
+
+-- (T-480) /mab debug: for each shown item the action slot found for it and that slot's modRate (a secret prints as
+-- the word "secret"; nothing is compared). Run only when the command is typed.
+function I.DebugLines(print)
+    if #I.bars == 0 then return end
+    print("item cooldown rates (T-480; the action slot that holds the item, GetActionCooldown(slot).modRate):")
+    for _, bar in ipairs(I.bars) do
+        if bar.cfg then
+            local id = I.ItemOf(bar.cfg)
+            local label = (type(bar.cfg.name) == "string" and bar.cfg.name or "?") .. " (" .. tostring(id) .. ")"
+            if not id then
+                print("  " .. label .. ": no item")
+            else
+                local slot = ActionSlotOf(id)
+                local rate = "no slot"
+                if slot then
+                    local ok, info = pcall(C_ActionBar.GetActionCooldown, slot)
+                    if not ok then rate = "error"
+                    elseif issecret(info) then rate = "table secret"
+                    elseif type(info) ~= "table" then rate = "nil"
+                    elseif issecret(info.modRate) then rate = "secret"
+                    else rate = tostring(info.modRate) end
+                end
+                print("  " .. label .. " [" .. (InCombatLockdown() and "combat" or "no combat") .. "] slot=" .. tostring(slot)
+                    .. " modRate=" .. rate)
+            end
+        end
+    end
 end
