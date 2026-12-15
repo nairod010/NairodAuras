@@ -1019,7 +1019,57 @@ local function Safe(name)
 end
 
 ev:RegisterEvent("ADDON_LOADED")
-ev:SetScript("OnEvent", function(self, event, arg1)
+-- (T-453) A zone-in (PLAYER_ENTERING_WORLD that is neither the login nor a /reload) rebuilds the bars only when
+-- the build would differ: never built, the last build failed, another spec or profile than the build was made
+-- for, or a talent flips a bar's load (D.LoadChanged). Nothing else a rebuild reads can change across a loading
+-- screen: a bar loads by enabled + talent + live group (no zone or instance rule), and settings, profile, spec
+-- and talent changes rebuild when they happen. What the rebuild also refreshed is done by ZoneRefresh instead.
+local function ZoneNeedsRebuild()
+    local D = NS.Display
+    if not (D and D.built) or D.builtOk ~= true then return true end
+    if D.builtSpec ~= NS.SpecKey() or D.builtDb ~= NS.db then return true end
+    local ok, changed = pcall(D.LoadChanged)
+    return not ok or changed == true
+end
+
+-- (T-453) the refreshes the skipped rebuild did that can change across a loading screen: every source read again
+-- (auras, cooldowns with a forced pass, totem slots, items), the game's aura containers asked for all their auras
+-- (bar boxes and measuring clones through K.Refresh, the overlay boxes and swap gates of both units), the
+-- grey-if conditions (no target after a zone-in) and the width re-fit. Each step under pcall; plain calls, also
+-- fine in combat. Kept as they were, outside: Catalog.Dirty, Mirror.ApplyHide, Fire("refresh"), GuideWatch,
+-- and every module's own PLAYER_ENTERING_WORLD work (Cooldowns, Items, Resources, Castbars, Setup, DoomWinds,
+-- Dominion, Layouts, the container's login relayout).
+local function Try(fn, ...)
+    if type(fn) ~= "function" then return end
+    local ok, err = pcall(fn, ...)
+    if not ok then NS.Error("zone-in refresh", err) end
+end
+local function ZoneRefresh()
+    Try(NS.Auras.UpdateAll)
+    Try(NS.Cooldowns.UpdateAll)
+    Try(NS.Totems.Sync)
+    Try(NS.Items.UpdateAll)
+    local K = NS.Containers
+    if K and K.Ready and K.Ready() and not K.perfOff then
+        Try(K.Refresh, "player")
+        Try(K.Refresh, "target")
+        for _, unit in ipairs({ "player", "target" }) do
+            local box = type(K.ovl) == "table" and K.ovl[unit]
+            if type(box) == "table" and box.frame then Try(box.frame.UpdateAllAuras, box.frame) end
+            local gates = type(K.gates) == "table" and K.gates[unit]
+            if type(gates) == "table" then
+                for _, g in ipairs(gates) do
+                    if g.bar and g.frame then Try(g.frame.UpdateAllAuras, g.frame) end
+                end
+            end
+        end
+    end
+    Try(NS.Display.CheckConditions)
+    -- groups that match an anchor's width re-fit, as the end of a rebuild asks (the anchor may lay out again)
+    Try(NS.Unlock and NS.Unlock.QueueSync)
+end
+
+ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
         self:UnregisterEvent("ADDON_LOADED")
@@ -1073,18 +1123,26 @@ ev:SetScript("OnEvent", function(self, event, arg1)
     end
     -- the Tracked Bars list may have changed, or the spec's
     NS.Catalog.Dirty()
+    -- (T-453) does this event rebuild the bars: a spec change, the login or a /reload (arg1 / arg2 of
+    -- PLAYER_ENTERING_WORLD, plain booleans), a zone-in whose build would differ (ZoneNeedsRebuild), or bars that
+    -- still wait for the spec. Worked out before the conversion below, which may change the bars itself.
+    local zoneIn = event == "PLAYER_ENTERING_WORLD" and not (arg1 == true or arg2 == true)
+    local rebuilds = event == "PLAYER_SPECIALIZATION_CHANGED" or not NS.Display.built
+        or (event == "PLAYER_ENTERING_WORLD" and (not zoneIn or ZoneNeedsRebuild()))
     -- T-182: icons of this spec the conversion could not decide yet (the game's aura list is of
     -- the spec played); marked bars are never looked at twice. Data only.
     if NS.ConvertDebuffBars and NS.db and (NS.db.version or 0) >= 10 and not InCombatLockdown() then
         local okC, done = pcall(NS.ConvertDebuffBars, NS.db)
-        -- the events below that rebuild anyway need no second one
-        local rebuilds = event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD"
-            or not NS.Display.built
-        if okC and (done or 0) > 0 and not rebuilds then NS.Display.Rebuild() end
+        -- the events below that rebuild anyway need no second one; a skipped zone-in rebuild runs after all
+        if okC and (done or 0) > 0 then
+            if zoneIn then rebuilds = true elseif not rebuilds then NS.Display.Rebuild() end
+        end
     end
     -- (or the bars still wait for the game to report the spec)
-    if event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD" or not NS.Display.built then
+    if rebuilds then
         NS.Display.Rebuild()
+    elseif zoneIn then
+        ZoneRefresh()       -- (T-453) what the skipped rebuild refreshed that a loading screen can change
     end
     NS.Mirror.ApplyHide()
     NS.Fire("refresh")
