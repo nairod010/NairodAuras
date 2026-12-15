@@ -127,9 +127,26 @@ local running, nRun, driverNext = {}, 0, 0
 function D.RunningBars() return nRun end         -- (T-411: /mab perf counts the running bars)
 local driver = CreateFrame("Frame")
 D.barDriver = driver                             -- (T-411: /mab perf reads whether its OnUpdate is on)
-local function DriverTick()
-    local now = GetTime()
-    if now < driverNext then return end
+-- (T-469) The driver sleeps between due times. driverOn: its OnUpdate is set. When a walk finds that no
+-- bar needs a frame before driverNext (every nextWork is a plain future time: a game-filled bar, an object
+-- clock, a text step), the OnUpdate comes off and one wake (NS.NewWake, a C_Timer) is armed at driverNext;
+-- it walks at the first frame at or after that time, the frame the OnUpdate's `now >= driverNext` would
+-- have picked (a whole-second text may so land one frame off). A bar that needs frames (a Lua-filled one:
+-- nextWork 0 every walk) keeps driverNext at 0, so the OnUpdate stays. Everything that lowers driverNext
+-- (RunClock, TickCache, JoinDriver) calls WakeDriver, which puts the OnUpdate back and drops the wake.
+-- Only our own plain numbers are compared here (GetTime, nextWork, driverNext).
+local SLEEP_MIN = 0.05                           -- (a shorter gap isn't worth a timer)
+local driverOn, driverWake = false, nil
+local DriverTick
+local function WakeDriver()
+    if not driverOn and nRun > 0 then
+        driverOn = true
+        driver:SetScript("OnUpdate", DriverTick)
+    end
+    if driverWake and driverWake.due then driverWake:Stop() end
+end
+
+local function Walk(now)
     driverNext = HUGE
     local m = HUGE
     -- backwards: a Tick that idles its bar (StopClock) swaps the last one into its slot, which was done already
@@ -142,6 +159,34 @@ local function DriverTick()
         end
     end
     if driverNext == HUGE then driverNext = m end    -- (0 if a bar was fed or styled meanwhile: walk again)
+    -- nothing due for a while: sleep (HUGE: nothing at all until a feed or restyle wakes the driver)
+    if nRun > 0 and driverNext > now + SLEEP_MIN then
+        driverOn = false
+        driver:SetScript("OnUpdate", nil)
+        if driverNext < HUGE then
+            if not driverWake then driverWake = NS.NewWake("bar driver", D.DriverWake) end
+            driverWake:At(driverNext)
+        end
+    elseif not driverOn and nRun > 0 then
+        driverOn = true                          -- (a walk from the wake that finds work due again: back to the OnUpdate)
+        driver:SetScript("OnUpdate", DriverTick)
+    end
+end
+
+function DriverTick()
+    local now = GetTime()
+    if now < driverNext then return end
+    Walk(now)
+end
+
+-- the wake's function (fn(now)): walk when due; a call a hair early arms again for driverNext
+function D.DriverWake(now)
+    if driverOn or nRun == 0 then return end         -- (woken or emptied meanwhile: the OnUpdate / nothing owns it)
+    if now >= driverNext then
+        Walk(now)
+    elseif driverNext < HUGE then
+        driverWake:At(driverNext)
+    end
 end
 
 -- (T-439) The game draws the time text of a duration-object clock: one C_DurationUtil text binding per bar,
@@ -206,6 +251,7 @@ function Bar:RunClock(kind, obj, start, length, ends, expires)
     self.clock = c
     self.textNext = 0                            -- a new clock writes its text on the first frame (Bar:Tick)
     self.nextWork, driverNext = 0, 0
+    WakeDriver()                                 -- (T-469) a fed bar needs the next frame
     -- a duration object: the game writes the time text (a re-feed replaces the object); anything else
     -- is ours, so the binding is off first
     if kind == "object" then
@@ -243,7 +289,11 @@ function Bar:LeaveDriver()
         running[nRun] = nil
         nRun = nRun - 1
         self.runIdx, self.tickSet = nil, false
-        if nRun == 0 then driver:SetScript("OnUpdate", nil) end
+        if nRun == 0 then
+            driverOn = false
+            driver:SetScript("OnUpdate", nil)
+            if driverWake and driverWake.due then driverWake:Stop() end   -- (T-469) an empty list: no OnUpdate and no wake
+        end
     end
 end
 
@@ -253,8 +303,9 @@ function Bar:JoinDriver()
         running[nRun] = self
         self.runIdx = nRun
         self.tickSet = true
-        if nRun == 1 then driver:SetScript("OnUpdate", DriverTick) end
+        driverNext = 0                           -- (T-469) a bar joined: the driver walks next frame
     end
+    WakeDriver()
 end
 
 function Bar:Tick()
@@ -1191,6 +1242,7 @@ function Bar:TickCache()
     end
     self.textNext = 0
     self.nextWork, driverNext = 0, 0             -- (T-408) the driver walks again: the text follows a restyle at once
+    WakeDriver()                                 -- (T-469)
     -- (T-439) a restyle may change the format (the binding's formatter and interval) or hide / show the text
     local c = self.clock
     if c then self:JoinDriver() end              -- (T-442) a bar that left the list (nothing to tick) has work again
@@ -1345,7 +1397,18 @@ function Bar:StyleNow()
     self:ApplyGrey()
 end
 
+-- (T-469) The feeds kept for a half that was not drawn (T-464) belong to the cfg that was fed: a pooled bar
+-- bound to another one starts without them (Bind styles it before its first FeedIdle, and TickCache would
+-- feed the old cooldown again). swipeOn is not reset: every style sets it before TickCache reads it.
+function Bar:ResetKept()
+    self.fillStale = nil
+    self.lfDur, self.lfStart, self.lfLen = nil, nil, nil
+    self.swStale = nil
+    self.swDur, self.swStart, self.swLen = nil, nil, nil
+end
+
 function Bar:Bind(cfg)
+    self:ResetKept()
     self.cfg = cfg
     self.gid = NS.GroupOf(cfg)
     self.active = nil
@@ -1374,6 +1437,7 @@ end
 
 -- cfg: the aura to draw; gid: the group whose look it takes
 function Bar:BindPreview(cfg, gid)
+    self:ResetKept()
     self.cfg = cfg
     self.gid = gid
     self.alwaysShow = nil
@@ -1390,6 +1454,7 @@ end
 
 function Bar:Release()
     self.lyMode = nil
+    self:ResetKept()
     self:StopClock()
     self.f:Hide()
     self.cfg = nil
