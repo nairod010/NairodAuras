@@ -266,6 +266,16 @@ end
 -- The memory is in bar.cdSigState ("cd" | "ready"), cdSigId, cdSigStart, cdSigLen, cdSigCfg,
 -- cdSigSwap; bar.cdEnd is the plain end time of a running cooldown (the sweep's schedule).
 local soft = false
+-- (T-465 P-B) why the pass that is running was made, for /mab perf's count of secret feeds by pass: "forced" (a
+-- direct C.UpdateAll() or UpdateBar), "ids", "uncertain", "charges", "override", "follow", "sweep", "safety". Set by
+-- the caller before UpdateAll (C.Flush, C.Sweep), put back to "forced" when the pass ends. A plain string.
+local passWhy = "forced"
+-- a secret feed, counted for the window (prof only; the keys are the fixed strings above, set in Debug/Probe.lua)
+local function CountSecretFeed(p)
+    local sf = p.sf
+    local n = sf and sf[passWhy]
+    if n then sf[passWhy] = n + 1 end
+end
 
 -- (T-459) PlainNum and SwapKey were helper functions; both are inline now (see Check and UpdateBar). The
 -- swap key is the swapped / replaced flags as one number: (swapped and 2 or 0) + (replaced and 1 or 0), a
@@ -329,7 +339,7 @@ local function Check(bar, id, test, swapKey)
                     bar:FeedCooldown(dur, cst, cln)
                     if p then
                         p.feeds = p.feeds + (dps() - t0)
-                        if cplain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 end
+                        if cplain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
                     end
                     NoteFeed(bar, id, cst, cln, cplain)
                 end
@@ -363,7 +373,7 @@ local function Check(bar, id, test, swapKey)
                 bar:FeedCooldown(dur, st, ln)
                 if p then
                     p.feeds = p.feeds + (dps() - t0)
-                    if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 end
+                    if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
                 end
                 if plain then
                     bar.cdSigState, bar.cdSigId, bar.cdSigStart, bar.cdSigLen = "cd", id, st, ln
@@ -748,6 +758,7 @@ function C.UpdateAll(mode, selective)
     wipe(cdMemo)
     wipe(chMemo)
     soft = false
+    passWhy = "forced"      -- (T-465) the next pass says again what it is for
     if need then ArmSweep() end
     if p then
         p.passes = p.passes + 1
@@ -852,7 +863,26 @@ function C.OnEvent(_, event, spellID, baseSpellID, category)
         local named = not issecret(spellID) and type(spellID) == "number"
         if named then AddId(spellID) end
         if not issecret(baseSpellID) then AddId(baseSpellID) end
-        if not named or issecret(category) or category ~= nil then uncertain = true end
+        if not named or issecret(category) or category ~= nil then
+            uncertain = true
+            local p = prof
+            if p then
+                -- (T-465 P-B) why it is uncertain: no plain spell, a secret category, or a plain one (its value
+                -- counted, plain numbers only as keys, at most 16 different ones)
+                if not named then
+                    p.unamed = p.unamed + 1
+                elseif issecret(category) then
+                    p.usecret = p.usecret + 1
+                else
+                    p.uplain = p.uplain + 1
+                    if type(category) == "number" then
+                        local cc = p.ucat
+                        local n = cc[category]
+                        if n then cc[category] = n + 1 elseif p.ucatN < 16 then cc[category] = 1 p.ucatN = p.ucatN + 1 end
+                    end
+                end
+            end
+        end
     elseif event == "SPELL_UPDATE_CHARGES" then
         chargesSeen = true
     elseif event == "SPELL_UPDATE_ICON" or event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" then
@@ -902,6 +932,7 @@ function C.Flush()
             C.event = charges and "SPELL_UPDATE_CHARGES" or nil
             if all then
                 K.forced = K.forced + 1
+                passWhy = "forced"
                 C.UpdateAll("soft")
             else
                 if stale then Reindex() end
@@ -911,7 +942,11 @@ function C.Flush()
                 for _, bar in ipairs(C.bars) do
                     if Wants(bar) then want = true break end
                 end
-                if want then C.UpdateAll("soft", true) end
+                if want then
+                    -- (T-465 P-B) what the pass is counted as: the most uncertain reason first
+                    passWhy = unc and "uncertain" or (charges and "charges") or (ovr and "override") or "ids"
+                    C.UpdateAll("soft", true)
+                end
                 selRunning, selCharges, selWide = false, false, false
                 if ids then K.ids = K.ids + 1 end
                 if unc then K.uncertain = K.uncertain + 1 followUp = true uncertainAt = GetTime() end
@@ -936,6 +971,7 @@ function C.Sweep(now)
         safetyAt = nil
         if #C.bars > 0 then
             C.causes.followup = C.causes.followup + 1
+            passWhy = "follow"
             C.UpdateAll("follow")
         end
         Wake():At(now + 0.5)
@@ -964,9 +1000,11 @@ function C.Sweep(now)
         safetyAt = now + SAFETY
         stale = true
         C.causes.safety = C.causes.safety + 1
+        passWhy = "safety"
         C.UpdateAll("soft")
     elseif due then
         C.causes.sweep = C.causes.sweep + 1
+        passWhy = "sweep"
         C.UpdateAll("sweep")
     end
     -- a bar is still recovering (or swap-gated): look again in 0.5 s
