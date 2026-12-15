@@ -150,7 +150,22 @@ local function SetBoxShown(holder, want)
     local off = not want
     if (holder.off == true) == off then return end
     local f = holder.frame
-    if pcall(want and f.Show or f.Hide, f) then holder.off = off or nil end
+    local wasOff = holder.off == true
+    if pcall(want and f.Show or f.Hide, f) then
+        holder.off = off or nil
+        -- a container that slept had no events: it may hold stale auras, so the setup that follows ends
+        -- with a full refetch (Refetch)
+        if want and wasOff then holder.refetch = true end
+    end
+end
+
+-- the end of a container's setup (out of combat): one full refetch after it came back from hidden
+local function Refetch(holder)
+    if not holder.refetch then return end
+    holder.refetch = nil
+    local f = holder.frame
+    local ok, err = pcall(f.UpdateAllAuras, f)
+    if not ok then NS.Error("container refetch", err) end
 end
 
 -- how many slots / groups of a container are enabled now (our own bookkeeping, plain numbers)
@@ -1252,6 +1267,7 @@ local function Configure(box, list)
     end
     box.used = #list
     if #list == 0 then SetBoxShown(box, false) end      -- (T-452) nothing in it: hidden, its events off
+    Refetch(box)        -- (T-452) back from hidden: its auras are fetched again once its groups are set
     return true
 end
 
@@ -1432,6 +1448,7 @@ local function ConfigureClone(cl, list)
     for i = #list + 1, cl.made do f:SetAuraGroupEnabled("mab_measure_" .. i, false) end
     cl.used = #list
     if #list == 0 then SetBoxShown(cl, false) end       -- (T-452) a clone of a group with no centred plan sleeps hidden
+    Refetch(cl)
 end
 
 -- Configure every measuring container (spare ones sleep). Returns the groups
@@ -2703,6 +2720,7 @@ local function ApplyGates(gated)
                 e.bar.swapGate = box
                 ApplySlot(box, "glow", 1, e)
                 box.entries.glow = { e }
+                Refetch(box)        -- (T-452)
                 assigned = true
             end
         end
@@ -2778,6 +2796,7 @@ function K.ApplyOverlays(entries)
                 box.entries[kind] = list
             end
             if not any then SetBoxShown(box, false) end -- nothing in it: hidden, its events off
+            Refetch(box)
         end
     end
     -- the gates last; the bars' own state is read again at once (a reused bar

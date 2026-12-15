@@ -390,6 +390,9 @@ end
 function CB.LayoutCast()
     BuildCast()
     LayoutCastObj(C, DB().cast)
+    -- (T-452) switched off during a cast: its STOP events are no longer registered (SyncCastEvents), so
+    -- the cast ends here and cannot stay "active" until the next cast
+    if C.active and not DB().cast.enabled then CB.Stop() end
     if C.active then CB.Repaint() else CB.ShowIdle() end
 end
 
