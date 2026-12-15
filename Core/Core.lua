@@ -69,6 +69,88 @@ function NS.NewWake(name, fn)
     return w
 end
 
+-- (T-471) SPELL_UPDATE_COOLDOWN comes about 17 times a second in combat and Cooldowns, Items and Castbars all
+-- want it. One frame receives it here and hands it on, in a fixed order, to the modules that subscribed:
+--   NS.CdEvent.On(name, tbl, key)   name is "cd", "items" or "cast"; the handler is tbl[key], looked up at every
+--                                   event (so /mab perf's wrappers time it) and called as tbl[key](frame, event,
+--                                   spellID, baseSpellID, category)
+--   NS.CdEvent.Off(name)            the module needs the event no more
+-- The event is registered only while at least one module is subscribed. The three arguments go through
+-- untouched (they may be secret: nothing here compares or indexes them). A handler that fails is logged
+-- (NS.Error) and does not stop the others, as three frames used to be independent.
+-- The order is the order of the old frames' handlers by the spec of T-471: Cooldowns, Items, Castbars.
+local CD_ORDER = { "cd", "items", "cast" }
+local cdTbl, cdKey = {}, {}
+local cdOn = 0                  -- how many are subscribed
+local cdFrame = CreateFrame("Frame")
+NS.CdEvent = {}
+local function CdDispatch(self, event, a, b, c)
+    for i = 1, 3 do
+        local name = CD_ORDER[i]
+        local t = cdTbl[name]
+        if t then
+            local ok, err = pcall(t[cdKey[name]], self, event, a, b, c)
+            if not ok then NS.Error("cooldown event " .. name, err) end
+        end
+    end
+end
+function NS.CdEvent.On(name, tbl, key)
+    if CD_ORDER[1] ~= name and CD_ORDER[2] ~= name and CD_ORDER[3] ~= name then return end
+    if type(tbl) ~= "table" or type(key) ~= "string" then return end
+    if not cdTbl[name] then cdOn = cdOn + 1 end
+    cdTbl[name], cdKey[name] = tbl, key
+    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("SPELL_UPDATE_COOLDOWN") then
+        cdFrame:RegisterEvent("SPELL_UPDATE_COOLDOWN")      -- a second call for a registered event does nothing
+    end
+end
+function NS.CdEvent.Off(name)
+    if not cdTbl[name] then return end
+    cdTbl[name], cdKey[name] = nil, nil
+    cdOn = cdOn - 1
+    if cdOn <= 0 then
+        cdOn = 0
+        cdFrame:UnregisterEvent("SPELL_UPDATE_COOLDOWN")
+    end
+end
+cdFrame:SetScript("OnEvent", CdDispatch)
+NS.cdEventFrame = cdFrame       -- read by Debug/Probe.lua
+
+-- (T-471) one shared one-frame flush for Cooldowns and Items. A module marks it (NS.CdFlush.Mark("cd" | "items")) in
+-- the frame its event came; the OnUpdate runs after the frame's events and before the draw, removes itself first,
+-- then runs the marked modules' Flush in the order Cooldowns, Items (what the two one-frame scripts did; each
+-- Flush still tests its own flags). The Flush functions are looked up on the module tables at run time.
+local flushOn, flushCd, flushIt = false, false, false
+local cdFlushFrame = CreateFrame("Frame")
+NS.CdFlush = {}
+local function CdFlushScript(self)
+    self:SetScript("OnUpdate", nil)
+    flushOn = false
+    local doCd, doIt = flushCd, flushIt
+    flushCd, flushIt = false, false
+    if doCd then
+        local C = NS.Cooldowns
+        if C then
+            local ok, err = pcall(C.Flush)
+            if not ok then NS.Error("cooldown flush", err) end
+        end
+    end
+    if doIt then
+        local I = NS.Items
+        if I then
+            local ok, err = pcall(I.Flush)
+            if not ok then NS.Error("items flush", err) end
+        end
+    end
+end
+function NS.CdFlush.Mark(name)
+    if name == "cd" then flushCd = true elseif name == "items" then flushIt = true else return end
+    if not flushOn then
+        flushOn = true
+        cdFlushFrame:SetScript("OnUpdate", CdFlushScript)
+    end
+end
+NS.cdFlushFrame = cdFlushFrame      -- read by Debug/Probe.lua
+
 -- T-327: the seams between this core and the options part (UI/*.lua, later a
 -- LoadOnDemand addon). The core never calls NS.Options / NS.Welcome / NS.Probe
 -- directly: it fires events the part listens to, reads flags the part sets, and

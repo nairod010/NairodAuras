@@ -394,8 +394,8 @@ local DRIVERS = {
     { "GCD bar", function() local CB = NS.Castbars; return CB and CB.gcd and CB.gcd.anchor end },
     -- (third field: the frame is a local in its file; nil means "not reachable", not "not built yet")
     { "Resources poll", function() return NS.Resources and NS.Resources.pollFrame end, true },
-    { "Cooldowns sweep", function() return NS.Cooldowns and NS.Cooldowns.frame end, true },
-    { "Items sweep", function() return NS.Items and NS.Items.frame end, true },
+    -- (T-471) Cooldowns' and Items' one-frame flushes are one shared frame (Core.lua NS.CdFlush)
+    { "Cooldowns + Items flush", function() return NS.cdFlushFrame end, true },
     { "conditions tick", function() return NS.Display and NS.Display.condFrame end, true },
     { "light layout flush", function() return NS.Display and NS.Display.lightFrame end, true },
     { "cast bar repark", function() return NS.Castbars and NS.Castbars.repark end, true },
