@@ -1034,7 +1034,7 @@ end
 
 -- (T-453) the refreshes the skipped rebuild did that can change across a loading screen: every source read again
 -- (auras, cooldowns with a forced pass, totem slots, items), the game's aura containers asked for all their auras
--- (bar boxes through K.Refresh, the overlay boxes and swap gates of both units), the
+-- (bar boxes and measuring clones through K.Refresh, the overlay boxes and swap gates of both units), the
 -- grey-if conditions (no target after a zone-in) and the width re-fit. Each step under pcall; plain calls, also
 -- fine in combat. Kept as they were, outside: Catalog.Dirty, Mirror.ApplyHide, Fire("refresh"), GuideWatch,
 -- and every module's own PLAYER_ENTERING_WORLD work (Cooldowns, Items, Resources, Castbars, Setup, DoomWinds,
