@@ -2523,6 +2523,23 @@ local function BuildDisplayPage(kind)
         f:Row("Time on the icon", Toggle(StyleGet("iconTimeText"), StyleSet("iconTimeText")))
     end
     f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
+    -- (T-481) a profile-wide option: the cooldown time follows the cooldown rate (haste and similar)
+    local rateTip = "Cooldown times in real seconds run a few percent longer than the number on an action button, "
+        .. "when something speeds your cooldowns up (a cooldown rate such as 1.05). On: the time follows the "
+        .. "cooldown rate, like action buttons (both reach 0 together). Off: real seconds. "
+        .. "The fill and the swipe always run on real time."
+    local rateToggle = f:Row("Cooldown time follows the cooldown rate (like action buttons)", Toggle(
+        function() return NS.db.cdRateText ~= false end,
+        function(v) NS.Set(NS.db, "cdRateText", v, "cdrate") end))
+    if rateToggle and rateToggle.HookScript then
+        rateToggle:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine("Cooldown time follows the cooldown rate")
+            GameTooltip:AddLine(rateTip, 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end)
+        rateToggle:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    end
     f:Section("Stacks")
     -- (an icon group's stack count above the icon: its size and whether it shows change the room)
     local function RoomSet(k) return StyleSet(k, RoomHint(kind, "stacks")) end
