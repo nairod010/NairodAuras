@@ -448,6 +448,10 @@ local T = {
     -- (T-450 P3) plain feeds through Cooldowns.UpdateBar of the spell the bar was last fed plainly: end moved < 0.05 s
     -- (and of those, not at all), out of all such same-spell plain feeds; p3bar / p3s / p3l: the feed of the call
     p3 = { near = { c = 0, o = 0 }, zero = { c = 0, o = 0 }, all = { c = 0, o = 0 } }, p3bar = nil, p3s = nil, p3l = nil,
+    -- (T-457) detail: /mab perf start detail (the per-frame LastTime read, its histogram and the worst frames; off in
+    -- the default window). The probe's own time split by part (all also in selfMs): the once-a-second samples, the
+    -- 4x-a-second RecentAverageTime, the per-frame detail, the P2/P3 feed counters
+    detail = false, selfSample = 0, selfRec = 0, selfDetail = 0, selfCnt = 0,
 }
 local HIST = { 0.05, 0.1, 0.25, 0.5, 1 }        -- (T-444) the histogram's thresholds, ms
 local QN, REC_EVERY, PK_AREAS, PK_EVENTS = 4, 0.25, 5, 12   -- (T-450 P1) buckets x REC_EVERY = the second before a sample
@@ -503,15 +507,18 @@ local function Leave(a, ...)
     -- (T-450 P1) this quarter second's own time per area (the ring the AddonPulse-style peak looks back over)
     local q, qi = a.q, T.qi
     q[qi] = q[qi] + own
-    -- (T-444) this frame's own time per area, for the worst-frame list (the record is listed once per frame)
-    local fid = T.fid
-    if a.fMark ~= fid then
-        a.fMark, a.fOwn = fid, 0
-        local n = T.nTouched + 1
-        T.nTouched = n
-        T.touched[n] = a
+    -- (T-444) this frame's own time per area, for the worst-frame list (the record is listed once per frame);
+    -- (T-457) only in /mab perf start detail
+    if T.detail then
+        local fid = T.fid
+        if a.fMark ~= fid then
+            a.fMark, a.fOwn = fid, 0
+            local n = T.nTouched + 1
+            T.nTouched = n
+            T.touched[n] = a
+        end
+        a.fOwn = a.fOwn + own
     end
-    a.fOwn = a.fOwn + own
     return ...
 end
 
@@ -692,7 +699,7 @@ local function BucketEvent(name)
 end
 
 local function OnCountEvent(_, event, unit)
-    FrameEvent(event)
+    if T.detail then FrameEvent(event) end       -- (T-457) the worst-frame list: detail only
     BucketEvent(event)
     if event == "PLAYER_REGEN_DISABLED" then
         if not T.inCombat then T.inCombat, T.combatSince = true, GetTime() end
@@ -866,7 +873,7 @@ end
 -- open around it (their start moves on by the same amount), so no area's time includes it
 local function ProbeOwn(s0)
     local dt = dps() - s0
-    T.selfMs = T.selfMs + dt
+    T.selfMs, T.selfCnt = T.selfMs + dt, T.selfCnt + dt  -- (T-457) the counters' share apart too
     for i = 1, T.depth do T.t0[i] = T.t0[i] + dt end
 end
 
@@ -948,9 +955,12 @@ local function ProbeTick()
         T.ph[T.phase].phases = T.ph[T.phase].phases + 1
         SetDummies(T.phase == "B")
     end
+    -- (T-457) the parts that do not run every frame are timed apart (two more reads, only when they run)
     if now >= T.nextSample then
         T.nextSample = now + SAMPLE_EVERY
+        local s1 = dps()
         Sample()
+        T.selfSample = T.selfSample + (dps() - s1)
     end
     T.frames = T.frames + 1
     if T.depth ~= 0 then                         -- an error left a call open: start the stack again
@@ -962,14 +972,21 @@ local function ProbeTick()
     if f > T.worst then T.worst = f end
     if f > 0.5 then T.over05 = T.over05 + 1 end
     if f > 1 then T.over1 = T.over1 + 1 end
-    -- (T-444) the worst frames, then a fresh per-frame list (areas by fid, events by count)
-    if f > 0 and f > T.wf[WORST].total then KeepWorst(f, now) end
-    T.fid, T.nTouched, T.nEv, T.evMore = T.fid + 1, 0, 0, 0
-    if T.lastE then PeakSample(now) end
+    -- (T-444) the worst frames, then a fresh per-frame list (areas by fid, events by count), and the per-frame
+    -- LastTime read: (T-457) only in /mab perf start detail
+    if T.detail then
+        local s1 = dps()
+        if f > 0 and f > T.wf[WORST].total then KeepWorst(f, now) end
+        T.fid, T.nTouched, T.nEv, T.evMore = T.fid + 1, 0, 0, 0
+        if T.lastE then PeakSample(now) end
+        T.selfDetail = T.selfDetail + (dps() - s1)
+    end
     -- (T-450 P1) RecentAverageTime 4x a second (GetTime only), with the ring of the second before it
     if T.recE and now >= T.recNext then
         T.recNext = now + REC_EVERY
+        local s1 = dps()
         RecSample(now)
+        T.selfRec = T.selfRec + (dps() - s1)
     end
     T.selfMs = T.selfMs + (dps() - s0)
 end
@@ -1013,8 +1030,11 @@ local function StartTiming(mode)
     T.phase, T.phaseEnd, T.phaseStart = nil, 0, 0
     -- (T-444) the per-frame profiler read (LastTime), the worst frames, the probe's own time, alloc mode
     local E = Enum and Enum.AddOnProfilerMetric
-    T.lastE = (T.profOn and GetMetric and E and type(E.LastTime) == "number") and E.LastTime or nil
+    -- (T-457) the per-frame part (LastTime each frame, the worst frames) only in mode "detail"
+    T.detail = mode == "detail"
+    T.lastE = (T.detail and T.profOn and GetMetric and E and type(E.LastTime) == "number") and E.LastTime or nil
     T.winT, T.selfMs, T.peak0 = GetTime(), 0, PMetric("PeakTime")
+    T.selfSample, T.selfRec, T.selfDetail, T.selfCnt = 0, 0, 0, 0
     for _, side in ipairs({ T.pc, T.po }) do
         side.n, side.sum, side.max, side.maxAt = 0, 0, 0, 0
         for i = 1, #HIST do side.h[i] = 0 end
@@ -1072,9 +1092,12 @@ local function StartTiming(mode)
     end
     for i = T.recN + 1, #T.recList do T.recList[i] = nil end
     -- (T-450 P2 / P3) the counting wrappers, put around whatever is there now (the timed wrapper of
-    -- Bar:FeedCooldown; Cooldowns.UpdateBar is called through the table by UpdateAll and Bars.lua)
+    -- Bar:FeedCooldown; Cooldowns.UpdateBar is called through the table by UpdateAll and Bars.lua).
+    -- (T-457) only in mode "detail": they run inside the cooldown pass, whose own split (Cooldowns.lua's prof)
+    -- cannot take their time out, so in the default window they would show as the pass's "rest"
     local Bar = NS.Display and NS.Display.Bar
-    for _, c in ipairs({ { Bar, "FeedCooldown", WrapFeedCooldown }, { CDm, "UpdateBar", WrapUpdateBar } }) do
+    local counting = T.detail and { { Bar, "FeedCooldown", WrapFeedCooldown }, { CDm, "UpdateBar", WrapUpdateBar } } or {}
+    for _, c in ipairs(counting) do
         local tbl, name = c[1], c[2]
         local orig = type(tbl) == "table" and tbl[name]
         if type(orig) == "function" then
@@ -1083,8 +1106,8 @@ local function StartTiming(mode)
             T.swapped[#T.swapped + 1] = { tbl = tbl, name = name, orig = orig, wrapper = w }
         end
     end
-    T.p2on = type(Bar) == "table" and type(Bar.FeedCooldown) == "function"
-    T.p3on = type(CDm) == "table" and type(CDm.UpdateBar) == "function"
+    T.p2on = T.detail and type(Bar) == "table" and type(Bar.FeedCooldown) == "function"
+    T.p3on = T.detail and type(CDm) == "table" and type(CDm.UpdateBar) == "function"
     T.on = true
     probe:SetScript("OnUpdate", ProbeTick)
 end
@@ -1108,8 +1131,11 @@ function NS.PerfStart(mode)
     elseif mode == "alloc" then
         -- (T-444)
         NS.Print("perf window started with the allocation measure (KB per area). It slows every timed call: read the CPU figures from a normal window. Fight, then /mab perf.")
+    elseif mode == "detail" then
+        -- (T-457)
+        NS.Print("perf window started with the per-frame detail (the game profiler's figure each frame, its histogram, the worst frames, the cooldown feed counts). The probe costs more in this mode: compare with AddonPulse from a normal window. Fight, then /mab perf.")
     else
-        NS.Print("perf window started. Fight, then leave combat and use /mab perf. (Also: /mab perf start dispatch, /mab perf start alloc, /mab perf mem, /mab perf nocontainers)")
+        NS.Print("perf window started. Fight, then leave combat and use /mab perf. (Also: /mab perf start detail, /mab perf start dispatch, /mab perf start alloc, /mab perf mem, /mab perf nocontainers)")
     end
 end
 
@@ -1335,8 +1361,10 @@ local function PrintWindow(print, now)
         end
         Side("in combat", pc)
         Side("out of combat", po)
-    elseif T.profOn then
+    elseif T.detail and T.profOn then
         print("  game profiler per frame: no plain LastTime read in the window")
+    elseif not T.detail then
+        print("  game profiler per frame, its histogram, the worst frames and the cooldown feed counts (P2/P3): not in this window (/mab perf start detail)")
     end
     -- (T-444) the session peak: the game has no reset for it, so it is only compared with its value at the start
     local peak1 = PMetric("PeakTime")
@@ -1345,8 +1373,11 @@ local function PrintWindow(print, now)
         print(string.format("  session peak (PeakTime, since login or /reload, cannot be reset): %.3f ms (%s)", peak1,
             rose and string.format("rose during this window, from %.3f", T.peak0) or (T.peak0 and "set before this window" or "start value unknown")))
     end
-    print(string.format("  perf probe's own per-frame script: avg %.4f ms/frame (charged to the addon: in the game profiler figures and the untimed share, not in the timed total)",
-        T.selfMs / frames))
+    -- (T-457) the probe's own time by part, and the mode it ran in (the per-frame detail is 0 outside "detail")
+    print(string.format("  perf probe's own cost (%s window): avg %.4f ms/frame = per-frame script %.4f (of it: once-a-second samples %.4f, RecentAverageTime 4x a second %.4f, per-frame detail %.4f) + feed counters P2/P3 %.4f (charged to the addon: in the game profiler figures and the untimed share, not in the timed total)",
+        T.detail and "detail" or (T.alloc and "alloc") or (T.ph.A.phases + T.ph.B.phases > 0 and "dispatch") or "default",
+        T.selfMs / frames, (T.selfMs - T.selfCnt) / frames, T.selfSample / frames, T.selfRec / frames,
+        T.selfDetail / frames, T.selfCnt / frames))
     -- (T-444) the worst timed frames (our timed total in one frame), with the areas and the counted events in them
     if T.wf[1].total > 0 then
         print(string.format("  worst timed frames (our timed total in one frame; top %d areas by own time; events: the ones this probe counts, by name):", TOP_AREAS))
