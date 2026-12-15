@@ -28,7 +28,7 @@ K.pending = false
 -- ONE row. See "One shared row" below.
 K.rows = {}         -- gid -> plan of a group laid out as one row (absent: one row per kind)
 K.rowInfo = {}      -- gid -> the /mab debug line of the last decision
-K.rowFrames = {}    -- gid -> { helper = frame } (T-458: the measuring containers are gone)
+K.rowFrames = {}    -- gid -> { helper = frame, clone = { unit = measuring box } }
 K.rowFailed = {}    -- gid -> why the game refused (the group keeps one row per kind)
 K.lastLists = nil   -- the lists of the last K.Apply (to plan again after a style change)
 
@@ -136,7 +136,7 @@ local function EachBox()
 end
 
 -- (T-452) A container that holds nothing (no enabled aura group or slot: a group switched off, deleted, in
--- another spec or hidden by its load rule; an
+-- another spec or hidden by its load rule; a measuring container of a group with no centred plan; an
 -- overlay or gate container with no slot in use) is hidden, not just made transparent: a hidden container
 -- unregisters every event the template listens to (container.template-cost). It is shown again, before
 -- its groups are set up, when it is wanted. Show / Hide only here, only on our own container frames,
@@ -1283,18 +1283,16 @@ end
 --   * the gap is inside each icon's cell, as for rows (T-97): the cell is
 --     icon + gap + 1 wide, one unit is taken back between cells and between the
 --     containers, so a container with nothing up takes no room.
---   * CENTRED (T-458): the live width of the player and target containers is
---     secret, so the row is centred on a FIXED width: our own icons plus the
---     auras the row can show (those configured in it, at most one line), in
---     cells. A helper frame of ours is placed at centre - that width / 2 (plain
---     numbers, K.Place); the real containers and our own icons hang from it.
---     Fewer auras up than configured leave their cells empty at the end: the
---     row neither closes up nor re-centres. (Until 1.47 two hidden measuring
---     containers measured the live width; they cost a full copy of the aura
---     work and were dropped.) The helper and our icon frames are still made
---     with DisableUntrustedLayoutScriptsTemplate (they hang from, or carry,
---     anchors tied to aura containers: the comment at AddAuraGroup, :318-325;
---     ForbiddenAspectTemplates.xml).
+--   * CENTRED: the start of the row is centre - (own + player + target) / 2,
+--     and those widths are secret. Two measuring containers (alpha 0, the same
+--     aura groups as the real ones, nothing of ours in them) are chained
+--     leftwards from the centre; a helper frame stretched from the far end of
+--     that chain to the centre has the start of the row as its middle. The real
+--     containers and our own icons hang from that point. A frame anchored to an
+--     aura container (or to a frame anchored to one) must carry the forbidden
+--     aspect, which can only be given at creation: the helper and our icon
+--     frames are made with DisableUntrustedLayoutScriptsTemplate (the comment at
+--     AddAuraGroup, :318-325; ForbiddenAspectTemplates.xml).
 -- Everything is set up out of combat (K.Apply). In combat only K.Place runs, as
 -- before: SetPoint and alpha, no read of any size. Not for columns, bar groups
 -- or a group with one kind and no own icon: those are laid out as before. If the
@@ -1381,25 +1379,16 @@ local function MakePlan(gid, units)
     local plan = { mode = s.growH == "CENTER" and "center" or (s.growH == "LEFT" and "left" or "right"),
         nOwn = nOwn, n = { player = nP, target = nT } }
     local lp, lt, rule = LineSizes(per, nOwn, nP, nT)
-    -- (T-458) a centred row is centred on a FIXED count of icon cells: the auras the row can show (those
-    -- configured in it), at most one line (the player container's line size: perRow). The live count is
-    -- secret and nothing measures it any more; an icon that is not up leaves its cell empty at the end of
-    -- the block (the row does not close up or re-centre).
-    plan.cells = math.min(nP + nT, lp)
-    if plan.mode == "center" then
-        Info(("ONE ROW (center), line %d/%d, rule %s, centred on a fixed count of %d cells"):format(lp, lt, rule, plan.cells))
-    else
-        Info(("ONE ROW (%s), line %d/%d, rule %s"):format(plan.mode, lp, lt, rule))
-    end
+    Info(("ONE ROW (%s), line %d/%d, rule %s"):format(plan.mode, lp, lt, rule))
     return plan
 end
 
--- The helper frame of a centred plan (the point the row starts at). False, why when the game won't make
--- it. (T-458: the measuring containers are gone; the helper is a plain frame of ours, placed from numbers.)
+-- The helper frame and the measuring containers of a centred plan. False, why
+-- when the game won't make them.
 local function EnsureRowFrames(gid, plan)
     local fr = K.rowFrames[gid]
     if not fr then
-        fr = {}
+        fr = { clone = {} }
         K.rowFrames[gid] = fr
     end
     if plan.mode ~= "center" then return true end
@@ -1408,10 +1397,85 @@ local function EnsureRowFrames(gid, plan)
         local ok, f = pcall(CreateFrame, "Frame", "MyAuraBars_" .. gid .. "_RowStart", anchor,
             "DisableUntrustedLayoutScriptsTemplate")
         if not ok or not f then return false, "row start frame: " .. tostring(f) end
-        f:SetSize(1, 1)
+        f:SetHeight(1)
         fr.helper = f
     end
+    for _, unit in ipairs(K.UNITS) do
+        if plan.n[unit] > 0 and not fr.clone[unit] then
+            local ok, c = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Measure",
+                anchor, "CustomAuraContainerTemplate")
+            if not ok or not c or type(c.AddAuraGroup) ~= "function" then
+                return false, "measuring container: " .. tostring(c)
+            end
+            c:SetUnit(unit)
+            if K.perfOff and not InCombatLockdown() then c:Hide() end   -- (T-422)
+            c:SetAlpha(0)
+            pcall(c.EnableMouse, c, false)
+            fr.clone[unit] = { frame = c, gid = gid, unit = unit, made = 0, used = 0 }
+        end
+    end
     return true
+end
+
+local function BareButton(button)
+    pcall(button.EnableMouse, button, false)
+end
+
+-- A measuring container holds the same aura groups as the real one (one per
+-- entry, one frame at most, the same filters and cells): whatever the game
+-- matches, it sizes both alike. Their keys are their own.
+local function ConfigureClone(cl, list)
+    local f, gid, unit = cl.frame, cl.gid, cl.unit
+    if #list > 0 then SetBoxShown(cl, true) end         -- (T-452)
+    ApplyFlow(f, NS.StyleOf(gid), gid, unit)
+    cl.lsig = cl.lsig or {}
+    for i, cfg in ipairs(list) do
+        local key = "mab_measure_" .. i
+        local opts = GroupOptions(gid, unit, i, cfg)
+        opts.initializeFrame = BareButton
+        cl.lsig[i] = nil
+        if i > cl.made then
+            f:AddAuraGroup(key, Filter(unit, cfg), opts)
+            cl.made = i
+        else
+            f:SetAuraGroupFilterString(key, Filter(unit, cfg))
+            f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
+            f:SetAuraGroupLayout(key, opts.layout)
+            f:SetAuraGroupEnabled(key, true)
+        end
+        cl.lsig[i] = LayoutSig(gid, i)
+    end
+    for i = #list + 1, cl.made do f:SetAuraGroupEnabled("mab_measure_" .. i, false) end
+    cl.used = #list
+    if #list == 0 then SetBoxShown(cl, false) end       -- (T-452) a clone of a group with no centred plan sleeps hidden
+    Refetch(cl)
+end
+
+-- Configure every measuring container (spare ones sleep). Returns the groups
+-- whose set-up failed (their plan is dropped by the caller).
+local function ConfigureRows(lists)
+    local bad
+    for gid, fr in pairs(K.rowFrames) do
+        local plan = K.rows[gid]
+        local units = lists[gid] or {}
+        -- only a centred plan uses them; for any other group they sleep
+        local live = plan and plan.mode == "center"
+        for unit, cl in pairs(fr.clone) do
+            local ok, err = pcall(ConfigureClone, cl, live and units[unit] or {})
+            if not ok then
+                NS.Error("shared row", err)
+                -- only a group that has a plan goes back (and is configured
+                -- again): one without a plan has nothing to drop, no retry
+                if plan then
+                    K.rowFailed[gid] = tostring(err)
+                    bad = bad or {}
+                    bad[#bad + 1] = gid
+                end
+                break
+            end
+        end
+    end
+    return bad
 end
 
 -- where own icons of a centred row hang: frame, its point, the step of one icon
@@ -1450,31 +1514,14 @@ end
 
 -- Place a group's containers as one row. Errors (a refused anchor) go up to
 -- K.Place, which then falls back.
--- (T-458) A centred row's start: the row is `ownW` of our own icons plus plan.cells cells of the game's
--- containers (a container of n icons is n * (icon + gap) + 1 wide, the last gap is no part of the row), so
--- its start is half that to the left of the group's middle. All plain numbers of ours (the style and the
--- configured counts), no read of any size; the row starts there whatever is up, and the containers hang
--- from the point. Errors (a refused anchor) go up to K.Place, which falls back.
-local function PlaceHelper(gid, plan, ownW, v, step, gap, anchor)
-    local H = K.rowFrames[gid] and K.rowFrames[gid].helper
-    if not H then error("no row start frame") end
-    local width = ownW + plan.cells * step - gap
-    H:ClearAllPoints()
-    H:SetPoint(v, anchor, v, -width / 2, 0)
-    H:SetSize(1, 1)
-    return H
-end
-
-K.rowSlot = {}      -- (T-458) gid -> the number of own icons K.Place last placed the row for (a plain number)
-
 local function PlaceRow(gid, slot, shown, plan, s)
     local units = K.boxes[gid]
+    local fr = K.rowFrames[gid]
     local anchor = NS.Display.Group(gid).anchor
     local v = s.growV == "UP" and "BOTTOM" or "TOP"
     local gap = NS.IconGap(s)
     local step = (NS.IconDims(s)) + gap
     local ownW = slot * step                    -- our own icons, plain numbers
-    K.rowSlot[gid] = slot
     local chain = rowChain
     wipe(chain)
     for _, unit in ipairs(K.UNITS) do
@@ -1487,7 +1534,25 @@ local function PlaceRow(gid, slot, shown, plan, s)
     if #chain == 0 then return end
     local start, startPoint, x0 = anchor, v .. "LEFT", ownW
     if plan.mode == "center" then
-        start, startPoint = PlaceHelper(gid, plan, ownW, v, step, gap, anchor), v
+        -- the measuring containers, from the centre leftwards (alpha 0, no widget)
+        local prev
+        for _, box in ipairs(chain) do
+            local cl = fr and fr.clone[box.unit]
+            if not cl then error("no measuring container for " .. box.unit) end
+            if prev then
+                Put(cl.frame, v .. "RIGHT", prev.frame, v .. "LEFT", 1, 0)
+            else
+                -- the lattice's trailing gap and unit are taken out here, so the
+                -- middle of the helper is where the visible row starts
+                Put(cl.frame, v .. "RIGHT", anchor, v, 1 + gap - ownW, 0)
+            end
+            prev = cl
+        end
+        local H = fr.helper
+        Put(H, v .. "LEFT", prev.frame, v .. "LEFT", 0, 0)
+        H:SetPoint(v .. "RIGHT", anchor, v, 0, 0)
+        H:SetHeight(1)
+        start, startPoint = H, v
     elseif plan.mode == "left" then
         startPoint, x0 = v .. "RIGHT", -ownW
     end
@@ -1513,7 +1578,12 @@ function K.DescribeRows()
     for gid in pairs(K.rowInfo) do ids[#ids + 1] = gid end
     table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
     for _, gid in ipairs(ids) do
-        out[#out + 1] = "  icon row " .. K.rowInfo[gid]      -- (T-458: a centred row says its fixed count; no measuring frames)
+        local frames = 0
+        local fr = K.rowFrames[gid]
+        if fr and K.rows[gid] then
+            for _, cl in pairs(fr.clone) do frames = frames + cl.made * 10 end
+        end
+        out[#out + 1] = "  icon row " .. K.rowInfo[gid] .. (frames > 0 and (", " .. frames .. " measuring frames") or "")
     end
     return out
 end
@@ -1573,16 +1643,12 @@ function K.Apply(lists)
         end
     end
     EndPass()
-    -- (T-458) a centred row's start follows the configured count now (no measuring containers): the
-    -- point is placed again for the groups K.Place has placed before
-    for gid, plan in pairs(K.rows) do
-        if plan.mode == "center" and K.rowSlot[gid] then
-            local s = NS.StyleOf(gid)
-            local gap = NS.IconGap(s)
-            local okH, errH = pcall(PlaceHelper, gid, plan, K.rowSlot[gid] * ((NS.IconDims(s)) + gap),
-                s.growV == "UP" and "BOTTOM" or "TOP", (NS.IconDims(s)) + gap, gap, NS.Display.Group(gid).anchor)
-            if not okH then K.RowFailed(gid, errH) end
-        end
+    -- the measuring containers; one that can't be set up drops its group back to
+    -- one row per kind, and everything is configured again without the plan
+    local bad = ConfigureRows(lists)
+    if bad then
+        for _, gid in ipairs(bad) do K.rows[gid] = nil end
+        return K.Apply(lists)
     end
     K.StyleAll()
     return true
@@ -1609,6 +1675,27 @@ function K.StyleAll()
     end
     BeginPass()
     local ok, err = pcall(function()
+        -- the measuring containers follow the style too (cells, line size)
+        for gid, fr in pairs(K.rowFrames) do
+            if K.rows[gid] and NS.IsLiveGroup(gid) then
+                for unit, cl in pairs(fr.clone) do
+                    if cl.used > 0 then
+                        local okF, errF = pcall(ApplyFlow, cl.frame, NS.StyleOf(gid), gid, unit)
+                        if not okF then geterrorhandler()(errF) end
+                        cl.lsig = cl.lsig or {}
+                        local list = K.lastLists and K.lastLists[gid] and K.lastLists[gid][unit] or {}
+                        for i = 1, cl.used do
+                            local lsig = LayoutSig(gid, i)
+                            if list[i] and not (lsig and cl.lsig[i] == lsig) then
+                                local opts = GroupOptions(gid, unit, i, list[i])
+                                local okL = pcall(cl.frame.SetAuraGroupLayout, cl.frame, "mab_measure_" .. i, opts.layout)
+                                cl.lsig[i] = okL and lsig or nil
+                            end
+                        end
+                    end
+                end
+            end
+        end
         for _, box in ipairs(EachBox()) do
             if NS.IsLiveGroup(box.gid) then
                 local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid), box.gid, box.unit)
@@ -1723,6 +1810,14 @@ function K.Refresh(unit)
         local box = units[unit]
         if box and box.used > 0 then
             local ok, err = pcall(box.frame.UpdateAllAuras, box.frame)
+            if not ok then geterrorhandler()(err) end
+        end
+    end
+    -- the measuring containers of a shared row follow their unit the same way
+    for _, fr in pairs(K.rowFrames) do
+        local cl = fr.clone[unit]
+        if cl and cl.used > 0 then
+            local ok, err = pcall(cl.frame.UpdateAllAuras, cl.frame)
             if not ok then geterrorhandler()(err) end
         end
     end
@@ -2797,7 +2892,13 @@ function K.PerfCounts()
             if box.used > 0 and Registered(box.frame) then Add(unit, box.used) end
         end
     end
-    -- (T-458) no measuring containers any more: clones and cloneGroups stay 0 (the line keeps its columns)
+    for _, fr in pairs(K.rowFrames) do
+        for _, cl in pairs(fr.clone) do
+            if cl.used > 0 and Registered(cl.frame) then
+                c.clones, c.cloneGroups = c.clones + 1, c.cloneGroups + cl.used
+            end
+        end
+    end
     for unit, box in pairs(K.ovl) do
         local n = 0
         for _, list in pairs(box.entries) do n = n + #list end
@@ -2827,6 +2928,9 @@ function K.PerfDisable()
     K.perfOff = true
     for _, units in pairs(K.boxes) do
         for _, box in pairs(units) do pcall(box.frame.Hide, box.frame) end
+    end
+    for _, fr in pairs(K.rowFrames) do
+        for _, cl in pairs(fr.clone) do pcall(cl.frame.Hide, cl.frame) end
     end
     for _, box in pairs(K.ovl) do pcall(box.frame.Hide, box.frame) end
     for _, list in pairs(K.gates) do
