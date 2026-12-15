@@ -275,6 +275,19 @@ local function AddonKB()
     return nil
 end
 
+-- (T-444) the options part's memory, when it is loaded (call after AddonKB: it reads the numbers AddonKB's
+-- UpdateAddOnMemoryUsage refreshed); nil when not loaded or not available
+local OPTIONS_ADDON = "My_Aura_Bars_Options"
+local function OptionsKB()
+    if not (GetAddOnMemoryUsage and C_AddOns and C_AddOns.IsAddOnLoaded) then return nil end
+    local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, OPTIONS_ADDON)
+    if not ok or issecret(loaded) or not loaded then return nil end
+    local v = GetAddOnMemoryUsage(OPTIONS_ADDON)
+    if type(v) == "number" and not issecret(v) then return v end
+    return nil
+end
+local function KB(v) return v and string.format("%.0f KB", v) or "?" end
+
 local function Hook(tbl, name, fn)
     if type(tbl) ~= "table" or type(tbl[name]) ~= "function" then return end
     local ok, err = pcall(hooksecurefunc, tbl, name, fn)
@@ -410,7 +423,23 @@ local T = {
     ph = { A = { sum = 0, n = 0, phases = 0 }, B = { sum = 0, n = 0, phases = 0 } },
     -- (T-423) event counts: ev[event][unit] = { c = in combat, o = out of combat }; combat seconds
     evc = {}, inCombat = false, combatSince = nil, combatSecs = 0,
+    -- (T-444) the game profiler's LastTime read once a frame (the per-frame figure AddonPulse's peak is built on):
+    -- per side (c = in combat, o = out of combat) the frames, sum, max (and when), and cumulative counts of frames
+    -- over each HIST threshold. All tables made here once and reused: the probe makes no garbage per frame.
+    lastE = nil, winT = 0, selfMs = 0, peak0 = nil,
+    pc = { n = 0, sum = 0, max = 0, maxAt = 0, h = { 0, 0, 0, 0, 0 } },
+    po = { n = 0, sum = 0, max = 0, maxAt = 0, h = { 0, 0, 0, 0, 0 } },
+    -- (T-444) the worst timed frames: per frame, the areas that ran (own time in this frame, a.fOwn, marked by fid)
+    -- and the counted events (names and counts in fixed slots); wf = the WORST slots, largest total first
+    fid = 1, touched = {}, nTouched = 0, evName = {}, evCnt = {}, nEv = 0, evMore = 0, wf = {},
+    -- (T-444) /mab perf start alloc: KB allocated per area (collectgarbage("count") around each timed call)
+    alloc = false, a0 = {}, akids = {},
 }
+local HIST = { 0.05, 0.1, 0.25, 0.5, 1 }        -- (T-444) the histogram's thresholds, ms
+local WORST, TOP_AREAS, EV_SLOTS = 3, 3, 8      -- (T-444) worst frames kept, areas and event names per frame
+for i = 1, WORST do
+    T.wf[i] = { total = 0, at = 0, combat = false, nA = 0, aLabel = {}, aOwn = {}, nE = 0, eName = {}, eCnt = {}, eMore = 0 }
+end
 
 -- (T-423) the dispatch measure: 20 of the Probe's own frames, made on the first dispatch run, whose
 -- empty OnUpdate is set only in phase B; a phase lasts PHASE seconds and its first SETTLE seconds are
@@ -447,6 +476,15 @@ local function Leave(a, ...)
     a.ms, a.own, a.n = a.ms + d, a.own + own, a.n + 1
     if d > a.max then a.max = d end
     if d > 0.5 then a.over = a.over + 1 end
+    -- (T-444) this frame's own time per area, for the worst-frame list (the record is listed once per frame)
+    local fid = T.fid
+    if a.fMark ~= fid then
+        a.fMark, a.fOwn = fid, 0
+        local n = T.nTouched + 1
+        T.nTouched = n
+        T.touched[n] = a
+    end
+    a.fOwn = a.fOwn + own
     return ...
 end
 
@@ -458,6 +496,33 @@ local function Timed(a, orig)
         T.kids[depth] = 0
         T.t0[depth] = dps()
         return Leave(a, orig(...))
+    end
+end
+
+-- (T-444) /mab perf start alloc: the same wrapper plus the Lua heap before / after (collectgarbage("count"), a
+-- plain number). A negative change means a GC step ran inside the call: that call is left out. Own = without
+-- the timed areas inside. The two extra C calls slow every timed call, so it is off by default.
+local gcount = collectgarbage
+local function LeaveAlloc(a, ...)
+    local depth = T.depth
+    local kb = gcount("count") - T.a0[depth]
+    if kb >= 0 then
+        local own = kb - T.akids[depth]
+        if own > 0 then a.kb = a.kb + own end
+        if depth > 1 then T.akids[depth - 1] = T.akids[depth - 1] + kb end
+    end
+    return Leave(a, ...)
+end
+
+local function TimedAlloc(a, orig)
+    return function(...)
+        if not T.on then return orig(...) end
+        local depth = T.depth + 1
+        T.depth = depth
+        T.kids[depth], T.akids[depth] = 0, 0
+        T.a0[depth] = gcount("count")
+        T.t0[depth] = dps()
+        return LeaveAlloc(a, orig(...))
     end
 end
 
@@ -562,7 +627,26 @@ end
 local evFrame
 local EV_UNIT = { "UNIT_AURA", "UNIT_FLAGS", "UNIT_FACTION" }
 local EV_PLAIN = { "PLAYER_TARGET_CHANGED", "SPELL_UPDATE_COOLDOWN" }
+-- (T-444) the counted events of the current frame, for the worst-frame list: names only, in fixed slots
+local function FrameEvent(name)
+    local n = T.nEv
+    for i = 1, n do
+        if T.evName[i] == name then
+            T.evCnt[i] = T.evCnt[i] + 1
+            return
+        end
+    end
+    if n < EV_SLOTS then
+        n = n + 1
+        T.nEv = n
+        T.evName[n], T.evCnt[n] = name, 1
+    else
+        T.evMore = T.evMore + 1
+    end
+end
+
 local function OnCountEvent(_, event, unit)
+    FrameEvent(event)
     if event == "PLAYER_REGEN_DISABLED" then
         if not T.inCombat then T.inCombat, T.combatSince = true, GetTime() end
         return
@@ -610,7 +694,58 @@ end
 
 -- once a frame while the window is open: the frame count and the outermost time of the last frame
 local probe = CreateFrame("Frame")
+
+-- (T-444) keep this frame in the worst-frame slots if it beats the smallest one: its time, combat, the
+-- TOP_AREAS areas with the most own time in it and its counted events (copied into the slot's own tables)
+local function KeepWorst(f, now)
+    local wf = T.wf
+    local s = wf[WORST]
+    s.total, s.at, s.combat = f, now - T.winT, T.inCombat
+    s.nA = 0
+    local aOwn, aLabel = s.aOwn, s.aLabel
+    for i = 1, T.nTouched do
+        local a = T.touched[i]
+        local own = a.fOwn
+        local k = s.nA
+        if k < TOP_AREAS then
+            k = k + 1
+            s.nA = k
+        elseif own <= aOwn[TOP_AREAS] then
+            k = nil
+        end
+        if k then
+            while k > 1 and aOwn[k - 1] < own do
+                aOwn[k], aLabel[k] = aOwn[k - 1], aLabel[k - 1]
+                k = k - 1
+            end
+            aOwn[k], aLabel[k] = own, a.label
+        end
+    end
+    s.nE, s.eMore = T.nEv, T.evMore
+    for i = 1, T.nEv do s.eName[i], s.eCnt[i] = T.evName[i], T.evCnt[i] end
+    local i = WORST
+    while i > 1 and wf[i - 1].total < f do
+        wf[i], wf[i - 1] = wf[i - 1], wf[i]
+        i = i - 1
+    end
+end
+
+-- (T-444) the game profiler's last-frame time for the addon, once a frame (plain numbers only)
+local GetMetric = C_AddOnProfiler and C_AddOnProfiler.GetAddOnMetric
+local function PeakSample(now)
+    local ok, v = pcall(GetMetric, ADDON, T.lastE)
+    if not (ok and type(v) == "number") or issecret(v) then return end
+    local side = T.inCombat and T.pc or T.po
+    side.n, side.sum = side.n + 1, side.sum + v
+    if v > side.max then side.max, side.maxAt = v, now - T.winT end
+    local h = side.h
+    for i = 1, #HIST do
+        if v > HIST[i] then h[i] = h[i] + 1 else break end
+    end
+end
+
 local function ProbeTick()
+    local s0 = dps()
     local now = GetTime()
     -- (T-423) the dispatch measure's phases (GetTime only)
     if T.dispatch and now >= T.phaseEnd then
@@ -633,6 +768,11 @@ local function ProbeTick()
     if f > T.worst then T.worst = f end
     if f > 0.5 then T.over05 = T.over05 + 1 end
     if f > 1 then T.over1 = T.over1 + 1 end
+    -- (T-444) the worst frames, then a fresh per-frame list (areas by fid, events by count)
+    if f > 0 and f > T.wf[WORST].total then KeepWorst(f, now) end
+    T.fid, T.nTouched, T.nEv, T.evMore = T.fid + 1, 0, 0, 0
+    if T.lastE then PeakSample(now) end
+    T.selfMs = T.selfMs + (dps() - s0)
 end
 
 -- about what one timed call adds (two debugprofilestop reads), in ms
@@ -670,6 +810,20 @@ local function StartTiming(mode)
     T.ph.A.sum, T.ph.A.n, T.ph.A.phases, T.ph.B.sum, T.ph.B.n, T.ph.B.phases = 0, 0, 0, 0, 0, 0
     T.dispatch = mode == "dispatch" and T.profOn
     T.phase, T.phaseEnd, T.phaseStart = nil, 0, 0
+    -- (T-444) the per-frame profiler read (LastTime), the worst frames, the probe's own time, alloc mode
+    local E = Enum and Enum.AddOnProfilerMetric
+    T.lastE = (T.profOn and GetMetric and E and type(E.LastTime) == "number") and E.LastTime or nil
+    T.winT, T.selfMs, T.peak0 = GetTime(), 0, PMetric("PeakTime")
+    for _, side in ipairs({ T.pc, T.po }) do
+        side.n, side.sum, side.max, side.maxAt = 0, 0, 0, 0
+        for i = 1, #HIST do side.h[i] = 0 end
+    end
+    for i = 1, WORST do
+        local s = T.wf[i]
+        s.total, s.at, s.combat, s.nA, s.nE, s.eMore = 0, 0, false, 0, 0, 0
+    end
+    T.nTouched, T.nEv, T.evMore = 0, 0, 0
+    T.alloc = mode == "alloc"
     StartEvents()
     wipe(T.rec)
     T.depth, T.frameSum, T.frames, T.worst, T.over05, T.over1, T.outer, T.unbalanced = 0, 0, 0, 0, 0, 0, 0, 0
@@ -696,9 +850,9 @@ local function StartTiming(mode)
         local name = area[4]
         local orig = type(tbl) == "table" and tbl[name]
         if type(orig) == "function" then
-            local a = { label = area[2], ms = 0, own = 0, n = 0, max = 0, over = 0 }
+            local a = { label = area[2], ms = 0, own = 0, n = 0, max = 0, over = 0, kb = 0, fMark = 0, fOwn = 0 }
             T.rec[area[1]] = a
-            local w = Timed(a, orig)
+            local w = (T.alloc and TimedAlloc or Timed)(a, orig)
             tbl[name] = w
             T.swapped[#T.swapped + 1] = { tbl = tbl, name = name, orig = orig, wrapper = w }
         end
@@ -723,9 +877,44 @@ function NS.PerfStart(mode)
         else
             NS.Print("perf window started, but the dispatch measure needs the game's addon profiler (C_AddOnProfiler.IsEnabled is false).")
         end
+    elseif mode == "alloc" then
+        -- (T-444)
+        NS.Print("perf window started with the allocation measure (KB per area). It slows every timed call: read the CPU figures from a normal window. Fight, then /mab perf.")
     else
-        NS.Print("perf window started. Fight, then leave combat and use /mab perf. (Also: /mab perf start dispatch, /mab perf nocontainers)")
+        NS.Print("perf window started. Fight, then leave combat and use /mab perf. (Also: /mab perf start dispatch, /mab perf start alloc, /mab perf mem, /mab perf nocontainers)")
     end
+end
+
+-- (T-444) /mab perf mem: the addon's live memory, out of combat only. A full garbage collection first (the
+-- whole Lua heap, every addon), then the game's per-addon count: what is left is the real footprint.
+function NS.PerfMem()
+    local print = NS.Print
+    if InCombatLockdown() then
+        print("perf mem: only out of combat (a full garbage collection stalls a frame).")
+        return
+    end
+    if not (UpdateAddOnMemoryUsage and GetAddOnMemoryUsage) then
+        print("perf mem: not available in this client.")
+        return
+    end
+    local before = AddonKB()
+    local heap0 = collectgarbage("count")
+    local t = dps and dps()
+    collectgarbage("collect")
+    local ms = t and (dps() - t)
+    local heap1 = collectgarbage("count")
+    local live = AddonKB()
+    local opt = OptionsKB()
+    print(string.format("perf mem: My_Aura_Bars live %s after a full collect (%s before it, garbage included)", KB(live), KB(before)))
+    if opt then
+        print(string.format("  options part (%s): %s; total live %s", OPTIONS_ADDON, KB(opt), KB(live and (live + opt))))
+    else
+        print(string.format("  options part (%s): not loaded", OPTIONS_ADDON))
+    end
+    print(string.format("  Lua heap, all addons: %.1f MB -> %.1f MB; the collect took %s ms", heap0 / 1024, heap1 / 1024,
+        ms and string.format("%.1f", ms) or "?"))
+    print("  note: the game charges the collect to this addon: it raises the session peak and AddonPulse's peak. Run it after a measurement, not before.")
+    if T.on then print("  a perf window is open: this collect shows in its peak frame and worst frames.") end
 end
 
 -- (T-423) /mab perf nocontainers: turns our aura containers off until /reload (Sources/Container.lua's
@@ -774,11 +963,15 @@ local function PrintWindow(print, now)
     print(string.format("window: %.1f s since /mab perf start", secs))
     if now.mem and win.mem then
         local d = now.mem - win.mem
-        print(string.format("  addon memory: %+.0f KB, %+.1f KB/s%s", d, d / secs,
+        print(string.format("  addon memory: start %.0f KB, end %.0f KB: %+.0f KB, %+.1f KB/s%s", win.mem, now.mem, d, d / secs,
             d < 0 and " (a garbage collection ran: repeat the run)" or ""))
     else
         print("  addon memory: ? (not available)")
     end
+    -- (T-444) the total now, garbage not yet collected included (now.mem was refreshed by WindowNow)
+    local opt = OptionsKB()
+    print(string.format("  memory now: My_Aura_Bars %s + options part %s = %s (garbage included; /mab perf mem for the live size)",
+        KB(now.mem), opt and KB(opt) or "not loaded", KB(now.mem and (now.mem + (opt or 0)))))
     print(string.format("  frames over 1 ms: %s, over 5 ms: %s",
         (now.over1 and win.over1) and tostring(now.over1 - win.over1) or "?",
         (now.over5 and win.over5) and tostring(now.over5 - win.over5) or "?"))
@@ -819,6 +1012,20 @@ local function PrintWindow(print, now)
             a.own / frames, a.n, a.max, a.over > 0 and string.format(", %d calls over 0.5 ms", a.over) or ""))
     end
     if #idle > 0 then print("    not called: " .. table.concat(idle, ", ")) end
+    -- (T-444) /mab perf start alloc: KB allocated per area (own), top 8
+    if T.alloc then
+        local al = {}
+        for _, a in ipairs(list) do
+            if a.kb > 0 then al[#al + 1] = a end
+        end
+        table.sort(al, function(x, y) return x.kb > y.kb end)
+        print("  allocation by area (KB/s, own = without timed areas inside; calls with a GC step inside left out; this mode slows the timed calls):")
+        if #al == 0 then print("    none measured") end
+        for i = 1, math.min(8, #al) do
+            local a = al[i]
+            print(string.format("    %s: %.2f KB/s (%.1f KB in %d calls)", a.label, a.kb / secs, a.kb, a.n))
+        end
+    end
     -- (T-413) why the cooldown passes ran, and where a pass spends its time
     local cp, CDm = T.cdp, NS.Cooldowns
     if cp and CDm and type(CDm.causes) == "table" and now.causes then
@@ -850,6 +1057,55 @@ local function PrintWindow(print, now)
             avg, timed, avg - timed, (avg - timed) * fps, fps))
     else
         print("  game profiler: not available (C_AddOnProfiler is off or gave no plain number)")
+    end
+    -- (T-444) the game profiler's per-frame figure (LastTime, read once a frame): window peak, average, histogram
+    local pc, po = T.pc, T.po
+    local pn = pc.n + po.n
+    if pn > 0 then
+        local top = pc.max >= po.max and pc or po
+        print(string.format("  game profiler per frame (LastTime, read each frame; the game's per-frame figure, what AddonPulse's peak is built on): window peak %.3f ms at +%.1f s (%s); avg %.4f ms/frame over %d frames",
+            top.max, top.maxAt, top == pc and "in combat" or "out of combat", (pc.sum + po.sum) / pn, pn))
+        local function Side(label, s)
+            if s.n == 0 then
+                print("    " .. label .. ": no frames")
+                return
+            end
+            local parts = {}
+            for i = 1, #HIST do
+                parts[i] = string.format("%d (%.1f%%)", s.h[i], 100 * s.h[i] / s.n)
+            end
+            print(string.format("    %s (%d frames): avg %.4f ms, peak %.3f ms; frames over 0.05 / 0.1 / 0.25 / 0.5 / 1 ms: %s",
+                label, s.n, s.sum / s.n, s.max, table.concat(parts, " / ")))
+        end
+        Side("in combat", pc)
+        Side("out of combat", po)
+    elseif T.profOn then
+        print("  game profiler per frame: no plain LastTime read in the window")
+    end
+    -- (T-444) the session peak: the game has no reset for it, so it is only compared with its value at the start
+    local peak1 = PMetric("PeakTime")
+    if peak1 then
+        local rose = T.peak0 and peak1 > T.peak0
+        print(string.format("  session peak (PeakTime, since login or /reload, cannot be reset): %.3f ms (%s)", peak1,
+            rose and string.format("rose during this window, from %.3f", T.peak0) or (T.peak0 and "set before this window" or "start value unknown")))
+    end
+    print(string.format("  perf probe's own per-frame script: avg %.4f ms/frame (charged to the addon: in the game profiler figures and the untimed share, not in the timed total)",
+        T.selfMs / frames))
+    -- (T-444) the worst timed frames (our timed total in one frame), with the areas and the counted events in them
+    if T.wf[1].total > 0 then
+        print(string.format("  worst timed frames (our timed total in one frame; top %d areas by own time; events: the ones this probe counts, by name):", TOP_AREAS))
+        for i = 1, WORST do
+            local s = T.wf[i]
+            if s.total <= 0 then break end
+            local ap = {}
+            for k = 1, s.nA do ap[k] = string.format("%s %.3f", s.aLabel[k], s.aOwn[k]) end
+            local ep = {}
+            for k = 1, s.nE do ep[k] = string.format("%s x%d", s.eName[k], s.eCnt[k]) end
+            if s.eMore > 0 then ep[#ep + 1] = string.format("+%d more", s.eMore) end
+            print(string.format("    %d. %.3f ms at +%.1f s, %s: %s; events: %s", i, s.total, s.at,
+                s.combat and "in combat" or "out of combat", #ap > 0 and table.concat(ap, ", ") or "?",
+                #ep > 0 and table.concat(ep, ", ") or "none"))
+        end
     end
     -- (T-423) the dispatch measure: the profiler average per phase; B has DUMMIES more empty OnUpdates a frame
     local A, B = T.ph.A, T.ph.B
