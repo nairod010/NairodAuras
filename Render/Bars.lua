@@ -218,13 +218,7 @@ function Bar:RunClock(kind, obj, start, length, ends, expires)
         if self.textBound then self:UnbindText() end
         self.time:SetText("")
     end
-    if not self.tickSet then
-        nRun = nRun + 1
-        running[nRun] = self
-        self.runIdx = nRun
-        self.tickSet = true
-        if nRun == 1 then driver:SetScript("OnUpdate", DriverTick) end
-    end
+    self:JoinDriver()
 end
 
 function Bar:StartClock(clock)
@@ -235,6 +229,13 @@ function Bar:StopClock()
     self.clock = nil
     if self.textBound then self:UnbindText() end
     self.cdOn = nil                            -- (T-416) FeedIdle / FeedReady / FeedRange / Release: the next cooldown feed applies everything
+    self:LeaveDriver()
+end
+
+-- (T-442) off the driver's list, nothing else: the clock, the text binding and cdOn stay (StopClock
+-- would unbind the game-drawn text and drop the clock). For a bar with nothing left to tick
+-- (nextWork HUGE); RunClock (a feed) and TickCache (a restyle) put it back with Bar:JoinDriver.
+function Bar:LeaveDriver()
     if self.tickSet then
         local i, last = self.runIdx, running[nRun]
         running[i] = last                        -- (swap-remove: the last bar takes the slot)
@@ -243,6 +244,16 @@ function Bar:StopClock()
         nRun = nRun - 1
         self.runIdx, self.tickSet = nil, false
         if nRun == 0 then driver:SetScript("OnUpdate", nil) end
+    end
+end
+
+function Bar:JoinDriver()
+    if not self.tickSet then
+        nRun = nRun + 1
+        running[nRun] = self
+        self.runIdx = nRun
+        self.tickSet = true
+        if nRun == 1 then driver:SetScript("OnUpdate", DriverTick) end
     end
 end
 
@@ -269,11 +280,13 @@ function Bar:Tick()
                     or (not (ok and (issecret(left) or left ~= nil)) and c.start and c.length and c.length - (now - c.start) <= 0) then
                     self.nextWork = HUGE
                     self:FeedIdle()
+                    self:LeaveDriver()           -- (T-442: FeedIdle returns early on an inactive bar)
                     return
                 end
                 self.nextWork = now + 0.25
             else
                 self.nextWork = HUGE
+                self:LeaveDriver()               -- (T-442: the game draws it all; a feed or restyle joins again)
             end
             return
         end
@@ -305,12 +318,14 @@ function Bar:Tick()
         end
     end
     self.nextWork = nw
+    if nw == HUGE and kind == "object" then self:LeaveDriver() end    -- (T-442: text hidden, the game runs the fill)
     if kind == "times" then
         -- (plain expiry: its end is checked when due; the fill is the game's (fillGame, T-405), else moved here)
         local left = c.expires - now
         if left <= 0 then
             self.nextWork = HUGE                 -- (FeedIdle may leave the clock on: nothing more to do until a feed)
             self:FeedIdle()
+            self:LeaveDriver()
             return
         end
         if not self.fillGame then self.fill:SetValue(left) end
@@ -321,6 +336,7 @@ function Bar:Tick()
             if not self.fillGame then self.fill:SetValue(c.length) end
             if showText then self.time:SetText("") end
             self.nextWork = HUGE                 -- (the clock stays, as before: nothing more to do until a feed)
+            self:LeaveDriver()                   -- (T-442: off the list, the clock stays)
             return
         end
         if not self.fillGame then self.fill:SetValue(done) end
@@ -330,6 +346,7 @@ function Bar:Tick()
         if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
             self.nextWork = HUGE
             self:FeedIdle()
+            self:LeaveDriver()
             return
         end
         -- (T-417) when this text can change next. A readable time schedules like a plain clock. A secret
@@ -365,6 +382,7 @@ function Bar:Tick()
             if c.ends and rest <= 0 then
                 self.nextWork = HUGE
                 self:FeedIdle()
+                self:LeaveDriver()
                 return
             end
             self.textPath = "plain times"
@@ -1125,6 +1143,7 @@ function Bar:TickCache()
     self.nextWork, driverNext = 0, 0             -- (T-408) the driver walks again: the text follows a restyle at once
     -- (T-439) a restyle may change the format (the binding's formatter and interval) or hide / show the text
     local c = self.clock
+    if c then self:JoinDriver() end              -- (T-442) a bar that left the list (nothing to tick) has work again
     if c and c.kind == "object" then
         self:BindText(c.obj)                     -- (unbinds itself when the text is hidden; else Tick's plain path writes)
     elseif self.textBound then
