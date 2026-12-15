@@ -1421,6 +1421,50 @@ local function BareButton(button)
     pcall(button.EnableMouse, button, false)
 end
 
+-- (T-472) A clone button only has to take a frame and count for the layout: its display work (ApplyAuraInstance's
+-- steps and one C call per update) finds nothing to do. SuspendAuraDisplay() is the template button's public switch
+-- for it: assignment, show / hide and layout still run, so the measured width does not change. It must come
+-- AFTER AddAuraGroup (the frame provider resumes each new button after initializeFrame, so BareButton cannot do
+-- it), out of combat, under pcall. Only clone buttons are ever passed in; ResumeAuraDisplay is never called.
+-- cl.susp remembers the buttons done (weak keys); cl.nBtn / cl.nSusp are the counts /mab debug shows. A button
+-- made later in combat (a second batch of 10, not expected) does today's work.
+local function SuspendCloneButtons(cl)
+    if InCombatLockdown() then return end
+    local f = cl.frame
+    local susp = cl.susp
+    if not susp then
+        susp = setmetatable({}, { __mode = "k" })
+        cl.susp = susp
+    end
+    local total, done = 0, 0
+    for i = 1, cl.made do
+        local key = "mab_measure_" .. i
+        local okC, count = pcall(f.GetAuraGroupFrameCount, f, key)
+        if okC and type(count) == "number" then
+            for n = 1, count do
+                local okB, button = pcall(f.GetAuraGroupFrame, f, key, n)
+                if okB and button then
+                    total = total + 1
+                    if susp[button] then
+                        done = done + 1
+                    elseif type(button.SuspendAuraDisplay) == "function" then
+                        local okS, errS = pcall(button.SuspendAuraDisplay, button)
+                        if okS then
+                            susp[button] = true
+                            done = done + 1
+                        else
+                            NS.Error("clone suspend", errS)
+                        end
+                    end
+                end
+            end
+        elseif not okC then
+            NS.Error("clone suspend count", count)
+        end
+    end
+    cl.nBtn, cl.nSusp = total, done
+end
+
 -- A measuring container holds the same aura groups as the real one (one per
 -- entry, one frame at most, the same filters and cells): whatever the game
 -- matches, it sizes both alike. Their keys are their own.
@@ -1448,6 +1492,7 @@ local function ConfigureClone(cl, list)
     for i = #list + 1, cl.made do f:SetAuraGroupEnabled("mab_measure_" .. i, false) end
     cl.used = #list
     if #list == 0 then SetBoxShown(cl, false) end       -- (T-452) a clone of a group with no centred plan sleeps hidden
+    SuspendCloneButtons(cl)                             -- (T-472) after AddAuraGroup, before the refetch fills them
     Refetch(cl)
 end
 
@@ -1578,12 +1623,15 @@ function K.DescribeRows()
     for gid in pairs(K.rowInfo) do ids[#ids + 1] = gid end
     table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
     for _, gid in ipairs(ids) do
-        local frames = 0
+        local frames, btn, susp = 0, 0, 0
         local fr = K.rowFrames[gid]
         if fr and K.rows[gid] then
-            for _, cl in pairs(fr.clone) do frames = frames + cl.made * 10 end
+            for _, cl in pairs(fr.clone) do
+                frames = frames + cl.made * 10
+                btn, susp = btn + (cl.nBtn or 0), susp + (cl.nSusp or 0)
+            end
         end
-        out[#out + 1] = "  icon row " .. K.rowInfo[gid] .. (frames > 0 and (", " .. frames .. " measuring frames") or "")
+        out[#out + 1] = "  icon row " .. K.rowInfo[gid] .. (frames > 0 and (", " .. frames .. " measuring frames, clone buttons suspended " .. susp .. " of " .. btn) or "")
     end
     return out
 end
