@@ -866,3 +866,85 @@ function C.Sweep(now)
     -- a bar is still recovering (or swap-gated): look again in 0.5 s
     Wake():At(now + 0.5)
 end
+
+-- (T-447) /mab debug: which answers about a running cooldown are plain in combat. Run only when the
+-- command is typed (nothing per frame or per event). For up to 6 running cooldown bars (all bars if
+-- none runs) one line each: the cooldown table's isActive / isOnGCD / startTime / duration, the
+-- duration object's IsZero / HasSecretValues / GetRemainingDuration, and whether GetSpellCharges
+-- answers nil, a table or a secret. The duration object is asked as Check asks it:
+-- C_Spell.GetSpellCooldownDuration(id, true) (the second argument is the one the feed has always
+-- passed; its meaning is not in the annotations, so the probe keeps it identical).
+-- A value is shown only when issecret says it is plain; a secret prints as the word "secret".
+local function Show(v)
+    if issecret(v) then return "secret" end
+    return tostring(v)
+end
+
+local function Probe1(fn, ...)
+    local ok, a = pcall(fn, ...)
+    if not ok then return "error" end
+    return Show(a)
+end
+
+local function ProbeLine(bar, id)
+    local S = C_Spell
+    local parts = {}
+    local ok, info = pcall(S.GetSpellCooldown, id)
+    if not ok then
+        parts[1] = "cooldown table: error"
+    elseif info == nil then
+        parts[1] = "cooldown table: nil"
+    elseif issecret(info) then
+        parts[1] = "cooldown table: secret"
+    else
+        parts[1] = "isActive=" .. Show(info.isActive) .. " isOnGCD=" .. Show(info.isOnGCD)
+            .. " start=" .. Show(info.startTime) .. " duration=" .. Show(info.duration)
+    end
+    local okd, dur = pcall(S.GetSpellCooldownDuration, id, true)
+    if not okd then
+        parts[2] = "dur obj: error"
+    elseif dur == nil then
+        parts[2] = "dur obj: nil"
+    elseif issecret(dur) then
+        parts[2] = "dur obj: secret"
+    else
+        parts[2] = "IsZero=" .. Probe1(dur.IsZero, dur) .. " HasSecretValues=" .. Probe1(dur.HasSecretValues, dur)
+            .. " Remaining=" .. Probe1(dur.GetRemainingDuration, dur)
+    end
+    local okc, ch = pcall(S.GetSpellCharges, id)
+    local cs
+    if not okc then cs = "error"
+    elseif issecret(ch) then cs = "secret"
+    elseif ch == nil then cs = "nil"
+    else cs = "table" end
+    local name = bar.cfg and (bar.cfg.name or bar.cfg.label) or nil
+    local label = (type(name) == "string" and name or "?") .. " (" .. tostring(id) .. ")"
+    return label .. " [" .. (InCombatLockdown() and "combat" or "no combat") .. "] "
+        .. parts[1] .. " | " .. parts[2] .. " | charges=" .. cs
+end
+
+function C.DebugLines(print)
+    local list, running = {}, 0
+    for _, bar in ipairs(C.bars) do
+        if bar.cfg and C.state[bar] == "cooldown" then
+            running = running + 1
+            if #list < 6 then list[#list + 1] = bar end
+        end
+    end
+    if running == 0 then
+        for _, bar in ipairs(C.bars) do
+            if bar.cfg and #list < 6 then list[#list + 1] = bar end
+        end
+    end
+    if #list == 0 then return end
+    print("cooldown answers (T-447; run it in combat while a cooldown runs, during the GCD only, and right after it is ready; "
+        .. "duration object = GetSpellCooldownDuration(id, true)): " .. (running > 0 and "running bars" or "no bar running, all bars"))
+    for _, bar in ipairs(list) do
+        local id = (bar.cdList and bar.cdList[1]) or C.SpellOf(bar.cfg)
+        if type(id) == "number" then
+            local ok, line = pcall(ProbeLine, bar, id)
+            print(ok and line or ("spell " .. tostring(id) .. ": error"))
+            if not ok then NS.Error("cooldown answers debug", line) end
+        end
+    end
+end
