@@ -191,13 +191,15 @@ I.frame = ev   -- (T-412) read by Debug/Probe.lua
 -- arrives that way, so it stays. What changed: the pass it asks for no longer feeds a bar that
 -- is in the state it was fed.
 -- (T-427) registered only while item bars exist: with none, Items gets no SPELL_UPDATE_COOLDOWN at all
+-- (T-471) SPELL_UPDATE_COOLDOWN comes through Core's one dispatcher (NS.CdEvent), subscribed here
 local EVENTS = { "BAG_UPDATE_COOLDOWN", "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED",
-    "SPELL_UPDATE_COOLDOWN", "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED" }
+    "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED" }
 local registered = false
 function SyncEvents()
     local want = #I.bars > 0
     if want == registered then return end
     registered = want
+    if want then NS.CdEvent.On("items", I, "OnEvent") else NS.CdEvent.Off("items") end
     for _, e in ipairs(EVENTS) do
         if want then
             if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then ev:RegisterEvent(e) end
@@ -215,12 +217,8 @@ end
 -- NS.NewWake, armed only while an item is on cooldown. The scripts call I.OnEvent / I.Flush / I.Sweep
 -- through the table so /mab perf can time them (Debug/Probe.lua).
 local dirty = false
-local armed = false
-local function FlushScript()
-    ev:SetScript("OnUpdate", nil)
-    armed = false
-    I.Flush()
-end
+-- (T-471) the one-frame flush is Core's shared one (NS.CdFlush), which runs Cooldowns' Flush, then this one
+local MarkFlush = NS.CdFlush.Mark
 
 -- (T-431) SPELL_UPDATE_COOLDOWN (several a second in combat, for every spell) may move an item's cooldown
 -- only for the on-use trinkets and the cooldowns an item shares with a spell; an item used from a bag
@@ -251,10 +249,7 @@ function I.OnEvent(_, event)
         end
     end
     dirty = true
-    if not armed then
-        armed = true
-        ev:SetScript("OnUpdate", FlushScript)
-    end
+    MarkFlush("items")
 end
 ev:SetScript("OnEvent", function(...) I.OnEvent(...) end)
 

@@ -160,7 +160,8 @@ local function Walk(now)
     end
     if driverNext == HUGE then driverNext = m end    -- (0 if a bar was fed or styled meanwhile: walk again)
     -- nothing due for a while: sleep (HUGE: nothing at all until a feed or restyle wakes the driver)
-    if nRun > 0 and driverNext > now + SLEEP_MIN then
+    -- (T-475) NS.perfNoSleep (/mab perf nosleep, a session-only plain flag): never sleep, as SLEEP_MIN = math.huge
+    if nRun > 0 and driverNext > now + SLEEP_MIN and not NS.perfNoSleep then
         driverOn = false
         driver:SetScript("OnUpdate", nil)
         if driverNext < HUGE then
@@ -606,7 +607,7 @@ function Bar:FeedCooldown(dur, start, length)
     -- object", plain times = "plain times" with the game filling it), so cdPath, timerOn, fillGame, the clock
     -- and the text are as before. The feed is kept (references only, never read) in fillStale, and
     -- Bar:TickCache feeds it again once a restyle draws the fill.
-    local drawn = fill:IsShown()
+    local drawn = fill:IsShown() or NS.perfDrawFill == true    -- (T-475) /mab perf drawfill: a hidden fill takes build D's path
     local have = issecret(dur) or dur ~= nil
     local ok
     if drawn then
@@ -707,7 +708,7 @@ end
 function Bar:FeedReady()
     self:StopClock()
     self.timerOn, self.fillGame = false, false
-    if self.fill:IsShown() then
+    if self.fill:IsShown() or NS.perfDrawFill == true then    -- (T-475: drawfill, as in FeedCooldown)
         self.fillStale = nil
         ClearTimer(self.fill)
         self.fill:SetMinMaxValues(0, 1)
@@ -1450,6 +1451,41 @@ function Bar:BindPreview(cfg, gid)
     self:Style()
     self.name:SetText((cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "")
     self:FeedIdle()
+end
+
+-- (T-475) /mab debug: one line per running cooldown or item bar, from our own plain fields only (the clock
+-- kind, the paths, the flags, and for a clock with plain times the remaining time they give). Nothing is
+-- read from a duration object.
+function D.WakeDriver() WakeDriver() end         -- (T-475: /mab perf nosleep wakes the driver at once)
+
+local function Yn(v) if issecret(v) then return "?" end return tostring(v) end
+local function PlainLeft(c, now)
+    local v
+    if c.kind == "times" and type(c.expires) == "number" then v = c.expires - now
+    elseif type(c.start) == "number" and type(c.length) == "number" then v = c.length - (now - c.start) end
+    if type(v) == "number" and not issecret(v) then return string.format("%.1fs", v) end
+    return "-"
+end
+function D.ClockLines(print)
+    local now, n = GetTime(), 0
+    print("bar clocks (T-475; running cooldown / item bars; plain-left = from the plain start / length, never the game's object): nosleep="
+        .. tostring(NS.perfNoSleep == true) .. " drawfill=" .. tostring(NS.perfDrawFill == true))
+    for _, o in ipairs(D.objs) do
+        local cfg, c = o.cfg, o.clock
+        if c and cfg and (cfg.source == "cooldown" or cfg.source == "item") and n < 12 then
+            n = n + 1
+            local id
+            if cfg.source == "item" then id = NS.Items and NS.Items.ItemOf and NS.Items.ItemOf(cfg)
+            else id = NS.Cooldowns and NS.Cooldowns.SpellOf and NS.Cooldowns.SpellOf(cfg) end
+            local shown = o.fill:IsShown()
+            print(("%s %s: kind=%s cdPath=%s textPath=%s textBound=%s fillGame=%s fill=%s swipeOn=%s tickSet=%s plain-left=%s"):format(
+                cfg.source, type(id) == "number" and not issecret(id) and tostring(id) or "?", tostring(c.kind),
+                tostring(o.cdPath), tostring(o.textPath), tostring(o.textBound == true), tostring(o.fillGame == true),
+                issecret(shown) and "?" or (shown and "shown" or "hidden"), Yn(o.swipeOn == true),
+                tostring(o.tickSet == true), PlainLeft(c, now)))
+        end
+    end
+    if n == 0 then print("  no running cooldown or item bar") end
 end
 
 function Bar:Release()

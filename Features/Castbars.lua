@@ -1484,10 +1484,10 @@ function CB.SyncGCDEvents()
     if want == gcdEvents then return end
     gcdEvents = want
     if want then
-        ev:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+        NS.CdEvent.On("cast", CB, "OnEvent")        -- (T-471) Core's one SPELL_UPDATE_COOLDOWN dispatcher
         pcall(ev.RegisterUnitEvent, ev, "UNIT_SPELLCAST_SUCCEEDED", "player")
     else
-        ev:UnregisterEvent("SPELL_UPDATE_COOLDOWN")
+        NS.CdEvent.Off("cast")
         ev:UnregisterEvent("UNIT_SPELLCAST_SUCCEEDED")
     end
 end

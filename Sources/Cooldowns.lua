@@ -819,7 +819,9 @@ C.frame = ev   -- (T-412) read by Debug/Probe.lua
 -- SyncEvents in the same frame as the rebuild, which then makes a forced pass of the new bars, so
 -- nothing an event would have said is missed. With no bar every one of these events was a wasted
 -- dispatch (the handler's first test is the bar count).
-local EVENTS = { "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
+-- (T-471) SPELL_UPDATE_COOLDOWN is not on this frame any more: Core's one dispatcher (NS.CdEvent) hands it to
+-- C.OnEvent, subscribed and dropped with the others below.
+local EVENTS = { "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
     "PET_BAR_UPDATE_COOLDOWN", "PET_BAR_UPDATE", "UNIT_PET",
     -- a swap (Darkglare's replacement) starts or ends: look at once, but only
     -- once per frame, as these come in bursts
@@ -831,6 +833,7 @@ function SyncEvents()
     local want = #C.bars > 0
     if want == registered then return end
     registered = want
+    if want then NS.CdEvent.On("cd", C, "OnEvent") else NS.CdEvent.Off("cd") end
     for _, e in ipairs(EVENTS) do
         if not want then
             ev:UnregisterEvent(e)
@@ -888,17 +891,12 @@ local function AddId(v)
     end
 end
 
--- (T-427) No always-on OnUpdate. An event sets its flags and arms a one-frame OnUpdate (FlushScript):
--- it runs after the frame's events and before the draw, as the old per-frame script did, removes
--- itself first, then runs C.Flush. The 0.5 s sweep is a NS.NewWake, armed only while a bar is on
--- cooldown or swap-gated, or a follow-up is waiting. The scripts call C.OnEvent / C.Flush / C.Sweep
+-- (T-427) No always-on OnUpdate. An event sets its flags and marks the shared one-frame flush
+-- (T-471: NS.CdFlush, Core.lua, which Items uses too): it runs after the frame's events and before the draw,
+-- as the old per-frame script did, and calls C.Flush. The 0.5 s sweep is a NS.NewWake, armed only while a bar
+-- is on cooldown or swap-gated, or a follow-up is waiting. The scripts call C.OnEvent / C.Flush / C.Sweep
 -- through the table so /mab perf can time them (Debug/Probe.lua).
-local armed = false
-local function FlushScript()
-    ev:SetScript("OnUpdate", nil)
-    armed = false
-    C.Flush()
-end
+local MarkFlush = NS.CdFlush.Mark
 
 function C.OnEvent(_, event, spellID, baseSpellID, category)
     if prof then evLast, evN = event, evN + 1 end
@@ -940,10 +938,7 @@ function C.OnEvent(_, event, spellID, baseSpellID, category)
         dirty = true
         stale = true
     end
-    if not armed then
-        armed = true
-        ev:SetScript("OnUpdate", FlushScript)
-    end
+    MarkFlush("cd")
 end
 ev:SetScript("OnEvent", function(...) C.OnEvent(...) end)
 
