@@ -892,10 +892,10 @@ local function ProbeLine(bar, id)
     local ok, info = pcall(S.GetSpellCooldown, id)
     if not ok then
         parts[1] = "cooldown table: error"
-    elseif info == nil then
-        parts[1] = "cooldown table: nil"
     elseif issecret(info) then
         parts[1] = "cooldown table: secret"
+    elseif info == nil then
+        parts[1] = "cooldown table: nil"
     else
         parts[1] = "isActive=" .. Show(info.isActive) .. " isOnGCD=" .. Show(info.isOnGCD)
             .. " start=" .. Show(info.startTime) .. " duration=" .. Show(info.duration)
@@ -903,10 +903,10 @@ local function ProbeLine(bar, id)
     local okd, dur = pcall(S.GetSpellCooldownDuration, id, true)
     if not okd then
         parts[2] = "dur obj: error"
-    elseif dur == nil then
-        parts[2] = "dur obj: nil"
     elseif issecret(dur) then
         parts[2] = "dur obj: secret"
+    elseif dur == nil then
+        parts[2] = "dur obj: nil"
     else
         parts[2] = "IsZero=" .. Probe1(dur.IsZero, dur) .. " HasSecretValues=" .. Probe1(dur.HasSecretValues, dur)
             .. " Remaining=" .. Probe1(dur.GetRemainingDuration, dur)
