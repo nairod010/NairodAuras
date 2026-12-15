@@ -1072,7 +1072,11 @@ local function StartTiming(mode)
         -- (T-465 P-B) secret feeds by the pass they ran in; why an event was uncertain (unnamed / secret category / plain
         -- category, with the plain category values counted in ucat, ucatN of them)
         sf = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, follow = 0, sweep = 0, safety = 0 },
-        unamed = 0, usecret = 0, uplain = 0, ucat = {}, ucatN = 0 }
+        unamed = 0, usecret = 0, uplain = 0, ucat = {}, ucatN = 0,
+        -- (T-468) the worst single Cooldowns.UpdateAll of the window (every field set by Cooldowns.lua when a pass beats ms)
+        worst = { ms = 0, why = "", mode = "", ev = "", evN = 0, combat = false, bars = 0, nbars = 0, reads = 0, nreads = 0,
+            feeds = 0, swap = 0, nov = 0, fplain = 0, fsecret = 0, reindex = 0, kb = 0, longMs = 0, longId = 0,
+            longRes = "", longOv = false, longCh = false, caller = "" } }
     -- (T-465 P-A) the Items pass causes and the GCD read causes at the start (the window prints the difference)
     T.itcause0, T.gcdwhy0 = {}, {}
     if NS.Items and type(NS.Items.causes) == "table" then
@@ -1316,6 +1320,19 @@ local function PrintWindow(print, now)
                 (cp.total - cp.reindex - cp.body) / n, (cp.body - cp.reads - cp.feeds - cp.swap) / n, cp.swap / n, cp.nov / n))
         else
             print("  cooldown passes: none in the window")
+        end
+        -- (T-468) the single worst pass: what it was for, where it ran, what it spent its time on
+        local w = cp.worst
+        if w and w.ms > 0 then
+            print(string.format("  worst cooldown pass: %.3f ms, %s, %s pass (mode %s), started by %s%s",
+                w.ms, w.combat and "in combat" or "out of combat", w.why, w.mode,
+                w.ev ~= "" and (w.ev .. " (" .. w.evN .. " events in the frame)") or "no event (timer or a direct call)",
+                w.caller ~= "" and ("; called from " .. w.caller:gsub("%s+", " ")) or ""))
+            print(string.format("    bars read %d of %d (override bars %d); game reads %.3f ms in %d calls; bar feeds %.3f ms (plain %d, secret %d); reindex %.3f ms; swap test %.3f ms; rest %.3f ms; heap %+.1f KB (a drop is a GC step)",
+                w.bars, w.nbars, w.nov, w.reads, w.nreads, w.feeds, w.fplain, w.fsecret, w.reindex, w.swap,
+                w.ms - w.reads - w.feeds - w.reindex - w.swap, w.kb))
+            print(string.format("    longest bar: spell %d, %.3f ms, answered %s%s%s",
+                w.longId, w.longMs, w.longRes, w.longOv and ", override bar" or "", w.longCh and ", charges" or ""))
         end
         -- (T-415) were the start / length of the fed cooldowns readable: only a plain one can be skipped
         print(string.format("  cooldown feeds: plain %d, secret %d, skipped (T-456: same spell, start and length, bar still fed) %d",
