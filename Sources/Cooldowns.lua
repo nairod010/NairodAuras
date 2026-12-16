@@ -275,6 +275,11 @@ local passWhy = "forced"
 -- passEv / passEvN, which UpdateAll reads and clears. Plain strings and numbers only.
 local evLast, evN = nil, 0
 local passEv, passEvN = nil, 0
+-- (T-490 S0.5) what scheduled the follow-up pass that is running ("unnamed" | "secret" | "plain" | "cat0" | "unknown", our
+-- own strings; set by C.Sweep, nil for any other pass), and the keys of its changed / unchanged counters in prof.fu
+local passFuCause = nil
+local FU_KEYS = { unnamed = { "unnamedY", "unnamedN" }, secret = { "secretY", "secretN" }, plain = { "plainY", "plainN" },
+    cat0 = { "cat0Y", "cat0N" }, unknown = { "unknownY", "unknownN" } }
 -- a secret feed, counted for the window (prof only; the keys are the fixed strings above, set in Debug/Probe.lua)
 local function CountSecretFeed(p)
     local sf = p.sf
@@ -566,7 +571,7 @@ function C.UpdateBar(bar)
         local p = prof
         local t0 = p and dps()
         bar:FeedReady()
-        if p then p.feeds = p.feeds + (dps() - t0) end
+        if p then p.feeds = p.feeds + (dps() - t0) p.fready = p.fready + 1 end
         bar.cdSigState, bar.cdSigCfg, bar.cdSigSwap = "ready", bar.cfg, swapKey
     end
     return "ready"
@@ -720,7 +725,9 @@ function C.UpdateAll(mode, selective)
     -- pass alone spent (plain numbers), the longest single bar read, and the heap at the start
     local b0, r0, nr0, f0, sw0, nv0, fp0, fs0, kb0, rx0
     local longMs, longBar, longRes = 0, nil, nil
+    local sch, fr0 = 0, 0       -- (T-490 S0.5) bars whose state changed in this pass; the ready feeds at its start
     if p then
+        fr0 = p.fready
         b0, r0, nr0, f0, sw0, nv0, fp0, fs0 = p.bars, p.reads, p.nreads, p.feeds, p.swap, p.nov, p.fplain, p.fsecret
         kb0 = collectgarbage("count")
     end
@@ -761,6 +768,7 @@ function C.UpdateAll(mode, selective)
             bar.cdReadAt = tNow
             if p then p.bars = p.bars + 1 end
             local ok, res
+            local prev = p and state[bar]       -- (T-490 S0.5) a state change is a change
             if p then
                 -- (M1) the whole of the bar's read, for the split of the pass's rest
                 local t0 = dps()
@@ -776,6 +784,7 @@ function C.UpdateAll(mode, selective)
             else
                 NS.Error("cooldown " .. tostring(bar.cfg and C.SpellOf(bar.cfg)), res)
             end
+            if p and state[bar] ~= prev then sch = sch + 1 end
             if state[bar] == "cooldown" or bar.swapGate then need = true end
         end
     end
@@ -786,9 +795,19 @@ function C.UpdateAll(mode, selective)
     local why, evName, evCount = passWhy, passEv, passEvN
     passWhy = "forced"      -- (T-465) the next pass says again what it is for
     passEv, passEvN = nil, 0
+    local fuCause = passFuCause
+    passFuCause = nil
     if need then ArmSweep() end
     if p then
         local ms = dps() - tStart
+        -- (T-490 S0.5) a follow-up pass: did it change a bar? A real feed (plain ones that SameFeed / the soft memory did
+        -- not skip, and every secret one: it cannot be compared), a ready feed, or a state change
+        local keys = fuCause and FU_KEYS[fuCause]
+        if keys and p.fu then
+            local changed = (p.fplain - fp0) + (p.fsecret - fs0) + (p.fready - fr0) + sch > 0
+            local k = changed and keys[1] or keys[2]
+            p.fu[k] = p.fu[k] + 1
+        end
         p.passes = p.passes + 1
         p.total = p.total + ms
         p.nbars = p.nbars + #C.bars
@@ -889,6 +908,11 @@ local dirty = false
 local chargesSeen = false
 local idsDirty = false
 local uncertain, overrideSeen, followUp = false, false, false
+-- (T-490) a named SPELL_UPDATE_COOLDOWN with a plain category 0 was seen: an ids pass, but the follow-up stays
+local cat0Seen = false
+-- (T-490 S0.5) what scheduled the follow-up, kept only while /mab perf runs: the flags are set in C.OnEvent and read
+-- (and cleared) when the follow-up runs; passFuCause tells UpdateAll which one this follow-up is
+local fuUn, fuSe, fuPl, fuC0 = false, false, false, false
 local passIds = {}
 C.causes = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, followup = 0, safety = 0, sweep = 0 }
 local SAFETY = 4            -- seconds between the soft looks at every bar while one is recovering
@@ -915,18 +939,32 @@ function C.OnEvent(_, event, spellID, baseSpellID, category)
         local named = not issecret(spellID) and type(spellID) == "number"
         if named then AddId(spellID) end
         if not issecret(baseSpellID) then AddId(baseSpellID) end
-        if not named or issecret(category) or category ~= nil then
+        -- (T-490 A1) the order matters: no plain spell, or a secret category, is uncertain BEFORE any comparison of the
+        -- category. A plain category 0 is "no category" (Blizzard's CooldownViewerItemData.lua:176 only acts on
+        -- `spellCategory ~= 0`): the event is as good as a nil category, an ids pass for the named spell. It still
+        -- schedules the follow-up (cat0Seen), so what the wider pass used to read at once is read 0.5 s later at most.
+        local p = prof
+        if not named or issecret(category) then
             uncertain = true
-            local p = prof
             if p then
-                -- (T-465 P-B) why it is uncertain: no plain spell, a secret category, or a plain one (its value
-                -- counted, plain numbers only as keys, at most 16 different ones)
                 if not named then
                     p.unamed = p.unamed + 1
-                elseif issecret(category) then
-                    p.usecret = p.usecret + 1
+                    fuUn = true
                 else
+                    p.usecret = p.usecret + 1
+                    fuSe = true
+                end
+            end
+        elseif category ~= nil then
+            if category == 0 then
+                cat0Seen = true
+                if p then p.ucat0 = p.ucat0 + 1 fuC0 = true end
+            else
+                uncertain = true
+                if p then
+                    -- (T-465 P-B) a plain category: its value counted, plain numbers only as keys, at most 16 different ones
                     p.uplain = p.uplain + 1
+                    fuPl = true
                     if type(category) == "number" then
                         local cc = p.ucat
                         local n = cc[category]
@@ -971,10 +1009,11 @@ end
 
 -- the event burst's pass(es): one per frame, however many events came
 function C.Flush()
-    if dirty or idsDirty or uncertain or chargesSeen or overrideSeen then
+    if dirty or idsDirty or uncertain or cat0Seen or chargesSeen or overrideSeen then
         passEv, passEvN = evLast, evN       -- (T-468) read by the pass below
         local all, charges, unc, ovr, ids = dirty, chargesSeen, uncertain, overrideSeen, idsDirty
-        dirty, chargesSeen, uncertain, overrideSeen, idsDirty = false, false, false, false, false
+        local c0 = cat0Seen         -- (T-490) a named category-0 event: no wider pass, but the follow-up
+        dirty, chargesSeen, uncertain, overrideSeen, idsDirty, cat0Seen = false, false, false, false, false, false
         -- (T-445) a charges event: a spell's charges may have appeared or gone, so "no charges" is asked again
         if charges then wipe(noChg) end
         if #C.bars > 0 then
@@ -999,7 +1038,8 @@ function C.Flush()
                 end
                 selRunning, selCharges, selWide = false, false, false
                 if ids then K.ids = K.ids + 1 end
-                if unc then K.uncertain = K.uncertain + 1 followUp = true uncertainAt = GetTime() end
+                if unc then K.uncertain = K.uncertain + 1 followUp = true uncertainAt = GetTime()
+                elseif c0 then followUp = true uncertainAt = GetTime() end      -- (T-490) the follow-up stays as it was
                 if charges then K.charges = K.charges + 1 end
                 if ovr then K.override = K.override + 1 end
             end
@@ -1023,8 +1063,11 @@ function C.Sweep(now)
         if #C.bars > 0 then
             C.causes.followup = C.causes.followup + 1
             passWhy = "follow"
+            -- (T-490 S0.5) the cause that scheduled it, for /mab perf (flags set only while a window is open)
+            passFuCause = fuUn and "unnamed" or fuSe and "secret" or fuPl and "plain" or fuC0 and "cat0" or "unknown"
             C.UpdateAll("follow")
         end
+        fuUn, fuSe, fuPl, fuC0 = false, false, false, false
         Wake():At(now + 0.5)
         return
     end
