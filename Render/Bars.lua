@@ -1003,8 +1003,8 @@ end
 
 local function Layout(kind) return NS.db.textLayout[kind] end
 
-local function FillColor(cfg, s)
-    if cfg.customColor and cfg.color then return unpack(cfg.color) end
+-- the group's own fill colour (class colour or the style's), shared by every bar of it
+local function GroupFill(s)
     if s.classColor then
         local _, class = UnitClass("player")
         local c = class and (C_ClassColor and C_ClassColor.GetClassColor(class) or RAID_CLASS_COLORS[class])
@@ -1013,12 +1013,82 @@ local function FillColor(cfg, s)
     return unpack(s.fillColor)
 end
 
+local function FillColor(cfg, s)
+    if cfg.customColor and cfg.color then return unpack(cfg.color) end
+    return GroupFill(s)
+end
+
+-- (T-508) What a group's style gives every bar of it, worked out once per group per rebuild (RebuildBody turns
+-- lookOn on around its bind loop; the group's style cannot change meanwhile) instead of once per bar: sizes,
+-- media paths, text layout, icon geometry. Outside a rebuild (restyle, preview, options) nothing is kept:
+-- the same values are worked out into `scratch` for that one call. A preview's own style (styleOverride)
+-- is never kept. Only plain numbers / strings / the saved layout table are stored, no widget is touched.
+-- A bar's own differences (cfg.color, cfg.bigStacks, cfg.label, hideOwnCooldown ...) stay in the style code.
+local lookOn, lookGen = false, 0
+local looks, scratch = {}, {}
+local function LookOf(o)
+    if not lookOn or o.styleOverride then return scratch, false end
+    local gid = o.gid
+    local L = looks[gid]
+    if not L then
+        L = {}
+        looks[gid] = L
+    end
+    return L, true
+end
+
+-- the bars display of group style s, for bar o (its frame f gives the pixel size)
+local function BarsLook(o, s, f)
+    local L, keep = LookOf(o)
+    if keep and L.barsGen == lookGen then return L end
+    local W, h, _, b, px = NS.BarMetrics(s, f)
+    L.W, L.h, L.b, L.px = W, h, b, px
+    L.ih = math.max(px, h - 2 * b)
+    L.tex = NS.Media.Fetch("statusbar", s.texture)
+    L.bgTex = NS.Media.Fetch("statusbar", s.bgTexture)
+    L.font = NS.Media.Fetch("font", s.font)
+    L.outline = (s.outline ~= "") and s.outline or nil
+    L.TL = NS.db.textLayout.bars
+    L.fr, L.fg, L.fb, L.fa = GroupFill(s)
+    if keep then L.barsGen = lookGen end
+    return L
+end
+
+-- the icons display of group style s, for bar o
+local function IconsLook(o, s, f)
+    local L, keep = LookOf(o)
+    if keep and L.iconsGen == lookGen then return L end
+    L.b = NS.IconBorder(s, f)
+    L.iw, L.ih = NS.IconDims(s)
+    L.c1, L.c2, L.c3, L.c4 = NS.IconCoords(s, L.iw, L.ih)
+    L.fsz = NS.FontSize(s, "icons")
+    L.tsz, L.ssz = NS.IconTextSizes(s, o.gid, L.ih)
+    L.entry, L.above = NS.StackEntry(o.gid)
+    L.font = NS.Media.Fetch("font", s.font)
+    L.outline = (s.outline ~= "") and s.outline or nil
+    L.TL = NS.db.textLayout.icons
+    if keep then L.iconsGen = lookGen end
+    return L
+end
+
+-- Media.SetFont with the font path already looked up (same fallbacks)
+local function SetFontP(fs, path, size, outline)
+    if fs:SetFont(path, size, outline) then return end
+    if fs:SetFont(STANDARD_TEXT_FONT, size, outline) then return end
+    fs:SetFontObject("GameFontHighlightSmall")
+end
+
+-- where a bar text sits: "ICON:" spots fall back to the bar when the icon is hidden
+local function TextRegion(o, s, entry)
+    return (entry.pos or ""):find("^ICON:") and s.showIcon and o.icon or o.fill
+end
+
 -- Icon display: a square icon with the swipe over it, the time in the middle
 -- and the stack count in a corner. The bar parts stay but are not seen.
 function Bar:StyleIcon(s)
     local f, cfg = self.f, self.cfg
-    local b = NS.IconBorder(s, f)
-    local iw, ih = NS.IconDims(s)
+    local L = IconsLook(self, s, f)              -- (T-508) the group's shared geometry / text sizes
+    local b, iw, ih = L.b, L.iw, L.ih
     self.border:SetThickness(b)
     if self.div then self.div:Hide() end
     f:SetSize(iw, ih)
@@ -1034,7 +1104,7 @@ function Bar:StyleIcon(s)
     self.icon:Show()
     self.icon:SetPoint("TOPLEFT", f, "TOPLEFT", b, -b)
     self.icon:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -b, b)
-    self.icon:SetTexCoord(NS.IconCoords(s, iw, ih))
+    self.icon:SetTexCoord(L.c1, L.c2, L.c3, L.c4)
     self.fill:Hide()
     self.spark:Hide()
 
@@ -1047,17 +1117,17 @@ function Bar:StyleIcon(s)
     local aura = cfg and (cfg.source == "player" or cfg.source == "target" or cfg.source == "selfdebuff")
     pcall(self.cd.SetReverse, self.cd, (aura and s.buffSwipeReverse ~= false) and true or false)
 
-    local fsz, ssz = NS.FontSize(s, "icons"), NS.StackSize(s, "icons")
-    SetFont(self.name, fsz, s)
-    local TL = Layout("icons")
+    local fsz, fpath, fout = L.fsz, L.font, L.outline
+    SetFontP(self.name, fpath, fsz, fout)
+    local TL = L.TL
     if cfg and cfg.bigStacks then
         self.time:ClearAllPoints()
         self.stk:ClearAllPoints()
         -- this aura's stacks matter most: the count big in the middle, the
         -- time small in the bottom-right corner
         local big = (s.bigStackSize and s.bigStackSize > 0) and s.bigStackSize or math.floor(math.min(iw, ih) * 0.5 + 0.5)
-        SetFont(self.stk, big, s)
-        SetFont(self.time, math.max(8, math.floor(fsz * 0.85 + 0.5)), s)
+        SetFontP(self.stk, fpath, big, fout)
+        SetFontP(self.time, fpath, math.max(8, math.floor(fsz * 0.85 + 0.5)), fout)
         self.stk:SetPoint("CENTER", self.icon, "CENTER", 0, 1)
         self.stk:SetJustifyH("CENTER")
         self.time:SetPoint("BOTTOMRIGHT", self.icon, "BOTTOMRIGHT", -1, 2)
@@ -1066,14 +1136,12 @@ function Bar:StyleIcon(s)
     else
         -- (T-155: the drawn sizes follow where the count stands: a smaller time beside the
         -- count on an aura icon's border, a count that stays clear of the time inside the others)
-        local tsz, ssz2 = NS.IconTextSizes(s, self.gid, ih)
-        SetFont(self.time, tsz, s)
-        SetFont(self.stk, ssz2, s)
+        SetFontP(self.time, fpath, L.tsz, fout)
+        SetFontP(self.stk, fpath, L.ssz, fout)
         D.PlaceText(self.time, self.icon, TL.time)
         -- above the icon (aura groups only: T-154, the others get the same corner inside the
         -- icon): on the outer frame, so the count's right edge is the border's
-        local entry, above = NS.StackEntry(self.gid)
-        D.PlaceText(self.stk, above and f or self.icon, entry)
+        D.PlaceText(self.stk, L.above and f or self.icon, L.entry)
         self.stk:SetShown(s.showStacks)
     end
     self.time:SetShown(s.iconTimeText ~= false)
@@ -1385,8 +1453,8 @@ function Bar:StyleNow()
         self.time:SetText("Ready")
     end
     -- whole pixels: borders, the icon and the fill line up exactly
-    local W, h, _, b, px = NS.BarMetrics(s, f)
-    local ih = math.max(px, h - 2 * b)
+    local L = BarsLook(self, s, f)               -- (T-508) the group's shared sizes / media / text layout
+    local W, h, b, ih = L.W, L.h, L.b, L.ih
     f:SetSize(W, h)
     local parent = f:GetParent()
     if parent then f:SetFrameLevel(parent:GetFrameLevel() + 1) end
@@ -1436,10 +1504,14 @@ function Bar:StyleNow()
         self.div:Hide()
     end
 
-    self.fill:SetStatusBarTexture(NS.Media.Fetch("statusbar", s.texture))
-    self.fill:SetStatusBarColor(FillColor(cfg, s))
+    self.fill:SetStatusBarTexture(L.tex)
+    if cfg.customColor and cfg.color then        -- the bar's own colour wins over the group's
+        self.fill:SetStatusBarColor(unpack(cfg.color))
+    else
+        self.fill:SetStatusBarColor(L.fr, L.fg, L.fb, L.fa)
+    end
     self.fill:SetReverseFill(s.reverseFill == true)
-    self.bg:SetTexture(NS.Media.Fetch("statusbar", s.bgTexture))
+    self.bg:SetTexture(L.bgTex)
     self.bg:SetVertexColor(unpack(s.bgColor))
 
     self.spark:ClearAllPoints()
@@ -1447,21 +1519,18 @@ function Bar:StyleNow()
     self.spark:SetPoint("CENTER", self.fill:GetStatusBarTexture(), s.reverseFill and "LEFT" or "RIGHT", 0, 0)
     self.spark:SetShown(s.spark and self.active == true)
 
-    SetFont(self.name, s.fontSize, s)
-    SetFont(self.time, s.fontSize, s)
-    SetFont(self.stk, s.stackSize, s)
+    SetFontP(self.name, L.font, s.fontSize, L.outline)
+    SetFontP(self.time, L.font, s.fontSize, L.outline)
+    SetFontP(self.stk, L.font, s.stackSize, L.outline)
 
     -- the global bar text layout; "ICON:" spots fall back to the bar when the
     -- icon is hidden
-    local TL = Layout("bars")
-    local function On(entry)
-        return (entry.pos or ""):find("^ICON:") and s.showIcon and self.icon or self.fill
-    end
-    D.PlaceText(self.time, On(TL.time), TL.time)
+    local TL = L.TL
+    D.PlaceText(self.time, TextRegion(self, s, TL.time), TL.time)
     self.time:SetShown(s.showTime)
-    D.PlaceText(self.stk, On(TL.stacks), TL.stacks)
+    D.PlaceText(self.stk, TextRegion(self, s, TL.stacks), TL.stacks)
     self.stk:SetShown(s.showStacks)
-    D.PlaceText(self.name, On(TL.name), TL.name)
+    D.PlaceText(self.name, TextRegion(self, s, TL.name), TL.name)
     -- a long name stops short of the bar's end rather than running over it
     self.name:SetWidth(math.max(20, s.width - (s.showIcon and ih or 0) - (s.showTime and 44 or 10)))
     self.name:SetShown(s.showName)
@@ -2260,6 +2329,7 @@ local function RebuildBody()
         load = 0, add = 0, rest = 0, scan = NS.Talents and NS.Talents.cache == nil }
     if bt then rlogCur.bind = bt end
     bindT = bt
+    lookGen, lookOn = lookGen + 1, true          -- (T-508) group looks kept for this bind loop (BarsLook / IconsLook)
     local loopT0 = bt and debugprofilestop()
     for _, cfg in ipairs(NS.BarList()) do
         local tA = bt and debugprofilestop()
@@ -2324,6 +2394,7 @@ local function RebuildBody()
         end
         if bt then bt.add = bt.add + (debugprofilestop() - tS) end
     end
+    lookOn = false
     if bt then
         bindT = nil
         -- rest: the loop's own work outside the timed parts (pool, flags, Bind's group / parent / show)
@@ -2449,6 +2520,7 @@ function D.Rebuild()
         NS.Error("rebuild", e)
         return geterrorhandler()(e)
     end)
+    lookOn = false                               -- (T-508) whatever the body did, no kept look outlives the rebuild
     local done = ReleaseLayout()
     D.builtOk = ok and true or false             -- (T-453)
     Mark("final layout")
@@ -2627,7 +2699,25 @@ function D.PreMake()
         made = made + 1
     end
     D.premade = made
-    return made
+    -- (T-508) the group frames too (D.Group: the anchor, its mover and the box, all named by group id, so not
+    -- poolable: made for their ids). The groups of the spec the game says now, as the profile lists them
+    -- (read only: NS.SpecData would make data); the login build's D.Group calls then find them. A spec that
+    -- turns out another one, or a group made later, is made by D.Group in the rebuild as before.
+    local madeG = 0
+    local okK, key = pcall(NS.SpecKey)
+    local sd = okK and rawget(specs, key)
+    local order = type(sd) == "table" and rawget(sd, "groupOrder")
+    local groups = rawget(db, "groups")
+    if type(order) == "table" and type(groups) == "table" then
+        for _, gid in ipairs(order) do
+            if type(gid) == "string" and groups[gid] and not D.groups[gid] then
+                D.Group(gid)
+                madeG = madeG + 1
+            end
+        end
+    end
+    D.premadeGroups = madeG
+    return made, madeG
 end
 
 function D.Init()
