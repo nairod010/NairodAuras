@@ -1434,8 +1434,11 @@ function CB.ApplyPositions()
     if NS.Display and NS.Display.built then NS.Display.PlaceGroups() end
 end
 
+CB.layouts, CB.layoutSkips = 0, 0         -- (T-503) plain counters for /mab perf load
+
 function CB.Layout()
     if not NS.db then return end
+    CB.layouts = CB.layouts + 1
     CB.LayoutCast()
     CB.LayoutGCD()
     CB.ApplyPositions()
@@ -1605,5 +1608,11 @@ function CB.Init()
     end
     Register("res:cast", "cast", "Cast bar", function() BuildCast(); return C.anchor end)
     Register("res:gcd", "gcd", "GCD bar", function() BuildGCD(); return G.anchor end)
-    C_Timer.After(0, RunLayout)
+    -- (T-503) the first layout, a frame later. At a login / reload the PLAYER_ENTERING_WORLD handler lays out
+    -- before this timer fires (same tick as the build, 4.4 ms in build M's /mab perf load): then this one has
+    -- nothing left to do, and any layout since Init (a profile change, a setting) makes it redundant too.
+    local atInit = CB.layouts
+    C_Timer.After(0, function()
+        if CB.layouts == atInit then CB.Layout() else CB.layoutSkips = CB.layoutSkips + 1 end
+    end)
 end

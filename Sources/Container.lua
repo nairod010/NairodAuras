@@ -1110,6 +1110,55 @@ end
 -- (T-154: only an aura group has the room: NS.StackRoom of its gid)
 local function GapV(s, gid) return NS.IconGap(s) + NS.StackRoom(s, nil, gid) end
 
+-- (T-503) WHICH BUTTONS OF A GROUP CAN EVER CARRY AN AURA. AddAuraGroup makes a batch of 10 buttons up front
+-- (Blizzard_CustomAuraContainer.lua:294-302, FrameCreationBatchSize = 10 at Blizzard_AuraContainerShared.lua:105) and
+-- calls initializeFrame for each in creation order (Blizzard_AuraContainerFrameProviders.lua:77-81, 99-103). A
+-- group hands a button out in AcquireFrame, which pops the LAST of availableFrames (FrameProviders.lua:115-125:
+-- table.remove without an index) and ReleaseFrame pushes it back on top (:127-140): a stack. A refresh releases the
+-- stale frames before it acquires, and never holds more than maxFrameCount frames (Blizzard_AuraContainerGroups.lua
+-- :239, :247-250, :273-287, :315-324). So at any time at most maxFrameCount buttons are out, they are always the top
+-- of the stack, and the top maxFrameCount buttons of the first batch are the LAST ones created. Only when all 10 are
+-- out does the provider make another batch (FrameProviders.lua:116-118), whose buttons are made with the same
+-- initializeFrame and go on top. Therefore: the last maxFrameCount + 1 buttons of the first batch (one spare) and every
+-- button of a later batch get the full Build; the others are bare (nothing is made for them and nothing of ours
+-- is ever shown there). maxFrameCount of a group is fixed at AddAuraGroup (no SetAuraGroupMaxFrameCount call in
+-- this file). Safety net: if a bare button is ever shown, K.StyleAll builds it out of combat (LateBuildBare).
+K.btn = { full = 0, bare = 0, late = 0 }         -- counters for /mab debug and /mab perf load
+K.bare = setmetatable({}, { __mode = "k" })      -- bare button -> { key, gid }
+local btnMade = {}                               -- group key -> buttons created so far (initializeFrame calls)
+
+local function InitGroupButton(button, key, gid, count)
+    local n = (btnMade[key] or 0) + 1
+    btnMade[key] = n
+    local batch = (CustomAuraContainerConstants and CustomAuraContainerConstants.FrameCreationBatchSize) or 10
+    if n > batch or n > batch - (count + 1) then
+        K.btn.full = K.btn.full + 1
+        Build(button, key, gid)
+        return
+    end
+    K.btn.bare = K.btn.bare + 1
+    K.bare[button] = { key = key, gid = gid }
+    pcall(button.EnableMouse, button, false)
+end
+
+-- the safety net: a bare button that turns out to be shown gets the full Build, out of combat (K.StyleAll
+-- only runs then). Returns its parts, or nil.
+local function LateBuildBare(button)
+    local b = K.bare[button]
+    if not b then return nil end
+    local okS, on = pcall(button.IsShown, button)
+    if not okS or (issecretvalue and issecretvalue(on)) or on ~= true then return nil end
+    K.bare[button] = nil
+    K.btn.late = K.btn.late + 1
+    local ok, err = pcall(Build, button, b.key, b.gid)
+    if not ok then
+        NS.Error("late button build", err)
+        K.pending = K.pending or true
+        return nil
+    end
+    return K.parts[button]
+end
+
 local function GroupOptions(gid, unit, i, cfg)
     local s = NS.StyleOf(gid)
     local ids = {}
@@ -1196,7 +1245,7 @@ local function GroupOptions(gid, unit, i, cfg)
     return {
         maxFrameCount = count,
         candidateFilters = filters,
-        initializeFrame = function(button) Build(button, key, gid) end,
+        initializeFrame = function(button) InitGroupButton(button, key, gid, count) end,
         layout = layout,
     }
 end
@@ -1570,7 +1619,7 @@ end
 ----------------------------------------------------------------------------
 local STAGE_MS = 12
 K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
-    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0, touched = {} }
+    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0, touched = {}, fresh = false, freshSkips = 0 }
 local stageFrame = CreateFrame("Frame")
 local stageOn = false
 
@@ -1690,6 +1739,14 @@ end
 local STAGE_SKIP_EL, STAGE_SKIP_MAX = 0.2, 2
 local function StageStep(_, elapsed)
     local S0 = K.stage
+    if S0.fresh and not InCombatLockdown() then
+        -- (T-503) the first OnUpdate after jobs were queued runs no slice: it can be the very frame (the same profiler
+        -- tick) of the build that queued them (a reload's build and its first slice were 34 ms together). The next
+        -- OnUpdate is a later frame.
+        S0.fresh = false
+        S0.freshSkips = (S0.freshSkips or 0) + 1
+        return
+    end
     if not InCombatLockdown() and type(elapsed) == "number" and elapsed > STAGE_SKIP_EL
         and (S0.skipRun or 0) < STAGE_SKIP_MAX then
         S0.skipRun = (S0.skipRun or 0) + 1
@@ -1729,6 +1786,7 @@ function QueueAdd(h, isClone, i, cfg)
     S.jobs[S.n] = { h = h, clone = isClone, i = i, cfg = cfg }
     S.queued = S.queued + 1
     h.pend = (h.pend or 0) + 1
+    S.fresh = true                                      -- (T-503) the next OnUpdate runs no slice (see StageStep)
     if not stageOn then
         stageOn = true
         stageFrame:SetScript("OnUpdate", StageStep)
@@ -2052,7 +2110,7 @@ function K.StyleAll(only)
                         local sig = ButtonSig(box.gid, cfg)
                         for n = 1, box.frame:GetAuraGroupFrameCount(key) do
                             local button = box.frame:GetAuraGroupFrame(key, n)
-                            local p = button and K.parts[button]
+                            local p = button and (K.parts[button] or LateBuildBare(button))
                             if p then K.StyleButton(button, p, nil, sig) end
                         end
                     end
