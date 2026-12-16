@@ -798,8 +798,33 @@ local function GuideDebugLine()
         guide.blocked or "nothing", guide.closed or "not closed yet")
 end
 
--- the whole of /mab debug: the first part, the guide line, the settings line, the errors, then the module blocks
+-- (T-580) the first line of /mab debug: the running build (a packed test build says <version>-<git short SHA>, see
+-- build.ps1) and any part whose packed version differs (a part folder left over from another build). .toc metadata
+-- reads only (plain strings, never secret); a part that isn't installed (one-folder dev load) is skipped.
+local PART_ADDONS = { "My_Aura_Bars_Options", "My_Aura_Bars_Setup", "My_Aura_Bars_Diag" }
+local function AddonVersion(name)
+    local A = C_AddOns
+    if not (A and A.GetAddOnMetadata) then return nil end
+    if A.DoesAddOnExist and not A.DoesAddOnExist(name) then return nil end
+    local ok, v = pcall(A.GetAddOnMetadata, name, "Version")
+    if ok and type(v) == "string" then return v end
+    return nil
+end
+local function VersionLine()
+    local core = AddonVersion(NS.ADDON) or "?"
+    local other = {}
+    for _, part in ipairs(PART_ADDONS) do
+        local v = AddonVersion(part)
+        if v and v ~= core then other[#other + 1] = part .. " " .. v end
+    end
+    if #other == 0 then return "version: " .. core end
+    return "version: " .. core .. " | parts with another version: " .. table.concat(other, ", ")
+end
+
+-- the whole of /mab debug: the version, the first part, the guide line, the settings line, the errors, then the
+-- module blocks
 function Rep.Run()
+    NS.Print(VersionLine())
     Rep.Debug()
     NS.Print(GuideDebugLine())
     if NS.SettingsDebugLine then NS.Print(NS.SettingsDebugLine()) end   -- (T-357) Core/Settings.lua: sets, flushes, ms
