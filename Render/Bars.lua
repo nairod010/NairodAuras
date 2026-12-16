@@ -2939,15 +2939,17 @@ function D.PreMake()
     -- memory for nothing): a spec switch or an options change that needs more makes them in RebuildBody (CreateBar),
     -- as ever; in combat that is a one-off hitch (frame creation is allowed there). No prediction: the longest list
     -- of the class, as before.
-    local pbars = predicted and type(sd) == "table" and rawget(sd, "bars")
-    if type(pbars) == "table" then
-        most = #pbars
+    -- (T-535) bar counts through NS.SpecBarCount: the live list's, or a packed list's saved count (no unpack, no data made)
+    local pn = predicted and type(sd) == "table" and NS.SpecBarCount(key)
+    if type(pn) == "number" then
+        most = pn
     else
         for tag, spd in pairs(specs) do
             local n = tonumber(tag)
             if n and math.floor(n / 10) == classID and type(spd) == "table" then
                 local bars = rawget(spd, "bars")
-                if type(bars) == "table" and #bars > most then most = #bars end
+                local nb = type(bars) == "table" and #bars or NS.SpecBarCount(tag)
+                if type(nb) == "number" and nb > most then most = nb end
             end
         end
     end
