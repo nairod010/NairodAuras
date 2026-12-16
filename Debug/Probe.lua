@@ -1314,6 +1314,40 @@ local function Count(t)
     return n
 end
 
+-- (T-540) the packed store (T-537, design T-528): the profiles not in use (root.packedProfiles[name] = { s, users, v[,
+-- staged] }) and the spec bar lists (p.packedSpecs[key] = { s, n, v[, staged] }) of every live profile, as strings.
+-- Raw reads and pairs only: PeekSpec / SpecData / ProfileTable would unpack a slot. KB are the strings' own bytes.
+-- Staged slots are write-ahead copies of tables still live, so they are counted as slots and named apart.
+local function PackedLine(root, profiles)
+    local nP, bP, nS, bS, staged, kept = 0, 0, 0, 0, 0, 0
+    local function Slot(slot)
+        local s = rawget(slot, "s")
+        local isStaged = rawget(slot, "staged") == true
+        if isStaged then staged = staged + 1 end
+        return type(s) == "string" and #s or 0
+    end
+    local pp = rawget(root, "packedProfiles")
+    if type(pp) == "table" then
+        for _, slot in pairs(pp) do
+            if type(slot) == "table" then nP = nP + 1; bP = bP + Slot(slot) end
+        end
+    end
+    for _, p in pairs(profiles) do
+        local ps = type(p) == "table" and rawget(p, "packedSpecs")
+        if type(ps) == "table" then
+            for _, slot in pairs(ps) do
+                if type(slot) == "table" then nS = nS + 1; bS = bS + Slot(slot) end
+            end
+        end
+    end
+    local pk = rawget(root, "packedKept")
+    if type(pk) == "table" then for _ in pairs(pk) do kept = kept + 1 end end
+    local v = rawget(root, "packVersion")
+    return string.format("  packed: %d profile%s %.0f KB, %d spec list%s %.0f KB; staged %d; kept %d; %s",
+        nP, nP == 1 and "" or "s", bP / 1024, nS, nS == 1 and "" or "s", bS / 1024, staged, kept,
+        v == nil and "pack: not yet (migration session)" or ("pack v" .. tostring(v)))
+end
+
 local function MemBreakdown(print)
     local D, K = NS.Display, NS.Containers
     if D then
@@ -1392,6 +1426,11 @@ local function MemBreakdown(print)
         local thisSpec, otherSpecs, restDb, otherProf, acctRest = h1 - h0, h2 - h1, h3 - h2, h4 - h3, h5 - h4
         print(string.format("  saved data, measured: tables %.0f KB = this spec %.0f, %d other specs %.0f, rest of this profile %.0f, %d other profiles %.0f, account %.0f; strings up to %.0f KB",
             h5 - h0, thisSpec, nOther, otherSpecs, restDb, nProf, otherProf, acctRest, strB / 1024))
+        -- (T-540) the packed slots are small tables (counted above, the packed profiles under "account", the spec
+        -- slots under their profile); their strings are in "strings up to" (SavedStrings walks every table of acct)
+        local okK, line = pcall(PackedLine, acct, profiles)
+        if not okK then NS.Error("perf mem packed", line) end      -- (T-541) the error is logged, not dropped
+        print(okK and line or "  packed: (could not be read)")
         if keep[6] then
             local r = (h6 - h5) / CALIB_32
             print(string.format("  code calibration: the test chunk costs %.1f KB here, %.1f KB in 32-bit Lua 5.1: ratio %.2f (core files at T-526: 1603 KB in 32-bit, so ~%.0f KB here); %s ms",
