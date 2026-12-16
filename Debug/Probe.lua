@@ -473,6 +473,12 @@ local AREAS = {
     { "dicon", "Display.OnIconEvent", function() return NS.Display end, "OnIconEvent" },
     { "mxalpha", "Mirror viewer SetAlpha hook", function() return NS.Mirror end, "OnViewerAlpha" },
     { "mxhide", "Mirror.ApplyHide", function() return NS.Mirror end, "ApplyHide" },
+    -- (T-516) fight paths the allocation measure did not see: the totem cooldown check (one game table per
+    -- spell per flush), a cast start (name, marks) and the Soul Fragments redraw (three aura reads); each is
+    -- called through its table at call time
+    { "totflush", "Totems.Flush", function() return NS.Totems end, "Flush" },
+    { "cbstart", "Castbars.Start", function() return NS.Castbars end, "Start" },
+    { "rsoulsupd", "Resources.UpdateSouls", function() return NS.Resources end, "UpdateSouls" },
 }
 
 -- (T-409) The addon's OnUpdate drivers, counted once a second while the window is open (nothing
@@ -1391,6 +1397,13 @@ local function PrintWindow(print, now)
         table.sort(al, function(x, y) return x.kb > y.kb end)
         print("  allocation by area (KB/s, own = without timed areas inside; calls with a GC step inside left out; this mode slows the timed calls):")
         if #al == 0 then print("    none measured") end
+        -- (T-516) the sum of every area's own KB (each KB counted once), so two runs compare on one number
+        local sumKB = 0
+        for _, a in ipairs(al) do sumKB = sumKB + a.kb end
+        if #al > 0 then
+            print(string.format("    all timed areas: %.2f KB/s (%.1f KB, %d areas; compare with the Lua heap line below, all addons)",
+                sumKB / secs, sumKB, #al))
+        end
         for i = 1, math.min(8, #al) do
             local a = al[i]
             print(string.format("    %s: %.2f KB/s (%.1f KB in %d calls)", a.label, a.kb / secs, a.kb, a.n))

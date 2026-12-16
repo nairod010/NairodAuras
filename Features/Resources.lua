@@ -1779,6 +1779,20 @@ local function SoulsRead()
     return S
 end
 
+-- (T-516) one list of instance IDs of the payload (updated or removed): true when it may name one of the
+-- three auras (a secret list or ID says yes). A missing list (nil / false) names none. Was a loop over a
+-- table made per event; the same tests in the same order.
+local function SoulsListHits(list, ids)
+    if not list then return false end
+    if issecret(list) then return true end
+    for i = 1, #list do
+        local iid = list[i]
+        if issecret(iid) then return true end
+        if iid == ids[SOUL_META] or iid == ids[SOUL_DARK] or iid == ids[SOUL_WHISP] then return true end
+    end
+    return false
+end
+
 -- Is this UNIT_AURA worth a redraw? Anything unclear says yes; only a plain
 -- update that names other auras only is skipped.
 local function SoulsConcerns(info)
@@ -1797,17 +1811,10 @@ local function SoulsConcerns(info)
             if issecret(sid) or sid == SOUL_META or sid == SOUL_DARK or sid == SOUL_WHISP then return true end
         end
     end
-    for _, list in ipairs({ info.updatedAuraInstanceIDs or false, info.removedAuraInstanceIDs or false }) do
-        if list then
-            if issecret(list) then return true end
-            for i = 1, #list do
-                local iid = list[i]
-                if issecret(iid) then return true end
-                if iid == ids[SOUL_META] or iid == ids[SOUL_DARK] or iid == ids[SOUL_WHISP] then return true end
-            end
-        end
-    end
-    return false
+    -- (T-516) the two lists in the old order (updated, then removed), no table per event
+    local updated, removed = info.updatedAuraInstanceIDs or false, info.removedAuraInstanceIDs or false
+    if SoulsListHits(updated, ids) then return true end
+    return SoulsListHits(removed, ids)
 end
 
 -- Draws the Soul Fragments bar F: val of mx (plain numbers), meta = the Collapsing Star
@@ -2010,18 +2017,22 @@ local function DominionSeconds(F)
         return false
     end
     local left = v.portalStart + v.portalLen - GetTime()
-    F.timeText:SetText(("%.1f"):format(left > 0 and left or 0))
+    -- (T-516) formatted by the FontString (the same "%.1f" text): no Lua string per tick
+    F.timeText:SetFormattedText("%.1f", left > 0 and left or 0)
     return true
+end
+
+-- (T-516) the tick's body, made once (it was a new closure on every tick, 10 a second): F is passed to pcall
+local function DominionTickBody(F)
+    local cfg = DB() and DB().dominion
+    if not (cfg and cfg.display == "timer" and F.anchor:IsShown()) then return false end
+    return DominionSeconds(F)
 end
 
 local function DominionTickOn(F)
     if F.tick then return end
     F.tick = C_Timer.NewTicker(0.1, function()
-        local ok, keep = pcall(function()
-            local cfg = DB() and DB().dominion
-            if not (cfg and cfg.display == "timer" and F.anchor:IsShown()) then return false end
-            return DominionSeconds(F)
-        end)
+        local ok, keep = pcall(DominionTickBody, F)
         if not ok then
             if NS.Error then NS.Error("Dominion seconds", keep) end
             keep = false

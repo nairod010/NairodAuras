@@ -88,15 +88,25 @@ end
 
 -- the marks of a channel, as fractions of the time gone (0..1, ascending;
 -- the last one is the last hit before the end), or nil
+-- (T-516) The answer is one table, emptied and refilled by each call (its one caller, DrawMarks, uses it at
+-- once and keeps nothing): no table per channel. An own count (a number in tickCounts) is read as the
+-- { n = count } it used to be wrapped in, without the wrapper.
+local tickBuf = {}
+local NO_EXTRA = {}         -- (never written)
 function CB.TickMarks(spellID, length)
     if not Num(spellID) then return nil end
     local own = DB().cast.tickCounts
     local d = own and own[spellID]
-    if type(d) == "number" then d = { n = d } end
-    d = d or CB.TICKS[spellID]
-    if type(d) ~= "table" then return nil end
-    local out = {}
-    if d.every then
+    local ownN                              -- an own count: as { n = ownN } (no every, shots or talent)
+    if type(d) == "number" then
+        ownN = d
+    else
+        d = d or CB.TICKS[spellID]
+        if type(d) ~= "table" then return nil end
+    end
+    local out = tickBuf
+    wipe(out)
+    if not ownN and d.every then
         if not (Num(length) and length > 0) then return nil end
         local k = 1
         while k * d.every < length - 0.01 and k < 60 do
@@ -105,9 +115,11 @@ function CB.TickMarks(spellID, length)
         end
     else
         local segs
-        if d.shots then
+        if ownN then
+            segs = ownN
+        elseif d.shots then
             local m = d.shots
-            for id, more in pairs(d.extra or {}) do if Knows(id) then m = m + more end end
+            for id, more in pairs(d.extra or NO_EXTRA) do if Knows(id) then m = m + more end end
             segs = m - 1
         else
             segs = d.n
@@ -484,6 +496,9 @@ local function SetName(text, spellID)
     ApplyName(C, s, text)
 end
 
+-- (T-516) the empower stage marks' colour, one table (PlaceMark only reads it); was a new one per mark per cast
+local STAGE_MARK = { 1, 1, 1, 0.9 }
+
 -- The marks of object o from plain numbers d: d.plain, d.kind, d.spellID, d.total,
 -- d.empower, d.stageEnds, d.gcd (the real bar passes its own state C). tickFracs: marks to
 -- use instead of CB.TickMarks(d.spellID, d.total) (the sample).
@@ -507,7 +522,7 @@ local function DrawMarks(o, s, d, tickFracs)
     -- empower stages: a mark at the end of each stage
     if d.empower and d.stageEnds then
         for i, t in ipairs(d.stageEnds) do
-            if t < d.total then PlaceMark(o, Mark(o, o.stages, i, 2), t / d.total, { 1, 1, 1, 0.9 }) end
+            if t < d.total then PlaceMark(o, Mark(o, o.stages, i, 2), t / d.total, STAGE_MARK) end
         end
     end
     -- where the global cooldown ends inside a cast
