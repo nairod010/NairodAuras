@@ -1,3 +1,6 @@
+-- Mirror: what we do to Blizzard's own Cooldown Manager (hide its Tracked Bars viewer, its on / off and settings).
+-- Owner: Tracker (Sources/). Load: core, after Sources\Catalog.lua.
+-- Must not: read values from the viewer's frames, change anything in combat, replace Blizzard functions (hooksecurefunc only).
 -- Mirror: what we do to Blizzard's own Cooldown Manager. (T-174: it no longer copies
 -- the Tracked Bars into our bars; every bar reads its aura through Auras.lua or
 -- the Blizzard aura container.) What is left:

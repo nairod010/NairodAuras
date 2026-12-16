@@ -1,3 +1,6 @@
+-- Totems: the "totem" source, for spells that summon a guardian the game counts as a totem.
+-- Owner: Tracker (Sources/). Load: core, after Sources\Cooldowns.lua.
+-- Must not: recognise a slot by reading its spell in combat (secret), write saved settings other than the learnt totemDur.
 -- Totems: the "totem" source, for spells that summon a guardian the game
 -- counts as a totem (Summon Demonic Tyrant, Call Dreadstalkers...).
 --

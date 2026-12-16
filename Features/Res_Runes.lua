@@ -1,3 +1,6 @@
+-- Res_Runes: the Death Knight rune bar's feeding code.
+-- Owner: Tracker (Features/). Load: core, after Features\Res_DoomBar.lua.
+-- Must not: load for another class (the gate at the top), write saved settings.
 -- The Death Knight rune bar's feeding code, moved out of Features/Resources.lua (T-536). Only a Death Knight loads this
 -- file; any other class stops at the gate (a nil class loads it as before). It registers in Resources'
 -- R.CLASSRES.runes: Prepare (the rune state colours, from R.Layout), Update(F) (the six runes, with its own 0.05 s

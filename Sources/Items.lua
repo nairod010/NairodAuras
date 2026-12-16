@@ -1,3 +1,6 @@
+-- Items: the "item" source, an item's cooldown and count fed to the bars (plain values, in combat too).
+-- Owner: Tracker (Sources/). Load: core, after Sources\Totems.lua.
+-- Must not: compare a secret value, write saved settings other than a bar's learnt item name, call protected API.
 -- Items: the "item" source. An item's cooldown (a potion, a healthstone, a
 -- trinket) works like a spell cooldown: the bar empties when the item is used
 -- and fills up as it recovers, full and "Ready" when usable. A consumable

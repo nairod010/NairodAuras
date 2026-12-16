@@ -1,4 +1,6 @@
--- Cast bars: the player's cast bar and a global cooldown (GCD) bar.
+-- Castbars: the player's cast bar and a global cooldown (GCD) bar.
+-- Owner: Tracker (Features/). Load: core, after Features\Res_Salvo.lua.
+-- Must not: compare or do arithmetic on a secret cast time (secret times run through duration objects), write saved settings.
 --
 -- Cast bar: casts fill up, channels drain, empowered casts fill through their
 -- stages. Plain times (UnitCastingInfo / UnitChannelInfo, readable for the

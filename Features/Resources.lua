@@ -1,6 +1,6 @@
--- Resources: the player's power bar and class resource (combo points, holy
--- power, chi, soul shards, arcane charges, essence, runes).
---
+-- Resources: the player's power bar and class resource (combo points, holy power, chi, soul shards, arcane charges, essence, runes).
+-- Owner: Tracker (Features/). Load: core, after Render\Bars.lua.
+-- Must not: read or compare a secret power value (StatusBar sinks only), write saved settings.
 -- Power values can be secret (12.x): they are never read or compared here.
 -- They go straight into StatusBar sinks, which take secret Quantity values:
 --   power bar   : SetMinMaxValues(0, max) + SetValue(current)
