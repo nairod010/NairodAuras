@@ -8,6 +8,7 @@
 -- (Blizzard_APIDocumentationGenerated/ItemDocumentation.lua): plain values,
 -- in combat too.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Totems.lua") end    -- (T-505) per-file load mark
 
 local I = {}
 NS.Items = I

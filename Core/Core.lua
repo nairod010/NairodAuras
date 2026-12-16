@@ -31,12 +31,16 @@ end
 -- (it covers finished ticks only: the mark after a peak frame shows it). A frame script counts the frames and
 -- keeps each one's LastTime (T-492: it covers that frame's events before the script) until 3 s after the login / reload PLAYER_ENTERING_WORLD,
 -- then removes itself: nothing runs after the load. (T-499) No addon memory read in any load tick
--- (UpdateAddOnMemoryUsage walks every addon and is counted against us): /mab perf load reads it when typed. Marks come from Core.lua and the last core file.
+-- (UpdateAddOnMemoryUsage walks every addon and is counted against us): /mab perf load reads it when typed. Marks come from Core.lua, Bars.lua and (T-505) the top of every core file
+-- ("loaded: <the file before>": the heap delta on that line is that file's code, tables and frames, plus its parser garbage
+-- when no collection ran between). (T-505) The printing (NS.PerfLoad) and the per-frame attribution are the diagnostics
+-- part (Debug/Probe.lua, loaded on demand); the attribution runs only on a load /mab perf load trace asked for.
 -- (T-501) per frame sample also: debugprofilestop (fWall), the OnUpdate's elapsed (fEl) and what of ours ran since
 -- the sample before (fTop, a short text from Debug/Probe.lua's load attribution). The window closes 3 s of REAL time
 -- (debugprofilestop) after that PLAYER_ENTERING_WORLD: on a /reload GetTime jumps by seconds between the first two
 -- frames (build L: GetTime passed PEW + 3 s 330 ms after it), which closed it after 2 frames.
-local LT = { n = 0, fn = 0, frames = 0, open = true, MAX = 48, FRAMES = 120,
+-- (T-505) MAX 96: every core file adds one mark (Data.lua ... Launcher.lua: "loaded: <the file before>")
+local LT = { n = 0, fn = 0, frames = 0, open = true, MAX = 96, FRAMES = 120,
     name = {}, ms = {}, t = {}, frame = {}, heap = {}, combat = {}, peak = {}, kb = {}, fT = {}, fLast = {},
     fWall = {}, fEl = {}, fTop = {} }
 for i = 1, LT.MAX do
@@ -564,7 +568,9 @@ local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMed
     -- T-267 (UI/Styles.lua): the saved styles, the name of the default one, and the version of that data
     styles = true, defaultStyle = true, styleVersion = true,
     -- T-308: false = a new spec is not set up by itself with the default style (absent = on, once a default is set)
-    styleAutoBuild = true }
+    styleAutoBuild = true,
+    -- T-505: true = the next load runs with the diagnostics part's load attribution (/mab perf load trace), one load only
+    loadTrace = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
@@ -681,6 +687,9 @@ local function LoadStore()
     root.styleVersion = root.styleVersion or 1
     -- T-308: only an explicit false means anything (a new key: nothing to migrate, an old save has none)
     if root.styleAutoBuild ~= false then root.styleAutoBuild = nil end
+    -- T-505: only an explicit true means anything (a new key: nothing to migrate, an old save has none). Read and
+    -- cleared at ADDON_LOADED (the trace is for one load).
+    if root.loadTrace ~= true then root.loadTrace = nil end
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
     for _, prof in pairs(root.profiles) do
@@ -741,27 +750,39 @@ NS.guideState = guide                           -- blocked / closed / shown / of
 -- Never loads in combat (returns false: the caller queues, as /mab does with
 -- NS.openAfterCombat). When the load fails, Blizzard's reason is printed.
 local OPTIONS_ADDON = "My_Aura_Bars_Options"
-function NS.EnsureOptions()
-    if NS.Options then return true end
+-- (T-505) one loader for both parts: folder, what to call it in a message, and its NS table once it ran
+local function LoadPart(folder, what, present)
+    if present() then return true end
     if InCombatLockdown() then return false end
     local A = C_AddOns
-    if not (A and A.DoesAddOnExist and A.LoadAddOn and A.DoesAddOnExist(OPTIONS_ADDON)) then return false end
-    local ok, loaded, reason = pcall(A.LoadAddOn, OPTIONS_ADDON)
+    if not (A and A.DoesAddOnExist and A.LoadAddOn and A.DoesAddOnExist(folder)) then return false end
+    local ok, loaded, reason = pcall(A.LoadAddOn, folder)
     if not ok then
-        NS.Error("load options", loaded)
-        NS.Print("the options could not be loaded.")
+        NS.Error("load " .. what, loaded)
+        NS.Print("the " .. what .. " could not be loaded.")
         return false
     end
     if not loaded then
         local text = reason and (_G["ADDON_" .. tostring(reason)] or tostring(reason)) or "unknown reason"
-        NS.Print("the options could not be loaded: " .. text)
+        NS.Print("the " .. what .. " could not be loaded: " .. text)
         return false
     end
-    if not NS.Options then
-        NS.Print("the options did not start.")
+    if not present() then
+        NS.Print("the " .. what .. " did not start.")
         return false
     end
     return true
+end
+local function OptionsPresent() return NS.Options ~= nil end
+function NS.EnsureOptions()
+    return LoadPart(OPTIONS_ADDON, "options", OptionsPresent)
+end
+-- (T-505) the diagnostics part (Debug/Probe.lua: /mab perf, probe, docs, the container cost lines of /mab debug
+-- and the load attribution of /mab perf load trace). Same rules: never in combat; true when Probe is there.
+local DIAG_ADDON = "My_Aura_Bars_Diag"
+local function DiagPresent() return NS.ProbeTool ~= nil end
+function NS.EnsureDiag()
+    return LoadPart(DIAG_ADDON, "diagnostics", DiagPresent)
 end
 
 -- Stubs: each loads the part first. They return what the real function returns, or
@@ -807,6 +828,7 @@ end
 
 -- /mab probe | perf | docs (Debug/Probe.lua). Loads the part only if the tool is not there.
 -- (T-423) also perfnocontainers; arg goes to the tool ("dispatch" for /mab perf start dispatch)
+-- (T-505) the tool is the diagnostics part: loaded here, out of combat only (once loaded it also runs in combat)
 local function ProbeFn(cmd)
     return (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
         or (cmd == "perfnocontainers" and NS.PerfNoContainers) or (cmd == "perfmem" and NS.PerfMem)
@@ -815,7 +837,11 @@ local function ProbeFn(cmd)
 end
 function NS.RunProbe(cmd, arg)
     local run = ProbeFn(cmd)
-    if not run and NS.EnsureOptions() then run = ProbeFn(cmd) end
+    if not run and InCombatLockdown() then
+        NS.Print("the diagnostics load out of combat only: type it again after combat.")
+        return false
+    end
+    if not run and NS.EnsureDiag() then run = ProbeFn(cmd) end
     if not run then
         NS.Print("the diagnostics are not available.")
         return false
@@ -1311,7 +1337,16 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
             if Safe(e) then self:RegisterEvent(e) end
         end
         self:RegisterEvent("PLAYER_REGEN_ENABLED")
-        -- (T-501) the load window's attribution starts now (every file is loaded); it ends with the window
+        -- (T-501) the load window's attribution starts now (every file is loaded); it ends with the window.
+        -- (T-505) it is in the diagnostics part: loaded here only when /mab perf load trace asked for this one
+        -- load (never in combat). Without it, /mab perf load prints the plain timeline the core keeps.
+        if NS.acct and NS.acct.loadTrace then
+            NS.acct.loadTrace = nil
+            if LT.open and not InCombatLockdown() then
+                NS.EnsureDiag()
+                NS.LoadMark("diagnostics part loaded (trace)")
+            end
+        end
         if LT.open and NS.LoadAttribStart then
             local okW, errW = pcall(NS.LoadAttribStart)
             if not okW then NS.Error("load attribution", errW) end
@@ -1446,6 +1481,8 @@ SlashCmdList.MYAURABARS = function(msg)
             NS.Print("minimap button " .. (NS.acct.minimap.hide and "hidden." or "shown."))
         end
     elseif msg == "debug" then
+        -- (T-505) the container cost lines are in the diagnostics part: loaded first, out of combat only
+        if not InCombatLockdown() then NS.EnsureDiag() end
         NS.Debug()
     elseif msg == "probe" then
         NS.RunProbe("probe")
@@ -1466,6 +1503,12 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "perf load" then
         -- (T-488) the load timeline and the rebuild log of this session (Debug/Probe.lua)
         NS.RunProbe("perfload")
+    elseif msg == "perf load trace" then
+        -- (T-505) the next load (one only) also records what of ours ran per frame: it loads the diagnostics
+        -- part at ADDON_LOADED. An account flag, cleared at that load.
+        NS.acct.loadTrace = not NS.acct.loadTrace or nil
+        NS.Print(NS.acct.loadTrace and "perf load trace ON for the next load: /reload, then /mab perf load."
+            or "perf load trace off.")
     elseif msg == "perf mem" then
         -- (T-444) live addon memory after a full collect, out of combat only (Debug/Probe.lua)
         NS.RunProbe("perfmem")
@@ -1590,8 +1633,38 @@ function NS.Debug()
     if NS.SettingsDebugLine then NS.Print(NS.SettingsDebugLine()) end   -- (T-357) Core/Settings.lua: sets, flushes, ms
     if #NS.errors == 0 then
         NS.Print("no errors recorded")
-        return
+    else
+        NS.Print("errors recorded (count, message):")
+        for _, msg in ipairs(NS.errors) do NS.Print(("  %dx %s"):format(NS.errors[msg].n, msg)) end
     end
-    NS.Print("errors recorded (count, message):")
-    for _, msg in ipairs(NS.errors) do NS.Print(("  %dx %s"):format(NS.errors[msg].n, msg)) end
+    NS.DebugBlocks()
+end
+
+-- (T-505, moved from Debug/Probe.lua) the module blocks of /mab debug, in the old order: each module's own lines
+-- function (a module that is off or has none is skipped; an error is logged). Doom Winds: rule, state, stacks,
+-- procs, last signals; Soul Fragments: both counters and maxima (plain or secret); Arcane Salvo slot (T-252);
+-- class points colours (T-210); cooldown answers (T-447); the containers' cost (T-490, diagnostics part only);
+-- item slots and rates (T-480); bar clocks (T-475); Dominion of Argus: ranks, lengths, last events.
+local DEBUG_BLOCKS = {
+    { "DoomWinds", "DebugLines", "Doom Winds debug" },
+    { "Resources", "SoulsDebug", "Soul Fragments debug" },
+    { "Resources", "SalvoDebug", "Arcane Salvo debug" },
+    { "Resources", "PointsDebug", "class points debug" },
+    { "Cooldowns", "DebugLines", "cooldown answers debug" },
+    { "ProbeTool", "ColdLines", "container cost debug" },
+    { "Items", "DebugLines", "item rate debug" },
+    { "Display", "ClockLines", "bar clocks debug" },
+    { "Dominion", "DebugLines", "Dominion debug" },
+}
+function NS.DebugBlocks()
+    for _, b in ipairs(DEBUG_BLOCKS) do
+        local m = NS[b[1]]
+        local fn = type(m) == "table" and m[b[2]]
+        if type(fn) == "function" then
+            local ok, err = pcall(fn, NS.Print)
+            if not ok then NS.Error(b[3], err) end
+        elseif b[1] == "ProbeTool" then
+            NS.Print("container cost lines: in the diagnostics part (loads with /mab debug out of combat).")
+        end
+    end
 end
