@@ -1431,6 +1431,16 @@ local function MemBreakdown(print)
         local okK, line = pcall(PackedLine, acct, profiles)
         if not okK then NS.Error("perf mem packed", line) end      -- (T-541) the error is logged, not dropped
         print(okK and line or "  packed: (could not be read)")
+        -- (T-550) why spec lists are (not) packed: the last logout's sweep, and what a logout now would do
+        if NS.PackSpecLines then
+            local okL, last, now = pcall(NS.PackSpecLines)
+            if okL then
+                print("  specs " .. tostring(last))
+                print("  specs " .. tostring(now))
+            else
+                NS.Error("perf mem pack specs", last)
+            end
+        end
         if keep[6] then
             local r = (h6 - h5) / CALIB_32
             print(string.format("  code calibration: the test chunk costs %.1f KB here, %.1f KB in 32-bit Lua 5.1: ratio %.2f (core files at T-526: 1603 KB in 32-bit, so ~%.0f KB here); %s ms",
