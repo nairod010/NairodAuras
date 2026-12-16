@@ -65,8 +65,6 @@ local SEGMENT_KEYS = { "texture", "bgTexture", "fillColor", "bgColor", "classCol
 -- Media/Files.lua or the game's own ("Blizzard", "Flat", "Friz Quadrata TT").
 ----------------------------------------------------------------------------
 
-local BLACK = { 0, 0, 0, 1 }
-
 L.LIST = {
     { id = "clean", name = "Clean", desc = "Smooth bars in your class colour, a thin black edge." },
     -- (T-306) the four hidden looks are kept (Get / StyleFor / Apply still know them) but nothing lists them:
@@ -83,6 +81,21 @@ for _, entry in ipairs(L.LIST) do
     if not entry.hidden then L.SHOWN[#L.SHOWN + 1] = entry end
 end
 
+-- (T-512) The look values are built on first use (Data()), not when the file loads: the login build never
+-- reads them (only the pickers, the welcome window, Styles' presets and a setup's Apply do), and the tables
+-- were most of this file's load heap. Same values, same order; the key check runs once with the build.
+local BuildData
+local DATA
+local function Data()
+    if not DATA then
+        DATA = BuildData()
+        BuildData = nil
+    end
+    return DATA
+end
+
+BuildData = function()
+local BLACK = { 0, 0, 0, 1 }
 local DATA = {
     clean = {
         bars = { texture = "MAB Smooth", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.55 },
@@ -200,9 +213,11 @@ for _, entry in ipairs(L.LIST) do
         end
     end
 end
+return DATA
+end
 
 function L.Get(id)
-    local d = DATA[id]
+    local d = Data()[id]
     if not d then return nil end
     for _, e in ipairs(L.LIST) do
         if e.id == id then return { id = id, name = e.name, desc = e.desc, data = d } end
@@ -235,7 +250,7 @@ L.KEYS = KEYS
 function S.mainSizes()
     local out = {}
     for _, entry in ipairs(L.LIST) do
-        local d = DATA[entry.id]
+        local d = Data()[entry.id]
         if d and d.icons then out[#out + 1] = d.icons.iconSize end
     end
     return out
