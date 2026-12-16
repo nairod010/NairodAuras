@@ -37,6 +37,7 @@
 -- Maximum: only C_Spell.GetSpellMaxCumulativeAuraApplications (through
 -- NS.MaxStacks), never GetSpellMaxApplications (it ignores talents).
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Dominion.lua") end    -- (T-505) per-file load mark
 
 local R = NS.Resources
 local PT = Enum and Enum.PowerType or {}

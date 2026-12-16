@@ -4,6 +4,7 @@
 -- The addon's files are registered with LibSharedMedia too, whenever it
 -- turns up (it may be loaded by another addon after this one).
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Files.lua") end    -- (T-505) per-file load mark
 
 local M = {}
 NS.Media = M

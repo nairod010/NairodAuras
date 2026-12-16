@@ -12,6 +12,7 @@
 -- that to addon code, the cast time and the summon's length (learnt the
 -- first time it can be read, or typed in) stand in.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Cooldowns.lua") end    -- (T-505) per-file load mark
 
 local T = {}
 NS.Totems = T
