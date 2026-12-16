@@ -1567,7 +1567,7 @@ end
 ----------------------------------------------------------------------------
 local STAGE_MS = 12
 K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
-    cancelled = 0, failed = 0, retries = 0 }
+    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false }
 local stageFrame = CreateFrame("Frame")
 local stageOn = false
 
@@ -1594,6 +1594,7 @@ local function RunJob(job)
     if isClone then opts.initializeFrame = BareButton else K.cfgOf[key] = cfg end
     f:AddAuraGroup(key, Filter(unit, cfg), opts)
     h.made = i
+    if i == 1 then K.stage.placeDue = true end          -- (T-496) its first group: the container can be anchored now
     ColdNote(isClone and "clone" or unit, "add", t0, kb0)
     h.lsig = h.lsig or {}
     if isClone then
@@ -1662,6 +1663,13 @@ local function StageStep()
         if StageRun(true) > 0 then K.pending = K.pending or true end
     elseif StageRun(false) > 0 then
         K.StyleAll()                                    -- the buttons the slice made
+        local S = K.stage
+        if S.placeDue then
+            -- (T-496) a container or clone got its first group: the rows that waited for it are placed now
+            S.placeDue = false
+            local okL, errL = pcall(NS.Display.Layout)
+            if not okL then NS.Error("staged placement", errL) end
+        end
     end
 end
 
@@ -1787,6 +1795,18 @@ local function PlaceRow(gid, slot, shown, plan, s)
         end
     end
     if #chain == 0 then return end
+    -- (T-496) A container gets its forbidden aspect (UntrustedLayoutScriptExecution) when its first aura group is added
+    -- (Blizzard_CustomAuraContainer.lua:325), and a frame may only be anchored to a frame with that aspect if it has
+    -- it too ("Anchoring disallowed as dependent object would inherit forbidden aspects"). Staged adds (T-493) can leave
+    -- a container, or its measuring clone, without a group when this runs: such a row is not anchored yet. The stage
+    -- runner lays out again once a first group has been added (placeDue); nothing is refused, nothing is anchored wrong.
+    for _, box in ipairs(chain) do
+        local cl = fr and fr.clone[box.unit]
+        if (box.made or 0) < 1 or (plan.mode == "center" and cl and (cl.made or 0) < 1) then
+            K.stage.late = K.stage.late + 1
+            return
+        end
+    end
     local start, startPoint, x0 = anchor, v .. "LEFT", ownW
     if plan.mode == "center" then
         -- the measuring containers, from the centre leftwards (alpha 0, no widget)
@@ -2042,8 +2062,10 @@ function K.Place(gid, slot, shown)
             pcall(f.SetAlpha, f, shown and box.used > 0 and 1 or 0)
             -- direct pcalls: no closure per container (T-390)
             local ok = pcall(f.ClearAllPoints, f)
+            -- (T-496) only a container that has a group (the forbidden aspect, see PlaceRow) is anchored to another
+            local ready = (box.made or 0) > 0
             if ok then
-                if prev then
+                if prev and ready then
                     ok = pcall(f.SetPoint, f, corner, prev, far, fx, fy)
                 else
                     ok = pcall(f.SetPoint, f, corner, anchor, corner, dx, dy)
@@ -2054,7 +2076,7 @@ function K.Place(gid, slot, shown)
                 pcall(f.ClearAllPoints, f)
                 pcall(f.SetPoint, f, corner, anchor, corner, dx, dy)
             end
-            if box.used > 0 then prev = f end
+            if box.used > 0 and ready then prev = f end
         end
     end
 end

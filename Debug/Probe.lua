@@ -67,9 +67,9 @@ function P.ColdLines(print)
     -- (T-493 L3) the group adds of rebuilds, queued and run in slices of about 12 ms (Sources/Container.lua K.stage)
     local S = K.stage
     if type(S) == "table" then
-        print(string.format("  staged group adds: %d queued, %d run in %d slices (worst slice %.1f ms, avg %.1f ms), %d added at once (combat or an earlier-order flush; worst %.1f ms), %d cancelled by a newer rebuild, %d failed",
+        print(string.format("  staged group adds: %d queued, %d run in %d slices (worst slice %.1f ms, avg %.1f ms), %d added at once (combat or an earlier-order flush; worst %.1f ms), %d cancelled by a newer rebuild, %d failed, %d placements waited for a group",
             S.queued or 0, (S.run or 0) - (S.sync or 0), S.slices or 0, S.worst or 0,
-            (S.slices or 0) > 0 and (S.sliceMs or 0) / S.slices or 0, S.sync or 0, S.syncWorst or 0, S.cancelled or 0, S.failed or 0))
+            (S.slices or 0) > 0 and (S.sliceMs or 0) / S.slices or 0, S.sync or 0, S.syncWorst or 0, S.cancelled or 0, S.failed or 0, S.late or 0))
     end
 end
 
