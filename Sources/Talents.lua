@@ -4,6 +4,7 @@
 -- only change out of combat; the scan is cached and redone on talent events,
 -- then the bars are rebuilt so the condition takes effect.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Items.lua") end    -- (T-505) per-file load mark
 
 local T = {}
 NS.Talents = T

@@ -34,6 +34,7 @@
 -- "Buffs" group (see Build). opts.joinExisting: new entries join the spec's
 -- existing group of each list instead of making a second one (see Build).
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Styles.lua") end    -- (T-505) per-file load mark
 
 local L = {}
 NS.Layouts = L

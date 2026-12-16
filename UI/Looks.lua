@@ -26,6 +26,7 @@
 -- sizes, so that bigger icons don't overlap; Undo puts that back too. Anything
 -- the player moved or anchored is left where it is.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: ResourceChoices.lua + Castbars.lua") end    -- (T-505) per-file load mark
 
 local L = {}
 NS.Looks = L

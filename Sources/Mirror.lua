@@ -8,6 +8,7 @@
 -- Nothing here reads a value from the viewer's frames; only its alpha is touched,
 -- through hooksecurefunc on SetAlpha.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Catalog.lua") end    -- (T-505) per-file load mark
 
 local Mx = {}
 NS.Mirror = Mx

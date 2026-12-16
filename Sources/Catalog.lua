@@ -3,6 +3,7 @@
 -- viewer frames) into plain tables: name, icon and every spell ID the entry
 -- can show as an aura. Only plain values are kept; reads happen out of combat.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Media.lua") end    -- (T-505) per-file load mark
 
 local C = {}
 NS.Catalog = C

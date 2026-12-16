@@ -17,6 +17,7 @@
 -- No aura read, no hook, nothing protected is called. One C_Timer (a plain Lua
 -- function) for the next thing that ends; no polling.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: DoomWinds.lua") end    -- (T-505) per-file load mark
 
 local D = {}
 NS.Dominion = D
