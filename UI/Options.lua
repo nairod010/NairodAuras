@@ -1,6 +1,7 @@
--- Options: the /mab window, built on UIKit's flat theme.
--- Owner: Stylist (UI). Load: part Options, after UI\LookPicker.lua.
+-- Options: the /mab window, the sidebar and the pages not yet split out, built on UIKit's flat theme.
+-- Owner: Stylist (UI). Load: part Options, after UI\Options\GeneralPage.lua.
 -- Must not: write saved settings except through NS.Set / SetEach / Edit, or call protected API in combat (InCombatLockdown gates).
+-- Split in progress (T-577 plan): the base is UI/Options/Base.lua (O, O.Shared), the General and Style designer pages are UI/Options/GeneralPage.lua.
 -- Layout of the window (build.ps1 -Check flags a direct write of a saved setting in this part):
 --   sidebar: the addon's name, the spec being edited, then a tree of the spec's groups with their auras sorted
 --            under Cooldowns / Summons / Debuffs / Buffs (click a group to customise it, an aura to edit it,
@@ -11,376 +12,23 @@
 --   footer : Unlock / Lock, Close
 local ADDON, NS = ...
 
-local O = {}
-NS.Options = O
+local O = NS.Options
+local S = O.Shared
 local UI = NS.UI
 local C = UI.C
 
-local WIN_W, WIN_H = 1120, 720
-local SIDE_W = 260
-local MAIN_W = WIN_W - SIDE_W
-local FORM_W = MAIN_W - 40 - 30
-local PREVIEW_H = 130
-
-O.selected = nil        -- the aura being edited (index in the spec's list)
-O.group = nil           -- the group being customised
-O.spec = nil            -- the spec being edited (default: the one being played)
-O.page = "group"
-O.groupTab = "layout"
-O.auraTab = "general"
-
-local win, body
-local pages, tabSets = {}, {}
-local builders = {}     -- page id -> function building it; run once, on the page's first view
-local header = {}
-
-----------------------------------------------------------------------------
--- State helpers
-----------------------------------------------------------------------------
-
-local function Spec()
-    if not O.spec then O.spec = NS.SpecKey() end
-    return O.spec
-end
-function O.EditingSpec() return Spec() end
-
-local function CurrentGroup()
-    if not (O.group and NS.HasGroup(O.group, Spec())) then O.group = NS.FirstGroup(Spec()) end
-    return O.group
-end
-
-local function Style() return NS.StyleOf(CurrentGroup()) end
--- What the Bar groups / Icon groups pages change: the selected group, or
--- (O.editAll) every group of the spec shown that way.
-O.editAll = false
-local GROUP_PAGES = { bars = true, icons = true, resources = true }
-local function IsGroupPage(id) return GROUP_PAGES[id] == true end
-local function KindOf(gid)
-    -- no group (a spec without any): no kind. NS.StyleOf(nil) is a fallback
-    -- style, which would pass for a Bar group.
-    if not gid then return nil end
-    local d = NS.StyleOf(gid).display
-    return (d == "icons" or d == "resources") and d or "bars"
-end
-local function GroupsOfKind(kind)
-    local out = {}
-    for _, gid in ipairs(NS.GroupIDs(Spec())) do
-        if KindOf(gid) == kind then out[#out + 1] = gid end
-    end
-    return out
-end
-local function EditTargets()
-    if O.editAll and IsGroupPage(O.page) then
-        local list = GroupsOfKind(O.page)
-        if #list > 0 then return list end
-    end
-    return { CurrentGroup() }
-end
-local function OneGroup() return not (O.editAll and IsGroupPage(O.page)) end
-local function StyleGet(k) return function() return Style()[k] end end
-local function StyleSet(k, hint)
-    return function(v)
-        local targets = EditTargets()
-        local styles = {}
-        for i = 1, #targets do styles[i] = NS.StyleOf(targets[i]) end
-        NS.SetEach(styles, k, v, hint or "style")
-    end
-end
-
-local function Sel()
-    local list = NS.BarList(Spec())
-    return O.selected and list[O.selected] or nil
-end
-local function HasSel() return Sel() ~= nil end
-
-local function GroupItems()
-    local out = {}
-    for _, gid in ipairs(NS.GroupIDs(Spec())) do out[#out + 1] = { NS.Group(gid).name, gid } end
-    return out
-end
-
-local function GroupName(gid)
-    local g = NS.Group(gid)
-    return g and g.name or "?"
-end
-
--- a font menu shows each font in itself
-local function FontPreview(button, name)
-    local path = NS.Media.Fetch("font", name)
-    for _, r in ipairs({ button:GetRegions() }) do
-        if r:IsObjectType("FontString") and r:GetText() == name then
-            local _, size = r:GetFont()
-            r:SetFont(path, (size or 12) + 1, "")
-        end
-    end
-end
-local function FontDrop(get, set, w)
-    return function(cell)
-        return UI.Dropdown(cell, w or 170, function()
-            local out = {}
-            for _, n in ipairs(NS.Media.List("font")) do out[#out + 1] = { n, n } end
-            return out
-        end, get, set, FontPreview)
-    end
-end
-
-local function MediaItems(kind)
-    return function()
-        local out = {}
-        for _, n in ipairs(NS.Media.List(kind)) do out[#out + 1] = { n, n } end
-        return out
-    end
-end
-
-local SOURCE_TEXT = {
-    target = "My debuff on my target",
-    player = "My buff on me",
-    selfdebuff = "A debuff on me",
-    cooldown = "Spell cooldown",
-    totem = "My summon / totem",
-    item = "Item cooldown / count",
-}
-
--- how the sidebar sorts an aura
-local TYPES = { { "cooldown", "Cooldowns" }, { "item", "Items" }, { "summon", "Summons" }, { "debuff", "Debuffs" }, { "buff", "Buffs" } }
-local function TypeOf(cfg)
-    if cfg.source == "cooldown" then return "cooldown" end
-    if cfg.source == "item" then return "item" end
-    if cfg.source == "totem" then return "summon" end
-    if cfg.source == "target" or cfg.source == "selfdebuff" then return "debuff" end
-    if cfg.source == "player" then return "buff" end
-    -- no source (an old save the data fix has not reached): by its spell
-    return NS.Catalog.IsHarmful(cfg.spellID) and "debuff" or "buff"
-end
-
-local function ParseIDs(text)
-    local ids = {}
-    for n in tostring(text or ""):gmatch("%d+") do
-        local v = tonumber(n)
-        if v and v > 0 then ids[#ids + 1] = v end
-    end
-    return ids
-end
-
-local function Icon(tex, size)
-    return ("|T%s:%d:%d:0:0:64:64:5:59:5:59|t"):format(tostring(tex or 134400), size or 16, size or 16)
-end
-
-local function AuraName(cfg)
-    return (cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "?"
-end
-
--- Profiles: a name prompt (new / copy / rename) and a confirm, both in the
--- kit's own dialog. A name that is empty or taken keeps the dialog open with
--- the reason.
-local NAME_TITLES = { new = "New profile", copy = "Copy as new", rename = "Rename profile" }
-
-local function AskName(mode, from, prompt)
-    UI.Dialog({
-        owner = win,
-        title = NAME_TITLES[mode] or "Profile name",
-        text = prompt,
-        edit = mode == "rename" and from or "",
-        onAccept = function(name)
-            name = (name or ""):match("^%s*(.-)%s*$")
-            if name == "" then return false, "Type a name." end
-            if mode == "rename" and name == from then return false, "That is already its name." end
-            if NS.ProfileExists(name) then return false, "That name is already taken." end
-            local ok
-            if mode == "rename" then
-                ok = NS.RenameProfile(from, name)
-            else
-                ok = NS.NewProfile(name, mode == "copy" and from or nil)
-            end
-            -- refused for another reason (in combat): the game already said why
-            if not ok then return false, "Not possible right now." end
-            UI.RefreshAll()
-        end,
-    })
-end
-
--- danger buttons: the label says what happens (Delete, Reset, Replace)
-local function Confirm(title, text, fn, label)
-    UI.Confirm(title, text, fn, label, true, win)
-end
-
--- the active profile changed or was replaced: forget what was selected
-function O.ProfileChanged()
-    O.group, O.selected = nil, nil
-    O.lookMsg = ""
-    O.styleMsg = ""
-    if O.page == "aura" or O.page == "group" then O.page = "group" end
-    O.Refresh()
-end
-
-----------------------------------------------------------------------------
--- Navigation
-----------------------------------------------------------------------------
-
--- "group" stands for the page matching the current group: Bar groups or Icon groups.
--- Opening one of those with a group of the other kind picks one of its kind.
-local function ResolvePage(id)
-    if id == "group" then return KindOf(CurrentGroup()) or "bars" end
-    if IsGroupPage(id) and KindOf(CurrentGroup()) ~= id then
-        local list = GroupsOfKind(id)
-        if list[1] then O.group = list[1] end
-    end
-    return id
-end
-O.ResolvePage = ResolvePage
-
--- Pages are built when first shown (the first /mab only builds the window and
--- the page it opens on). true when the page exists afterwards.
-local function EnsurePage(id)
-    if pages[id] then return true end
-    local build = builders[id]
-    if not build then return false end
-    builders[id] = nil
-    build()
-    return pages[id] ~= nil
-end
-
--- the search index must list every setting: build whatever is still missing,
--- then put the entries back in page order (the order the pages used to be built in)
-local PAGE_RANK = { castbars = 1, bars = 2, icons = 3, resources = 4, power = 5, aura = 6, add = 7, profiles = 8, general = 9,
-    styledesigner = 10 }
-local function EnsureAllPages()
-    if next(builders) == nil then return end
-    for id in pairs(PAGE_RANK) do EnsurePage(id) end
-    local idx = UI.index
-    for i, e in ipairs(idx) do e.seq = i end
-    table.sort(idx, function(a, b)
-        local ra, rb = PAGE_RANK[a.page] or 99, PAGE_RANK[b.page] or 99
-        if ra ~= rb then return ra < rb end
-        return a.seq < b.seq
-    end)
-end
-
-function O.ShowPage(id)
-    id = ResolvePage(id)
-    O.page = id
-    EnsurePage(id)
-    for pid, pg in pairs(pages) do pg.frame:SetShown(pid == id) end
-    UI.RefreshAll()
-end
-
-function O.SelectGroup(gid)
-    O.group = gid
-    O.selected = nil
-    O.editAll = false
-    O.ShowPage("group")
-end
-
-function O.SelectAura(index)
-    O.selected = index
-    local cfg = Sel()
-    if cfg then O.group = NS.GroupOf(cfg, Spec()) end
-    O.ShowPage("aura")
-end
-
--- T-224: go to a page, a tab of it and a section title or a setting's label, as a search hit does:
--- set the tab, show the page (built if need be), then scroll to the target and flash it.
--- page: "bars" | "icons" | "resources" (a group page of the current group's kind: ResolvePage
--- takes care of it) | "aura" | ...; tab: the tab id or nil; target: a section title or a row
--- label or nil. A target that isn't found just leaves the tab shown. The interactive preview
--- (Preview.lua, through O.PreviewPick) and anything that jumps to a setting use it.
-function O.GoTo(page, tab, target)
-    if page == "bars" or page == "icons" then
-        O.groupTab = tab or O.groupTab
-    elseif page == "resources" then
-        O.resTab = tab or O.resTab
-    elseif page == "castbars" then
-        O.castTab = tab or O.castTab
-    elseif page == "aura" then
-        O.auraTab = tab or O.auraTab
-    end
-    O.ShowPage(page)
-    if not target then return end
-    local shown = ResolvePage(page)
-    local function Find(list)
-        for _, e in ipairs(list) do
-            if e.label == target and e.page == shown and (tab == nil or e.tab == tab) then return e end
-        end
-    end
-    local entry = Find(UI.sections) or Find(UI.index)
-    if entry then UI.Reveal(entry) end
-end
-
--- T-224: where each piece of the preview leads. Section titles are those of the group pages
--- (BuildDisplayPage, BuildResourceGroupPage). kind: "bars" | "icons" | "resources".
-local PICK = {
-    bars = { time = { "text", "Font" }, name = { "text", "Font" }, stacks = { "text", "Stacks" },
-        border = { "appearance", "Border" }, fill = { "appearance", "Bar texture" }, edge = { "layout", "Group" } },
-    icons = { time = { "text", "Font" }, name = { "text", "Font" }, stacks = { "text", "Stacks" },
-        border = { "appearance", "Border" }, fill = { "appearance", "Border" }, edge = { "layout", "Group" } },
-    resources = { time = { "text", "Font" }, name = { "text", "Name" }, stacks = { "text", "Stack count" },
-        border = { "appearance", "Border" }, fill = { "appearance", "Textures" }, edge = { "layout", "Group" } },
-}
--- a piece of a preview was clicked: piece = "body" | "time" | "name" | "stacks" | "border" | "fill" | "edge",
--- gid the previewed group, cfg the aura (nil for the group's edge), index its place in NS.BarList(Spec()).
-function O.PreviewPick(piece, gid, cfg, index)
-    if piece == "body" then
-        if cfg and index then
-            if O.page == "aura" and O.selected == index then return end    -- already on it
-            O.SelectAura(index)
-        end
-        return
-    end
-    if not (gid and NS.HasGroup(gid, Spec())) then return end
-    local kind = KindOf(gid) or "bars"
-    local map = PICK[kind] and PICK[kind][piece]
-    if not map then return end
-    O.group = gid
-    O.editAll = false
-    O.GoTo(kind, map[1], map[2])
-end
-
--- T-226: the right-click menu of a preview piece (hit: the piece's frame, gid the previewed group,
--- cfg the aura, index its place in NS.BarList(Spec())). Items that don't fit the aura are left out.
--- hit is the menu's owner: it sets the menu's scale and when it closes (pass an unscaled frame).
-function O.PreviewMenu(hit, gid, cfg, index)
-    if not (hit and cfg and index and gid and NS.HasGroup(gid, Spec())) then return end
-    local kind = KindOf(gid) or "bars"
-    local resources = kind == "resources"
-    local auraSource = cfg.source == "target" or cfg.source == "player" or cfg.source == "selfdebuff"
-    -- an aura-page target: select the aura first, then jump (the page refreshes for it)
-    local function ToAura(tab, target)
-        O.selected, O.group, O.editAll = index, gid, false
-        O.GoTo("aura", tab, target)
-    end
-    local function ToGroup(tab, target)
-        O.group, O.editAll = gid, false
-        O.GoTo(kind, tab, target)
-    end
-    UI.Menu(hit, function(root)
-        root:CreateTitle((cfg.label and cfg.label ~= "" and cfg.label) or cfg.name or "Aura")
-        if not resources and auraSource then
-            root:CreateButton("Pandemic", function() ToAura("stacks", "Pandemic effect") end)
-        end
-        if not resources then
-            root:CreateButton("Proc glow", function() ToGroup("procs", "Proc glow look") end)
-            root:CreateButton("Glow when another aura is up", function() ToAura("stacks", "Glow when another aura is up") end)
-        end
-        root:CreateButton("Stacks of another aura", function() ToAura("stacks", "Stacks of another aura") end)
-        root:CreateDivider()
-        root:CreateButton("Aura page", function() O.SelectAura(index) end)
-        root:CreateButton("Group settings", function() ToGroup("layout", "Group") end)
-    end, { cursor = true })
-end
-
--- T-227: an item of the preview dropped before / after another of the same group
-function O.PreviewMove(gid, from, target, after)
-    if not (gid and from and target and from ~= target) then return end
-    local list = NS.BarList(Spec())
-    local keep = O.selected and list[O.selected] or nil     -- the aura that stays selected
-    NS.MoveBarTo(Spec(), from, target, after == true, gid)
-    if keep then
-        for i, c in ipairs(NS.BarList(Spec())) do
-            if c == keep then O.selected = i break end
-        end
-    end
-    UI.RefreshAll()
-end
+-- the names UI/Options/Base.lua shares (read-only aliases; the window's frames win / body / treeChild stay S.win / S.body / S.treeChild)
+local WIN_W, WIN_H, SIDE_W, FORM_W = S.WIN_W, S.WIN_H, S.SIDE_W, S.FORM_W
+local SCALE_MIN, SCALE_MAX, SCALE_STEP = S.SCALE_MIN, S.SCALE_MAX, S.SCALE_STEP
+local pages, builders, header = S.pages, S.builders, S.header
+local Spec, CurrentGroup, Style, IsGroupPage, KindOf, GroupsOfKind = S.Spec, S.CurrentGroup, S.Style, S.IsGroupPage, S.KindOf, S.GroupsOfKind
+local EditTargets, OneGroup, StyleGet, StyleSet, Sel, HasSel = S.EditTargets, S.OneGroup, S.StyleGet, S.StyleSet, S.Sel, S.HasSel
+local GroupItems, GroupName, SOURCE_TEXT, TYPES, TypeOf = S.GroupItems, S.GroupName, S.SOURCE_TEXT, S.TYPES, S.TypeOf
+local ParseIDs, Icon, AuraName, AskName, Confirm = S.ParseIDs, S.Icon, S.AuraName, S.AskName, S.Confirm
+local ResolvePage, EnsurePage, EnsureAllPages = S.ResolvePage, S.EnsurePage, S.EnsureAllPages
+local NewPage, CtrlWheel, FormIn, TabbedPage = S.NewPage, S.CtrlWheel, S.FormIn, S.TabbedPage
+local Toggle, Slider, Drop, Swatch = S.Toggle, S.Slider, S.Drop, S.Swatch
+local LookRows, OwnLookRows, Matching, OUTLINES = S.LookRows, S.OwnLookRows, S.Matching, S.OUTLINES
 
 ----------------------------------------------------------------------------
 -- The sidebar tree: a row per group, per type under it, per aura.
@@ -389,7 +37,7 @@ end
 ----------------------------------------------------------------------------
 
 local ROW = { group = 26, type = 18, aura = 24 }
-local rows, treeChild = {}, nil
+local rows = {}
 local drag = { from = nil }
 
 local function Folded()
@@ -492,7 +140,7 @@ local function DragStop()
 end
 
 local function MakeRow(i)
-    local r = CreateFrame("Button", nil, treeChild)
+    local r = CreateFrame("Button", nil, S.treeChild)
     r.bg = UI.Tex(r, "BACKGROUND", C.side)
     r.bg:SetAllPoints()
     r.sel = UI.Tex(r, "BORDER", C.accentSoft)
@@ -563,7 +211,7 @@ local function MakeRow(i)
 end
 
 local function RefreshTree()
-    if not treeChild then return end
+    if not S.treeChild then return end
     local tag = Spec()
     local list = NS.BarList(tag)
     local y = 0
@@ -626,187 +274,8 @@ local function RefreshTree()
         end
     end
     for i = #entries + 1, #rows do rows[i]:Hide() end
-    treeChild:SetHeight(math.max(1, y))
+    S.treeChild:SetHeight(math.max(1, y))
 end
-
-----------------------------------------------------------------------------
--- Page helpers
-----------------------------------------------------------------------------
-
--- title / subtitle: strings or functions
-local function NewPage(id, title, subtitle)
-    local p = CreateFrame("Frame", nil, body)
-    p:SetAllPoints()
-    p:Hide()
-    pages[id] = { frame = p, title = title, subtitle = subtitle }
-    return p
-end
-
-----------------------------------------------------------------------------
--- T-238: the window's scale. O.SetScale(v) clamps to 0.5-2.0 in steps of 0.05 and never above what
--- still fits the screen (the whole window stays on screen: a window bigger than the screen has its
--- title bar and close button out of reach); it saves NS.acct.optScale (the General slider's key, also
--- read by the welcome window), keeps the window's centre where it was (moved back inside the screen)
--- and refreshes the controls. The -/%/+ group in the top bar, the slider and Ctrl + mouse wheel use it.
-----------------------------------------------------------------------------
-local SCALE_MIN, SCALE_MAX, SCALE_STEP = 0.5, 2.0, 0.05
--- fromBuild: the saved value is only clamped to the range (a screen that fits less shows it smaller
--- for now, without changing what was saved)
-function O.SetScale(v, fromBuild)
-    v = tonumber(v) or 1
-    v = math.max(SCALE_MIN, math.min(SCALE_MAX, math.floor(v * 20 + 0.5) / 20))
-    local shown = UI.FitScale(WIN_W, WIN_H, v, 0, 0, SCALE_STEP)
-    if not fromBuild then v = shown end
-    NS.Set(NS.acct, "optScale", v, "none")
-    if not win then return end
-    UI.FitWindow(win, v, { w = WIN_W, h = WIN_H, step = SCALE_STEP, keepOnScreen = true })
-    if win:IsShown() then UI.RefreshAll() end
-end
--- Ctrl + wheel steps the scale by one notch
-function O.WheelScale(d)
-    O.SetScale((win and win:GetScale() or NS.acct.optScale or 1) + (d > 0 and SCALE_STEP or -SCALE_STEP))
-end
--- a scroll area that changes the scale on Ctrl + wheel and scrolls as before on a plain wheel
-local function CtrlWheel(sf)
-    local old = sf:GetScript("OnMouseWheel")
-    sf:SetScript("OnMouseWheel", function(self, d, ...)
-        if IsControlKeyDown() then O.WheelScale(d) elseif old then old(self, d, ...) end
-    end)
-end
-
-local function FormIn(parent, page, tab, top, left, width)
-    local sf, content = UI.ScrollBody(parent, width)
-    CtrlWheel(sf)
-    sf:SetPoint("TOPLEFT", left or 20, -(top or 10))
-    sf:SetPoint("BOTTOMRIGHT", -28, 8)
-    return UI.Form(content, width, page, tab, sf), content
-end
-
-local function RefreshTabs(id)
-    local set = tabSets[id]
-    if not (set and pages[id] and pages[id].frame:IsShown()) then return end
-    -- the aura page shows no tab while no aura is picked
-    if id == "aura" and not Sel() then
-        for _, holder in pairs(set.holders) do holder:Hide() end
-        return
-    end
-    -- a group page with no group of its kind (a spec without any, say) shows
-    -- its empty state instead of tabs: the tabs' rows must not refresh
-    if IsGroupPage(id) and KindOf(CurrentGroup()) ~= id then
-        for _, holder in pairs(set.holders) do holder:Hide() end
-        return
-    end
-    local cur = O[set.stateKey]
-    for tid, holder in pairs(set.holders) do holder:SetShown(tid == cur) end
-    for tid, b in pairs(set.tabs) do
-        local on = tid == cur
-        b.under:SetShown(on)
-        b.text:SetTextColor(unpack(on and C.text or C.dim))
-    end
-end
-
--- A page with the live preview on top and tabs under it.
--- tabsDef: { { id, label }, ... }; stateKey: the O field holding the tab.
--- topPad: room left above the preview (the "what to edit" bar).
-local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
-    local p = NewPage(id, title, subtitle)
-    local preview = NS.Preview.New(p)
-    -- T-224: a click on a piece of the preview goes to its setting (the panel knows no page)
-    preview.onPick = function(piece, cfg, index) O.PreviewPick(piece, preview.gid, cfg, index) end
-    -- (the menu's owner is the unscaled preview frame, not the hit piece: the menu takes its owner's
-    -- scale, and a piece sits in the content scaled to fit the preview)
-    -- T-233: a text dragged in the preview moves the shared Text layout (X / Y; Shift: the anchor)
-    -- T-234: the dashed "+" slot opens Add aura with this group picked (the page focuses its search
-    -- box when it shows)
-    preview.onAdd = function(gid)
-        if not (gid and NS.HasGroup(gid, Spec())) then return end
-        O.group, O.editAll = gid, false
-        O.ShowPage("add")
-    end
-    preview.onTextMove = function(kind, key, x, y, pos, done) O.PreviewTextMove(kind, key, x, y, pos, done) end
-    preview.textSpots = function(kind) return O.TextSpots(kind) end
-    preview.onMenu = function(_, cfg, index) O.PreviewMenu(preview.frame, preview.gid, cfg, index) end
-    -- T-227: an item dragged to a new place in its group (BarList places); saved at once
-    preview.onMove = function(from, target, after) O.PreviewMove(preview.gid, from, target, after) end
-    -- T-242: the preview's normal height (it grows for big groups) and Ctrl + wheel over it = the window's scale
-    preview.baseH = PREVIEW_H
-    preview.onCtrlWheel = function(d) O.WheelScale(d) end
-    preview.frame:SetPoint("TOPLEFT", 20, -12 - (topPad or 0))
-    preview.frame:SetPoint("TOPRIGHT", -20, -12 - (topPad or 0))
-    preview.frame:SetHeight(PREVIEW_H)
-
-    local bar = CreateFrame("Frame", nil, p)
-    bar:SetPoint("TOPLEFT", preview.frame, "BOTTOMLEFT", 0, -8)
-    bar:SetPoint("TOPRIGHT", preview.frame, "BOTTOMRIGHT", 0, -8)
-    bar:SetHeight(28)
-    local line = UI.Tex(bar, "ARTWORK", C.line)
-    line:SetPoint("BOTTOMLEFT")
-    line:SetPoint("BOTTOMRIGHT")
-    line:SetHeight(1)
-
-    local set = { tabs = {}, holders = {}, preview = preview, stateKey = stateKey, bar = bar }
-    local x = 0
-    for _, t in ipairs(tabsDef) do
-        local b = CreateFrame("Button", nil, bar)
-        b.text = UI.Text(b, t[2], 13, C.dim, "CENTER")
-        b.text:SetPoint("CENTER", 0, 2)
-        b:SetSize(b.text:GetStringWidth() + 28, 28)
-        b:SetPoint("BOTTOMLEFT", x, 0)
-        b.under = UI.Tex(b, "OVERLAY", C.accent)
-        b.under:SetPoint("BOTTOMLEFT")
-        b.under:SetPoint("BOTTOMRIGHT")
-        b.under:SetHeight(2)
-        b:SetScript("OnClick", function()
-            O[stateKey] = t[1]
-            UI.RefreshAll()
-        end)
-        x = x + b:GetWidth() + 2
-        local holder = CreateFrame("Frame", nil, p)
-        holder:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", -20, -4)
-        holder:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 0, 0)
-        set.tabs[t[1]] = b
-        set.holders[t[1]] = holder
-    end
-    tabSets[id] = set
-    -- registered before the page's forms: a tab is shown before its settings refresh
-    UI.refreshers[#UI.refreshers + 1] = function() RefreshTabs(id) end
-    return p, set
-end
-
-local function Toggle(get, set) return function(cell) return UI.Toggle(cell, get, set) end end
-local function Slider(lo, hi, step, get, set) return function(cell) return UI.Slider(cell, lo, hi, step, get, set, 130) end end
-local function Drop(items, get, set, w) return function(cell) return UI.Dropdown(cell, w or 150, items, get, set) end end
-local function Swatch(get, set, alpha) return function(cell) return UI.Swatch(cell, get, set, alpha) end end
-
-local LOOKS = function()
-    return { { "Action Button Glow", "proc" }, { "Pixel Glow", "pixel" }, { "Autocast shine", "sparkle" },
-        { "Pulsing border", "border" }, { "Dotted border (marching)", "dots" }, { "Flash", "flash" } }
-end
-local LookRows   -- (below) the rows of one look, for the group tabs and an aura's own look
-
--- An aura's own look for its glow or pandemic effect (kind: "glow" | "pandemic"),
--- or its group's / the default when it has none. Switching it on starts from the global one.
-local function OwnLookRows(f, kind, label, enabled)
-    local key = kind .. "Look"
-    local function Own() local c = Sel(); return c ~= nil and c[key] ~= nil end
-    local fallback = "else its group's, or the default"
-    f:Row("Own " .. label:lower() .. " look (" .. fallback .. ")", function(cell)
-        return UI.Toggle(cell, Own, function(v)
-            local c = Sel()
-            if not c then return end
-            NS.Set(c, key, v and NS.CopyTable(NS.db[key]) or nil, "style")
-        end)
-    end, enabled, true)
-    LookRows(f, function() local c = Sel(); return c and c[key] end, label,
-        function() return (not enabled or enabled()) and Own() end)
-end
-
-----------------------------------------------------------------------------
--- Group page: Layout / Appearance / Text / Effects
-----------------------------------------------------------------------------
-
-local function BarsOnly() return Style().display == "bars" end
-local function IconsOnly() return Style().display == "icons" end
 
 ----------------------------------------------------------------------------
 -- Aura page: General / Load / Stacks & effects / Look
@@ -1905,37 +1374,6 @@ local function BuildAddPage()
     f:Finish()
 end
 
--- one look (glow or pandemic), the same rows for both.
--- T() -> the look table (may be nil: rows show defaults, changes are ignored);
--- gate(): optional, the rows are enabled only while it's true
--- many(): optional, every table a change goes to (default: T() alone)
-LookRows = function(f, T, label, gate, many)
-    local EMPTY = {}
-    local function L() return T() or EMPTY end
-    local function Get(k, d) return function() local v = L()[k]; if v == nil then return d end return v end end
-    local function Set(k)
-        return function(v)
-            local list = many and many() or { T() }
-            NS.SetEach(list, k, v, "style")
-        end
-    end
-    local function Look() return L().style or "proc" end
-    local function On(cond) return function() return (not gate or gate()) and (cond == nil or cond()) end end
-    local function Lines() return Look() == "pixel" or Look() == "sparkle" end
-    f:Row(label .. " look", Drop(LOOKS, Get("style", "proc"), Set("style"), 200), On())
-    f:Row(label .. ": tint the proc glow", Toggle(Get("tint", false), Set("tint")), On(function() return Look() == "proc" end))
-    f:Row(label .. " color", Swatch(Get("color", { 1, 0.85, 0.1, 1 }), Set("color"), true),
-        On(function() return Look() ~= "proc" or L().tint == true end))
-    f:Row(label .. " thickness", Slider(1, 6, 1, Get("thickness", 2), Set("thickness")),
-        On(function() return Look() ~= "flash" and Look() ~= "proc" end))
-    f:Row(label .. " lines (autocast: up to 12)", Slider(1, 24, 1, Get("lines", 4), Set("lines")), On(Lines))
-    f:Row(label .. " line length (px, 0 = auto)", Slider(0, 40, 1, Get("length", 0), Set("length")), On(function() return Look() == "pixel" end))
-    f:Row(label .. ": dark track under the lines", Toggle(Get("track", false), Set("track")), On(function() return Look() == "pixel" end))
-    f:Row(label .. " track color", Swatch(Get("trackColor", { 0.05, 0.05, 0.05, 0.8 }), Set("trackColor"), true),
-        On(function() return Look() == "pixel" and L().track == true end))
-    f:Row(label .. " lap time (s, lower = faster)", Slider(0.5, 10, 0.5, Get("lap", 3), Set("lap")), On(Lines), true)
-end
-
 local SIDES = { { "", "" }, { ", left", "LEFT" }, { ", right", "RIGHT" } }
 local function Points(prefix, label)
     return {
@@ -2242,9 +1680,6 @@ local function GroupRows(f, kind)
     end, function(v) NS.Unlock.SetMatch(CurrentGroup(), nil, v) end), function() return Anchored() and NS.Unlock.Matching(CurrentGroup()) end)
 end
 
-local function Matching() return OneGroup() and NS.Unlock.Matching(CurrentGroup()) end
-
-local OUTLINES = function() return { { "None", "" }, { "Outline", "OUTLINE" }, { "Thick outline", "THICKOUTLINE" } } end
 local TIME_FORMATS = function()
     return {
         { "12 (seconds, digits only)", "dec0" },
@@ -5085,327 +4520,6 @@ local function BuildProfilesPage()
     f:Finish()
 end
 
--- "My style" (T-270): the account's saved styles (UI/Styles.lua, NS.Styles). Which style new groups
--- start from, save this spec's setup as a style, and apply / undo / delete one. Out of combat only.
--- Nothing is saved here that Styles.lua doesn't already keep (no new saved keys).
-local function BuildStyleSection(f)
-    local S = NS.Styles
-    if not S then return end
-    O.styleMsg = ""
-    local function Say(text, bad)
-        O.styleMsg = bad and ("|cffff8080" .. text .. "|r") or ("|cff55ff55" .. text .. "|r")
-    end
-    local function Why(why)
-        if why == "in combat" then return "Not in combat. Try again when it ends." end
-        if why == "the profile changed" then return "The profile changed since, so there is nothing to put back." end
-        return "Couldn't do that now (" .. tostring(why) .. ")."
-    end
-    local function Label(e)
-        if e.preset then return e.name:sub(1, 1):upper() .. e.name:sub(2) .. " (built-in)" end
-        return e.name
-    end
-    local sel                                   -- the style picked in the "Style" row (nil: Clean)
-    local function Sel()
-        for _, e in ipairs(S.List()) do if e.name == sel then return e end end
-        sel = nil
-        return S.List()[1]
-    end
-    local makeDefault = true                    -- the tick of the save button
-
-    f:Section("My style")
-    f:Row("New groups start from", Drop(function()
-        local out = { { "None (as before)", "none" } }
-        for _, e in ipairs(S.List()) do out[#out + 1] = { Label(e), e.name } end
-        return out
-    end, function() return S.DefaultName() or "none" end, function(v)
-        if InCombatLockdown() then Say(Why("in combat"), true) return end
-        local ok, why = S.SetDefault(v)
-        if ok then Say(v == "none" and "New groups start as before." or "New groups start from this style.")
-        else Say(Why(why), true) end
-    end, 220))
-    f:Note(function()
-        return "Groups you make from now on (Cooldown Manager lists, + New group) start from this style. Groups you already have don't change."
-    end, 30)
-    -- T-308: with a default style set, a spec with no bars yet is set up with it by itself (a small message
-    -- with Undo / Change...), instead of asking first
-    f:Row("Set up new specs with it by themselves", Toggle(function() return NS.acct.styleAutoBuild ~= false end,
-        function(v) NS.Set(NS.acct, "styleAutoBuild", v and nil or false, "none") end), function() return S.HasDefault() end)
-
-    f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end))
-    local function DoSave(name)
-        if InCombatLockdown() then Say(Why("in combat"), true) return end
-        local style = S.Capture(Spec())
-        if not style then Say("Couldn't read this spec's setup.", true) return end
-        local ok, why = S.Save(name, style)
-        if not ok then
-            if why == "in combat" then Say(Why(why), true) else Say("Not saved: " .. tostring(why) .. ".", true) end
-            return
-        end
-        local clean = name:match("^%s*(.-)%s*$")
-        sel = clean
-        if makeDefault then S.SetDefault(clean) end
-        Say(("Style \"%s\" saved%s."):format(clean, makeDefault and " and used for new groups" or ""))
-    end
-    f:Buttons({
-        { "Save this spec's setup as a style...", function()
-            if InCombatLockdown() then Say(Why("in combat"), true) return end
-            UI.Dialog({
-                owner = win,
-                title = "Save style",
-                text = "Name for this style (this spec's groups, the resource, cast and GCD bars and the looks):",
-                edit = "",
-                accept = "Save",
-                onAccept = function(name)
-                    name = (name or ""):match("^%s*(.-)%s*$")
-                    if name == "" then return false, "Type a name." end
-                    local exists = false
-                    for _, e in ipairs(S.List()) do
-                        if not e.preset and e.name == name then exists = true end
-                    end
-                    if exists then
-                        -- (asked after this dialog has closed: it is one reused frame)
-                        C_Timer.After(0, function()
-                            Confirm("Replace style?", "A style called \"" .. name .. "\" exists. Replace it with this spec's setup?",
-                                function() DoSave(name) end, "Replace")
-                        end)
-                        return
-                    end
-                    DoSave(name)
-                    UI.RefreshAll()
-                end,
-            })
-        end, nil, 240, "accent" },
-    })
-
-    -- (T-306) the styles as live cards (Clean, Compact, then the saved ones): a click picks the style the
-    -- buttons below act on. The old "Ready-made looks" cards are gone; this is the one place.
-    local function CardKey()
-        local e = Sel()
-        if not e then return "clean" end
-        return e.preset and e.name or ("s:" .. e.name)
-    end
-    local picker
-    if NS.LookPicker then
-        f:NewLine()
-        picker = NS.LookPicker.New(f.parent, {
-            cols = 3, rows = 2, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = "clean",
-            onSelect = function(key)
-                sel = key:match("^s:(.+)$") or key
-                O.styleMsg = ""
-                UI.RefreshAll()
-            end,
-        })
-        picker.frame:SetPoint("TOPLEFT", f.parent, "TOPLEFT", 0, f.y)
-        f.y = f.y - picker.height - 10
-        local seen = NS.SpecKey()
-        UI.refreshers[#UI.refreshers + 1] = function()
-            if not picker.frame:IsVisible() then return end
-            local now = NS.SpecKey()
-            if now ~= seen then seen = now; picker:Invalidate() end     -- (the sample spells follow the spec)
-            picker:Refresh()
-            picker:SetSelected(CardKey())                                -- (after a delete or a save)
-        end
-    else
-        f:Row("Style", Drop(function()
-            local out = {}
-            for _, e in ipairs(S.List()) do out[#out + 1] = { Label(e), e.name } end
-            return out
-        end, function() local e = Sel(); return e and e.name end, function(v) sel = v end, 220))
-    end
-    f:Buttons({
-        { "Apply to this spec", function()
-            local e = Sel()
-            if not e then return end
-            if InCombatLockdown() then Say(Why("in combat"), true) return end
-            local tag, name = Spec(), e.name
-            Confirm("Apply this style?", "This replaces the look of all groups of " .. NS.SpecName(tag)
-                .. " and of the resource, cast and GCD bars. Groups you moved stay where they are.", function()
-                if InCombatLockdown() then Say(Why("in combat"), true) return end
-                local ok, why = S.Apply(name, tag)
-                if ok then Say("Style applied.") else Say(Why(why), true) end
-            end, "Apply")
-        end, nil, 150, "accent" },
-        { "Undo", function()
-            if InCombatLockdown() then Say(Why("in combat"), true) return end
-            local ok, why = S.Undo()
-            if ok then Say("Put back.") else Say(Why(why), true) end
-        end, function() return S.CanUndo() end, 90 },
-        { "Delete", function()
-            local e = Sel()
-            if not (e and not e.preset) then return end
-            if InCombatLockdown() then Say(Why("in combat"), true) return end
-            local name = e.name
-            Confirm("Delete this style?", "Delete the style \"" .. name .. "\"? Groups already made from it keep their look."
-                .. (S.DefaultName() == name and " New groups will start as before." or ""), function()
-                if InCombatLockdown() then Say(Why("in combat"), true) return end
-                if S.Delete(name) then sel = nil; Say("Style deleted.") else Say(Why("not deleted"), true) end
-            end, "Delete")
-        end, function() local e = Sel(); return e ~= nil and not e.preset end, 90 },
-        -- T-277: open it in the style designer (a built-in one as a copy to change)
-        { "Design...", function()
-            local e = Sel()
-            if not e then return end
-            O.designerLoad = e.name
-            O.ShowPage("styledesigner")
-        end, function() return Sel() ~= nil and not InCombatLockdown() end, 90 },
-        -- T-274: the Profiles page's export box, with this style in it (a built-in one as a copy)
-        { "Share...", function()
-            local e = Sel()
-            if not e then return end
-            O.pendingShare = e.name
-            O.ShowPage("profiles")
-        end, function() return Sel() ~= nil and not InCombatLockdown() end, 90 },
-    })
-    f:Note(function()
-        return "Built-in styles: a later version may change them; a style you saved never changes by itself. Share... makes an export string (no spells: it works on every class); import one on the Profiles page."
-    end, 30)
-    f:Note(function() return O.styleMsg end, 18)
-    -- leaving the page clears the line
-    f.parent:HookScript("OnHide", function() O.styleMsg = "" end)
-end
-
--- T-277: the style designer page (UI/StyleDesigner.lua hosts the widget). O.designerLoad = a saved
--- style's name to open in it (the General page's "Design..." button); the page loads it on its next refresh.
-local function BuildDesignerPage()
-    local p = NewPage("styledesigner", "Style designer",
-        "Design a style: pick a starting point, change its groups, save it. Nothing changes until you save or apply it.")
-    if not NS.StyleDesigner then return end
-    local sf, content = UI.ScrollBody(p, FORM_W)
-    CtrlWheel(sf)
-    sf:SetPoint("TOPLEFT", 20, -10)
-    sf:SetPoint("BOTTOMRIGHT", -28, 8)
-    local d = NS.StyleDesigner.New(content, { width = FORM_W, spec = Spec, owner = win })
-    d.frame:SetPoint("TOPLEFT", 0, 0)
-    content:SetHeight(d.height + 10)
-    O.designer = d
-    UI.refreshers[#UI.refreshers + 1] = function()
-        local want = O.designerLoad
-        if want and p:IsVisible() then
-            O.designerLoad = nil
-            d:Load("s:" .. want)
-        end
-    end
-end
-
-local function BuildGeneralPage()
-    local p = NewPage("general", "General", "Moving the groups, Blizzard's own bars, and this window.")
-    local f = FormIn(p, "general", nil, 10, 20, FORM_W)
-    f:Section("Groups")
-    f:Row("Unlock groups (drag to move)", Toggle(function() return not NS.db.locked end, function(v) NS.Display.SetLocked(not v) end))
-    f:Row("Reset group positions", function(cell)
-        return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.MYAURABARS("reset") end)
-    end)
-    BuildStyleSection(f)
-    f:Section("Blizzard")
-    f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
-        function(v) NS.Set(NS.db, "hideBlizzard", v, "blizz") end))
-    f:Row("Cooldown Manager settings", function(cell)
-        return UI.Button(cell, "Open", 80, 22, function()
-            local cv = CooldownViewerSettings
-            if not cv then return end
-            if cv:IsShown() then pcall(HideUIPanel, cv) else pcall(ShowUIPanel, cv) end
-        end)
-    end)
-    f:Note(function()
-        return "Hiding sets Blizzard's Tracked Bars to opacity 0; they stay where they are."
-    end, 30)
-    f:Section("This window")
-    f:Row("Welcome guide", function(cell)
-        return UI.Button(cell, "Show the welcome guide", 190, 22, function()
-            if NS.Welcome and NS.Welcome.Open then
-                if InCombatLockdown() then
-                    NS.welcomeRequested = true
-                    NS.Print("the welcome window opens when combat ends.")
-                else
-                    NS.welcomeRequested = nil
-                    local ok, err = pcall(NS.Welcome.Open)
-                    if not ok then NS.Error("welcome", err) end
-                end
-            end
-        end)
-    end, function() return NS.Welcome ~= nil end)
-    f:Row("Show minimap button", Toggle(function() return not NS.acct.minimap.hide end, function(v)
-        if NS.Launcher then NS.Launcher.SetShown(v) end
-    end), function() return NS.Launcher ~= nil end)
-    f:Row("Window scale", Slider(SCALE_MIN, SCALE_MAX, SCALE_STEP, function() return win and win:GetScale() or NS.acct.optScale or 1 end,
-        function(v) O.SetScale(v) end))
-    f:Row("Window font", function(cell)
-        return UI.MediaPicker(cell, 220, "font", function() return NS.acct.uiFont or NS.Media.UI_FONT_DEFAULT end,
-            function(v) NS.Set(NS.acct, "uiFont", v, "media"); O.fontChanged = true end)
-    end)
-    f:Note(function()
-        return O.fontChanged and "|cffffd100The new window font shows after a /reload.|r"
-            or "Bar fonts and textures are set per group. Add your own in the addon's Media folder (see Media\\README.txt)."
-    end, 26)
-    -- fonts and textures from other addons' folders (Media.lua): most come
-    -- in by themselves; this adds any file by its path
-    f:Section("Fonts and textures from other addons")
-    f:Note(function()
-        return "Media other addons share (LibSharedMedia, EllesmereUI's bar textures) is already in every picker: type the addon's name in the search to list only its files. For anything else, add the file by its path below, starting at the addon's folder, e.g. SomeAddon/Media/Bar.tga (slashes either way)."
-    end, 40)
-    O.addKind = O.addKind or "statusbar"
-    O.addName, O.addPath = O.addName or "", O.addPath or ""
-    O.addMsg = O.addMsg or ""
-    f:Row("Kind", Drop(function() return { { "Bar texture", "statusbar" }, { "Font", "font" } } end,
-        function() return O.addKind end, function(v) O.addKind = v end))
-    f:Row("Name in the menus", function(cell)
-        return UI.Edit(cell, 220, function() return O.addName end, function(v) O.addName = v or "" end)
-    end)
-    f:Row("File path", function(cell)
-        return UI.Edit(cell, 300, function() return O.addPath end, function(v) O.addPath = v or "" end)
-    end, nil, true)
-    f:Buttons({
-        { "Add", function()
-            local name = tostring(O.addName or ""):gsub("^%s+", ""):gsub("%s+$", "")
-            local path = NS.Media.NormalizePath(O.addPath)
-            if name == "" or not path then
-                O.addMsg = "|cffff8080Give it a name and a file path.|r"
-            elseif O.addKind == "font" and not NS.Media.FontWorks(path) then
-                O.addMsg = "|cffff8080That font doesn't load: check the path (and restart the game if the file is new).|r"
-            else
-                NS.Edit(NS.acct, function(w)
-                    w.customMedia = w.customMedia or {}
-                    local list = w.customMedia[O.addKind] or {}
-                    w.customMedia[O.addKind] = list
-                    for i = #list, 1, -1 do if list[i][1] == name then table.remove(list, i) end end
-                    list[#list + 1] = { name, path }
-                end, "media")
-                NS.FlushSettings()      -- Media.Changed runs before the lists below are redrawn (as before)
-                O.addMsg = ("|cff55ff55Added %s.|r A texture that shows blank: check the path."):format(name)
-                O.addName, O.addPath = "", ""
-            end
-            UI.RefreshAll()
-        end, nil, 90 },
-    })
-    f:Note(function() return O.addMsg end, 20)
-    f:Row("Remove an added file", function(cell)
-        return UI.MenuButton(cell, 220, function()
-            local n = 0
-            for _, list in pairs(NS.acct.customMedia or {}) do n = n + #list end
-            return n == 0 and "None added" or (n .. " added")
-        end, function(root)
-            local any = false
-            for _, kind in ipairs({ "statusbar", "font" }) do
-                local list = NS.acct.customMedia and NS.acct.customMedia[kind] or {}
-                for i, e in ipairs(list) do
-                    any = true
-                    root:CreateButton((kind == "font" and "Font: " or "Texture: ") .. e[1] .. "  |cff8a8f99" .. e[2] .. "|r", function()
-                        NS.Edit(list, function(w) table.remove(w, i) end, "media")
-                        NS.FlushSettings()      -- Media.Changed runs before the redraw (as before)
-                        UI.RefreshAll()
-                    end)
-                end
-            end
-            if not any then root:CreateTitle("Nothing added yet") end
-        end)
-    end)
-    f:Section("Commands")
-    f:Note(function()
-        return "/mab  this window   ·   /mab unlock | lock   ·   /mab reset  group positions   ·   /mab debug  what each aura is doing"
-    end, 30)
-    f:Finish()
-end
-
 ----------------------------------------------------------------------------
 -- Search
 ----------------------------------------------------------------------------
@@ -5520,7 +4634,8 @@ local function NavButton(parent, text, icon, onClick)
 end
 
 local function Build()
-    win = CreateFrame("Frame", "MyAuraBarsOptions", UIParent)
+    local win = CreateFrame("Frame", "MyAuraBarsOptions", UIParent)
+    S.win = win
     -- NS.optionsShown follows our own Show / Hide calls (the core reads it, never NS.Options).
     -- Not OnShow / OnHide: the game skips OnHide for a Hide() on a frame that is already
     -- invisible (interface hidden with Alt-Z, then combat starts and hides it). Nothing may
@@ -5710,7 +4825,8 @@ local function Build()
     treeSF:ClearAllPoints()
     treeSF:SetPoint("TOPLEFT", side, "TOPLEFT", 6, -90)
     treeSF:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -20, 280)
-    treeChild = CreateFrame("Frame", nil, treeSF)
+    local treeChild = CreateFrame("Frame", nil, treeSF)
+    S.treeChild = treeChild
     treeChild:SetSize(SIDE_W - 22, 1)
     treeSF:SetScrollChild(treeChild)
     CtrlWheel(treeSF)
@@ -5841,7 +4957,8 @@ local function Build()
     local closeB = UI.Button(foot, "Close", 120, 26, function() win:Hide() end, "accent")
     closeB:SetPoint("RIGHT", -20, 0)
 
-    body = CreateFrame("Frame", nil, win)
+    local body = CreateFrame("Frame", nil, win)
+    S.body = body
     body:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -2)
     body:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", 0, 2)
 
@@ -5854,8 +4971,7 @@ local function Build()
     builders.aura = BuildAuraPage
     builders.add = BuildAddPage
     builders.profiles = BuildProfilesPage
-    builders.general = BuildGeneralPage
-    builders.styledesigner = BuildDesignerPage
+    for id, build in pairs(S.pageBuilders) do builders[id] = build end     -- general, styledesigner (UI/Options/GeneralPage.lua)
 
     UI.onRefresh = function()
         if not win:IsShown() then return end
@@ -5912,16 +5028,16 @@ end
 -- Game events can come in bursts: refresh the window once, on the next frame.
 local refreshQueued = false
 function O.Refresh()
-    if not (win and win:IsShown()) or refreshQueued then return end
+    if not (S.win and S.win:IsShown()) or refreshQueued then return end
     refreshQueued = true
     C_Timer.After(0, function()
         refreshQueued = false
-        if win:IsShown() then UI.RefreshAll() end
+        if S.win:IsShown() then UI.RefreshAll() end
     end)
 end
 
 function O.IsShown()
-    return win ~= nil and win:IsShown()
+    return S.win ~= nil and S.win:IsShown()
 end
 
 -- what the core fires instead of calling us (Core.lua NS.Fire); function wrappers, so a
@@ -5931,13 +5047,13 @@ NS.On("profileChanged", function() O.ProfileChanged() end)
 
 -- (the welcome window closes the options when it opens: never both at once)
 function O.Close()
-    if win and win:IsShown() then win:Hide() end
+    if S.win and S.win:IsShown() then S.win:Hide() end
 end
 
 function O.Toggle()
-    if not win then Build() end
+    if not S.win then Build() end
     -- (Show / Hide, not SetShown: the flag hooks below follow those two)
-    if win:IsShown() then win:Hide() else win:Show() end
+    if S.win:IsShown() then S.win:Hide() else S.win:Show() end
 end
 
 -- open the window on a group's customisation (unlock mode's cog)
@@ -5948,9 +5064,9 @@ function O.EditGroup(gid)
 end
 
 function O.Open(page)
-    if not win then Build() end
+    if not S.win then Build() end
     O.page = page or O.page
-    if win:IsShown() then O.ShowPage(O.page) else win:Show() end
+    if S.win:IsShown() then O.ShowPage(O.page) else S.win:Show() end
 end
 
 -- T-258: the window closes when combat starts and opens again when it ends (Core's
@@ -5961,8 +5077,8 @@ end
 local combatWatch = CreateFrame("Frame")
 combatWatch:RegisterEvent("PLAYER_REGEN_DISABLED")
 combatWatch:SetScript("OnEvent", function()
-    if win and win:IsShown() then
+    if S.win and S.win:IsShown() then
         NS.openAfterCombat = true
-        win:Hide()
+        S.win:Hide()
     end
 end)
