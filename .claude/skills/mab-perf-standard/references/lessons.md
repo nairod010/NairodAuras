@@ -18,8 +18,15 @@ recall before changing that area.
   and includes that file's compile, about 3.9 KB of heap and 0.02 ms per KB of source.
 - **Probe modes** (perf.probe-window-modes, T-457). `/mab perf start` is light; `detail` adds per-frame reads and
   costs more. Probe wrappers inside a cooldown pass show up as that pass's "rest".
-- **Load peak traps** (core.load-build-flow, T-499/T-519). PeakTime survives a /reload. Only ADDON_LOADED work
-  escapes it, and the events before the first OnUpdate count as one tick.
+- **Load peak traps** (core.load-build-flow, T-499/T-519). PeakTime survives a /reload (and a logout to the
+  character screen). Only ADDON_LOADED work escapes it, and the events before the first OnUpdate count as one tick.
+- **The loading-screen tick** (core.load-build-flow, T-569). No OnUpdate runs during a loading screen, so the
+  spec-ready build, PLAYER_ENTERING_WORLD and LOADING_SCREEN_DISABLED land in one profiler tick (build Z2 login
+  16.4 ms). On a login the first OnUpdate after PEW is a later tick and still runs before the first drawn frame, so
+  work that must be on screen at once can move there; on a /reload it may share the loading tick.
+- **"load frames" rows lag by one** (T-569). The LastTime on row K is the tick of the frame whose "ours" are on row
+  K−1 (rows 3→4, 6→7, 11→12 match within 1 ms in build Z2). Build Z2's reload "frame 2: 11.8 ms" was the loading
+  tick (the build plus the PEW work), not 7 ms of untimed catch-up work.
 
 ## Combat (CPU and garbage)
 - **Hot paths are done** (perf.combat-hot-paths, T-516/T-518):
@@ -66,6 +73,6 @@ recall before changing that area.
   - C_SpecializationInfo.IsInitialized() is not true at PLAYER_LOGOUT, so the logout keep set comes from what the
     session recorded (played, built, predicted specs);
   - NS.Error entries are lost at logout, so the logout writes one diagnostic line, shown by `/mab perf mem`.
-- **Saved scale prediction** (T-522, T-550 side note). The pre-style uses the last build's saved screen scale. A
-  build before the UI scale applies can save a scale that is not final, and the next login then re-styles every bar
-  (+1.7 ms in build V).
+- **Saved scale prediction** (T-522, T-550, T-566). The pre-style uses the saved screen scale of the session's first
+  (load) build. With EllesmereUI the scale is 0.64 at the load build and 0.5333 later (set without a scale event),
+  so a save at PEW + 3 s or by a later build predicted wrong and re-styled every bar at the next load (+1.7–2.3 ms).

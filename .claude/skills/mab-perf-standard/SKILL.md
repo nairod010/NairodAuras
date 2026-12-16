@@ -19,17 +19,18 @@ Full rows (how to measure, noise, repeat rules, justification): [references/benc
 | B3 | CPU average | 0.02 | ≤ 0.03 | AddonPulse CPU avg |
 | B4 | CPU peak | 0.07 | ≤ 0.10 (one fight ≤ 0.13 if a repeat is ≤ 0.10) | AddonPulse CPU peak |
 | B5 | Frames over 10 ms | 0 | 0 | AddonPulse spikes (frames > 10 ms) |
-| B6 | Login load peak | 12.1 ms (build S) | ≤ 12.7 ms | `/mab perf load` after a full login, "peak X ms: …" |
-| B7 | Reload load peak | ≤ 10.6 ms (build S) | ≤ 11.1 ms | `/mab perf load` after `/reload`, "peak X ms: …" |
+| B6 | Login load peak | 12.1 ms (build S) | ≤ 12.7 ms | `/mab perf load` after a full game restart and login, "peak X ms: …" |
+| B7 | Reload load peak | 10.6 ms (build S, slowest tick) | ≤ 11.1 ms | `/mab perf load` after `/reload`, the first "slowest ticks" line (user, T-568) |
 | B8 | Against EllesmereUI CDM, same fight | below in Mem and peak, not above in avg | the same | AddonPulse, both rows |
 | B9 | Packing works | 1 profile, 1 spec list packed | other profiles and unplayed specs packed | `/mab perf mem`, "packed:" and "specs logout:" lines |
 
 ## Test (only the user can run the game)
 
 Run `/reload`, then the AddonPulse dummy fight **without** `/mab perf start` running, and read AddonPulse. Only after
-that, run `/mab perf mem`. Then do a full login and run `/mab perf load`, then `/reload` and run `/mab perf load`
-again. Paste the short readouts into `C:\ui examples\perf results.txt` and save with Ctrl+S. The steps, the report
-template and how the Lead scores it are in [references/protocol.md](references/protocol.md).
+that, run `/mab perf mem`. Then quit the game fully, start it, log in and run `/mab perf load` (a logout to the
+character screen counts as a reload), then `/reload` and run `/mab perf load` again. Paste the short readouts into
+`C:\ui examples\perf results.txt` and save with Ctrl+S. The steps, the report template and how the Lead scores it
+are in [references/protocol.md](references/protocol.md).
 
 ## Before any perf change
 
@@ -43,4 +44,5 @@ template and how the Lead scores it are in [references/protocol.md](references/p
 
 A limit may go up **only** for a fidelity fix the user approved. Log it under "Limit changes" in
 [references/benchmark.md](references/benchmark.md) with the date, task, old and new limit, and the reason. Never
-raise a limit just to let a build pass.
+raise a limit just to let a build pass. A change in how a row is read (not its limit) goes under "Measurement
+changes" in the same file.
