@@ -651,11 +651,15 @@ end
 local function Yn(v) if issecret(v) then return "?" end return tostring(v) end
 local function PlainLeft(c, now)
     local v
-    -- (T-481) secrecy is checked on the operands before any arithmetic
+    -- (T-481, T-563) issecret is asked of every operand first, before any type or nil test and before any arithmetic
     if c.kind == "times" then
-        if not issecret(c.expires) and type(c.expires) == "number" then v = c.expires - now end
-    elseif not issecret(c.start) and not issecret(c.length) and type(c.start) == "number" and type(c.length) == "number" then
-        v = c.length - (now - c.start)
+        local e = c.expires
+        if not issecret(e) and type(e) == "number" then v = e - now end
+    else
+        local st, ln = c.start, c.length
+        if not issecret(st) and not issecret(ln) and type(st) == "number" and type(ln) == "number" then
+            v = ln - (now - st)
+        end
     end
     if v then return string.format("%.1fs", v) end
     return "-"
@@ -677,8 +681,7 @@ local function ClockLines(print)
     local D = NS.Display
     if not D then return end
     local now, n = GetTime(), 0
-    print("bar clocks (T-475; running cooldown / item bars; plain-left = from the plain start / length, never the game's object): nosleep="
-        .. tostring(NS.perfNoSleep == true) .. " drawfill=" .. tostring(NS.perfDrawFill == true))
+    print("bar clocks (T-475; running cooldown / item bars; plain-left = from the plain start / length, never the game's object):")
     print("  cooldown rate text (T-481): option=" .. tostring(D.RateOn()) .. "; drawn by the Cooldown widget (real left ÷ modRate) when the rate is secret or the times are, by Lua (left ÷ rate) when both are plain")
     for _, o in ipairs(D.objs) do
         local cfg, c = o.cfg, o.clock
