@@ -1268,19 +1268,44 @@ function NS.PerfStart(mode)
 end
 
 -- (T-523) /mab perf mem's breakdown: counts of what stays live, so a build can confirm where its size goes.
--- Saved data is an estimate on 64-bit sizes (a table ~56 B, a key/value slot ~40 B, a string 24 B + its length;
--- strings shared between tables are counted each time, so it is an upper figure). Plain saved values only.
-local function SavedKB(t, seen)
-    if type(t) ~= "table" or seen[t] then return 0 end
-    seen[t] = true
-    local b = 56
+-- (T-526) Saved data is measured, not estimated: each part is copied (tables only; strings are shared, so a
+-- copy costs exactly the tables) and the heap growth of the copy is its size in this client. The strings of
+-- the saved data are summed apart (an upper figure: a string also used by the code is counted here too).
+local function CopyTables(t, skip, depth)
+    local c = {}
+    if depth > 40 then return c end
     for k, v in pairs(t) do
-        b = b + 40
-        if type(k) == "string" then b = b + 24 + #k end
-        if type(v) == "string" then b = b + 24 + #v
-        elseif type(v) == "table" then b = b + SavedKB(v, seen) * 1024 end
+        if k ~= skip then
+            if type(v) == "table" then c[k] = CopyTables(v, nil, depth + 1) else c[k] = v end
+        end
     end
-    return b / 1024
+    return c
+end
+
+local function SavedStrings(t, seen, depth)
+    if type(t) ~= "table" or seen[t] or depth > 40 then return 0 end
+    seen[t] = true
+    local b = 0
+    for k, v in pairs(t) do
+        if type(k) == "string" and not seen[k] then seen[k] = true; b = b + 25 + #k end
+        if type(v) == "string" then
+            if not seen[v] then seen[v] = true; b = b + 25 + #v end
+        elseif type(v) == "table" then b = b + SavedStrings(v, seen, depth + 1) end
+    end
+    return b
+end
+
+-- (T-526) code calibration: this fixed test chunk costs 111.43 KB in plain 32-bit Lua 5.1 (T-526 harness); its
+-- cost here gives the ratio that turns the harness's per-file sizes into this client's sizes
+local CALIB_32 = 111.43
+local function TestSource()
+    local p = {}
+    for i = 1, 150 do
+        p[#p + 1] = string.format("local function f%d(a, b, c)\n  local t = { x = a, y = b, name = \"field_%d\" }\n  if a and a.kind == \"k%d\" then\n    t.z = (b or 0) + %d * (c or 1)\n    a:SetText(\"text %d\")\n  else\n    for i = 1, %d do t[i] = i end\n  end\n  return t, f%d\nend\n",
+            i, i, i, i, i, (i % 7) + 1, i > 1 and i - 1 or 1)
+    end
+    p[#p + 1] = "return f150\n"
+    return table.concat(p)
 end
 
 local function Count(t)
@@ -1329,20 +1354,50 @@ local function MemBreakdown(print)
         -- db.specs is keyed by NS.SpecKey() (a string), not the numeric SpecTag
         local key = NS.SpecKey and NS.SpecKey()
         local specs = type(db.specs) == "table" and db.specs or {}
-        local seen = {}
-        local here = key ~= nil and SavedKB(rawget(specs, key), seen) or 0
-        local otherSpecs, nOther = 0, 0
+        local profiles = type(acct.profiles) == "table" and acct.profiles or {}
+        local src = TestSource()
+        local keep = { false, false, false, false, false, false }
+        local t0 = dps and dps()
+        collectgarbage("collect")
+        local c = collectgarbage
+        -- (T-526) every part copied in turn; the heap growth of each copy is that part's tables in this client
+        local h0 = c("count")
+        local here = rawget(specs, key)
+        if type(here) == "table" then keep[1] = CopyTables(here, nil, 0) end
+        local h1 = c("count")
+        local nOther = 0
+        local others = {}
+        keep[2] = others
         for k, s in pairs(specs) do
-            if k ~= key then otherSpecs = otherSpecs + SavedKB(s, seen); nOther = nOther + 1 end
+            if k ~= key and type(s) == "table" then nOther = nOther + 1; others[nOther] = CopyTables(s, nil, 0) end
         end
-        local active = SavedKB(db, seen) + here + otherSpecs
-        local others, nProf = 0, 0
-        for _, p in pairs(type(acct.profiles) == "table" and acct.profiles or {}) do
-            if p ~= db then others = others + SavedKB(p, seen); nProf = nProf + 1 end
+        local h2 = c("count")
+        keep[3] = CopyTables(db, "specs", 0)
+        local h3 = c("count")
+        local nProf = 0
+        local profs = {}
+        keep[4] = profs
+        for _, p in pairs(profiles) do
+            if p ~= db and type(p) == "table" then nProf = nProf + 1; profs[nProf] = CopyTables(p, nil, 0) end
         end
-        local total = SavedKB(acct, seen) + active + others
-        print(string.format("  saved data ~%.0f KB: this profile %.0f (this spec %.0f, %d other specs %.0f), %d other profiles %.0f",
-            total, active, here, nOther, otherSpecs, nProf, others))
+        local h4 = c("count")
+        keep[5] = CopyTables(acct, "profiles", 0)
+        local h5 = c("count")
+        -- the test chunk: compiled and kept, the parse's garbage freed, the growth is its code
+        keep[6] = loadstring and loadstring(src, "=mab perf mem test") or false
+        collectgarbage("collect")
+        local h6 = c("count")
+        local ms = t0 and (dps() - t0)
+        local strB = SavedStrings(acct, {}, 0)
+        local thisSpec, otherSpecs, restDb, otherProf, acctRest = h1 - h0, h2 - h1, h3 - h2, h4 - h3, h5 - h4
+        print(string.format("  saved data, measured: tables %.0f KB = this spec %.0f, %d other specs %.0f, rest of this profile %.0f, %d other profiles %.0f, account %.0f; strings up to %.0f KB",
+            h5 - h0, thisSpec, nOther, otherSpecs, restDb, nProf, otherProf, acctRest, strB / 1024))
+        if keep[6] then
+            local r = (h6 - h5) / CALIB_32
+            print(string.format("  code calibration: the test chunk costs %.1f KB here, %.1f KB in 32-bit Lua 5.1: ratio %.2f (core files at T-526: 1603 KB in 32-bit, so ~%.0f KB here); %s ms",
+                h6 - h5, CALIB_32, r, 1603 * r, ms and string.format("%.0f", ms) or "?"))
+        end
+        keep = nil
     end
 end
 
