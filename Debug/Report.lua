@@ -379,9 +379,60 @@ local function ProbeLine(bar, id)
         .. parts[1] .. " | " .. parts[2] .. " | charges=" .. cs
 end
 
+-- (T-548) the fight recorder (Sources/Cooldowns.lua Rec, Render/Bars.lua bindN / modeChg / pathChg): what each cooldown
+-- bar was fed in the last fight, with no /mab debug typed during it. Plain counts, our own pass names, GetTime and
+-- plain spell ids only: nothing secret is read, so the same lines print in or out of combat.
+local REC_PASSES = { "forced", "ids", "uncertain", "charges", "override", "follow", "sweep", "safety", "refeed" }
+local function FightLines(print, C)
+    local F = C.fight
+    if not F or F.n == 0 then
+        print("cooldown fight record (T-548): no fight since login (it starts at PLAYER_REGEN_DISABLED and is read here after it)")
+        return
+    end
+    local t0 = F.start or 0
+    local len = (F.stop or GetTime()) - t0
+    print(("cooldown fight record (T-548): fight #%d, %s, %.0f s so far; per bar: feeds (by pass), objects bound / text path / mode changes; times are s into the fight"):format(
+        F.n, F.stop and "ended" or "RUNNING", len))
+    local shown = 0
+    for _, bar in ipairs(C.bars) do
+        local r = bar.cfg and bar.rc
+        local name = bar.cfg and (type(bar.cfg.name) == "string" and bar.cfg.name or "?")
+        if bar.cfg and shown < 20 then
+            shown = shown + 1
+            local label = name .. " (" .. tostring(C.SpellOf(bar.cfg)) .. ")"
+            if not r or r.fight ~= F.n then
+                print(("  %s: not fed in this fight (state %s)"):format(label, tostring(C.state[bar] or "-")))
+            else
+                local parts = {}
+                for _, k in ipairs(REC_PASSES) do
+                    local n = r.by[k]
+                    if n then parts[#parts + 1] = k .. " " .. n end
+                end
+                local bind = (r.bindE or bar.bindN or 0) - r.bind0
+                local mode = (r.modeE or bar.modeChg or 0) - r.mode0
+                local pth = (r.pathE or bar.pathChg or 0) - r.path0
+                local ids = {}
+                for _, id in ipairs(bar.cdList or {}) do ids[#ids + 1] = tostring(id) end
+                print(("  %s: %d feeds (%s), %d without an object; fed id %s (changed %dx; list %s, override %s), via %s; first %.1f s, last %.1f s"):format(
+                    label, r.feeds, table.concat(parts, ", "), r.nodur, tostring(r.id), r.idChg, table.concat(ids, "/"),
+                    tostring(bar.cdOv or "-"), tostring(r.path), (r.first or t0) - t0, (r.at or t0) - t0))
+                print(("      text: %d objects bound%s, %d mode changes%s, %d path changes%s; now %s via %s"):format(
+                    bind, bar.bindAt and (", last %.1f s"):format(bar.bindAt - t0) or "", mode,
+                    bar.modeAt and (" (last %.1f s)"):format(bar.modeAt - t0) or "", pth,
+                    bar.pathAt and (" (last %.1f s)"):format(bar.pathAt - t0) or "",
+                    tostring(bar.textMode or "-"), tostring(bar.textPath or "-")))
+            end
+        end
+    end
+end
+
 local function CooldownLines(print)
     local C = NS.Cooldowns
     if not C then return end
+    if #C.bars > 0 then
+        local okF, errF = pcall(FightLines, print, C)
+        if not okF then NS.Error("cooldown fight record debug", errF) end
+    end
     local list, running = {}, 0
     for _, bar in ipairs(C.bars) do
         if bar.cfg and C.state[bar] == "cooldown" then
