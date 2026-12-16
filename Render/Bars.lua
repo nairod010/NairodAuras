@@ -1,6 +1,6 @@
--- Bars: our bar frames and the groups they sit in; a bar is fed by one source (NS.Mirror or NS.Auras) through Feed*.
+-- Bars: our bar frames and the groups they sit in; a bar is fed by one source (Sources/*) through the Feed* methods.
 -- Owner: Stylist (Render). Load: core, after Sources\Talents.lua.
--- Must not: write MyAuraBarsDB, call protected API in combat, or compare / compute with / index a secret value.
+-- Must not: write MyAuraBarsDB, call protected API in combat, compare / compute with / index a secret, or pass one to a SecretArguments-refusing setter.
 -- A group has its own anchor (moved with a mover while unlocked), position and look; its bars stack from the anchor,
 -- then the game's aura containers for that group. Anything fed may be secret: secrets only go to widget setters
 -- (inside pcall where the game may refuse them) and are never compared.
