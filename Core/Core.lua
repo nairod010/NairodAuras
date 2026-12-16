@@ -32,12 +32,17 @@ end
 -- keeps each one's LastTime (T-492: it covers that frame's events before the script) until 3 s after the login / reload PLAYER_ENTERING_WORLD,
 -- then removes itself: nothing runs after the load. (T-499) No addon memory read in any load tick
 -- (UpdateAddOnMemoryUsage walks every addon and is counted against us): /mab perf load reads it when typed. Marks come from Core.lua and the last core file.
+-- (T-501) per frame sample also: debugprofilestop (fWall), the OnUpdate's elapsed (fEl) and what of ours ran since
+-- the sample before (fTop, a short text from Debug/Probe.lua's load attribution). The window closes 3 s of REAL time
+-- (debugprofilestop) after that PLAYER_ENTERING_WORLD: on a /reload GetTime jumps by seconds between the first two
+-- frames (build L: GetTime passed PEW + 3 s 330 ms after it), which closed it after 2 frames.
 local LT = { n = 0, fn = 0, frames = 0, open = true, MAX = 48, FRAMES = 120,
-    name = {}, ms = {}, t = {}, frame = {}, heap = {}, combat = {}, peak = {}, kb = {}, fT = {}, fLast = {} }
+    name = {}, ms = {}, t = {}, frame = {}, heap = {}, combat = {}, peak = {}, kb = {}, fT = {}, fLast = {},
+    fWall = {}, fEl = {}, fTop = {} }
 for i = 1, LT.MAX do
     LT.name[i], LT.ms[i], LT.t[i], LT.frame[i], LT.heap[i], LT.combat[i], LT.peak[i], LT.kb[i] = false, 0, 0, 0, 0, false, false, false
 end
-for i = 1, LT.FRAMES do LT.fT[i], LT.fLast[i] = 0, false end
+for i = 1, LT.FRAMES do LT.fT[i], LT.fLast[i], LT.fWall[i], LT.fEl[i], LT.fTop[i] = 0, false, 0, 0, false end
 local function LoadMetric(m)
     local E = Enum and Enum.AddOnProfilerMetric
     local P = C_AddOnProfiler
@@ -65,24 +70,33 @@ function NS.LoadTimeline() return LT end
 LoadMarkAt("first core line (Core.lua)", LT0[1], LT0[2], LT0[3])
 LT0 = nil
 local ltFrame = CreateFrame("Frame")
-ltFrame:SetScript("OnUpdate", function(self)
+ltFrame:SetScript("OnUpdate", function(self, elapsed)
     LT.frames = LT.frames + 1
     local now = GetTime()
+    local wall = debugprofilestop and debugprofilestop() or 0
     if LT.fn < LT.FRAMES then
-        LT.fn = LT.fn + 1
-        LT.fT[LT.fn], LT.fLast[LT.fn] = now, LoadMetric("LastTime")
+        local k = LT.fn + 1
+        LT.fn = k
+        LT.fT[k], LT.fLast[k], LT.fWall[k] = now, LoadMetric("LastTime"), wall
+        LT.fEl[k] = type(elapsed) == "number" and elapsed or 0
+        local A = NS.LoadAttribSample               -- (T-501, Debug/Probe.lua)
+        if A then
+            local okA, top = pcall(A)
+            LT.fTop[k] = okA and top or false
+        end
     end
-    local pew = LT.pewT
+    local pew = LT.pewWall
     if not pew then return end
     if not LT.afterPew then
         LT.afterPew = true
         NS.LoadMark("first frame after PEW")
     end
-    if now >= pew + 3 then
+    if wall >= pew + 3000 then
         self:SetScript("OnUpdate", nil)
+        if NS.LoadAttribStop then pcall(NS.LoadAttribStop) end
         -- (T-499) no addon memory read here: UpdateAddOnMemoryUsage walks every addon and its time was counted in
         -- this tick (build K reload: the 40.2 ms peak tick held only this mark). /mab perf load reads it on demand.
-        LoadMarkAt("settled (PEW + 3 s)", debugprofilestop and debugprofilestop() or 0, now, collectgarbage("count"))
+        LoadMarkAt("settled (PEW + 3 s)", wall, now, collectgarbage("count"))
         LT.over50, LT.over100 = LoadMetric("CountTimeOver50Ms"), LoadMetric("CountTimeOver100Ms")
         LT.open = false
     end
@@ -1281,6 +1295,11 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
             NS.Print("you're in combat: the bars will load when combat ends.")
             NS.LoadMark("Display.Init deferred (combat)")
         else
+            -- (T-501) the bar frames first, here where the game does not count the time (the spec may not be
+            -- final yet, the frames do not depend on it): the login build then only binds them
+            local okP, made = pcall(NS.Display.PreMake)
+            if not okP then NS.Error("pre-make bars", made) end
+            NS.LoadMark("bar frames made: " .. (okP and tostring(made) or "error"))
             NS.Display.Init()
             NS.LoadMark("Display.Init done")
         end
@@ -1292,6 +1311,11 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
             if Safe(e) then self:RegisterEvent(e) end
         end
         self:RegisterEvent("PLAYER_REGEN_ENABLED")
+        -- (T-501) the load window's attribution starts now (every file is loaded); it ends with the window
+        if LT.open and NS.LoadAttribStart then
+            local okW, errW = pcall(NS.LoadAttribStart)
+            if not okW then NS.Error("load attribution", errW) end
+        end
         NS.LoadMark("ADDON_LOADED end")
         return
     end
@@ -1299,7 +1323,10 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
         -- (T-488) the load events in the timeline; the login / reload PLAYER_ENTERING_WORLD starts its 3 s end
         if event == "PLAYER_ENTERING_WORLD" then
             NS.LoadMark(((arg1 == true and "PEW start (login)") or (arg2 == true and "PEW start (reload)") or "PEW start (zone-in)") .. SpecNote())
-            if arg1 == true or arg2 == true then LT.pewT = LT.pewT or GetTime() end
+            if arg1 == true or arg2 == true then
+                LT.pewT = LT.pewT or GetTime()
+                LT.pewWall = LT.pewWall or (debugprofilestop and debugprofilestop() or 0)   -- (T-501) the window's end is real time
+            end
         elseif event ~= "PLAYER_REGEN_ENABLED" or NS.waitingForCombat then
             NS.LoadMark(event .. SpecNote())
         end

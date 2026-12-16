@@ -1684,7 +1684,19 @@ local function PlaceDue()
     if not okL then NS.Error("staged placement", errL) end
 end
 
-local function StageStep()
+-- (T-501) a catch-up frame (elapsed over STAGE_SKIP_EL s: the first frames after a /reload's loading, where
+-- GetTime jumps and every timer due by then fires in the same tick) runs no slice; at most STAGE_SKIP_MAX such
+-- frames in a row, so a slow machine still adds its groups. Combat is handled first, as before.
+local STAGE_SKIP_EL, STAGE_SKIP_MAX = 0.2, 2
+local function StageStep(_, elapsed)
+    local S0 = K.stage
+    if not InCombatLockdown() and type(elapsed) == "number" and elapsed > STAGE_SKIP_EL
+        and (S0.skipRun or 0) < STAGE_SKIP_MAX then
+        S0.skipRun = (S0.skipRun or 0) + 1
+        S0.skipped = (S0.skipped or 0) + 1
+        return
+    end
+    S0.skipRun = 0
     if InCombatLockdown() then
         -- (T-496) lockdown is on: nothing is added or anchored now. The queue is dropped and a full Apply + Layout
         -- runs at PLAYER_REGEN_ENABLED (K.pending). Normally K.StageFlush already emptied the queue at
