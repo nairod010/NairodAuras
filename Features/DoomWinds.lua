@@ -22,6 +22,14 @@
 local ADDON, NS = ...
 if NS.LoadMark then NS.LoadMark("loaded: Bars.lua + Resources.lua") end    -- (T-505) per-file load mark
 
+-- (T-530) only an Enhancement shaman's class has this tracker: any other class stops here and the chunk is
+-- garbage (NS.DoomWinds stays nil = "bar unavailable"; every caller checks). UnitClass answers in a main chunk
+-- (the player exists at ADDON_LOADED); if it did not (nil), the file loads as before.
+do
+    local _, class = UnitClass("player")
+    if class and class ~= "SHAMAN" then return end
+end
+
 local DW = {}
 NS.DoomWinds = DW
 
@@ -70,7 +78,8 @@ local view = { mode = "deck", count = 0, size = 0, procsLeft = 0, procs = 0, hel
 
 local RING = 15
 local ring, ringN, ringPos = {}, 0, 0
-for i = 1, RING do ring[i] = { t = 0, stacks = 0, secs = nil, after = nil, verdict = "" } end
+-- (T-530) a slot is made the first time the ring reaches it (none at load); DebugLines reads only the ringN
+-- slots that were written, so an unused ring is "nothing logged"
 local sigT, sigTotal = nil, 0
 
 local function Fresh(isSure)
@@ -249,6 +258,7 @@ end
 local function Log(now, verdict, after)
     ringPos = ringPos % RING + 1
     local r = ring[ringPos]
+    if not r then r = {}; ring[ringPos] = r end
     r.t, r.stacks = now, totalSpent - sigTotal
     r.secs = sigT and (now - sigT) or nil
     r.after, r.verdict = after, verdict
@@ -480,19 +490,9 @@ function DW.IsActive() return active end
 -- /mab debug
 ----------------------------------------------------------------------------
 
-function DW.DebugLines(P)
-    if not active then return end
-    local v = DW.Get()
-    if rule == "deck" then
-        P(("Doom Winds: rule deck, %s, build %d, stacks spent %d, procs %d, cards left %d, procs left %d"):format(
-            sure and "sure" or "not sure", toc, totalSpent, totalProcs, v.count, v.procsLeft))
-    else
-        P(("Doom Winds: rule since, %s, build %d, stacks spent %d, procs %d, since the last proc %d"):format(
-            sure and "sure" or "not sure", toc, totalSpent, totalProcs, v.count))
-    end
-    for i = ringN, 1, -1 do
-        local r = ring[(ringPos - i) % RING + 1]
-        P(("  signal: %d stacks since the one before, %s s since it, %s s after the spend: %s"):format(
-            r.stacks, r.secs and ("%.1f"):format(r.secs) or "-", r.after and ("%.2f"):format(r.after) or "-", r.verdict))
-    end
+-- (T-534) the lines themselves are in Debug/Report.lua (diagnostics part); this gives them the numbers, read only
+-- (the ring is the live table; slots 1..ringN were written, the last one at ringPos)
+function DW.DebugView()
+    return { active = active, rule = rule, sure = sure, toc = toc, totalSpent = totalSpent, totalProcs = totalProcs,
+        ring = ring, ringN = ringN, ringPos = ringPos, RING = RING }
 end

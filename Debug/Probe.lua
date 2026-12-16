@@ -1437,18 +1437,17 @@ function NS.PerfMem()
 end
 
 -- (T-423) /mab perf nocontainers: turns our aura containers off until /reload (Sources/Container.lua's
--- K.PerfDisable, out of combat only), for an A/B with AddonPulse or the profiler line of /mab perf
+-- P.PerfDisable in Debug/Report.lua (T-534), out of combat only), for an A/B with AddonPulse or the profiler line of /mab perf
 function NS.PerfNoContainers()
-    local K = NS.Containers
     if InCombatLockdown() then
         NS.Print("perf nocontainers: only out of combat.")
         return
     end
-    if not (K and type(K.PerfDisable) == "function") then
+    if not (NS.Containers and type(P.PerfDisable) == "function") then
         NS.Print("perf nocontainers: not available in this build.")
         return
     end
-    local ok, res, msg = pcall(K.PerfDisable)
+    local ok, res, msg = pcall(P.PerfDisable)
     if not ok then
         NS.Error("perf nocontainers", res)
         NS.Print("perf nocontainers: failed (see /mab debug).")
@@ -1803,12 +1802,11 @@ local function PrintWindow(print, now)
     print("  untimed: Blizzard's aura-container code on our containers (UNIT_AURA inside the template), OnUpdate dispatch, GC steps and other addons; AddonPulse minus the timed total is the rest")
 end
 
--- (T-423) Sources/Container.lua's K.PerfCounts (T-422), if this build has it: one table with cp / gp (player
+-- (T-423) P.PerfCounts (T-422; Debug/Report.lua since T-534): one table with cp / gp (player
 -- containers / groups), ct / gt (target), clones, cloneGroups, ovl (overlay slots), gates, buttons
 local function PrintContainerCounts(print)
-    local K = NS.Containers
-    if not (K and type(K.PerfCounts) == "function") then return end
-    local ok, t = pcall(K.PerfCounts)
+    if not (NS.Containers and type(P.PerfCounts) == "function") then return end
+    local ok, t = pcall(P.PerfCounts)
     if not ok then
         NS.Error("perf container counts", t)
         return
@@ -1902,8 +1900,9 @@ function NS.Perf()
 end
 
 -- (T-505) /mab debug's module blocks (Doom Winds, souls, salvo, points, cooldown answers, items, clocks, Dominion)
--- moved to Core.lua's NS.Debug: they call the modules' own DebugLines and must work in combat without this part.
--- Core calls P.ColdLines (below, the container cost lines) when this part is loaded.
+-- were moved to Core.lua's NS.Debug; since T-534 their printers are in Debug/Report.lua (this part) and Core's NS.Debug
+-- is a stub that calls P.Report.Run, or prints one short line when this part is not loaded (in combat).
+-- Report.lua calls P.ColdLines (below, the container cost lines).
 
 -- (T-488) /mab perf load: the load timeline Core.lua recorded (NS.LoadTimeline) and the rebuild log
 -- (Render/Bars.lua, D.rlog). Reads plain numbers only; nothing is measured here.

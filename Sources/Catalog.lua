@@ -726,24 +726,7 @@ function C.DebuffOf(entry)
     return { ids = ids, cooldown = real ~= false }
 end
 
--- /mab debug: the plain flags the game gives a Cooldown Manager entry, so we can
--- see whether hasAura can be trusted. Out of combat only; secret values print
--- as "secret"; nothing is compared.
-function C.DescribeFlags(cooldownID)
-    local CV = C_CooldownViewer
-    if InCombatLockdown() or not (CV and CV.GetCooldownViewerCooldownInfo) then return nil end
-    local ok, info = pcall(CV.GetCooldownViewerCooldownInfo, cooldownID)
-    if not ok or type(info) ~= "table" or not Readable(info) then return nil end
-    local function Plain(v)
-        if not Readable(v) then return "secret" end
-        return tostring(v)
-    end
-    local linked = info.linkedSpellIDs
-    local n = (type(linked) == "table" and Readable(linked)) and #linked or "?"
-    local spell = PlainNumber(info.spellID)
-    return ("hasAura=%s selfAura=%s linked=%s harmful=%s summon=%s"):format(Plain(info.hasAura), Plain(info.selfAura),
-        tostring(n), spell and tostring(C.IsHarmful(spell)) or "?", spell and tostring(C.IsSummon(spell)) or "?")
-end
+-- (T-534) /mab debug's DescribeFlags (the plain flags of a Cooldown Manager entry) moved to Debug/Report.lua.
 
 ----------------------------------------------------------------------------
 -- Fuzzy finder: the query's letters in order, anywhere in the name ("swp"
