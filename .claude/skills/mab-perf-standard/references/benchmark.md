@@ -21,7 +21,7 @@ AddonPulse v1.1.0, fight "5 Enemies, 2 Minutes, Stacked", 2026-12-16, PTR 71509,
 
 Earlier builds (for context, not limits):
 - build N: 2.94 MB live, CPU avg 0.02–0.03, peak 0.05–0.07, login 23.9 ms;
-- build S: 2.62 MB live, peak 0.07–0.08, login peak 12.1 ms, reload peak ≤ 10.6 ms;
+- build S: 2.62 MB live, peak 0.07–0.08, login peak 12.1 ms (PeakTime), slowest reload tick 10.6 ms (T-524);
 - build V: login peak 13.8 ms, caused by a wrong saved-scale prediction (see B6).
 
 ## Rows
@@ -66,19 +66,29 @@ Earlier builds (for context, not limits):
 ### B6 Login load peak
 - **Baseline** 12.1 ms (build S; build Y's own figure is recorded at the first protocol run, see below).
   **Limit ≤ 12.7 ms** (+5%).
-- **Measure:** do a full logout to the character screen and log in. After about 10 s, run `/mab perf load` and read
+- **Measure:** quit the game fully and start it again (a logout to the character screen is NOT a login here: it
+  keeps the session's PeakTime and behaves like a reload). Log in, wait about 10 s, run `/mab perf load` and read
   the line "peak X ms: set in a tick between mark … and mark …". That is the addon's PeakTime for this load.
-- **Noise:** about ±0.5 ms between logins. **Repeat rule:** if it is over, log in once more; it fails only if both
-  logins are over. If the load timeline shows "pre-style refresh deferred … (predicted …)", the saved screen scale
-  was wrong. That is the known lastScale bug (the T-550 side note: a build before the UI scale applies can save a
-  scale that is not final). It cost build V 1.7 ms. It still counts; report it with the result.
+- **What the tick holds:** no frame runs during a loading screen, so every event from the spec-ready build to
+  LOADING_SCREEN_DISABLED is one profiler tick (build Z2: the cold build, the PEW handler and the loading-screen
+  events, 16.4 ms). Work moved to the first OnUpdate after PEW is a later tick on a login and is still done before
+  the first drawn frame.
+- **Noise:** about ±0.5 ms between logins. **Repeat rule:** if it is over, quit and log in once more; it fails only
+  if both logins are over. If the load timeline shows "pre-style refresh at build: 26 bars" (or "deferred …
+  (predicted …)"), the saved screen scale was wrong for this load, e.g. the first load after an update that changed
+  how it is saved (build Z2: 2.3 ms). It still counts; report it with the result, and the repeat login shows the
+  value without it.
 
 ### B7 Reload load peak
-- **Baseline** ≤ 10.6 ms (build S). **Limit ≤ 11.1 ms** (+5%).
-- **Measure:** `/reload` right after the B6 login, then `/mab perf load`, the same "peak X ms" line. PeakTime
-  survives a /reload. If the line says "already there at the first mark", the value is from before the reload. In
-  that case log in fresh, `/reload` once, and read again.
-- **Noise and repeat rule:** as for B6.
+- **Baseline** 10.6 ms (build S, the slowest reload tick). **Limit ≤ 11.1 ms** (+5%).
+- **Measure:** `/reload` right after the B6 login, wait about 10 s, run `/mab perf load` and read the first line
+  under "slowest ticks (of N seen during the load)": "X ms, the tick of frame K". That X is B7. (PeakTime survives
+  a /reload, so the reload's "peak X ms" line only shows a rise over the carried peak; it is not B7.)
+- **Reading the "load frames" lines:** the LastTime printed on row K is the tick of the frame whose "ours" are on
+  row K−1 (the profiler's last finished tick when row K is sampled). Build Z2's reload "frame 2: 11.8 ms" is the
+  loading tick (ours on row 1: the build and the PEW work), not untimed work of frame 2.
+- **Noise and repeat rule:** about ±1 ms; a traced load (`/mab perf load trace`) reads about 1 ms higher. If it is
+  over, `/reload` once more untraced; it fails only if both reloads are over.
 
 ### B8 Against EllesmereUI Cooldown Manager, in the same fight
 - **Limit:** our Mem < theirs, our CPU peak < theirs, and our CPU avg ≤ theirs, all in the same AddonPulse fight.
@@ -98,13 +108,22 @@ Earlier builds (for context, not limits):
 - Code calibration (`/mab perf mem`, code-calibration line): it gives the client's 64-bit to 32-bit ratio (about
   1.33) for reading code-size changes.
 
-## Recording build Y's own load numbers
-No login readout of build Y exists yet. The first protocol run on build Y writes its B6 and B7 values here. If they
-are below build S, they become the baseline and the limits are recomputed as baseline + 5%.
+## Recording the builds' own load numbers
+The first protocol run of a build writes its B6 and B7 values here. If they are below build S, they become the
+baseline and the limits are recomputed as baseline + 5%.
 
-| Date | Build | B6 login peak | B7 reload peak | Note |
+| Date | Build | B6 login peak | B7 reload peak (slowest tick) | Note |
 |---|---|---|---|---|
-| | Y 3041f3b | | | first run |
+| | Y 3041f3b | | | no login readout recorded |
+| 2026-12-16 | Z2 00e112e | 16.4 ms | 11.8 ms traced / 10.6 ms | login = first load after the update, with a 2.3 ms one-off pre-style refresh (saved scale from the old code); no repeat login run. Fails B6 → T-569 |
+
+## Measurement changes
+How a row is read, changed by the user's decision. These are not limit raises: the limit stays.
+
+| Date | Task | Row | Old reading | New reading | Decided by |
+|---|---|---|---|---|---|
+| 2026-12-16 | T-568 | B7 | the reload's "peak X ms" line (PeakTime) | the slowest reload tick ("slowest ticks" line), as build S's 10.6 ms baseline was read; limit 11.1 ms unchanged | user, T-568 |
+| 2026-12-16 | T-569 | B6 | logout to the character screen, then log in | a full game exit and restart, then log in (a logout keeps PeakTime, like a reload) | Lead, T-569 |
 
 ## Limit changes
 A limit goes up only for a fidelity fix the user approved. Never raise one just to let a build pass.
