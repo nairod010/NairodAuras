@@ -185,7 +185,7 @@ local function AskName(mode, from, prompt)
             name = (name or ""):match("^%s*(.-)%s*$")
             if name == "" then return false, "Type a name." end
             if mode == "rename" and name == from then return false, "That is already its name." end
-            if NS.acct.profiles[name] then return false, "That name is already taken." end
+            if NS.ProfileExists(name) then return false, "That name is already taken." end
             local ok
             if mode == "rename" then
                 ok = NS.RenameProfile(from, name)
