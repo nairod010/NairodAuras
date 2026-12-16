@@ -274,6 +274,15 @@ local soft = false
 -- direct C.UpdateAll() or UpdateBar), "ids", "uncertain", "charges", "override", "follow", "sweep", "safety". Set by
 -- the caller before UpdateAll (C.Flush, C.Sweep), put back to "forced" when the pass ends. A plain string.
 local passWhy = "forced"
+-- (T-544) A running cooldown is fed again on a timer and after every uncertain event, whatever its plain numbers say.
+-- Why: the text is drawn by the game from the duration object the bar was last fed (BaseTime = real left / modRate). An
+-- object is a snapshot; when the cooldown's rate or length changes in the game with no event that names this spell (a
+-- haste / rate effect starting, a reduction by another spell), the plain start / length / rate compared by the soft
+-- memory and SameFeed may not show it, so the bar kept counting the old object (2-7 s above the action button). REFEED
+-- is the longest a running bar goes without a fresh object (a bar fed in the last REFEED s, a secret one in combat is
+-- fed every sweep, is left alone). forceRun: the pass that is running feeds the running bars it reads (the follow-up).
+local REFEED = 2
+local forceRun = false
 -- (T-468) the event that started the pass, for /mab perf's worst pass: evLast / evN are the last event name and the
 -- number of events since the last flush (set in C.OnEvent while prof is set); C.Flush hands them to the pass as
 -- passEv / passEvN, which UpdateAll reads and clears. Plain strings and numbers only.
@@ -357,6 +366,7 @@ local function Check(bar, id, test, swapKey)
                 else
                     local dur = Call(S.GetSpellChargeDuration, id)
                     local t0 = p and dps()
+                    bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy       -- (T-544) when / why, for /mab debug and the refeed
                     bar:FeedCooldown(dur, cst, cln, crate)
                     if p then
                         p.feeds = p.feeds + (dps() - t0)
@@ -394,6 +404,7 @@ local function Check(bar, id, test, swapKey)
                 local dur = Call(S.GetSpellCooldownDuration, id, true)
                 local p = prof
                 local t0 = p and dps()
+                bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy           -- (T-544) when / why, for /mab debug and the refeed
                 bar:FeedCooldown(dur, st, ln, rate)
                 if p then
                     p.feeds = p.feeds + (dps() - t0)
@@ -771,6 +782,7 @@ function C.UpdateAll(mode, selective, list)
     local kind = 0
     if mode == "sweep" then kind = 1
     elseif mode == "follow" then kind = 2
+    elseif mode == "refeed" then kind = 4      -- (T-544) the running bars not fed for REFEED s
     elseif selective then kind = 3 end
     -- (T-509 A1) `list`: the bars an ids event marked (kind 3 only); every one of them is read, nothing else is looked at
     local bars = list or C.bars
@@ -783,9 +795,15 @@ function C.UpdateAll(mode, selective, list)
             if kind == 1 then skip = not Due(bar, tNow)
             elseif bar.cdWant then skip = false
             elseif kind == 2 then skip = not FollowWants(bar, tNow)
+            elseif kind == 4 then
+                -- our own clock only (bar.cdFeedAt is a GetTime of ours): a running bar fed lately is left alone
+                local fa = bar.cdFeedAt
+                skip = state[bar] ~= "cooldown" or (fa ~= nil and tNow - fa < REFEED)
             else skip = not Wants(bar) end
         end
         if not skip then
+            -- (T-544) a running bar read by a refeed / forced pass is fed again whatever its plain numbers say
+            if (kind == 4 or forceRun) and state[bar] == "cooldown" then bar.cdSigState, bar.cdFedId = nil, nil end
             bar.cdWant = nil
             bar.cdReadAt = tNow
             if p then p.bars = p.bars + 1 end
@@ -815,7 +833,7 @@ function C.UpdateAll(mode, selective, list)
     wipe(chMemo)
     soft = false
     -- (T-509 A1) a pass that looked at every bar and honours the marks has read what a Reindex marked
-    if not list and kind ~= 1 then strayWant = false end
+    if not list and kind ~= 1 and kind ~= 4 then strayWant = false end
     local why, evName, evCount = passWhy, passEv, passEvN
     passWhy = "forced"      -- (T-465) the next pass says again what it is for
     passEv, passEvN = nil, 0
@@ -942,7 +960,7 @@ local passIds = {}
 -- = how many were read in them), scan = every bar looked at (uncertain, charges, override, a Reindex mark), all = a
 -- forced / "all bars" request, none = an event whose spells no bar follows (no pass)
 C.passStat = { narrow = 0, narrowBars = 0, scan = 0, all = 0, none = 0 }
-C.causes = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, followup = 0, safety = 0, sweep = 0 }
+C.causes = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, followup = 0, safety = 0, sweep = 0, refeed = 0 }
 local SAFETY = 4            -- seconds between the soft looks at every bar while one is recovering
 
 -- a payload number, if it is plain, is a spell the pass will look for
@@ -1019,7 +1037,7 @@ end
 ev:SetScript("OnEvent", function(...) C.OnEvent(...) end)
 
 -- the sweep: while a bar is on cooldown or swap-gated (or a follow-up waits), 0.5 s apart
-local sweepWake, safetyAt = nil, nil
+local sweepWake, safetyAt, refeedAt = nil, nil, nil
 local function Wake()
     if not sweepWake then
         sweepWake = NS.NewWake("cooldowns", function(now) C.Sweep(now) end)
@@ -1116,7 +1134,9 @@ function C.Sweep(now)
             passWhy = "follow"
             -- (T-490 S0.5) the cause that scheduled it, for /mab perf (flags set only while a window is open)
             passFuCause = fuUn and "unnamed" or fuSe and "secret" or fuPl and "plain" or fuC0 and "cat0" or "unknown"
+            forceRun = true          -- (T-544) an event that named no spell may have changed a rate: running bars get a fresh object
             C.UpdateAll("follow")
+            forceRun = false
         end
         fuUn, fuSe, fuPl, fuC0 = false, false, false, false
         Wake():At(now + 0.5)
@@ -1133,7 +1153,16 @@ function C.Sweep(now)
     end
     if not any then
         safetyAt = nil      -- nothing recovering: no sweep until a pass leaves a bar on cooldown again
+        refeedAt = nil
         return
+    end
+    -- (T-544) every REFEED seconds the running bars not fed in that time get a fresh duration object (see REFEED)
+    refeedAt = refeedAt or (now + REFEED)
+    if now >= refeedAt then
+        refeedAt = now + REFEED
+        C.causes.refeed = (C.causes.refeed or 0) + 1
+        passWhy = "refeed"
+        C.UpdateAll("refeed")
     end
     -- every SAFETY seconds a soft look at every bar (and the overrides asked again) while one is
     -- recovering: the net for a change no event named. It was 2 s when every pass read every bar;
@@ -1243,6 +1272,14 @@ function C.DebugLines(print)
         if type(id) == "number" then
             local ok, line = pcall(ProbeLine, bar, id)
             print(ok and line or ("spell " .. tostring(id) .. ": error"))
+            -- (T-544) when the bar's object was last renewed and by which pass (our own GetTime / string), and how its
+            -- text is drawn: compare "baseLeft" above with the action button; a feed older than ~2 s while the bar runs
+            -- means the refeed is not reaching it
+            local fa = bar.cdFeedAt
+            print(("    last fresh object: %s by '%s'; text %s via %s, plain rate %s; refeed passes %d"):format(
+                fa and ("%.1f s ago"):format(GetTime() - fa) or "never", tostring(bar.cdFeedWhy or "-"),
+                tostring(bar.textMode or "-"), tostring(bar.textPath or "-"), tostring(bar.ratePlain or "-"),
+                C.causes.refeed or 0))
             if not ok then NS.Error("cooldown answers debug", line) end
         end
     end
