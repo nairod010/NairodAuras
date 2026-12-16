@@ -1043,26 +1043,26 @@ end
 -- styled at ADDON_LOADED with this key needs none of them again. Any value that is not a plain one (a nested
 -- table) prints as its address: a different key, so a full style: never a wrong skip.
 local keyBuf, keyN = {}, 0
-local function KP(v)
+-- (T-520) every piece is "name=value": a key that differs says which piece (Bar:CanSkip's reason counters)
+local function KP(name, v)
     keyN = keyN + 1
-    keyBuf[keyN] = tostring(v)
+    keyBuf[keyN] = name .. "=" .. tostring(v)
 end
-local function KColor(c)
+local function KColor(name, c)
     if type(c) == "table" then
-        KP(c[1]); KP(c[2]); KP(c[3]); KP(c[4])
+        KP(name .. "1", c[1]); KP(name .. "2", c[2]); KP(name .. "3", c[3]); KP(name .. "4", c[4])
     else
-        KP(c)
+        KP(name, c)
     end
 end
-local function KEntry(e)
-    if type(e) ~= "table" then KP(e) return end
+local function KEntry(name, e)
+    if type(e) ~= "table" then KP(name, e) return end
     local names = {}
     for k in pairs(e) do names[#names + 1] = k end
     table.sort(names, function(a, b) return tostring(a) < tostring(b) end)
     for _, k in ipairs(names) do
-        KP(k)
         local v = e[k]
-        if type(v) == "table" then KColor(v) else KP(v) end
+        if type(v) == "table" then KColor(name .. "." .. tostring(k), v) else KP(name .. "." .. tostring(k), v) end
     end
 end
 
@@ -1082,11 +1082,13 @@ local function BarsLook(o, s, f)
     if keep then
         L.barsGen = lookGen
         keyN = 0
-        KP("bars"); KP(L.W); KP(L.h); KP(L.b); KP(L.px); KP(L.ih); KP(L.tex); KP(L.bgTex); KP(L.font); KP(L.outline)
-        KColor(s.borderColor); KColor(s.bgColor)
-        KP(s.showIcon); KP(s.iconSide); KP(s.reverseFill == true); KP(s.fontSize); KP(s.stackSize); KP(s.width)
-        KP(s.showTime)
-        KEntry(L.TL.time); KEntry(L.TL.stacks); KEntry(L.TL.name)
+        KP("display", "bars"); KP("W", L.W); KP("h", L.h); KP("b", L.b); KP("px", L.px); KP("ih", L.ih)
+        KP("tex", L.tex); KP("bgTex", L.bgTex); KP("font", L.font); KP("outline", L.outline)
+        KColor("borderColor", s.borderColor); KColor("bgColor", s.bgColor)
+        KP("showIcon", s.showIcon); KP("iconSide", s.iconSide); KP("reverseFill", s.reverseFill == true)
+        KP("fontSize", s.fontSize); KP("stackSize", s.stackSize); KP("width", s.width)
+        KP("showTime", s.showTime)
+        KEntry("TL.time", L.TL.time); KEntry("TL.stacks", L.TL.stacks); KEntry("TL.name", L.TL.name)
         L.key = table.concat(keyBuf, "|", 1, keyN)
     else
         L.key = nil
@@ -1110,10 +1112,12 @@ local function IconsLook(o, s, f)
     if keep then
         L.iconsGen = lookGen
         keyN = 0
-        KP("icons"); KP(L.b); KP(L.iw); KP(L.ih); KP(L.c1); KP(L.c2); KP(L.c3); KP(L.c4); KP(L.fsz); KP(L.tsz); KP(L.ssz)
-        KP(L.above); KP(L.font); KP(L.outline)
-        KColor(s.borderColor)
-        KEntry(L.entry); KEntry(L.TL.time); KEntry(L.TL.name)
+        KP("display", "icons"); KP("b", L.b); KP("iw", L.iw); KP("ih", L.ih)
+        KP("c1", L.c1); KP("c2", L.c2); KP("c3", L.c3); KP("c4", L.c4)
+        KP("fsz", L.fsz); KP("tsz", L.tsz); KP("ssz", L.ssz)
+        KP("above", L.above); KP("font", L.font); KP("outline", L.outline)
+        KColor("borderColor", s.borderColor)
+        KEntry("stackEntry", L.entry); KEntry("TL.time", L.TL.time); KEntry("TL.name", L.TL.name)
         L.key = table.concat(keyBuf, "|", 1, keyN)
     else
         L.key = nil
@@ -1127,10 +1131,41 @@ end
 -- only when the bar is bound to the same gid and the look's key is the same; anything else is a full style as
 -- before. useFp is consumed by the first read, so no later restyle ever skips.
 local skipCount = 0                              -- bars whose widget calls were skipped in this rebuild
+-- (T-520) why bars were not skipped, counted during a logged rebuild (RebuildBody makes `why`, /mab perf load prints it):
+-- nopre = bound with no pre-style, used = a second style call in the same bind found the shortcut already used,
+-- gid = another group than the pre-style's, key = the look key differs (fields: the first differing piece's name)
+local why
+local function FirstDiff(a, b)
+    local ia, ib = a:gmatch("[^|]+"), b:gmatch("[^|]+")
+    while true do
+        local pa, pb = ia(), ib()
+        if pa ~= pb then return ((pa or pb or "?"):match("^[^=]*")) end
+        if not pa then return "?" end
+    end
+end
 function Bar:CanSkip(L)
-    if not self.useFp then return false end
+    -- useFp: true = a pre-style to check, false = the bind had none (counted as nopre in Bind), nil = already
+    -- consumed by an earlier style call of this bind (counted as used), or no bind at all
+    if self.useFp == nil then
+        if why and self.inBind then why.used = why.used + 1 end
+        return false
+    end
+    if self.useFp == false then return false end
     self.useFp = nil
-    if not (L.key and self.preKey == L.key and self.preGid == self.gid) then return false end
+    -- (an unbound pre-styled bar keeps preOn / preKey / preCfg until a bind takes it: its widgets were not touched
+    -- since PreStyle, so a later rebuild may still skip for it, the key and gid being checked as ever)
+    if self.preGid ~= self.gid then
+        if why then why.gid = why.gid + 1 end
+        return false
+    end
+    if not (L.key and self.preKey == L.key) then
+        if why then
+            why.key = why.key + 1
+            local name = L.key and self.preKey and FirstDiff(self.preKey, L.key) or "(no key)"
+            why.fields[name] = (why.fields[name] or 0) + 1
+        end
+        return false
+    end
     skipCount = skipCount + 1
     return true
 end
@@ -1678,6 +1713,7 @@ function Bar:PreStyle(cfg, gid)
         if not ok then NS.Error("pre-style", err) end
     end
     if not done then self.preOn = nil end
+    self.preCfg = done and cfg or nil            -- (T-520) the build takes this bar for this very cfg (RebuildBody)
     self.f:Hide()
     self.cfg, self.gid = nil, nil
     return done
@@ -1698,8 +1734,11 @@ function Bar:Bind(cfg)
     self.stk:SetAlpha(1)
     local t2 = bt and debugprofilestop()
     self.useFp = self.preOn == true              -- (T-514) the one style that may use the pre-style's key
-    self.preOn = nil
+    if why and not self.useFp then why.nopre = why.nopre + 1 end
+    self.preOn, self.preCfg = nil, nil
+    self.inBind = true
     self:StyleNow()                              -- (Bar:Style, in its two parts so each can be timed)
+    self.inBind = nil
     self.useFp = nil
     local t3 = bt and debugprofilestop()
     self:TickCache()
@@ -2459,10 +2498,39 @@ local function RebuildBody()
     bindT = bt
     lookGen, lookOn = lookGen + 1, true          -- (T-508) group looks kept for this bind loop (BarsLook / IconsLook)
     skipCount = 0                                -- (T-514) bars of this loop that skipped their widget calls
+    why = bt and { nopre = 0, used = 0, gid = 0, key = 0, fields = {} } or nil     -- (T-520) the reasons, for the count line
+    if bt then bt.why = why end
     local loopT0 = bt and debugprofilestop()
-    for _, cfg in ipairs(NS.BarList()) do
+    local barList = NS.BarList()
+    -- (T-520) a pre-styled frame goes to the bar it was styled for (matched by its cfg, not by its place in the pool),
+    -- so a different order of the list than the saved one at ADDON_LOADED costs nothing; every other bar takes an
+    -- unclaimed frame (a claimed one waits for its own cfg)
+    local claimed
+    for _, o in ipairs(D.pool) do
+        if o.preCfg then claimed = claimed or {}; claimed[o.preCfg] = o end
+    end
+    local inList
+    if claimed then
+        inList = {}
+        for _, cfg in ipairs(barList) do inList[cfg] = true end
+    end
+    for _, cfg in ipairs(barList) do
         local tA = bt and debugprofilestop()
-        local o = table.remove(D.pool)
+        local o = claimed and claimed[cfg]
+        if o then
+            claimed[cfg] = nil
+            for i = #D.pool, 1, -1 do
+                if D.pool[i] == o then table.remove(D.pool, i) break end
+            end
+        else
+            for i = #D.pool, 1, -1 do
+                local p = D.pool[i]
+                if not (p.preCfg and inList and inList[p.preCfg] and claimed and claimed[p.preCfg] == p) then
+                    o = table.remove(D.pool, i)
+                    break
+                end
+            end
+        end
         if not o then
             o = CreateBar()
             if bt then bt.made = bt.made + 1 end
@@ -2524,9 +2592,11 @@ local function RebuildBody()
         if bt then bt.add = bt.add + (debugprofilestop() - tS) end
     end
     lookOn = false
+    why = nil
     if bt then
         bt.skipped, bt.preStyled = skipCount, D.preStyled or 0        -- (T-514) "styled at load / skipped in build"
-        D.preStyled = nil                        -- (the first build only; a later one shows 0)
+        bt.refreshed = D.preRefreshed or 0       -- (T-520) bars styled again before the build (scale changed after ADDON_LOADED)
+        D.preStyled, D.preRefreshed = nil, nil   -- (the first build only; a later one shows 0)
         bindT = nil
         -- rest: the loop's own work outside the timed parts (pool, flags, Bind's group / parent / show)
         bt.rest = (debugprofilestop() - loopT0) - bt.create - bt.style - bt.icon - bt.idle - bt.load - bt.add
@@ -2879,7 +2949,51 @@ function D.PreMake()
         if not okS then NS.Error("pre-style", errS) end
     end
     D.preStyled = styled
+    -- (T-520) the effective scale the pre-style measured its pixels with: the game may apply the UI scale after
+    -- ADDON_LOADED (VARIABLES_LOADED / PLAYER_LOGIN); D.PreStyleRefresh styles again then, before the build
+    D.preScale = UIParent:GetEffectiveScale()
+    if styled > 0 then D.WatchScale() end
     return made, madeG, styled
+end
+
+-- (T-520) The look key holds pixel-exact sizes, which follow the effective scale. If it changed after the pre-style
+-- (the UI scale cvar applied late) and before the first build, the pooled pre-styled bars are styled again for the
+-- new scale: out of combat, same code, the key still checked in the build (a stale one would only cost a full style).
+function D.PreStyleRefresh()
+    if InCombatLockdown() or D.built or #D.objs > 0 or not D.preStyled or D.preStyled == 0 then return end
+    local sc = UIParent:GetEffectiveScale()
+    if sc == D.preScale then return end
+    D.preScale = sc
+    local n = 0
+    lookGen, lookOn = lookGen + 1, true
+    local ok, err = pcall(function()
+        for _, o in ipairs(D.pool) do
+            local cfg = o.preCfg
+            local gid = cfg and cfg.group
+            if cfg and type(gid) == "string" and D.groups[gid] and o:PreStyle(cfg, gid) then n = n + 1 end
+        end
+    end)
+    lookOn = false
+    if not ok then NS.Error("pre-style refresh", err) end
+    D.preRefreshed = (D.preRefreshed or 0) + n            -- (shown on the count line of /mab perf load)
+end
+
+local scaleWatch
+function D.WatchScale()
+    if scaleWatch then return end
+    scaleWatch = CreateFrame("Frame")
+    scaleWatch:RegisterEvent("VARIABLES_LOADED")
+    scaleWatch:RegisterEvent("PLAYER_LOGIN")
+    scaleWatch:RegisterEvent("UI_SCALE_CHANGED")
+    scaleWatch:RegisterEvent("DISPLAY_SIZE_CHANGED")
+    scaleWatch:SetScript("OnEvent", function(self)
+        if D.built then
+            self:UnregisterAllEvents()
+            return
+        end
+        local ok, err = pcall(D.PreStyleRefresh)
+        if not ok then NS.Error("pre-style refresh", err) end
+    end)
 end
 
 function D.Init()
