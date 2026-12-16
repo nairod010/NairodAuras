@@ -1268,6 +1268,7 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
         NS.LoadMark("ADDON_LOADED start" .. SpecNote())
+        NS.inAddonLoaded = true                  -- (T-497) read by Container's StageCanDefer: this build stays synchronous
         self:UnregisterEvent("ADDON_LOADED")
         LoadStore()
         NS.LoadMark("LoadStore done")
@@ -1287,6 +1288,7 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
             NS.Display.Init()
             NS.LoadMark("Display.Init done")
         end
+        NS.inAddonLoaded = false
         self:RegisterEvent("PLAYER_ENTERING_WORLD")
         self:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
         for _, e in ipairs({ "COOLDOWN_VIEWER_DATA_LOADED", "COOLDOWN_VIEWER_TABLE_HOTFIXED", "TRAIT_CONFIG_UPDATED",

@@ -1561,21 +1561,30 @@ end
 --     does the same (K.OnEvent). A failed add (the game refused) is logged and K.pending asks for a full Apply.
 --   * a new K.Apply cancels the queue first (StageCancel), so a group is never added twice and a stale job never
 --     runs; the rebuild queues what is still missing.
---   * the load's frame 0 (ADDON_LOADED, NS.LoadFrameNo() == 0) adds at once: it is not counted in the peak time
---     and nothing is on screen yet. A login PEW rebuild, a spec swap and a zone rebuild stage.
+--   * the build inside ADDON_LOADED (NS.inAddonLoaded, set by Core) adds at once: it is not counted in the peak
+--     time and nothing is on screen yet. Every other out-of-combat build stages: the login build at
+--     PLAYER_TALENT_UPDATE / PEW (T-497, its jobs start at the first OnUpdate), a spec swap, a zone rebuild.
+--   * (T-497) a slice stops before a job whose expected cost (running estimate per kind) would pass STAGE_MS, once
+--     one job has run; one add alone may exceed the budget, nothing splits it.
 -- Plain numbers in K.stage, set up once; no OnUpdate runs while no job waits.
 ----------------------------------------------------------------------------
 local STAGE_MS = 12
 K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
-    cancelled = 0, failed = 0, retries = 0 }
+    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0 }
 local stageFrame = CreateFrame("Frame")
 local stageOn = false
 
 local function StageCanDefer()
     if InCombatLockdown() then return false end
-    local lf = NS.LoadFrameNo
-    return lf ~= nil and lf() > 0
+    -- (T-497) only the build inside ADDON_LOADED (not counted in the peak, spec final on /reload) adds at once; the
+    -- login build at PLAYER_TALENT_UPDATE / PEW, before the first OnUpdate, is staged too
+    return NS.inAddonLoaded ~= true
 end
+
+-- (T-497) running cost estimate per kind (player / target / clone), ms per add, from the real adds: the slice stops
+-- before an add that would push it past STAGE_MS. Starts at the cold-cost figures seen in build J.
+local addEst = { player = 8, target = 12, focus = 8, clone = 4 }
+local function AddKind(h, isClone) return isClone and "clone" or h.unit end
 
 -- One job: the group's add and what follows it (see above). Returns true when a group was added.
 local function RunJob(job)
@@ -1594,7 +1603,10 @@ local function RunJob(job)
     if isClone then opts.initializeFrame = BareButton else K.cfgOf[key] = cfg end
     f:AddAuraGroup(key, Filter(unit, cfg), opts)
     h.made = i
+    if i == 1 then K.stage.placeDue = true end          -- (T-496) its first group: the container can be anchored now
     ColdNote(isClone and "clone" or unit, "add", t0, kb0)
+    local kind = AddKind(h, isClone)
+    addEst[kind] = (addEst[kind] or 8) * 0.6 + (dps() - t0) * 0.4   -- (T-497) the running estimate
     h.lsig = h.lsig or {}
     if isClone then
         h.lsig[i] = LayoutSig(gid, i)
@@ -1628,6 +1640,11 @@ local function StageRun(all)
     local did = 0
     while S.head <= S.n do
         local job = S.jobs[S.head]
+        if not all and did > 0 then
+            -- (T-497) not an add that is expected to push the slice past the budget (one alone may exceed it)
+            local est = addEst[AddKind(job.h, job.clone)] or 8
+            if dps() - t0 + est > STAGE_MS then S.deferredAdds = S.deferredAdds + 1 break end
+        end
         S.jobs[S.head] = nil
         S.head = S.head + 1
         SafeRun(job)
@@ -1656,12 +1673,27 @@ local function StageRun(all)
     return did
 end
 
+-- (T-496) a container or clone got its first group: the rows that waited for it are placed now. Only where
+-- placing is allowed (out of combat, or inside PLAYER_REGEN_DISABLED where the lockdown is not on yet).
+local function PlaceDue()
+    local S = K.stage
+    if not S.placeDue then return end
+    S.placeDue = false
+    local okL, errL = pcall(NS.Display.Layout)
+    if not okL then NS.Error("staged placement", errL) end
+end
+
 local function StageStep()
     if InCombatLockdown() then
-        -- (never deferred in combat) the rest at once; the new buttons are styled when combat is over
-        if StageRun(true) > 0 then K.pending = K.pending or true end
+        -- (T-496) lockdown is on: nothing is added or anchored now. The queue is dropped and a full Apply + Layout
+        -- runs at PLAYER_REGEN_ENABLED (K.pending). Normally K.StageFlush already emptied the queue at
+        -- REGEN_DISABLED, before the lockdown; this is the net for a queue that outlived it.
+        StageCancel()
+        K.stage.placeDue = false
+        K.pending = K.lastLists or true
     elseif StageRun(false) > 0 then
         K.StyleAll()                                    -- the buttons the slice made
+        PlaceDue()
     end
 end
 
@@ -1700,10 +1732,19 @@ function StageCancel()
     end
 end
 
--- PLAYER_REGEN_DISABLED: combat starts, so nothing may stay queued
+-- PLAYER_REGEN_DISABLED: combat starts, so nothing may stay queued. InCombatLockdown() is still false in this
+-- event, so the adds, the styling and the placement of the rows that waited for a group (T-496) all happen
+-- here, in the same handler; the rows stand for the whole fight.
 function K.StageFlush()
     local S = K.stage
-    if S.n >= S.head and StageRun(true) > 0 then K.pending = K.pending or true end
+    if S.n >= S.head and StageRun(true) > 0 then
+        K.pending = K.pending or true
+        if not InCombatLockdown() then
+            local okS, errS = pcall(K.StyleAll)
+            if not okS then NS.Error("staged flush style", errS) end
+            PlaceDue()
+        end
+    end
 end
 
 -- Configure every measuring container (spare ones sleep). Returns the groups
@@ -1787,6 +1828,18 @@ local function PlaceRow(gid, slot, shown, plan, s)
         end
     end
     if #chain == 0 then return end
+    -- (T-496) A container gets its forbidden aspect (UntrustedLayoutScriptExecution) when its first aura group is added
+    -- (Blizzard_CustomAuraContainer.lua:325), and a frame may only be anchored to a frame with that aspect if it has
+    -- it too ("Anchoring disallowed as dependent object would inherit forbidden aspects"). Staged adds (T-493) can leave
+    -- a container, or its measuring clone, without a group when this runs: such a row is not anchored yet. The stage
+    -- runner lays out again once a first group has been added (placeDue); nothing is refused, nothing is anchored wrong.
+    for _, box in ipairs(chain) do
+        local cl = fr and fr.clone[box.unit]
+        if (box.made or 0) < 1 or (plan.mode == "center" and cl and (cl.made or 0) < 1) then
+            K.stage.late = K.stage.late + 1
+            return
+        end
+    end
     local start, startPoint, x0 = anchor, v .. "LEFT", ownW
     if plan.mode == "center" then
         -- the measuring containers, from the centre leftwards (alpha 0, no widget)
@@ -2042,8 +2095,10 @@ function K.Place(gid, slot, shown)
             pcall(f.SetAlpha, f, shown and box.used > 0 and 1 or 0)
             -- direct pcalls: no closure per container (T-390)
             local ok = pcall(f.ClearAllPoints, f)
+            -- (T-496) only a container that has a group (the forbidden aspect, see PlaceRow) is anchored to another
+            local ready = (box.made or 0) > 0
             if ok then
-                if prev then
+                if prev and ready then
                     ok = pcall(f.SetPoint, f, corner, prev, far, fx, fy)
                 else
                     ok = pcall(f.SetPoint, f, corner, anchor, corner, dx, dy)
@@ -2054,7 +2109,7 @@ function K.Place(gid, slot, shown)
                 pcall(f.ClearAllPoints, f)
                 pcall(f.SetPoint, f, corner, anchor, corner, dx, dy)
             end
-            if box.used > 0 then prev = f end
+            if box.used > 0 and ready then prev = f end
         end
     end
 end
