@@ -2375,7 +2375,24 @@ function D.Rebuild()
         RlogClose(r, not D.ready and "not built: the display waits (D.Init not run yet)" or "not built: the spec is not known yet")
         return
     end
+    -- (T-492) before the login / reload PLAYER_ENTERING_WORLD, also wait for the game's spec data: at a login's
+    -- ADDON_LOADED the spec index may not be the character's yet, the build was for the wrong spec and the
+    -- PLAYER_ENTERING_WORLD rebuilt it (the load peak). Built at the first event after it is initialized
+    -- (D.SpecWait below, Core.lua's COOLDOWN_VIEWER_DATA_LOADED); from that PLAYER_ENTERING_WORLD on
+    -- (D.loadPewDone) the plain rule alone, as before, so the bars are always built by then
+    -- The active talent config too: a build without it reads no talent (bars with a talent condition stay
+    -- unloaded) and the PLAYER_ENTERING_WORLD would rebuild for that as well.
+    if not D.loadPewDone and not (NS.SpecInitialized() and D.TalentConfigID()) then
+        RlogClose(r, "not built: waits for the game's spec data (" .. (NS.SpecInitialized() and "initialized" or "NOT initialized")
+            .. ", spec " .. tostring(NS.SpecKey()) .. " for now, talent config " .. (D.TalentConfigID() and "known" or "unknown") .. ")")
+        D.SpecWait(true)
+        return
+    end
+    -- (T-492) the first build before that PLAYER_ENTERING_WORLD reads the talents fresh (a scan made before the
+    -- game's data was there is dropped)
+    if not D.built and not D.loadPewDone and NS.Talents then NS.Talents.cache = nil end
     D.built = true
+    D.builtSpecInit = NS.SpecInitialized()       -- (T-492) for /mab perf load when the spec differs at PEW
     -- (T-453) what this build was made for (plain: the spec key and the profile table), so a zone-in can tell
     -- whether a rebuild would change anything (Core.lua); builtOk below: the body ran without an error
     D.builtSpec, D.builtDb, D.builtOk = NS.SpecKey(), NS.db, false
@@ -2505,6 +2522,40 @@ function D.OnIconEvent(_, ev, unit)              -- (T-428: through the table, s
     C_Timer.After(0, D.RefreshIcons)
 end
 iconEvents:SetScript("OnEvent", function(...) D.OnIconEvent(...) end)
+
+-- (T-492) While a build waits for the game's spec data (D.Rebuild, before the login / reload
+-- PLAYER_ENTERING_WORLD), the events that come with or after it try once more: the first one that finds it
+-- initialized, out of combat, builds (in combat lockdown it keeps waiting). Off once built, or at that
+-- PLAYER_ENTERING_WORLD (Core.lua rebuilds there when nothing is built, as before).
+-- SPELLS_CHANGED comes often later: the frame is off long before (one test, no table, while it is on).
+local specWaitFrame = CreateFrame("Frame")
+local SPEC_WAIT_EVENTS = { "PLAYER_LOGIN", "SPELLS_CHANGED", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED",
+    "TRAIT_CONFIG_UPDATED" }
+function D.SpecWait(on)
+    if on == (D.specWaiting == true) then return end
+    D.specWaiting = on and true or nil
+    for _, e in ipairs(SPEC_WAIT_EVENTS) do
+        if on then
+            if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then specWaitFrame:RegisterEvent(e) end
+        else
+            specWaitFrame:UnregisterEvent(e)
+        end
+    end
+end
+specWaitFrame:SetScript("OnEvent", function(_, event)
+    if D.built or D.loadPewDone or not D.ready then D.SpecWait(false) return end
+    local init, cfg = NS.SpecInitialized(), D.TalentConfigID()
+    -- (at most 6 timeline marks: SPELLS_CHANGED may come many times and the timeline has 48)
+    D.specWaitMarks = (D.specWaitMarks or 0) + 1
+    if NS.LoadMark and (D.specWaitMarks <= 6 or (init and cfg)) then
+        NS.LoadMark("spec wait " .. event .. ": " .. (init and "initialized" or "not yet") .. ", spec " .. tostring(NS.SpecKey())
+            .. ", talent config " .. (cfg and "known" or "unknown"))
+    end
+    if not (init and cfg) or InCombatLockdown() then return end
+    D.SpecWait(false)
+    D.rebuildWhy = "spec data ready (" .. event .. ")"
+    D.Rebuild()
+end)
 
 function D.Init()
     D.ready = true

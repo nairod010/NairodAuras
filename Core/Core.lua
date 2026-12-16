@@ -29,7 +29,7 @@ end
 -- (the same within a frame), the frame number (OnUpdates seen so far), the Lua heap (collectgarbage("count"):
 -- inside one of our handlers the delta is ours), InCombatLockdown and the profiler's PeakTime for this addon
 -- (it covers finished ticks only: the mark after a peak frame shows it). A frame script counts the frames and
--- keeps each one's LastTime (the tick before it) until 3 s after the login / reload PLAYER_ENTERING_WORLD,
+-- keeps each one's LastTime (T-492: it covers that frame's events before the script) until 3 s after the login / reload PLAYER_ENTERING_WORLD,
 -- then takes the one addon memory read (UpdateAddOnMemoryUsage walks every addon: never inside a load frame)
 -- and removes itself: nothing runs after the load. Marks come from Core.lua and the last core file.
 local LT = { n = 0, fn = 0, frames = 0, open = true, MAX = 48, FRAMES = 120,
@@ -1239,7 +1239,12 @@ local function LoadBuildValid()
     if not (D and D.built) then return false, "not built yet" end
     if D.builtOk ~= true or D.builtDone ~= true then return false, "the first build failed or did not finish" end
     if InCombatLockdown() then return false, "in combat" end
-    if D.builtSpec ~= NS.SpecKey() then return false, "the spec changed" end
+    if D.builtSpec ~= NS.SpecKey() then
+        -- (T-492) both keys and whether the game's spec data was initialized then and now, for /mab perf load
+        return false, string.format("the spec changed: %s at the %s build (spec data %s), %s now (%s)",
+            tostring(D.builtSpec), tostring(D.builtWhy), D.builtSpecInit and "initialized" or "NOT initialized",
+            tostring(NS.SpecKey()), NS.SpecInitialized() and "initialized" or "NOT initialized")
+    end
     if D.builtDb ~= NS.db then return false, "the profile changed" end
     local K = NS.Containers
     if ((K and K.ok) == true) ~= (D.builtContainer == true) then return false, "the aura container state changed" end
@@ -1254,10 +1259,15 @@ local function LoadBuildValid()
     return true, "load inputs unchanged since the " .. tostring(D.builtWhy) .. " build"
 end
 
+-- (T-492) the spec key and whether the game's spec data is initialized, for the timeline marks
+local function SpecNote()
+    return " [spec " .. tostring(NS.SpecKey()) .. (NS.SpecInitialized() and ", data initialized]" or ", data NOT initialized]")
+end
+
 ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
-        NS.LoadMark("ADDON_LOADED start")
+        NS.LoadMark("ADDON_LOADED start" .. SpecNote())
         self:UnregisterEvent("ADDON_LOADED")
         LoadStore()
         NS.LoadMark("LoadStore done")
@@ -1290,10 +1300,10 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     if LT.open then
         -- (T-488) the load events in the timeline; the login / reload PLAYER_ENTERING_WORLD starts its 3 s end
         if event == "PLAYER_ENTERING_WORLD" then
-            NS.LoadMark((arg1 == true and "PEW start (login)") or (arg2 == true and "PEW start (reload)") or "PEW start (zone-in)")
+            NS.LoadMark(((arg1 == true and "PEW start (login)") or (arg2 == true and "PEW start (reload)") or "PEW start (zone-in)") .. SpecNote())
             if arg1 == true or arg2 == true then LT.pewT = LT.pewT or GetTime() end
         elseif event ~= "PLAYER_REGEN_ENABLED" or NS.waitingForCombat then
-            NS.LoadMark(event)
+            NS.LoadMark(event .. SpecNote())
         end
     end
     -- the loading screen: only tells the guide when the world is ready
