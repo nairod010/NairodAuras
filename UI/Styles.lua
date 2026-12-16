@@ -748,6 +748,9 @@ end
 local function Ready()
     if InCombatLockdown() then return false, "in combat" end
     if not (NS.db and NS.db.resources and NS.db.castbars) then return false, "not ready" end
+    -- (T-507) Apply and Undo call the setup's build half (UI/LayoutsBuild.lua: SizeExtras, Refit, Separate,
+    -- SetCast and their Undo), in the setup part: loaded here first (out of combat, as tested above)
+    if not NS.EnsureSetup() then return false, "the setup part could not be loaded" end
     return true
 end
 

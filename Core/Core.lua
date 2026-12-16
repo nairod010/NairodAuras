@@ -774,7 +774,21 @@ local function LoadPart(folder, what, present)
     return true
 end
 local function OptionsPresent() return NS.Options ~= nil end
+-- (T-507) the setup part (Core/Transfer.lua, Features/ResourceChoices.lua, Core/Setup.lua, UI/LayoutsBuild.lua: the
+-- setup's build steps, export / import, the resource list). Needed by the options part (its pages and the guide
+-- call them, UI/Profiles.lua adds to NS.Profiles as it loads), by a style's apply / undo (UI/Styles.lua) and by
+-- the quiet build of a new spec (Core/SetupWatch.lua). Same rules: never in combat; true when it is there.
+local SETUP_ADDON = "My_Aura_Bars_Setup"
+local function SetupPresent()
+    local L = NS.Layouts
+    return L ~= nil and L.Build ~= nil
+end
+function NS.EnsureSetup()
+    return LoadPart(SETUP_ADDON, "setup part", SetupPresent)
+end
 function NS.EnsureOptions()
+    if OptionsPresent() then return true end
+    if not NS.EnsureSetup() then return false end     -- (T-507) first: the options use it as they load
     return LoadPart(OPTIONS_ADDON, "options", OptionsPresent)
 end
 -- (T-505) the diagnostics part (Debug/Probe.lua: /mab perf, probe, docs, the container cost lines of /mab debug

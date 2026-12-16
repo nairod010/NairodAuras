@@ -47,7 +47,9 @@
   the same line (a rough regex: it lists file:line to look at, it never fails);
   a settings-writes scan of the part files (writes to saved settings that do
   not go through NS.Set / NS.SetEach / NS.Edit, Core/Settings.lua; an error,
-  file:line each, rules in the code below).
+  file:line each, rules in the code below). A part declared with the flag
+  CoreOwned (## X-Module-Setup: My_Aura_Bars_Setup, LoadOnDemand, CoreOwned)
+  is the core's own logic loaded on demand and is not scanned (T-507).
   A part's NS tables are not listed by hand: they are read from the part's own
   files, every line that starts with "NS.<Name> =" (UIKit's NS.UI, Options'
   NS.Options, ...), so the list follows the .toc markers and can't go stale.
@@ -209,15 +211,17 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
         $mName, $parts = $Matches[1], ($Matches[2] -split ',')
         $folder = $parts[0].Trim()
         $lod = $false
+        $coreOwned = $false                         # (T-507) see the settings-writes scan below
         foreach ($p in ($parts | Select-Object -Skip 1)) {
             $p = $p.Trim()
             if ($p -ieq 'LoadOnDemand') { $lod = $true }
-            elseif ($p) { $errors.Add("toc line ${ln}: unknown X-Module flag '$p' (only LoadOnDemand)") }
+            elseif ($p -ieq 'CoreOwned') { $coreOwned = $true }
+            elseif ($p) { $errors.Add("toc line ${ln}: unknown X-Module flag '$p' (only LoadOnDemand, CoreOwned)") }
         }
         if ($folder -notmatch '^[A-Za-z0-9_]+$') { $errors.Add("toc line ${ln}: X-Module-$mName folder '$folder' is not a plain folder name") }
         elseif ($folder -ieq $name) { $errors.Add("toc line ${ln}: X-Module-$mName can't use the core folder name") }
         if ($modules.Contains($mName)) { $errors.Add("toc line ${ln}: X-Module-$mName is declared twice") }
-        else { $modules[$mName] = @{ folder = $folder; lod = $lod; line = $ln; files = (New-Object System.Collections.Generic.List[string]) } }
+        else { $modules[$mName] = @{ folder = $folder; lod = $lod; coreOwned = $coreOwned; line = $ln; files = (New-Object System.Collections.Generic.List[string]) } }
         continue                                    # never in the core .toc
     }
     if ($t -match '^##\s*([^:]+?)\s*:\s*(.*)$') {
@@ -418,7 +422,11 @@ if ($blockNames.Count -gt 0) {
     # (T-363) every variable here has a scan name of its own: this block runs in script scope, and a
     # plain name ($all, $k, $p, $n, $m...) would overwrite the build's own (T-357 replaced $all, the
     # file list of step 3, with the lines of the last scanned file, and every build crashed in Rel)
-    $scanFiles = @(foreach ($scanMod in $modules.Keys) { $modules[$scanMod].files })
+    # (T-507) a CoreOwned part is the core's own logic loaded on demand (the setup's build steps, export / import:
+    # they wrote saved data before they moved and redraw what they change themselves): not scanned. Every other
+    # part (the options window, the diagnostics) is.
+    $scanFiles = @(foreach ($scanMod in $modules.Keys) { if (-not $modules[$scanMod].coreOwned) { $modules[$scanMod].files } })
+    $scanSkipped = @(foreach ($scanMod in $modules.Keys) { if ($modules[$scanMod].coreOwned) { $scanMod } })
     if ($script:orphan) { foreach ($scanOrphan in $script:orphan.Keys) { $scanFiles += @($script:orphan[$scanOrphan]) } }
     $rule1 = $scanStart + 'NS\.(db|acct)' + $scanTarget + $scanMore
     $rule1t = '(' + $scanTblFn + '|' + $scanLooksFn + ')NS\.(db|acct)\b'
@@ -480,6 +488,7 @@ if ($blockNames.Count -gt 0) {
         }
     }
     $settingsNote = "$($settingsHits.Count) direct saved-setting writes in the options part"
+    if ($scanSkipped.Count -gt 0) { $settingsNote += " (not scanned, CoreOwned: $($scanSkipped -join ', '))" }
     # (T-360) an error since the part writes through NS.Set / NS.SetEach / NS.Edit everywhere
     if ($settingsHits.Count -gt 0) { $errors.Add("$($settingsHits.Count) direct saved-setting write(s) in the options part: use NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua), or add '-- settings-ok: <reason>' for a frame table") }
 }

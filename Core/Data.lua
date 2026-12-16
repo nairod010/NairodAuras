@@ -532,9 +532,45 @@ do
     f:SetScript("OnEvent", function() maxEpoch = maxEpoch + 1 end)
 end
 
+-- (T-507, moved from Features/ResourceChoices.lua, which is in the setup part now: the bars ask it at any time)
+-- The hand-set maximum rules, by the aura's own (first) ID: the maximum the game does not give right. hand: the
+-- number; handIf: a talent (spell ID) that must be taken for it to apply. The resource list's rows
+-- (ResourceChoices.lua) take their hand / handIf from here: one table for both.
+NS.HAND_RULES = {
+    [203981] = { hand = 6 },                     -- Soul Fragments (DEMONHUNTER:2)
+    [192081] = { hand = 8 },                     -- Ironfur (DRUID:3)
+    [54149] = { hand = 2, handIf = 392907 },     -- Infusion of Light (PALADIN:1), with Inflorescence of the Sunwell
+}
+local handLast = {}   -- aura ID -> the last answer given out of combat (false = none)
+
+-- Is this talent taken? NS.Talents.Has (Sources/Talents.lua) reads the active loadout's tree; out of combat
+-- only; an unreadable or failed answer is "not taken" (the same test as ResourceChoices.lua's Known).
+local function HandKnown(id)
+    if not (id and NS.Talents and NS.Talents.Has) or InCombatLockdown() then return false end
+    local ok, k = pcall(NS.Talents.Has, id)
+    return ok and k ~= nil and not (issecretvalue and issecretvalue(k)) and k == true
+end
+
+-- The maximum the list sets for an aura where the game's answer is wrong
+-- (Soul Fragments 6, Ironfur 8, Infusion of Light 2 with its talent 392907), or
+-- nil: no rule, or the rule's talent is not taken now (then the game's answer
+-- counts). Asked by NS.MaxStacks for a bar with cfg.maxRule. Out of combat it is
+-- worked out each time (so a talent change is followed); in combat the last
+-- answer given out of combat is returned and nothing is read. (Also NS.Resources.HandMax, set by
+-- ResourceChoices.lua when the setup part is loaded.)
+function NS.HandMax(auraID)
+    local row = auraID and NS.HAND_RULES[auraID]
+    if not row then return nil end
+    if InCombatLockdown() then return handLast[auraID] or nil end
+    local n = row.hand
+    if row.handIf and not HandKnown(row.handIf) then n = nil end
+    handLast[auraID] = n or false
+    return n
+end
+
 -- cfg.maxRule (nil by default; set by Resources.AddChoice on a bar built from the
 -- resource list): the game's answer is wrong for this aura, so a rule of the
--- resource list may give the number (NS.Resources.HandMax: Soul Fragments 6,
+-- resource list may give the number (NS.HandMax above: Soul Fragments 6,
 -- Ironfur 8, Infusion of Light 2 with its talent). It is asked each time, so it
 -- follows a talent change, and it comes after a number the player set by hand
 -- (cfg.maxStacks) and before the game's answer. No rule answer = the game's answer.
@@ -573,9 +609,8 @@ function NS.MaxStacks(cfg)
     end
     local n = tonumber(cfg.maxStacks)
     if not (n and n > 0) and cfg.maxRule then
-        local R = NS.Resources
         local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
-        local ok, h = pcall(function() return R and R.HandMax and R.HandMax(id) end)
+        local ok, h = pcall(NS.HandMax, id)      -- (T-507: in the core, was Resources.HandMax)
         if ok and type(h) == "number" and h > 0 then return math.max(1, math.min(20, math.floor(h))) end
     end
     if not (n and n > 0) then
