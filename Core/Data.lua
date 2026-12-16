@@ -521,9 +521,11 @@ function NS.TimeFormatter(fmt)
         else
             bps[#bps + 1] = { threshold = 0, step = 1, rounding = R.Up, format = "%.0f" }
         end
-        bps[#bps + 1] = { threshold = 60, format = "%.0f:%02.0f", components = {
+        -- (T-555) the game rounds the TOTAL seconds up, then splits (109.3 s is 110 s, "1:50"): the breakpoint's own
+        -- step / rounding act on the input before the components divide it, which then only split whole seconds
+        bps[#bps + 1] = { threshold = 60, step = 1, rounding = R.Up, format = "%.0f:%02.0f", components = {
             { div = 60, step = 1, rounding = down }, { mod = 60, step = 1, rounding = down } } }
-        bps[#bps + 1] = { threshold = 3600, format = "%.0f:%02.0f:%02.0f", components = {
+        bps[#bps + 1] = { threshold = 3600, step = 1, rounding = R.Up, format = "%.0f:%02.0f:%02.0f", components = {
             { div = 3600, step = 1, rounding = down }, { div = 60, mod = 60, step = 1, rounding = down },
             { mod = 60, step = 1, rounding = down } } }
     end
@@ -536,8 +538,8 @@ end
 function NS.TimeString(fmt, v)
     if fmt == "dec1" or (fmt == "mmss1" and v < 10) then return string.format("%.1f", v) end
     if fmt ~= "mmss" and fmt ~= "mmss1" or v < 60 then return string.format("%.0f", math.ceil(v)) end
-    local t = math.floor(v)
-    if t >= 3600 then
+    local t = math.ceil(v)          -- (T-555) the total seconds round up first, like the game: 109.3 s is "1:50"
+    if v >= 3600 then
         return string.format("%d:%02d:%02d", math.floor(t / 3600), math.floor(t / 60) % 60, t % 60)
     end
     return string.format("%d:%02d", math.floor(t / 60), t % 60)
@@ -549,8 +551,9 @@ end
 -- made per write. The branches, formats and arguments are NS.TimeString's, one for one (same text):
 --   dec1, or mmss1 under 10 s      "%.1f", v
 --   dec0 / any other format, or mmss / mmss1 under 60 s      "%.0f", math.ceil(v)
---   mmss / mmss1 from 1 hour       "%d:%02d:%02d", hours, minutes, seconds of math.floor(v)
---   mmss / mmss1 from 1 minute     "%d:%02d", minutes, seconds of math.floor(v)
+--   mmss / mmss1 from 1 hour       "%d:%02d:%02d", hours, minutes, seconds of math.ceil(v) (T-555: the total rounds up first)
+--   mmss / mmss1 from 1 minute     "%d:%02d", minutes, seconds of math.ceil(v)
+--   (the choice of breakpoint is on the unrounded v: 59.3 s shows "60", 3599.4 s shows "60:00")
 -- NS.TimeString stays for the callers that need the string itself (the preview).
 local issecretTF = issecretvalue or function() return false end
 local mfloor, mceil = math.floor, math.ceil
@@ -563,8 +566,8 @@ function NS.SetTimeText(fs, fmt, v)
         elseif fmt ~= "mmss" and fmt ~= "mmss1" or v < 60 then
             fs:SetFormattedText("%.0f", mceil(v))
         else
-            local t = mfloor(v)
-            if t >= 3600 then
+            local t = mceil(v)          -- (T-555) the total seconds round up first (109.3 s: "1:50"), as NS.TimeString
+            if v >= 3600 then
                 fs:SetFormattedText("%d:%02d:%02d", mfloor(t / 3600), mfloor(t / 60) % 60, t % 60)
             else
                 fs:SetFormattedText("%d:%02d", mfloor(t / 60), t % 60)

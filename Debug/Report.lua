@@ -866,18 +866,8 @@ function Rep.RunCd()
             local id = o.cdSpell or (o.cdList and o.cdList[1]) or NS.Cooldowns.SpellOf(o.cfg)
             local fn = o.cdCharges and S.GetSpellChargeDuration or S.GetSpellCooldownDuration
             local ok, dur = pcall(fn, id, true)
-            local real, mod, div = "-", "-", "-"
             local probe
-            if ok and dur ~= nil and not issecret(dur) then
-                local M = Enum.DurationTimeModifier
-                local okL, rl = pcall(dur.GetRemainingDuration, dur, M.RealTime)
-                local okM, mr = pcall(dur.GetModRate, dur)
-                if okL then real = Num2(rl) end
-                if okM then mod = Num2(mr) end
-                if okL and okM and not issecret(rl) and not issecret(mr) and type(rl) == "number" and type(mr) == "number"
-                    and mr > 0 then
-                    div = string.format("%.2f", rl / mr)
-                end
+            if ok and not issecret(dur) and dur ~= nil then
                 local pr = cdProbes[i]
                 if not pr then
                     pr = { MakeProbe(), MakeProbe() }
@@ -890,21 +880,33 @@ function Rep.RunCd()
                 pcall(pr[2].SetCooldownFromDurationObject, pr[2], dur)
                 probe = pr
             end
-            local shownFs = (o.textWidget and o.cdT) and o.cdT:GetCountdownFontString() or o.time
-            pending[#pending + 1] = { name = name, path = path, shown = TextOfFs(shownFs), real = real, div = div, mod = mod,
-                mode = tostring(o.textMode or "-"), fmt = tostring(o.tFmt), probe = probe, id = id }
+            pending[#pending + 1] = { name = name, path = path, bar = o, dur = probe and dur, mode = tostring(o.textMode or "-"),
+                fmt = tostring(o.tFmt), probe = probe, id = id }
         end
     end
     if #pending == 0 then return end
-    -- the widgets fill their text on the next frames: read after a moment
+    -- the widgets fill their text on the next frames: read after a moment. (T-555) Everything on a line is read in this
+    -- one callback, at the same instant (the real time, the bar's text and both probes), so the numbers can be compared.
     C_Timer.After(0.4, function()
         for _, r in ipairs(pending) do
             local a, b = "-", "-"
+            local real, mod, div = "-", "-", "-"
             if r.probe then
                 a, b = TextOfFs(r.probe[1]:GetCountdownFontString()), TextOfFs(r.probe[2]:GetCountdownFontString())
+                local M = Enum.DurationTimeModifier
+                local okL, rl = pcall(r.dur.GetRemainingDuration, r.dur, M.RealTime)
+                local okM, mr = pcall(r.dur.GetModRate, r.dur)
+                if okL then real = Num2(rl) end
+                if okM then mod = Num2(mr) end
+                if okL and okM and not issecret(rl) and not issecret(mr) and type(rl) == "number" and type(mr) == "number"
+                    and mr > 0 then
+                    div = string.format("%.2f", rl / mr)
+                end
             end
+            local o = r.bar
+            local shown = TextOfFs((o.textWidget and o.cdT) and o.cdT:GetCountdownFontString() or o.time)
             P(("  %s (%s) [%s] shown=%s | real=%s real/mod=%s (mod %s) | widget ours=%s"):format(r.name, tostring(r.id),
-                r.path, r.shown, r.real, r.div, r.mod, a))
+                r.path, shown, real, div, mod, a))
             P(("    game default widget=%s | fmt %s, mode %s"):format(b, r.fmt, r.mode))
         end
     end)
