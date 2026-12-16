@@ -21,6 +21,19 @@ local issecret = issecretvalue or function() return false end
 
 local function DB() return NS.db.resources end
 
+-- (T-536) The blocks that only one class uses are their own files, loaded for that class only (Features/Res_Souls.lua
+-- Demon Hunter, Res_DoomBar.lua shaman, Res_Runes.lua Death Knight, Res_Salvo.lua mage). Each registers here:
+--   R.CLASSRES[key] = { Build(F), LayoutBar(E, c, W, H, b, px), Layout(E, c, s, show), Update(...), Active(on),
+--                       Prepare(), Paint(...), DebugView() }   (only the functions the block has)
+-- Keys: souls, doomwinds, salvo, runes. A missing entry means "not this class": every call below is guarded. The
+-- files take the helpers they need from R.ClassResParts() (end of this file).
+local CLASSRES = {}
+R.CLASSRES = CLASSRES
+local function UpdateRes(key)
+    local X = CLASSRES[key]
+    if X and X.Update then X.Update() end
+end
+
 ----------------------------------------------------------------------------
 -- What the player has
 ----------------------------------------------------------------------------
@@ -314,33 +327,6 @@ local function Anchor(key)
     return F
 end
 
--- The Doom Winds bar's own parts: a count on the left, the chance on the right,
--- the proc marks (deck rule: one small square per proc) and the two lines
--- (since rule). Fonts are set before any text. Laid out in R.Layout only.
-local function BuildDoom(F)
-    if F.left then return end
-    local sb = F.bar.sb
-    local function Text()
-        local fs = sb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        SetFont(fs, DB(), DB().fontSize)
-        return fs
-    end
-    F.left, F.right = Text(), Text()
-    local C = DoomCFG()
-    F.marks, F.lines = {}, {}
-    for i = 1, C.deck.procs do
-        local t = sb:CreateTexture(nil, "OVERLAY")
-        t:SetTexture(WHITE)
-        F.marks[i] = t
-    end
-    for i = 1, #C.since.marks do
-        local t = sb:CreateTexture(nil, "OVERLAY")
-        t:SetTexture(WHITE)
-        t:SetVertexColor(1, 1, 1, 0.6)
-        F.lines[i] = t
-    end
-end
-
 -- a one-bar resource: the power bar, the extra mana bar, the Stagger bar, the Doom Winds bar
 -- F: the object (R.frames[key], or a sample's); real: the real bar (hidden until R.Layout shows it)
 local function BuildBarOn(F, key, real)
@@ -359,7 +345,8 @@ local function BuildBarOn(F, key, real)
     end
     F.text = textOn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     F.text:SetPoint("CENTER", F.bar.sb, "CENTER")
-    if key == "doomwinds" then BuildDoom(F) end
+    local X = CLASSRES[key]        -- (T-536) the class block's own parts (Doom Winds: count, chance, marks, lines)
+    if X and X.Build then X.Build(F) end
     -- the extra bars are shown by R.Layout only when on: a frame built because a
     -- group is anchored to it (unlock Resolve) must stay hidden
     if real and AUTO[key] then F.anchor:Hide() end
@@ -1064,18 +1051,6 @@ function R.UpdateCharged()
     if F then ApplyCharged(F) end
 end
 
--- the rune state colours { ready, recharging, soonest } (each nil: the usual look), or nil
-function R.RuneColours()
-    local pc = PointCfg("Runes")
-    local rn = pc and pc.runes
-    if type(rn) ~= "table" or rn.on ~= true then return nil end
-    local out = {}
-    for _, k in ipairs({ "ready", "recharging", "soonest" }) do
-        if type(rn[k]) == "table" then out[k] = ColorOf(rn[k], 1) end
-    end
-    return out
-end
-
 -- (T-534) /mab debug's class points lines (T-210) moved to Debug/Report.lua; they read R.DebugView() (end of this file)
 
 -- buff rules: one tint slot per rule (entries kept while their rule stays: see BuildTints)
@@ -1508,89 +1483,9 @@ function R.UpdateStagger()
     if textDue then SetStaggerText(F.text, cfg, st) end
 end
 
--- The Doom Winds bar (the numbers come from DoomWinds.lua, all plain values; it
--- calls this once for each change, nothing runs per frame).
---   deck : the bar empties from the whole deck to 0, cards left on the left, one
---          mark per proc still in the deck in the middle, the chance on the right
---   since: the bar fills from 0 to 100, stacks since the last proc on the left,
---          the estimate ("~36%") on the right, two thin lines at the marks
--- A proc due: colorDue. Not sure: a grey bar, "?" after the number, no chance.
+-- (T-536) The Doom Winds bar's paint / update / layout / parts are in Features/Res_DoomBar.lua (shaman only), reached
+-- through R.CLASSRES.doomwinds. GREY (a shared colour) stays here.
 local GREY = { 0.55, 0.55, 0.55, 1 }
-
-local function DoomChance(v)
-    if not v.sure then return "" end
-    local p = v.chance * 100
-    if v.mode == "deck" then
-        if p >= 99.95 then return "100%" end
-        return ("%.1f%%"):format(p)
-    end
-    return ("~%d%%"):format(math.floor(p + 0.5))
-end
-
--- Draws the Doom Winds bar F from the numbers v (NS.DoomWinds.Get(), or the sample's: mode,
--- size, count, procsLeft, chance, sure, due; all plain). Shared with the options sample.
-local function PaintDoom(F, cfg, v, smooth)
-    local sb = F.bar.sb
-    local deck = v.mode == "deck"
-    sb:SetMinMaxValues(0, v.size)
-    local val = math.max(0, math.min(v.size, v.count))
-    if smooth and SMOOTH then sb:SetValue(val, SMOOTH) else sb:SetValue(val) end
-    local c = cfg.color
-    if not v.sure then c = GREY elseif v.due then c = cfg.colorDue end
-    sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
-    F.text:SetText("")
-    F.left:SetText(v.sure and tostring(v.count) or (tostring(v.count) .. "?"))
-    F.right:SetText(DoomChance(v))
-    for i, t in ipairs(F.marks) do
-        t:SetShown(deck)
-        -- fixed colours that show on the fill and on the background (as the options
-        -- preview draws them): lit = a proc still in the deck, gone = dark
-        if i <= v.procsLeft then t:SetVertexColor(1, 1, 1, 0.95) else t:SetVertexColor(0, 0, 0, 0.55) end
-    end
-    for _, t in ipairs(F.lines) do t:SetShown(not deck) end
-end
-
-function R.UpdateDoomWinds()
-    local F = R.frames.doomwinds
-    if not (F and F.bar and F.left and F.anchor:IsShown()) or not NS.DoomWinds then return end
-    local v = NS.DoomWinds.Get()
-    PaintDoom(F, DB().doomwinds, v, DB().smooth)
-end
-
--- the marks and lines of the Doom Winds bar, on whole pixels: W, H the bar's size,
--- b the border, px one screen pixel
-local function LayoutDoom(E, c, W, H, b, px)
-    local C = DoomCFG()
-    local sb = E.bar.sb
-    local innerW, innerH = math.max(px, W - 2 * b), math.max(px, H - 2 * b)
-    SetFont(E.left, DB(), DB().fontSize)
-    SetFont(E.right, DB(), DB().fontSize)
-    -- the bar's own text offsets (T-250; missing = 0) move both ends
-    local tdx, tdy = TextOffset(c)
-    E.left:ClearAllPoints()
-    E.left:SetPoint("LEFT", sb, "LEFT", 4 + tdx, tdy)
-    E.right:ClearAllPoints()
-    E.right:SetPoint("RIGHT", sb, "RIGHT", -4 + tdx, tdy)
-    -- the marks: small squares in the middle
-    local side = px * math.max(2, math.floor(innerH / px * 0.4 + 0.5))
-    local gap = px * math.max(1, math.floor(side / px / 2))
-    local n = #E.marks
-    local total = n * side + (n - 1) * gap
-    local x0 = math.floor((innerW - total) / 2 / px) * px
-    local y0 = math.floor((innerH - side) / 2 / px) * px
-    for i, t in ipairs(E.marks) do
-        t:ClearAllPoints()
-        t:SetSize(side, side)
-        t:SetPoint("TOPLEFT", sb, "TOPLEFT", x0 + (i - 1) * (side + gap), -y0)
-    end
-    -- the lines at the marks of the "since" rule: one pixel wide, the bar's height
-    for i, t in ipairs(E.lines) do
-        local x = math.floor(innerW * C.since.marks[i] / C.since.full / px) * px
-        t:ClearAllPoints()
-        t:SetSize(px, innerH)
-        t:SetPoint("TOPLEFT", sb, "TOPLEFT", x, 0)
-    end
-end
 
 -- The layout of a one-bar resource (souls, mana, stagger, doomwinds) on its object E, at the
 -- size cw x ch: whole pixels, border, texture, the text's place and font (and, for Doom
@@ -1607,308 +1502,13 @@ local function LayoutBarOn(E, key, s, cw, ch)
     local ep = c.textPos or "CENTER"
     local edx, edy = TextOffset(c)
     E.text:SetPoint(ep, E.bar.sb, ep, (ep == "LEFT" and 4 or (ep == "RIGHT" and -4 or 0)) + edx, edy)
-    if key == "doomwinds" then LayoutDoom(E, c, W, H, b, px) end
+    local X = CLASSRES[key]        -- (T-536) the class block's own part (Doom Winds: marks and lines), if loaded
+    if X and X.LayoutBar then X.LayoutBar(E, c, W, H, b, px) end
     return W, H, b, px
 end
 
-----------------------------------------------------------------------------
--- The Soul Fragments bar (Devourer Demon Hunter), as Blizzard's own
--- DemonHunterSoulFragmentsBar.lua / DemonHunterAlternatePower.lua do it:
---   outside Void Metamorphosis (1217607): the stacks of Dark Heart (1225789)
---     over C_Spell.GetSpellMaxCumulativeAuraApplications(1225789) (50, 35 with
---     Soul Glutton); full = Void Metamorphosis can be used
---   in it: the stacks of Silence the Whispers (1227702) over GetCollapsingStarCost()
---     (30); full = Collapsing Star can be cast
--- The IDs come from Constants.UnitPowerSpellIDs when the game has them (the
--- numbers here are the fallback: the addon also runs on 12.1.x).
--- Nothing secret is ever compared or shown: every aura answer and number is asked
--- issecretvalue first. A counter that is secret or can't be read leaves the last
--- known value on the bar, in grey with "?", and says so in /mab debug.
-----------------------------------------------------------------------------
-local UPS = Constants and Constants.UnitPowerSpellIDs or {}
-local SOUL_META = UPS.VOID_METAMORPHOSIS_SPELL_ID or 1217607
-local SOUL_DARK = UPS.DARK_HEART_SPELL_ID or 1225789
-local SOUL_WHISP = UPS.SILENCE_THE_WHISPERS_SPELL_ID or 1227702
-local SOUL_MAX, STAR_MAX = 50, 30      -- the last resort when the game doesn't answer
-
--- text for the bar and the preview. Pure. cfg.text: "full" ("32 / 50"), "value"
--- ("32"), "none" (""); anything else is "full". value, max: plain numbers (max may
--- be nil: then the value alone). sure false: "?" at the end ("32 / 50?").
-function R.SoulsText(cfg, value, max, sure)
-    local t = cfg and cfg.text
-    if t ~= "value" and t ~= "none" then t = "full" end
-    if t == "none" then return "" end
-    value = value or 0
-    local s
-    if t == "value" or type(max) ~= "number" or max <= 0 then
-        s = tostring(value)
-    else
-        s = value .. " / " .. max
-    end
-    return sure and s or (s .. "?")
-end
-
--- what was read last (one table, reused) and what /mab debug shows
-local soulsState = {
-    meta = false, sure = true,
-    value = { [false] = 0, [true] = 0 },   -- the last known value, by "in Void Metamorphosis"
-    max = { [false] = SOUL_MAX, [true] = STAR_MAX },
-    ids = {},                              -- the aura instance IDs of the three auras now
-}
-local soulsDbg = { metaState = "?", darkState = "?", darkN = nil, whispState = "?", whispN = nil,
-    maxDark = nil, maxStar = nil, metaPlain = false, shown = "?", sure = true }
-local soulsDirty = false
-local soulsEv, soulsOn
--- (T-426) the frame the one-frame souls redraw hangs on (see R.OnSoulsEvent); it is also the frame the
--- Probe lists as the poll's (R.pollFrame). The poll itself is a 30 Hz C_Timer ticker, not a script here.
-local poll = CreateFrame("Frame")
-R.pollFrame = poll   -- (T-412) read by Debug/Probe.lua
-
--- the one-frame OnUpdate: redraws the souls bar once, in the frame of the aura event (the OnUpdate
--- runs after the event and before the draw), then removes itself. Nothing runs here between events.
-local function SoulsFlush()
-    poll:SetScript("OnUpdate", nil)
-    if soulsDirty then
-        soulsDirty = false
-        R.UpdateSouls()
-    end
-end
-
--- One aura of the player: "none" (not there), "present" (+ its applications as a
--- plain number, or nil when that is secret), "hidden" (the game hides this aura
--- now: the lookup gave nil, which says nothing) or "unknown" (the call failed or
--- its answer is secret). The aura's instance ID goes to ids when plain.
-local function SoulsAura(id, ids)
-    local C = C_UnitAuras
-    local f = C and C.GetPlayerAuraBySpellID
-    ids[id] = nil
-    if not f then ids.unclear = true; return "unknown" end
-    local ok, a = pcall(f, id)
-    if not ok or issecret(a) or (a ~= nil and type(a) ~= "table") then ids.unclear = true; return "unknown" end
-    if a == nil then
-        -- 12.2 answers the lookup of an aura the game hides with a plain nil (no
-        -- error, no secret): "not there" only when the game does not hide it now
-        local A = NS.Auras
-        if A and A.SpellSecret and A.SpellSecret(id) then ids.unclear = true; return "hidden" end
-        return "none"
-    end
-    local iid = a.auraInstanceID
-    if not issecret(iid) and type(iid) == "number" then ids[id] = iid else ids.unclear = true end
-    local n = a.applications
-    if issecret(n) or type(n) ~= "number" then return "present", nil end
-    return "present", n
-end
-
-local function PlainNumber(v) return not issecret(v) and type(v) == "number" and v > 0 end
-
-local function SoulsRead()
-    local S, D = soulsState, soulsDbg
-    local ids = S.ids
-    ids.unclear = nil
-    local mState = SoulsAura(SOUL_META, ids)
-    local dState, dN = SoulsAura(SOUL_DARK, ids)
-    local wState, wN = SoulsAura(SOUL_WHISP, ids)
-    D.metaState, D.darkState, D.darkN, D.whispState, D.whispN = mState, dState, dN, wState, wN
-    -- which of the two: the Void Metamorphosis aura when it can be read plainly,
-    -- else the counter that is up (the Whispers first), else the one used last
-    local meta = S.meta
-    D.metaPlain = mState == "present" or mState == "none"
-    if mState == "present" then
-        meta = true
-    elseif mState == "none" then
-        meta = false
-    elseif wState == "present" then
-        meta = true
-    elseif dState == "present" then
-        meta = false
-    end
-    S.meta = meta
-    -- the maxima: plain answers are kept, a secret or missing one leaves the last
-    local okM, mx = pcall(C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications or error, SOUL_DARK)
-    D.maxDark = okM and PlainNumber(mx) and mx or nil
-    if D.maxDark then S.max[false] = D.maxDark end
-    local okS, sx = pcall(GetCollapsingStarCost or error)
-    D.maxStar = okS and PlainNumber(sx) and sx or nil
-    if D.maxStar then S.max[true] = D.maxStar end
-    -- the value of the counter in use
-    local state, n = dState, dN
-    if meta then state, n = wState, wN end
-    local sure = true
-    if state == "none" then
-        S.value[meta] = 0
-    elseif state == "present" and n then
-        S.value[meta] = n
-    else
-        sure = false          -- secret or unreadable: the last known value stays
-    end
-    S.sure = sure
-    D.sure, D.shown = sure, meta and "Silence the Whispers" or "Dark Heart"
-    return S
-end
-
--- (T-516) one list of instance IDs of the payload (updated or removed): true when it may name one of the
--- three auras (a secret list or ID says yes). A missing list (nil / false) names none. Was a loop over a
--- table made per event; the same tests in the same order.
-local function SoulsListHits(list, ids)
-    if not list then return false end
-    if issecret(list) then return true end
-    for i = 1, #list do
-        local iid = list[i]
-        if issecret(iid) then return true end
-        if iid == ids[SOUL_META] or iid == ids[SOUL_DARK] or iid == ids[SOUL_WHISP] then return true end
-    end
-    return false
-end
-
--- Is this UNIT_AURA worth a redraw? Anything unclear says yes; only a plain
--- update that names other auras only is skipped.
-local function SoulsConcerns(info)
-    if info == nil or issecret(info) or type(info) ~= "table" then return true end
-    local full = info.isFullUpdate
-    if issecret(full) or full == true then return true end
-    local ids = soulsState.ids
-    if ids.unclear then return true end
-    local added = info.addedAuras
-    if added ~= nil then
-        if issecret(added) then return true end
-        for i = 1, #added do
-            local a = added[i]
-            if issecret(a) or type(a) ~= "table" then return true end
-            local sid = a.spellId
-            if issecret(sid) or sid == SOUL_META or sid == SOUL_DARK or sid == SOUL_WHISP then return true end
-        end
-    end
-    -- (T-516) the two lists in the old order (updated, then removed), no table per event
-    local updated, removed = info.updatedAuraInstanceIDs or false, info.removedAuraInstanceIDs or false
-    if SoulsListHits(updated, ids) then return true end
-    return SoulsListHits(removed, ids)
-end
-
--- Draws the Soul Fragments bar F: val of mx (plain numbers), meta = the Collapsing Star
--- counter, sure = the value is known. Shared with the options sample.
-local function PaintSouls(F, cfg, val, mx, meta, sure, smooth)
-    local sb = F.bar.sb
-    sb:SetMinMaxValues(0, mx)
-    if smooth and SMOOTH then sb:SetValue(val, SMOOTH) else sb:SetValue(val) end
-    local c
-    if not sure then
-        c = GREY
-    elseif val >= mx then
-        c = cfg.colorReady
-    elseif meta then
-        c = cfg.colorStar
-    else
-        c = cfg.color
-    end
-    sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
-    F.text:SetText(R.SoulsText(cfg, val, mx, sure))
-end
-
-function R.UpdateSouls()
-    local F = R.frames.souls
-    if not (F and F.bar and F.anchor:IsShown()) then return end
-    local cfg = DB().souls
-    local S = SoulsRead()
-    local meta = S.meta
-    PaintSouls(F, cfg, S.value[meta], S.max[meta], meta, S.sure, DB().smooth)
-end
-
--- UNIT_AURA of the player, only while the bar is on. (T-426) The handler is R.OnSoulsEvent, looked up
--- at each event, so /mab perf can time it (Debug/Probe.lua). A change that concerns the bar arms the
--- one-frame redraw above.
-function R.OnSoulsEvent(_, _, _, info)
-    local ok, yes = pcall(SoulsConcerns, info)
-    if not ok then
-        if NS.Error then NS.Error("Soul Fragments aura", yes) end
-        yes = true
-    end
-    if yes and not soulsDirty then
-        soulsDirty = true
-        poll:SetScript("OnUpdate", SoulsFlush)
-    end
-end
-
-function R.SoulsActive(on)
-    if on then
-        if not soulsEv then
-            soulsEv = CreateFrame("Frame")
-            soulsEv:SetScript("OnEvent", function(...) R.OnSoulsEvent(...) end)
-        end
-        if not soulsOn then
-            soulsOn = true
-            soulsEv:RegisterUnitEvent("UNIT_AURA", "player")
-        end
-    elseif soulsEv and soulsOn then
-        soulsOn = nil
-        soulsEv:UnregisterEvent("UNIT_AURA")
-        soulsDirty = false
-    end
-end
-
--- (T-534) /mab debug's Soul Fragments lines moved to Debug/Report.lua; they read R.DebugView() (end of this file)
-
-----------------------------------------------------------------------------
--- The Arcane Salvo bar (T-252), Arcane Mage: the stacks of the buff 1242974 as one smooth bar.
--- Nothing is read in Lua: the stack count may be secret in combat. The aura container shows
--- ONE slot (Container.lua kind "salvo", the entry is made by BuildSalvo below) while the buff
--- is up, with our own StatusBar in it that the game fills from the stacks (SetApplicationBar,
--- window 0 .. max) and the count text (SetApplicationCount). So the bar behaves the same
--- whether the aura is plain or secret: the game draws it, Lua never sees the number.
--- The maximum is the only number Lua needs (the window, " / max"): a plain answer of
--- C_Spell.GetSpellMaxCumulativeAuraApplications, read out of combat only, the last plain one
--- kept, 30 when none was ever read. The slot is configured out of combat only (the entry is
--- published through PublishTints; the container waits for the end of combat when locked).
-----------------------------------------------------------------------------
-local SALVO_ID = 1242974
-local SALVO_FALLBACK = 30
-local salvoMax          -- the last plain maximum
-local salvoSrc = "none" -- what the cached maximum came from ("plain" read, or "none" yet)
-
--- the maximum in use: refreshed when asked out of combat (login, layout, talent / spec /
--- equipment events all come through R.Layout); in combat the cache answers
-function R.SalvoMax()
-    if not InCombatLockdown() and C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
-        local ok, m = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, SALVO_ID)
-        if ok and not issecret(m) and type(m) == "number" and m >= 1 then
-            salvoMax, salvoSrc = math.floor(m), "plain"
-        end
-    end
-    return salvoMax or SALVO_FALLBACK
-end
-
--- the text of the bar for a PLAIN count (the sample): cfg.text "full" ("12 / 25"), "value" ("12"),
--- "none" ("")
-function R.SalvoText(cfg, value, max)
-    local t = cfg and cfg.text
-    if t == "none" then return "" end
-    if t == "value" then return tostring(value) end
-    return tostring(value) .. " / " .. tostring(max)
-end
-
--- The slot's entry for the bar F (out of combat, from R.Layout): one entry object kept for
--- the life of the bar (the slot links to it), its fields brought up to date.
-local function BuildSalvo(F, c, s, shown)
-    local old = tintEntries.salvo and tintEntries.salvo[1]
-    local e = old or { kind = "salvo", unit = "player", mine = false, key = "salvo", ids = { SALVO_ID } }
-    local max = R.SalvoMax()
-    local text = (c.text == "value" or c.text == "none") and c.text or "full"
-    local tdx, tdy = TextOffset(c)
-    local col = ColorOf(c.color, 1)
-    e.anchor, e.fills = F.anchor, { F.bar.sb }
-    e.color, e.prio, e.count, e.shown = col, 1, 1, shown
-    e.max, e.ease = max, (s.smooth and SMOOTH) and true or false
-    e.text, e.textPos, e.tdx, e.tdy = text, c.textPos or "CENTER", tdx, tdy
-    -- everything the slot's look depends on that PublishTints does not already see
-    e.csig = ("%d|%s|%s|%s|%.1f|%.1f|%s|%s|%s|%s"):format(max, tostring(e.ease), text, e.textPos, tdx, tdy,
-        tostring(R.TextureOf("salvo")), tostring(s.font), tostring(s.fontSize), tostring(s.outline))
-    -- the bar's own fill stays empty: the slot's bar draws over it while the buff is up
-    F.bar.sb:SetMinMaxValues(0, 1)
-    F.bar.sb:SetValue(0)
-    F.text:SetText("")
-    tintEntries.salvo = { e }
-end
-
--- (T-534) /mab debug's Arcane Salvo line moved to Debug/Report.lua; it reads R.DebugView() (end of this file)
+-- (T-536) The Soul Fragments bar (Features/Res_Souls.lua, Demon Hunter) and the Arcane Salvo bar (Features/Res_Salvo.lua,
+-- Mage) moved out of this file; they register in R.CLASSRES (below the helpers at the top) and are called through it.
 
 -- The Dominion of Argus bar (the numbers come from Dominion.lua, all plain; it
 -- calls this once for each change, nothing runs per frame). Each demon's segment
@@ -2054,87 +1654,15 @@ function R.UpdateDominion()
     end
 end
 
-local runeTicker
--- T-389: the six entries and their order are file-level and refilled in place (UpdateRunes runs
--- on every rune event and every 0.05 s while one recharges); the rune state colours are worked
--- out by R.Layout (every settings change comes through it), not per call
-local runeEntries, runeOrder = {}, {}
-for i = 1, 6 do runeEntries[i] = { left = 0 } end
-local runeCols
-
-local function UpdateRunes(F)
-    local s, now = DB(), GetTime()
-    local r, g, b = ClassColor(PT.Runes)
-    if not s.class.colorByType then r, g, b = unpack(s.class.color) end
-    -- ready runes first, then the soonest back (as the game's own rune bar)
-    local order, recharging = runeOrder, false
-    for i = 1, 6 do
-        local start, dur, ready = GetRuneCooldown(i)
-        local e = runeEntries[i]
-        e.start, e.dur, e.ready = start, dur, ready
-        if Plain(start) and Plain(dur) and Plain(ready) then
-            e.left = ready and 0 or (start + dur - now)
-        else
-            e.left = 0
-        end
-        order[i] = e
-    end
-    -- insertion sort by time left (e.left is always a plain number; ties keep the rune order)
-    for i = 2, 6 do
-        local e = order[i]
-        local j = i - 1
-        while j >= 1 and order[j].left > e.left do
-            order[j + 1] = order[j]
-            j = j - 1
-        end
-        order[j + 1] = e
-    end
-    -- colours by state (T-210): ready / recharging / the soonest one back
-    local rc = runeCols
-    local soonestDone = false
-    for i = 1, 6 do
-        local seg, e = F.segs[i], order[i]
-        if seg then
-            local sb = seg.sb
-            if not Plain(e.start) or not Plain(e.ready) or e.ready or e.left <= 0 then
-                sb:SetMinMaxValues(0, 1)
-                sb:SetValue(1)
-                local c = rc and rc.ready
-                if c then sb:SetStatusBarColor(c[1], c[2], c[3], c[4]) else sb:SetStatusBarColor(r, g, b, 1) end
-            else
-                recharging = true
-                sb:SetMinMaxValues(e.start, e.start + e.dur)
-                sb:SetValue(now)
-                local c = rc and ((not soonestDone and rc.soonest) or rc.recharging)
-                soonestDone = true
-                if c then sb:SetStatusBarColor(c[1], c[2], c[3], c[4])
-                else sb:SetStatusBarColor(r * 0.55, g * 0.55, b * 0.55, 1) end
-            end
-        end
-    end
-    -- ready runes: counted only when the game tells them plainly
-    local ready = 0
-    for _, e in ipairs(order) do
-        if Plain(e.ready) and e.ready then ready = ready + 1 end
-    end
-    if F.text:IsShown() then F.text:SetText(ready) end
-    return recharging
-end
-
+-- (T-536) the rune feeding (UpdateRunes, its 0.05 s ticker, R.RuneColours) is in Features/Res_Runes.lua (Death
+-- Knight only), reached through R.CLASSRES.runes; no entry = not a Death Knight, nothing to feed.
 function R.UpdateClass()
     local F = R.frames.class
     if not (F and F.anchor:IsShown() and F.pt) then return end
     local pt = F.pt
     if pt == PT.Runes then
-        local busy = UpdateRunes(F)
-        if busy and not runeTicker then
-            runeTicker = C_Timer.NewTicker(0.05, function()
-                if not (F.anchor:IsShown() and UpdateRunes(F)) then
-                    runeTicker:Cancel()
-                    runeTicker = nil
-                end
-            end)
-        end
+        local X = CLASSRES.runes
+        if X then X.Update(F) end
         return
     end
     local s = DB()
@@ -2513,8 +2041,11 @@ function R.SampleParts()
         LayoutBarOn = LayoutBarOn, LayoutClassOn = LayoutClassOn, LayoutClassText = LayoutClassText,
         LayoutDominionOn = LayoutDominionOn, LayoutLines = LayoutLines, LayoutPowerOn = LayoutPowerOn,
         LayoutSlices = LayoutSlices, MakeAnchor = MakeAnchor,
-        NewPointBar = NewPointBar, NormRules = NormRules, PT = PT, PaintDoom = PaintDoom, PaintSouls = PaintSouls,
-        PointCfg = PointCfg, PointRegion = PointRegion, PowerColor = PowerColor, SOUL_MAX = SOUL_MAX,
+        -- (T-536) PaintDoom / PaintSouls / SOUL_MAX come from the class files: nil when this class has no such block
+        NewPointBar = NewPointBar, NormRules = NormRules, PT = PT,
+        PaintDoom = CLASSRES.doomwinds and CLASSRES.doomwinds.Paint, PaintSouls = CLASSRES.souls and CLASSRES.souls.Paint,
+        PointCfg = PointCfg, PointRegion = PointRegion, PowerColor = PowerColor,
+        SOUL_MAX = CLASSRES.souls and CLASSRES.souls.SOUL_MAX,
         STAG_HIGH = STAG_HIGH, STAG_LOW = STAG_LOW, STAG_MID = STAG_MID, Segments = Segments,
         SetPowerText = SetPowerText, SetStaggerText = SetStaggerText, SpecIndex = SpecIndex, TextOf = TextOf,
         lastMax = lastMax,
@@ -2546,7 +2077,8 @@ function R.Layout()
     local F = BuildClass()
     local pt = R.ClassPower()
     F.pt = pt
-    runeCols = R.RuneColours()      -- T-389: read by UpdateRunes
+    local XR = CLASSRES.runes       -- (T-536) T-389: the rune state colours, read by the rune feeding
+    if XR then XR.Prepare() end
     local cOn = s.class.enabled and R.SpecOn("class") and show and pt ~= nil
     if pt then
         local n, mod = Segments(pt)
@@ -2607,9 +2139,10 @@ function R.Layout()
                 LayoutLines(E, E.linesHolder, c, mmax, 1, 0, math.max(px, W - 2 * b), 0, px)
                 BuildTints("mana", c, E.bar.sb, { E.bar.sb }, show and true or false)
             end
-            if key == "salvo" then
+            local XS = key == "salvo" and CLASSRES.salvo
+            if XS and XS.Layout then
                 -- the slot's entry (T-252); a failure only costs this bar's fill
-                local okS, errS = pcall(BuildSalvo, E, c, s, show and true or false)
+                local okS, errS = pcall(XS.Layout, E, c, s, show and true or false)
                 if not okS and NS.Error then NS.Error("Arcane Salvo", errS) end
             end
             E.anchor:SetShown(show)
@@ -2620,7 +2153,8 @@ function R.Layout()
         if key == "salvo" and not IsOn("salvo") then tintEntries.salvo = {} end
     end
     -- UNIT_AURA is watched only while the Soul Fragments bar is on
-    R.SoulsActive(IsOn("souls"))
+    local XA = CLASSRES.souls      -- (T-536) only the Demon Hunter file registers this
+    if XA and XA.Active then XA.Active(IsOn("souls")) end
     -- the Doom Winds counting runs only while its bar is on (a talent change that
     -- makes the bar appear or go comes here through the layout)
     if NS.DoomWinds then NS.DoomWinds.SetActive(IsOn("doomwinds")) end
@@ -2640,8 +2174,8 @@ function R.Layout()
     R.UpdateClass()
     R.UpdateMana()
     R.UpdateStagger()
-    R.UpdateSouls()
-    R.UpdateDoomWinds()
+    UpdateRes("souls")
+    UpdateRes("doomwinds")
     R.UpdateDominion()
     R.SyncPoll()    -- (T-426) the 30 Hz ticker follows what is shown
     if NS.Unlock.active then NS.Unlock.Refresh() end
@@ -2678,8 +2212,8 @@ function R.ApplyShown()
     R.UpdateClass()
     R.UpdateMana()
     R.UpdateStagger()
-    R.UpdateSouls()
-    R.UpdateDoomWinds()
+    UpdateRes("souls")
+    UpdateRes("doomwinds")
     R.UpdateDominion()
     R.SyncPoll()    -- (T-426)
 end
@@ -2953,10 +2487,23 @@ end
 -- (T-534) read-only view for the /mab debug printers in the diagnostics part (Debug/Report.lua): class points, Soul
 -- Fragments and Arcane Salvo. Called only when /mab debug is typed; the tables are the live ones, the printers only
 -- read them. A secret in them is printed as a word there (their issecretvalue tests moved with them).
+-- (T-536) souls / salvo come from the class files' DebugView; a class without the block gets { on = false } / nil
+-- (the printers skip a bar the class does not have)
 function R.DebugView()
+    local XS, XA = CLASSRES.souls, CLASSRES.salvo
     return {
         tint = tintEntries, PointCfg = PointCfg, NormRules = NormRules, PlainNum = PlainNum,
-        souls = { on = soulsOn, dbg = soulsDbg, state = soulsState, meta = SOUL_META, dark = SOUL_DARK, whisp = SOUL_WHISP },
-        salvo = { id = SALVO_ID, fallback = SALVO_FALLBACK, max = salvoMax, src = salvoSrc },
+        souls = XS and XS.DebugView and XS.DebugView() or { on = false },
+        salvo = XA and XA.DebugView and XA.DebugView() or nil,
+    }
+end
+
+-- (T-536) The helpers of this file that the class files (Res_*.lua) need, handed over read only when each of them
+-- loads: it runs after this file, so every name is assigned. Only a class that has the file calls it.
+function R.ClassResParts()
+    return {
+        DB = DB, GREY = GREY, SMOOTH = SMOOTH, WHITE = WHITE, PT = PT, Plain = Plain, ClassColor = ClassColor,
+        ColorOf = ColorOf, PointCfg = PointCfg, SetFont = SetFont, TextOffset = TextOffset, DoomCFG = DoomCFG,
+        tintEntries = tintEntries,
     }
 end

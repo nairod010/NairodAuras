@@ -132,9 +132,12 @@ if RP then
             local cfg = s[key]
             frac = (type(frac) == "number" and frac == frac) and math.max(0, math.min(1, frac)) or 0
             if key == "souls" then
+                if not (PaintSouls and SOUL_MAX) then return end      -- (T-536) not a Demon Hunter: no such block
                 local mx = SOUL_MAX
                 PaintSouls(o, cfg, math.floor(frac * mx + 0.5), mx, false, true, false)
             elseif key == "salvo" then
+                if not (R.SalvoMax and R.SalvoText) then return end   -- (T-536) not a mage
+
                 -- plain sample count of the cached maximum; the real bar's slot draws the same
                 -- fill and the two texts (count, " / max") from the game
                 local sb = o.bar.sb
@@ -165,7 +168,7 @@ if RP then
                 SetStaggerText(o.text, cfg, st)
             elseif key == "doomwinds" then
                 local CFGD = DoomCFG()
-                if not (CFGD and o.left) then return end
+                if not (CFGD and o.left and PaintDoom) then return end   -- (T-536) PaintDoom: shaman only
                 local deck = DoomMode() == "deck"
                 local v
                 if deck then
@@ -286,8 +289,10 @@ if RP then
         elseif key == "class" or key == "doomwinds" then
             return tostring(math.floor(value + 0.0001))
         elseif key == "souls" then
+            if not R.SoulsText then return "" end          -- (T-536) not a Demon Hunter
             return R.SoulsText(cfg, math.floor(value + 0.5), max, true)
         elseif key == "salvo" then
+            if not (R.SalvoText and R.SalvoMax) then return "" end   -- (T-536) not a mage
             return R.SalvoText(cfg, math.floor(value + 0.5), max or R.SalvoMax())
         elseif key == "stagger" then
             return cfg.text == "none" and "" or AbbrevNum(value)
@@ -479,7 +484,7 @@ if RP then
         if not s.class.colorByType then r, g, b = unpack(s.class.color) end
         local ready = tonumber(opts.ready) or math.floor(frac * 6 + 0.5)
         ready = math.max(0, math.min(6, math.floor(ready)))
-        local rc = R.RuneColours()
+        local rc = R.RuneColours and R.RuneColours()      -- (T-536) Res_Runes.lua loads for a Death Knight only
         local k = 0
         for i = 1, 6 do
             local seg = o.segs[i]

@@ -35,6 +35,10 @@ Render\Bars.lua
 Features\Resources.lua
 Features\DoomWinds.lua
 Features\Dominion.lua
+Features\Res_Souls.lua
+Features\Res_DoomBar.lua
+Features\Res_Runes.lua
+Features\Res_Salvo.lua
 Features\Castbars.lua
 # Data the options and the core share (no frames)
 UI\Looks.lua

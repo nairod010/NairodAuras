@@ -513,6 +513,7 @@ local function SalvoDebug(P_)
     if not R.HasSalvo() then return end
     local V = R.DebugView()
     local SV = V.salvo
+    if not SV then return end            -- (T-536) not a mage: Features/Res_Salvo.lua is not loaded
     local e = V.tint.salvo and V.tint.salvo[1]
     local state = "no entry (bar off)"
     if e then
