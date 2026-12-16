@@ -3288,13 +3288,23 @@ end
 
 local ev = CreateFrame("Frame")
 local layoutQueued = false
+local function RunQueuedLayout()
+    layoutQueued = false
+    R.Layout()
+end
+-- (T-506) in the first frames of a session (out of combat, not ADDON_LOADED) the layout waits for a LATER frame
+-- than the build's tick (NS.LoadLater, Sources/Container.lua): a C_Timer.After(0) from the login events fires
+-- in that same tick (2.6 ms). Until it ran the bars do not exist (R.Layout makes them), so nothing is unplaced.
+-- Asked again when the timer fires, so one armed inside ADDON_LOADED (R.Init) is deferred too.
+local function TimerLayout()
+    if NS.LoadLater and NS.LoadLater(RunQueuedLayout) then return end
+    RunQueuedLayout()
+end
 local function QueueLayout()
     if layoutQueued then return end
     layoutQueued = true
-    C_Timer.After(0, function()
-        layoutQueued = false
-        R.Layout()
-    end)
+    if NS.LoadLater and NS.LoadLater(RunQueuedLayout) then return end
+    C_Timer.After(0, TimerLayout)
 end
 R.QueueLayout = QueueLayout
 
