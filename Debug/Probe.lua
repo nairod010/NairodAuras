@@ -1866,7 +1866,17 @@ function NS.PerfLoad()
                 b.add, b.rest))
             -- (T-514) the pre-style at ADDON_LOADED (Render/Bars.lua D.PreMake): bars styled then / bars that skipped their widget calls here
             if b.preStyled then
-                print(string.format("     styled at load / skipped in build: %d / %d of %d bars", b.preStyled, b.skipped or 0, b.n))
+                print(string.format("     styled at load / skipped in build: %d / %d of %d bars%s", b.preStyled, b.skipped or 0, b.n,
+                    (b.refreshed or 0) > 0 and (" (" .. b.refreshed .. " styled again before the build: the scale changed)") or ""))
+                -- (T-520) why the others were not skipped
+                local w = b.why
+                if w then
+                    local fields = {}
+                    for name, n in pairs(w.fields) do fields[#fields + 1] = name .. " x" .. n end
+                    table.sort(fields)
+                    print(string.format("     not skipped: no pre-style %d, shortcut already used %d, other group %d, look key differs %d%s",
+                        w.nopre, w.used, w.gid, w.key, #fields > 0 and (" (first differing piece: " .. table.concat(fields, ", ") .. ")") or ""))
+                end
             end
         end
     end
