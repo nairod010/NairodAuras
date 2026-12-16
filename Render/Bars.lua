@@ -2157,7 +2157,8 @@ local function Mark(name)
     end
 end
 local function RlogNew(why)
-    local r = { why = why, cold = (#D.objs + #D.pool) == 0, gt = GetTime(), frame = NS.LoadFrameNo and NS.LoadFrameNo() or 0,
+    -- (T-501) cold = the first build (bar frames may come pre-made from D.pool: "made new" in the split says)
+    local r = { why = why, cold = not D.built and #D.objs == 0, gt = GetTime(), frame = NS.LoadFrameNo and NS.LoadFrameNo() or 0,
         combat = InCombatLockdown() and true or false, sName = {}, sMs = {}, sKB = {} }
     D.rlog[#D.rlog + 1] = r
     return r
@@ -2183,7 +2184,8 @@ local function RlogOpen(why)
         local at
         if type(s) == "string" then
             for loc in s:gmatch("([%w_]+%.lua:%d+)") do
-                if not loc:find("^Bars%.lua") then at = loc break end
+                -- (T-501: the load window's timing wrapper lives in Probe.lua: not a caller either)
+                if not loc:find("^Bars%.lua") and not loc:find("^Probe%.lua") then at = loc break end
             end
         end
         why = (at and at:find("^Talents%.lua") and "talents") or ("other: " .. (at or "?"))
@@ -2434,6 +2436,7 @@ function D.Rebuild()
     -- whether a rebuild would change anything (Core.lua); builtOk below: the body ran without an error
     D.builtSpec, D.builtDb, D.builtOk = NS.SpecKey(), NS.db, false
     for _, gid in ipairs(NS.GroupIDs()) do D.Group(gid) end
+    Mark("group frames")                         -- (T-501) the positions step split: the group frames, then placing
     D.ApplyPositions()      -- before the hold: resource bars hanging from a group need it placed
     Mark("positions")
 
@@ -2593,6 +2596,38 @@ specWaitFrame:SetScript("OnEvent", function(_, event)
     D.rebuildWhy = "spec data ready (" .. event .. ")"
     D.Rebuild()
 end)
+
+-- (T-501) Makes the bar frames (CreateBar: the frame, its textures, font strings, status bar and cooldown, all
+-- plain, hidden) into D.pool at ADDON_LOADED, where the game does not count the time; D.Rebuild takes them from
+-- the pool. How many: the most bars any of this character's class's specs lists in the profile (each list entry
+-- gets one bar object), capped; never more than the saved setup asks for. Only before the first build, out of
+-- combat. Returns how many were made.
+local PREMAKE_MAX = 80
+function D.PreMake()
+    if InCombatLockdown() or D.built or #D.objs > 0 then return 0 end
+    local db = NS.db
+    local specs = type(db) == "table" and rawget(db, "specs")
+    local classID = select(3, UnitClass("player"))
+    if type(specs) ~= "table" or type(classID) ~= "number" then return 0 end
+    local most = 0
+    for tag, sd in pairs(specs) do
+        local n = tonumber(tag)
+        if n and math.floor(n / 10) == classID and type(sd) == "table" then
+            local bars = rawget(sd, "bars")
+            if type(bars) == "table" and #bars > most then most = #bars end
+        end
+    end
+    if most > PREMAKE_MAX then most = PREMAKE_MAX end
+    local made = 0
+    for _ = #D.pool + 1, most do
+        local o = CreateBar()
+        o.f:Hide()                               -- (shown by Bar:Bind)
+        D.pool[#D.pool + 1] = o
+        made = made + 1
+    end
+    D.premade = made
+    return made
+end
 
 function D.Init()
     D.ready = true

@@ -75,6 +75,8 @@ function P.ColdLines(print)
             print(string.format("  after the slices' adds: StyleAll %.1f ms %+.0f KB in total (avg %.2f ms %+.1f KB, worst %.2f ms), placement %.1f ms %+.0f KB in total",
                 S.styleMs, S.styleKB or 0, S.styleMs / S.slices, (S.styleKB or 0) / S.slices, S.styleWorst or 0, S.placeMs or 0, S.placeKB or 0))
         end
+        -- (T-501) frames with a long elapsed (a reload's catch-up frame) that ran no slice
+        if (S.skipped or 0) > 0 then print(string.format("  catch-up frames that ran no slice: %d", S.skipped)) end
     end
 end
 
@@ -1843,5 +1845,112 @@ function NS.PerfLoad()
     -- (T-493) the containers' build cost and the staged group adds (slices, worst slice)
     local okC, errC = pcall(P.ColdLines, print)
     if not okC then NS.Error("perf load container lines", errC) end
+    -- (T-501) what of ours ran between two OnUpdates of the load window, next to the profiler's LastTime
+    local okA, errA = pcall(P.LoadFrameLines, print, LT)
+    if not okA then NS.Error("perf load frame lines", errA) end
+end
+
+----------------------------------------------------------------------------
+-- (T-501) Load-window attribution. From the end of ADDON_LOADED until the load window closes (Core.lua: 3 s of
+-- real time after the login / reload PLAYER_ENTERING_WORLD), the AREAS above plus the load's own entry points
+-- (rebuild, positions, timers' targets) are swapped for timed wrappers that only add up debugprofilestop ms per
+-- key (inclusive: a nested area counts in both). Every pending NS.wakes callback is timed too. Core's window
+-- frame calls LoadAttribSample once per OnUpdate: the keys that grew since the last sample (top 4, over 0.3 ms)
+-- and the staged slices' counters (Container.lua K.stage) become that frame's line. Stop puts every original
+-- back that is still ours (a wrapper left in place, e.g. under /mab perf start's own, only passes through).
+----------------------------------------------------------------------------
+local LOAD_EXTRA = {
+    { "Display.Rebuild", function() return NS.Display end, "Rebuild" },
+    { "Display.ApplyPositions", function() return NS.Display end, "ApplyPositions" },
+    { "Display.StyleAll", function() return NS.Display end, "StyleAll" },
+    { "Display.RefreshIcons", function() return NS.Display end, "RefreshIcons" },
+    { "Display.UpdatePreview", function() return NS.Display end, "UpdatePreview" },
+    { "Containers.RunPending", function() return NS.Containers end, "RunPending" },
+    { "Containers.CheckNames", function() return NS.Containers end, "CheckNames" },
+    { "Containers.StageFlush", function() return NS.Containers end, "StageFlush" },
+    { "Resources.ApplyPositions", function() return NS.Resources end, "ApplyPositions" },
+    { "Castbars.Layout", function() return NS.Castbars end, "Layout" },
+    { "Talents.Scan", function() return NS.Talents end, "Scan" },
+    { "Catalog.Dirty", function() return NS.Catalog end, "Dirty" },
+    { "NS.GuideWatch", function() return NS end, "GuideWatch" },
+    { "NS.Fire", function() return NS end, "Fire" },
+}
+local LW = { on = false, acc = {}, last = {}, swapped = {}, stage = { slice = 0, style = 0, place = 0 } }
+local function LWWrap(tbl, name, label)
+    local orig = type(tbl) == "table" and rawget(tbl, name)
+    if type(orig) ~= "function" then return end
+    LW.acc[label] = LW.acc[label] or 0
+    local function after(t0, ...)
+        LW.acc[label] = LW.acc[label] + (dps() - t0)
+        return ...
+    end
+    local w = function(...)
+        if not LW.on then return orig(...) end
+        return after(dps(), orig(...))
+    end
+    tbl[name] = w
+    LW.swapped[#LW.swapped + 1] = { tbl, name, orig, w }
+end
+function NS.LoadAttribStart()
+    if LW.on or not dps then return end
+    LW.on = true
+    for _, a in ipairs(AREAS) do
+        local ok, tbl = pcall(a[3])
+        if ok then LWWrap(tbl, a[4], a[2]) end
+    end
+    for _, a in ipairs(LOAD_EXTRA) do
+        local ok, tbl = pcall(a[2])
+        if ok then LWWrap(tbl, a[3], a[1]) end
+    end
+    for _, w in ipairs(NS.wakes or {}) do LWWrap(w, "fn", "wake " .. tostring(w.name)) end
+end
+function NS.LoadAttribStop()
+    LW.on = false
+    for i = #LW.swapped, 1, -1 do
+        local s = LW.swapped[i]
+        if rawget(s[1], s[2]) == s[4] then s[1][s[2]] = s[3] end
+        LW.swapped[i] = nil
+    end
+end
+-- one OnUpdate's line: what grew since the last call (top 4 over 0.3 ms) and the staged slices' share
+function NS.LoadAttribSample()
+    if not LW.on then return false end
+    local top = {}
+    for label, v in pairs(LW.acc) do
+        local d = v - (LW.last[label] or 0)
+        LW.last[label] = v
+        if d >= 0.3 then top[#top + 1] = { label, d } end
+    end
+    local S = NS.Containers and NS.Containers.stage
+    if type(S) == "table" then
+        local st = LW.stage
+        local a, b, c = S.sliceMs or 0, S.styleMs or 0, S.placeMs or 0
+        if a - st.slice >= 0.3 then top[#top + 1] = { "staged adds", a - st.slice } end
+        if b - st.style >= 0.3 then top[#top + 1] = { "staged StyleAll", b - st.style } end
+        if c - st.place >= 0.3 then top[#top + 1] = { "staged placement", c - st.place } end
+        st.slice, st.style, st.place = a, b, c
+    end
+    if #top == 0 then return false end
+    table.sort(top, function(x, y) return x[2] > y[2] end)
+    local parts = {}
+    for i = 1, math.min(4, #top) do parts[i] = string.format("%s %.1f", top[i][1], top[i][2]) end
+    return table.concat(parts, ", ")
+end
+-- the frames worth a line: LastTime over 5 ms or ours over 1 ms (the first 40 samples)
+function P.LoadFrameLines(print, LT)
+    if not (LT and LT.fn and LT.fn > 0 and LT.fWall) then return end
+    print("load frames (per OnUpdate of the window: the profiler's LastTime for that frame; wall ms and GetTime since the OnUpdate before; ours = timed areas that grew since then, ms, inclusive):")
+    local shown = 0
+    for k = 1, LT.fn do
+        local last, top = LT.fLast[k], LT.fTop[k]
+        if (last and last > 5) or top then
+            print(string.format("  frame %d: LastTime %s | wall %+.0f ms, GetTime %+.2f s%s | ours: %s", k,
+                last and string.format("%.1f ms", last) or "?", k > 1 and (LT.fWall[k] - LT.fWall[k - 1]) or 0,
+                k > 1 and (LT.fT[k] - LT.fT[k - 1]) or 0, (LT.fEl[k] and LT.fEl[k] > 0.1) and string.format(" (elapsed %.2f s)", LT.fEl[k]) or "",
+                top or "-"))
+            shown = shown + 1
+            if shown >= 40 then break end
+        end
+    end
 end
 if NS.LoadMark then NS.LoadMark("core files end (Probe.lua)") end
