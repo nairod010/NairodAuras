@@ -68,6 +68,8 @@ end
 
 -- a plain string write into the saved table, out of combat only (a build in combat saves at the next one)
 function NS.SaveLastSpec(key)
+    -- (T-550) the session's own note first, in combat too (Core.lua's logout sweep keeps this spec's list live)
+    if NS.NoteSpecPlayed then NS.NoteSpecPlayed(key) end
     if InCombatLockdown() or type(key) ~= "string" then return end
     local a = NS.acct
     if type(a) ~= "table" or type(a.lastSpec) ~= "table" or not NS.charKey then return end

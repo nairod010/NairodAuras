@@ -577,7 +577,9 @@ local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMed
     lastScale = true,
     -- T-537 (design T-528): 1 once the account's migration session ended; the profiles not in use, packed
     -- ({ [name] = { s, users, v[, staged] } }); packed strings set aside by the conflict rule ({ [name] = { s, at } })
-    packVersion = true, packedProfiles = true, packedKept = true }
+    packVersion = true, packedProfiles = true, packedKept = true,
+    -- T-550: one plain line, what the last logout's spec sweep did (shown by /mab perf mem; nothing decides on it)
+    packLastLogout = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
@@ -825,8 +827,10 @@ end
 
 -- Pack one spec bar list of profile p (string keys only). Same staged / promote / active rule as profiles; an
 -- active slot that failed to read is never packed over (§4.2).
+-- (T-550) second return: what happened, for the logout report (packed / staged / already packed / unreadable /
+-- no list / empty / refused)
 local function PackSpec(p, k)
-    if type(k) ~= "string" then return false end
+    if type(k) ~= "string" then return false, "refused" end
     local specs = rawget(p, "specs")
     local spec = type(specs) == "table" and rawget(specs, k)
     local bars = type(spec) == "table" and rawget(spec, "bars")
@@ -847,21 +851,22 @@ local function PackSpec(p, k)
             else
                 spec.bars = nil                            -- the empty stand-in: the save stays as it was
             end
+            return false, "unreadable"
         end
-        return false
+        return false, "already packed"
     end
     if type(bars) ~= "table" then
         if type(slot) == "table" then slot.staged = nil end   -- a copy whose list is gone: it is the data now
-        return false
+        return false, "no list"
     end
     if next(bars) == nil then
         if type(slot) == "table" then ps[k] = nil end      -- nothing to keep a copy of
-        return false
+        return false, "empty"
     end
     local s, why = NS.PackVerified(bars)
     if not s then
         PackError("spec " .. k, why)
-        return false
+        return false, "refused"
     end
     if type(ps) ~= "table" then
         ps = {}
@@ -869,21 +874,131 @@ local function PackSpec(p, k)
     end
     if type(slot) == "table" then
         slot.s, slot.n, slot.v = s, #bars, p.version
-        if stagedNow[slot] then return true end
+        if stagedNow[slot] then return true, "staged" end
         slot.staged = nil
         spec.bars = nil
-        return true
+        return true, "packed"
     end
     slot = { s = s, n = #bars, v = p.version }
     if migrating then
         slot.staged = true
         stagedNow[slot] = true
         ps[k] = slot
-        return true
+        return true, "staged"
     end
     ps[k] = slot
     spec.bars = nil
-    return true
+    return true, "packed"
+end
+
+-- (T-550) The specs this session built with the game's spec data initialized (Data.lua's NS.SaveLastSpec notes each,
+-- also in combat). Session only. The logout keeps these lists live, plus the predicted one (LastSpec), the spec the
+-- last build ran for, and the game's spec of the moment when its data is initialized then; it packs the others. With
+-- no spec known this session (no initialized build, data not initialized now) it packs no spec list.
+local playedSpecs = {}
+function NS.NoteSpecPlayed(key)
+    if type(key) == "string" then playedSpecs[key] = true end
+end
+
+local function SpecKeep()
+    local keep, names = {}, {}
+    local function Add(k, why)
+        if type(k) == "string" and not keep[k] then
+            keep[k] = why
+            names[#names + 1] = k .. " " .. why
+        end
+    end
+    local known = next(playedSpecs) ~= nil
+    for k in pairs(playedSpecs) do Add(k, "played") end
+    local initNow = NS.SpecInitialized and NS.SpecInitialized() and NS.SpecReady and NS.SpecReady()
+    if initNow then
+        local okK, key = pcall(NS.SpecKey)
+        if okK then
+            Add(key, "current")
+            known = true
+        end
+    end
+    local D = NS.Display
+    if type(D) == "table" then Add(rawget(D, "builtSpec"), "built") end
+    Add(NS.LastSpec and NS.LastSpec(), "predicted")
+    table.sort(names)
+    return keep, known, initNow and true or false, names
+end
+
+-- Every spec key of profile p (live lists and packed slots), sorted.
+local function SpecKeys(p)
+    local keys, seen = {}, {}
+    for _, src in ipairs({ rawget(p, "specs"), rawget(p, "packedSpecs") }) do
+        if type(src) == "table" then
+            for k in pairs(src) do
+                if not seen[k] then
+                    seen[k] = true
+                    keys[#keys + 1] = k
+                end
+            end
+        end
+    end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    return keys
+end
+
+-- The spec part of the logout sweep (doPack) or its dry run (what a logout now would do): one plain line with the
+-- counts by reason. Kept lists drop a staged copy (their live table is the truth) only when packing.
+local function SpecReport(p, doPack)
+    local keep, known, initNow, names = SpecKeep()
+    local head = (doPack and "logout" or "a logout now") .. ": spec data " .. (initNow and "initialized" or "NOT initialized")
+    if not known then
+        return head .. "; no spec known this session, so no spec list " .. (doPack and "was" or "would be") .. " packed"
+    end
+    local n = { packed = 0, staged = 0, kept = 0, ["already packed"] = 0, empty = 0, ["no list"] = 0, unreadable = 0,
+        refused = 0, error = 0 }
+    local ps = rawget(p, "packedSpecs")
+    for _, k in ipairs(SpecKeys(p)) do
+        if keep[k] then
+            n.kept = n.kept + 1
+            local slot = type(ps) == "table" and rawget(ps, k)
+            if doPack and type(slot) == "table" and rawget(slot, "staged") == true then ps[k] = nil end
+        elseif doPack then
+            local ok, packed, why = pcall(PackSpec, p, k)
+            if not ok then
+                PackError("spec " .. tostring(k), packed)
+                why = "error"
+            end
+            n[why] = (n[why] or 0) + 1
+        else
+            -- the dry run: PackSpec's tests without writing anything
+            local spec = type(rawget(p, "specs")) == "table" and rawget(p.specs, k)
+            local bars = type(spec) == "table" and rawget(spec, "bars")
+            local slot = type(ps) == "table" and rawget(ps, k)
+            local why
+            if type(slot) == "table" and rawget(slot, "staged") ~= true then why = "already packed"
+            elseif type(bars) ~= "table" then why = "no list"
+            elseif next(bars) == nil then why = "empty"
+            else why = migrating and "staged" or "packed" end
+            n[why] = n[why] + 1
+        end
+    end
+    local packed = n.packed + n.staged
+    local parts = {}
+    for _, r in ipairs({ "already packed", "empty", "no list", "unreadable", "refused", "error" }) do
+        if n[r] > 0 then parts[#parts + 1] = r .. " " .. n[r] end
+    end
+    return ("%s; %s %d%s; kept live %d (%s)%s"):format(head, doPack and "packed" or "would pack", packed,
+        n.staged > 0 and (" (" .. n.staged .. " staged)") or "", n.kept, table.concat(names, ", "),
+        #parts > 0 and ("; not packed: " .. table.concat(parts, ", ")) or "")
+end
+
+-- /mab perf mem (Debug/Probe.lua): the last logout's spec sweep (saved, a diagnostic line only: nothing reads it to
+-- decide) and what a logout now would do
+function NS.PackSpecLines()
+    local root = NS.acct
+    local last = type(root) == "table" and rawget(root, "packLastLogout")
+    local now
+    if type(NS.db) == "table" then
+        local ok, rep = pcall(SpecReport, NS.db, false)
+        now = ok and rep or ("the dry run failed: " .. tostring(rep))
+    end
+    return type(last) == "string" and last or "logout: none recorded yet", now or "a logout now: no profile loaded"
 end
 
 -- The sweep: every live profile but the one in use; at logout also this profile's spec lists but the one played
@@ -904,33 +1019,16 @@ local function Sweep(atLogout)
     local P = PackedProfiles()
     local own = P and loadedName ~= nil and rawget(P, loadedName)
     if type(own) == "table" and rawget(own, "staged") == true then P[loadedName] = nil end
-    if atLogout and type(NS.db) == "table" and NS.SpecInitialized and NS.SpecInitialized() then
-        local keep = {}
-        local okK, key = pcall(NS.SpecKey)
-        if okK and key then keep[key] = true end
-        local last = NS.LastSpec and NS.LastSpec()
-        if last then keep[last] = true end
-        local p = NS.db
-        local keys, seen = {}, {}
-        for _, src in ipairs({ rawget(p, "specs"), rawget(p, "packedSpecs") }) do
-            if type(src) == "table" then
-                for k in pairs(src) do
-                    if not seen[k] then
-                        seen[k] = true
-                        keys[#keys + 1] = k
-                    end
-                end
-            end
-        end
-        local ps = rawget(p, "packedSpecs")
-        for _, k in ipairs(keys) do
-            if keep[k] then
-                local slot = type(ps) == "table" and rawget(ps, k)
-                if type(slot) == "table" and rawget(slot, "staged") == true then ps[k] = nil end
-            else
-                local ok, err = pcall(PackSpec, p, k)
-                if not ok then PackError("spec " .. tostring(k), err) end
-            end
+    if atLogout and type(NS.db) == "table" then
+        -- (T-550) the spec lists: decided from what this session knew (SpecKeep), never from the game's spec data
+        -- at PLAYER_LOGOUT (C_SpecializationInfo.IsInitialized() is not true there in game: the T-537 gate on it
+        -- skipped every spec list at every logout)
+        local okR, rep = pcall(SpecReport, NS.db, true)
+        if okR then
+            rawset(root, "packLastLogout", rep)
+        else
+            PackError("spec sweep", rep)
+            rawset(root, "packLastLogout", "logout: the spec sweep failed: " .. tostring(rep))
         end
     end
     if atLogout and migrating then root.packVersion = 1 end
