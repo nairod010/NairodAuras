@@ -1,5 +1,5 @@
 -- Options/GeneralPage: the General page and the Style designer page of the /mab window (and the "My style" section).
--- Owner: Stylist (UI). Load: part Options, after UI\Options\AddPage.lua.
+-- Owner: Stylist (UI). Load: part Options, after UI\Options\ProfilesPage.lua.
 -- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 1). It reads the window as S.win (set in Build) and registers its two builders
 -- in S.pageBuilders; BuildStyleSection has its own local S (NS.Styles), so it reaches the window as O.Shared.win.

@@ -75,6 +75,9 @@ UI\Options\Base.lua
 UI\Options\Tree.lua
 UI\Options\AuraPage.lua
 UI\Options\AddPage.lua
+UI\Options\GroupPages.lua
+UI\Options\CastbarsPage.lua
+UI\Options\ProfilesPage.lua
 UI\Options\GeneralPage.lua
 UI\Options.lua
 UI\Welcome.lua
