@@ -1,5 +1,6 @@
--- NairodCDM: shared media.
---
+-- Files: the lists of the fonts and bar textures that come with the addon (NairodCDM shared media).
+-- Owner: Stylist (Media). Load: core, after Core\Position.lua.
+-- Must not: write MyAuraBarsDB, read auras or call game API (a plain list of names and file names; only a load mark).
 -- Fonts and bar textures that come with the addon. To add your own:
 --   1. Copy the file into Media\Fonts (.ttf / .otf) or Media\Textures (.tga / .blp / .png).
 --   2. Add a line to the matching list below: { "The name shown in menus", "file name" }.

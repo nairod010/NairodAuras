@@ -1,13 +1,13 @@
 -- Options: the /mab window, built on UIKit's flat theme.
---   sidebar: the addon's name, the spec being edited, then a tree of the
---            spec's groups with their auras sorted under Cooldowns / Summons
---            / Debuffs / Buffs (click a group to customise it, an aura to edit
---            it, drag auras to reorder or regroup), + New group / + Add aura,
---            and the Profiles and General pages
+-- Owner: Stylist (UI). Load: part Options, after UI\LookPicker.lua.
+-- Must not: write saved settings except through NS.Set / SetEach / Edit, or call protected API in combat (InCombatLockdown gates).
+-- Layout of the window (build.ps1 -Check flags a direct write of a saved setting in this part):
+--   sidebar: the addon's name, the spec being edited, then a tree of the spec's groups with their auras sorted
+--            under Cooldowns / Summons / Debuffs / Buffs (click a group to customise it, an aura to edit it,
+--            drag auras to reorder or regroup), + New group / + Add aura, and the Profiles and General pages
 --   header : the page's title and a line about it, the settings search
---   pages  : group (Layout / Appearance / Text / Effects), aura (General /
---            Load / Stacks & effects / Look), both under a live preview;
---            Add aura, Profiles, General
+--   pages  : group (Layout / Appearance / Text / Effects), aura (General / Load / Stacks & effects / Look), both
+--            under a live preview; Add aura, Profiles, General
 --   footer : Unlock / Lock, Close
 local ADDON, NS = ...
 

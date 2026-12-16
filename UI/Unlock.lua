@@ -1,4 +1,6 @@
--- Unlock: moving the groups on screen.
+-- Unlock: the mover window for moving the groups on screen (the position half is Core/Position.lua).
+-- Owner: Stylist (UI). Load: part Options, after UI\UIKit.lua.
+-- Must not: write MyAuraBarsDB directly (places go through NS.Set / the position registry) or move groups in combat (it pauses).
 --   toolbar : Exit, grid (on / dim / off) and its size, snapping, dark
 --             backdrop, coordinates, Lock & save
 --   grid    : lines over the whole screen, brighter through its centre

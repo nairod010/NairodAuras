@@ -1,4 +1,6 @@
 -- Styles ("My Style", T-267): a whole setup, kept account-wide, that a new build starts from.
+-- Owner: Stylist (UI). Load: core, after UI\Looks.lua.
+-- Must not: write MyAuraBarsDB directly, change what is on screen when a style is saved or deleted, or write in combat.
 -- A style is a plain table with NO spell ids: how the Cooldown Manager's lists (Essential, Utility,
 -- Buffs, Tracked bars) look and where they sit, plus the resource, cast and GCD bars and the
 -- text / glow / pandemic looks. It is a snapshot: saving, changing or deleting a style moves

@@ -1,8 +1,8 @@
--- Layouts: the default layout built from the Cooldown Manager's lists. Shared
--- by the Add an aura page and the welcome window. It knows nothing of the
--- options window (no selection, no messages, no refresh): the caller does
--- those with what these functions return.
---   NS.Layouts.LISTS             { { key, name }, ... } in build order
+-- Layouts: the default layout built from the Cooldown Manager's lists, shared by the Add an aura page and the welcome window.
+-- Owner: Stylist (UI). Load: core, after UI\Styles.lua (the build half is UI\LayoutsBuild.lua, setup part).
+-- Must not: write MyAuraBarsDB directly, run protected calls in combat, or know the options window (no selection,
+-- no messages, no refresh: the caller does those with what these functions return).
+--   NS.Layouts.LISTS            { { key, name }, ... } in build order
 --   NS.Layouts.Entries(key)      the list the Manager has (and where it comes
 --                                from), or nil and the reason
 --   NS.Layouts.Make(key, name, chosen, tag, opts)  one group; returns its id

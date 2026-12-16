@@ -1,5 +1,6 @@
--- Looks: the look data only - six ready-made looks (Clean, Crisp, Soft, Minimal, Big & clear,
--- Compact), four of them hidden - that the presets of UI/Styles.lua and the cards read.
+-- Looks: the look data only - six ready-made looks (Clean, Crisp, Soft, Minimal, Big & clear, Compact), four hidden.
+-- Owner: Stylist (UI). Load: core, after Features\Castbars.lua.
+-- Must not: write MyAuraBarsDB, change anything on screen or hold saved data (it is data that UI/Styles.lua and the cards read).
 -- Applying a setup is UI/Styles.lua; the size maths is Core/Scale.lua (NS.Looks.<name> is
 -- kept as an alias of each helper). A look is only a set of values copied onto the styles:
 -- no saved data holds a look's id, so removing one (Classic and Neon went) leaves

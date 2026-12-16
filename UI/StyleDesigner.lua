@@ -1,8 +1,8 @@
--- StyleDesigner (T-277, My Style c1): the widget that edits a My Style (UI/Styles.lua) with a live
--- preview. Hosted by the Options window's "Style designer" page; the welcome window can host it
--- later (opts.compact). It keeps a WORKING COPY of a style and never writes the profile or a saved
--- style until Save / Save as (NS.Styles.Save), or applies the copy to a spec (NS.Styles.Apply, with
--- Undo). Nothing is saved by the widget itself and no group is touched while you edit.
+-- StyleDesigner: the widget that edits a My Style (UI/Styles.lua) with a live preview (T-277, My Style c1).
+-- Owner: Stylist (UI). Load: part Options, after UI\Preview.lua.
+-- Must not: write the profile or a saved style before Save / Save as (NS.Styles.Save) or Apply, or touch a group while you edit.
+-- Hosted by the Options window's "Style designer" page; the welcome window can host it later (opts.compact). It keeps a
+-- WORKING COPY of a style; Apply puts the copy on a spec (NS.Styles.Apply, with Undo). The widget itself saves nothing.
 --
 --   local d = NS.StyleDesigner.New(parent, opts)
 --     opts.width    the widget's width (default 790)

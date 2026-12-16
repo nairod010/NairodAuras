@@ -1,4 +1,7 @@
--- UIKit: the options window's look. A deep slate theme with one accent
+-- UIKit: the options window's look and the widgets its pages are built from (UI.*).
+-- Owner: Stylist (UI). Load: part Options, after UI\Samples.lua.
+-- Must not: write MyAuraBarsDB, call protected API in combat, or know any page's settings.
+-- A deep slate theme with one accent
 -- colour: surfaces, lines and text are white at some alpha, so they sit on
 -- any shade of the background. The widgets the pages are built from:
 -- buttons, animated pill toggles, thin sliders with a value box, flat

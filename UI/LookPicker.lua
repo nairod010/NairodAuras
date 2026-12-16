@@ -1,5 +1,7 @@
--- LookPicker (T-306: style cards): a grid of cards shared by the General page (and, from d2, the welcome
--- window's first step). A card is a STYLE (UI/Styles.lua): the two presets Clean and Compact, then the saved
+-- LookPicker: a grid of style cards shared by the General page and the welcome window's first step (T-306).
+-- Owner: Stylist (UI). Load: part Options, after UI\StyleDesigner.lua.
+-- Must not: save anything or need a group (it only draws and reports the selection), or read the spells in combat.
+-- A card is a STYLE (UI/Styles.lua): the two presets Clean and Compact, then the saved
 -- styles by name, and (opts.own) a "Keep my own look" card drawn from the player's current setup
 -- (NS.Styles.Capture). Each card draws its style live (NS.Preview.NewCard) as a small copy of the standard
 -- layout (buff icons, resource bar, main icons, utility icons) with the same real spells of your spec on

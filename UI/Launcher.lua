@@ -1,4 +1,6 @@
 -- Launcher: the ways to reach the options window quickly.
+-- Owner: Stylist (UI). Load: core, after UI\Layouts.lua.
+-- Must not: call protected API, or do in combat anything /mab does not do (see below).
 --   * a round button on the Minimap ring (left-click: options, right-click:
 --     unlock mode, drag: move it round the ring)
 --   * an entry in the minimap's addon drop-down (AddonCompartmentFrame:RegisterAddon)
