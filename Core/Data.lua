@@ -56,6 +56,24 @@ local function Key(tag)
 end
 NS.SpecKey = Key
 
+-- (T-514) The spec key (NS.SpecKey) of this character's last build that ran with the game's spec data
+-- initialized, kept per character in the account table (NS.acct.lastSpec[charKey]: never in a profile, which
+-- characters share). Only a guess for the next login's pre-make (D.PreMake); nothing reads it as the truth.
+function NS.LastSpec()
+    local a = NS.acct
+    local t = type(a) == "table" and a.lastSpec
+    local k = type(t) == "table" and NS.charKey and t[NS.charKey]
+    return type(k) == "string" and k or nil
+end
+
+-- a plain string write into the saved table, out of combat only (a build in combat saves at the next one)
+function NS.SaveLastSpec(key)
+    if InCombatLockdown() or type(key) ~= "string" then return end
+    local a = NS.acct
+    if type(a) ~= "table" or type(a.lastSpec) ~= "table" or not NS.charKey then return end
+    if a.lastSpec[NS.charKey] ~= key then a.lastSpec[NS.charKey] = key end
+end
+
 function NS.IsCurrentSpec(tag) return Key(tag) == Key() end
 
 local function ClassKey(tag)

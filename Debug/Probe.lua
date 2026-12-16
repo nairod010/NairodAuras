@@ -1841,6 +1841,10 @@ function NS.PerfLoad()
             print(string.format("     bind bars, %d bars (%d made new): make %.1f ms, icon %.1f, style %.1f (look %.1f, timers %.1f), idle %.1f, load test %.1f%s, source add %.1f, rest %.1f ms",
                 b.n, b.made, b.create, b.icon, b.style, b.look, b.cache, b.idle, b.load, b.scan and " (talent scan in it)" or "",
                 b.add, b.rest))
+            -- (T-514) the pre-style at ADDON_LOADED (Render/Bars.lua D.PreMake): bars styled then / bars that skipped their widget calls here
+            if b.preStyled then
+                print(string.format("     styled at load / skipped in build: %d / %d of %d bars", b.preStyled, b.skipped or 0, b.n))
+            end
         end
     end
     -- (T-493) the containers' build cost and the staged group adds (slices, worst slice)
