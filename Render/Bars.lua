@@ -2799,7 +2799,16 @@ function D.Rebuild()
     -- (T-514) the spec this build ran for, when the game's spec data was initialized: the next login's pre-make guess
     if ok and D.builtSpecInit then
         NS.SaveLastSpec(D.builtSpec)
-        NS.SaveLastScale()                       -- (T-522) the screen scale this build ran under: the next login's pre-style guess
+        -- (T-522) the screen scale this build ran under: the next login's pre-style guess. (T-566) Only the session's
+        -- first initialized build saves it (the load build, the one the pre-styled bars are made for): a later
+        -- build or PEW + 3 s may see another addon's later scale, which the next load's build does not see yet.
+        if not D.scaleSaved then
+            local sv = NS.SaveLastScale()
+            if sv then
+                D.scaleSaved = true
+                if NS.LoadMark then NS.LoadMark(("screen scale saved for the next load: %.4f (at this build)"):format(sv)) end
+            end
+        end
     end
     Mark("final layout")
     -- (T-488, L1) the rest of the load fingerprint (Core.lua LoadBuildValid), only until the login / reload

@@ -98,7 +98,12 @@ function NS.LastScale()
     return nil
 end
 
--- plain numbers into the saved table, out of combat only (a build in combat saves at the next one)
+-- plain numbers into the saved table, out of combat only (a build in combat saves at the next one).
+-- Returns the saved ui scale (a plain number) when it stored it, else nil.
+-- (T-566) Called by the session's first initialized build only (Render/Bars.lua): the guess is for the pre-style,
+-- which must match the scale the LOAD build sees. That can differ from the session's later scale: build Z saw 0.64
+-- at the build while 0.5333 (another addon's pixel-perfect scale, set later without a scale event) was what a save
+-- at PEW + 3 s stored, so every load predicted 0.5333 and styled 26 bars again at the build.
 function NS.SaveLastScale()
     if InCombatLockdown() then return end
     local a = NS.acct
@@ -111,6 +116,7 @@ function NS.SaveLastScale()
     elseif e.ui ~= ui or e.k ~= k then
         e.ui, e.k = ui, k
     end
+    return ui
 end
 
 -- while set (only during the ADDON_LOADED pre-style), NS.PixelSize answers for this UIParent scale and pixel factor
