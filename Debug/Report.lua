@@ -402,6 +402,15 @@ local function CooldownLines(print)
         if type(id) == "number" then
             local ok, line = pcall(ProbeLine, bar, id)
             print(ok and line or ("spell " .. tostring(id) .. ": error"))
+            -- (T-544) when the bar's object was last renewed and by which pass (our own GetTime / string), and how its
+            -- text is drawn: compare "baseLeft" above with the action button; a feed older than ~2 s while the bar runs
+            -- means the refeed is not reaching it. Only our own plain fields (no secret): bar.cdFeedAt, cdFeedWhy,
+            -- textMode, textPath, ratePlain, and the C.causes counter (nil on an older core)
+            local fa = bar.cdFeedAt
+            print(("    last fresh object: %s by '%s'; text %s via %s, plain rate %s; refeed passes %d"):format(
+                fa and ("%.1f s ago"):format(GetTime() - fa) or "never", tostring(bar.cdFeedWhy or "-"),
+                tostring(bar.textMode or "-"), tostring(bar.textPath or "-"), tostring(bar.ratePlain or "-"),
+                C.causes and C.causes.refeed or 0))
             if not ok then NS.Error("cooldown answers debug", line) end
         end
     end

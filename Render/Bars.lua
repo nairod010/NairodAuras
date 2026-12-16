@@ -448,8 +448,12 @@ function Bar:Tick()
         if due then NS.SetTimeText(self.time, self.tFmt, (c.length - done) / k) end
     elseif c.kind == "object" and due then
         -- (T-489) RealTime explicitly: `lv = left / k` below needs real seconds whatever the default is
+        -- (T-545) a cooldown feed with the rate option on asks for BaseTime (= real left / modRate, the action button's
+        -- number) instead: this path writes the text when the game's own binding is not drawing it, and in combat the
+        -- left is secret, so it can't be divided here: BaseTime hands the game's own number straight to the text
         local EM = Enum.DurationTimeModifier
-        local ok, left = pcall(c.obj.GetRemainingDuration, c.obj, EM and EM.RealTime)
+        local inBase = c.cdFeed == true and EM ~= nil and EM.BaseTime ~= nil and RateOn()
+        local ok, left = pcall(c.obj.GetRemainingDuration, c.obj, EM and (inBase and EM.BaseTime or EM.RealTime))
         if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
             self.nextWork = HUGE
             self:FeedIdle()
@@ -464,8 +468,8 @@ function Bar:Tick()
         -- be, so when the plain times are there they write the text instead (scaled), else it is real time.
         local step
         local lv                                 -- the readable left, scaled
-        if ok and Readable(left) and type(left) == "number" then lv = left / k end
-        local plainOnly = k ~= 1 and not lv and c.start and c.length
+        if ok and Readable(left) and type(left) == "number" then lv = inBase and left or left / k end
+        local plainOnly = k ~= 1 and not lv and c.start and c.length and not inBase
         if lv then
             step = TextStep(self.tFmt, lv) * k
         elseif c.start and c.length then
