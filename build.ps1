@@ -18,6 +18,16 @@
                                           (_xptr_\Interface\AddOns), replacing the folders there
     .\build.ps1 -Install xptr -GameRoot "D:\Games\World of Warcraft"
                                           the same, for a game installed elsewhere
+    .\build.ps1 -Release                  a release package: the plain version (see below)
+
+  Build name (T-580): a test build stamps "## Version: <version>-<git short SHA>" into
+  the four packed .tocs (plus "-dirty" when a shipped file has uncommitted changes)
+  and names the zip the same way, so two test zips never overwrite each other and a
+  pasted /mab debug names its build. -Release keeps the plain version in the .tocs
+  and the zip name, and stops when a shipped file has uncommitted changes. The
+  repo's own .toc is never rewritten: ## Version there stays the one version.
+  Every packed .toc also gets the root .toc's ## Category (the AddOns list's tree
+  node, Blizzard_AddOnList/AddonList.lua).
 
   -Install takes only the names in $installTargets (today: xptr; retail is to be
   added later as one more entry). Any other name stops the script before it
@@ -79,7 +89,8 @@ param(
     [string]$Toc = '',
     [string]$GameRoot = '',
     [switch]$SkipLint,
-    [switch]$UpdateLintBaseline
+    [switch]$UpdateLintBaseline,
+    [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
@@ -776,6 +787,36 @@ if ($Check) { exit 0 }
 
 # ---------------------------------------------------------------- 3. build into --Build\
 
+# the build name (T-580): <version>-<git short SHA>[-dirty] for a test build, the plain version for -Release
+$buildVersion = $version
+$shipPaths = @(@($listedPath.Values | ForEach-Object { $_.Replace('\', '/') }) + @((Rel $Toc).Replace('\', '/'), 'Media'))
+$git = Get-Command 'git' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$sha = $null; $dirty = $null
+if ($git) {
+    $ErrorActionPreference = 'Continue'
+    $sha = "$(& $git.Source -C $src rev-parse --short HEAD 2>$null | Select-Object -First 1)".Trim()
+    if ($LASTEXITCODE -ne 0) { $sha = $null }
+    if ($sha) { $dirty = @(& $git.Source -C $src status --porcelain -- @shipPaths 2>$null).Count -gt 0 }
+    $ErrorActionPreference = 'Stop'
+}
+if ($Release) {
+    if ($dirty) {
+        Write-Host "-Release refused: a shipped file has uncommitted changes (git status). Commit first; nothing was built." -ForegroundColor Red
+        exit 1
+    }
+    if (-not $sha) { Write-Host "  warning: no git here, so -Release can't tell if shipped files changed" -ForegroundColor Yellow }
+    Write-Host "Release build: version $buildVersion"
+} elseif ($sha) {
+    $buildVersion = "$version-$sha"
+    if ($dirty) { $buildVersion += '-dirty' }
+    Write-Host "Test build: version $buildVersion (-Release for the plain $version)"
+} else {
+    $buildVersion = "$version-local"
+    Write-Host "  warning: no git commit found, test build named $buildVersion" -ForegroundColor Yellow
+}
+$category = $header['Category']
+if (-not $category) { Write-Host "  warning: no ## Category in $(Split-Path $Toc -Leaf): the packed .tocs get none" -ForegroundColor Yellow }
+
 $err = Remove-TreeSafe $buildDir
 if ($err) { Write-Host "Can't clear --Build: $err" -ForegroundColor Red; exit 1 }
 New-Item -ItemType Directory -Path $buildDir | Out-Null
@@ -804,7 +845,9 @@ foreach ($f in $all) {
     Copy-Into $name $r
     $coreCount++
 }
-[IO.File]::WriteAllText((Join-Path (Join-Path $buildDir $name) "$name.toc"), (($coreOut -join "`r`n") + "`r`n"), $utf8)
+# the core .toc: the root .toc's core lines, with the build name in ## Version (the root .toc itself is not touched)
+$coreToc = @($coreOut | ForEach-Object { if ($_ -match '^\s*##\s*Version\s*:') { "## Version: $buildVersion" } else { $_ } })
+[IO.File]::WriteAllText((Join-Path (Join-Path $buildDir $name) "$name.toc"), (($coreToc -join "`r`n") + "`r`n"), $utf8)
 $coreCount++
 $built = @($name)
 Write-Host "Built $name ($coreCount files)" -ForegroundColor Green
@@ -817,7 +860,8 @@ foreach ($m in $modules.Keys) {
     if ($header['Interface']) { $out.Add("## Interface: $($header['Interface'])") }
     $out.Add("## Title: $title $m")
     $out.Add("## Notes: The $m part of $name; loads when it is needed.")
-    $out.Add("## Version: $version")
+    $out.Add("## Version: $buildVersion")
+    if ($category) { $out.Add("## Category: $category") }
     $out.Add("## Dependencies: $name")
     if ($mod.lod) { $out.Add('## LoadOnDemand: 1') }
     $out.Add("## Group: $name")
@@ -834,7 +878,7 @@ foreach ($m in $modules.Keys) {
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
-$zipPath = Join-Path (Resolve-Path -LiteralPath $OutDir).Path "$name-$version.zip"
+$zipPath = Join-Path (Resolve-Path -LiteralPath $OutDir).Path "$name-$buildVersion.zip"
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 $zipFiles = Get-TreeFiles $buildDir @()
 $zip = [System.IO.Compression.ZipFile]::Open($zipPath, 'Create')
