@@ -490,19 +490,9 @@ function DW.IsActive() return active end
 -- /mab debug
 ----------------------------------------------------------------------------
 
-function DW.DebugLines(P)
-    if not active then return end
-    local v = DW.Get()
-    if rule == "deck" then
-        P(("Doom Winds: rule deck, %s, build %d, stacks spent %d, procs %d, cards left %d, procs left %d"):format(
-            sure and "sure" or "not sure", toc, totalSpent, totalProcs, v.count, v.procsLeft))
-    else
-        P(("Doom Winds: rule since, %s, build %d, stacks spent %d, procs %d, since the last proc %d"):format(
-            sure and "sure" or "not sure", toc, totalSpent, totalProcs, v.count))
-    end
-    for i = ringN, 1, -1 do
-        local r = ring[(ringPos - i) % RING + 1]
-        P(("  signal: %d stacks since the one before, %s s since it, %s s after the spend: %s"):format(
-            r.stacks, r.secs and ("%.1f"):format(r.secs) or "-", r.after and ("%.2f"):format(r.after) or "-", r.verdict))
-    end
+-- (T-534) the lines themselves are in Debug/Report.lua (diagnostics part); this gives them the numbers, read only
+-- (the ring is the live table; slots 1..ringN were written, the last one at ringPos)
+function DW.DebugView()
+    return { active = active, rule = rule, sure = sure, toc = toc, totalSpent = totalSpent, totalProcs = totalProcs,
+        ring = ring, ringN = ringN, ringPos = ringPos, RING = RING }
 end

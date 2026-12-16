@@ -54,6 +54,7 @@ UI\LayoutsBuild.lua
 # Diagnostics (/mab perf, debug, probe, docs): its own addon in a build (LoadOnDemand)
 #@module Diag
 Debug\Probe.lua
+Debug\Report.lua
 #@end
 # The options window: its own addon in a build (LoadOnDemand), the last files here
 #@module Options

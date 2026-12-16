@@ -477,18 +477,12 @@ function D.IsActive() return active end
 -- /mab debug
 ----------------------------------------------------------------------------
 
-function D.DebugLines(P)
-    if not active then return end
+-- (T-534) the lines themselves are in Debug/Report.lua (diagnostics part); this gives them the numbers, read only
+-- (all plain: our own clock and counts; the ring is the live table, slots 1..ringN were written, the last at ringPos)
+function D.DebugView()
+    if not active then return { active = false } end
     local pl, dl = Lengths()
-    local now = GetTime()
-    P(("Dominion of Argus: talent ranks %d / %d / %d, portal %d s, demon %d s, %s, demons %d, summoned %d, counter %d, portal %s"):format(
-        Rank(CFG.talent), Rank(CFG.portalTalent), Rank(CFG.demonTalent), pl, dl, sure and "sure" or "not sure", nd, total, counter,
-        portalEnd and ("%.1f s left"):format(portalEnd - now) or "closed"))
-    for i = ringN, 1, -1 do
-        local r = ring[(ringPos - i) % RING + 1]
-        local what = r.kind
-        if r.kind == "Hand" then what = ("Hand %d (%d of %d)"):format(r.a, r.b, CFG.casts)
-        elseif r.a then what = what .. " " .. tostring(r.a) end
-        P(("  %s s after the Tyrant: %s"):format(r.since and ("%.1f"):format(r.since) or "-", what))
-    end
+    return { active = true, rank1 = Rank(CFG.talent), rank2 = Rank(CFG.portalTalent), rank3 = Rank(CFG.demonTalent),
+        portalLen = pl, demonLen = dl, sure = sure, nd = nd, total = total, counter = counter, portalEnd = portalEnd,
+        ring = ring, ringN = ringN, ringPos = ringPos, RING = RING, casts = CFG.casts }
 end

@@ -1076,34 +1076,7 @@ function R.RuneColours()
     return out
 end
 
--- /mab debug: what the per-point colours stand on (T-210); lines go to print
-function R.PointsDebug(print)
-    local pt = R.ClassPower()
-    local key = R.ClassKey(pt)
-    if not pt then print("class points: no class resource for this spec") return end
-    local okS, sec = false, nil
-    if issecretvalue then okS, sec = pcall(function() return issecretvalue(UnitPower("player", pt)) end) end
-    local sec2
-    if GetPowerTypeSecrecy then
-        local ok, v = pcall(GetPowerTypeSecrecy, pt)
-        sec2 = ok and tostring(v) or "error"
-    end
-    local mx = UnitPowerMax and UnitPowerMax("player", pt)
-    local pc = PointCfg(key)
-    local nr = 0
-    for _ in ipairs(NormRules(pc, nil)) do nr = nr + 1 end
-    local slots = #(tintEntries.classpt or {})
-    local ch = R.ChargedReadable()
-    local buff = "n/a"
-    if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
-        local ok, a = pcall(C_UnitAuras.GetPlayerAuraBySpellID, 1260269)
-        buff = ok and (a and "visible" or "not up / hidden") or "error"
-    end
-    print(("class points: %s power type %s, UnitPower secret now: %s, secrecy %s, plain max %s"):format(
-        tostring(key), tostring(pt), okS and tostring(sec) or "?", tostring(sec2), tostring(PlainNum(mx) and mx or "secret")))
-    print(("  rules %d, buff slots %d, charged readable: %s, buff 1260269 (Shard Instability): %s"):format(
-        nr, slots, ch == nil and "no API" or tostring(ch), buff))
-end
+-- (T-534) /mab debug's class points lines (T-210) moved to Debug/Report.lua; they read R.DebugView() (end of this file)
 
 -- buff rules: one tint slot per rule (entries kept while their rule stays: see BuildTints)
 local function BuildPointTints(F, buffed, n, m, shown)
@@ -1872,33 +1845,7 @@ function R.SoulsActive(on)
     end
 end
 
--- /mab debug (Probe.lua), only while the bar is on
-function R.SoulsDebug(P)
-    if not soulsOn then return end
-    local D, S = soulsDbg, soulsState
-    local function Counter(state, n)
-        if state == "none" then return "not up" end
-        if state == "present" then return n and ("plain, " .. n) or "SECRET" end
-        if state == "hidden" then return "hidden" end
-        return "unreadable"
-    end
-    -- C_Secrets.GetSpellAuraSecrecy: 0 never secret, 1 always, 2 only sometimes
-    local function Secrecy(id)
-        local f = C_Secrets and C_Secrets.GetSpellAuraSecrecy
-        if not f then return "?" end
-        local ok, v = pcall(f, id)
-        if not ok or issecret(v) or v == nil then return "?" end
-        return tostring(v)
-    end
-    P(("Soul Fragments: auras hidden by the game? (secrecy, 0 never / 2 sometimes) Void Metamorphosis %s, Dark Heart %s, Silence the Whispers %s"):format(
-        Secrecy(SOUL_META), Secrecy(SOUL_DARK), Secrecy(SOUL_WHISP)))
-    P(("Soul Fragments: Dark Heart %s, Silence the Whispers %s; maximum %s / %s (cost); Void Metamorphosis aura %s; showing %s, %s %d / %d"):format(
-        Counter(D.darkState, D.darkN), Counter(D.whispState, D.whispN),
-        D.maxDark and tostring(D.maxDark) or "not plain (last " .. S.max[false] .. ")",
-        D.maxStar and tostring(D.maxStar) or "not plain (last " .. S.max[true] .. ")",
-        D.metaPlain and (D.metaState == "present" and "up" or "not up") or (D.metaState == "hidden" and "hidden" or "not plain"),
-        D.shown, D.sure and "sure" or "not sure (last value)", S.value[S.meta], S.max[S.meta]))
-end
+-- (T-534) /mab debug's Soul Fragments lines moved to Debug/Report.lua; they read R.DebugView() (end of this file)
 
 ----------------------------------------------------------------------------
 -- The Arcane Salvo bar (T-252), Arcane Mage: the stacks of the buff 1242974 as one smooth bar.
@@ -1961,19 +1908,7 @@ local function BuildSalvo(F, c, s, shown)
     tintEntries.salvo = { e }
 end
 
--- /mab debug (Probe.lua): the slot, the cached maximum, and whether the game answers it now
-function R.SalvoDebug(P)
-    if not R.HasSalvo() then return end
-    local e = tintEntries.salvo and tintEntries.salvo[1]
-    local state = "no entry (bar off)"
-    if e then
-        state = e.tint and "slot configured" or "slot not configured yet (waits for out of combat)"
-    end
-    local ok, m = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, SALVO_ID)
-    local now = not ok and "error" or (issecret(m) and "SECRET now" or (type(m) == "number" and ("plain " .. m) or "nil now"))
-    P(("Arcane Salvo: %s; maximum cached %s (%s), game answer %s; text %s"):format(state, tostring(salvoMax or ("fallback " .. SALVO_FALLBACK)),
-        salvoSrc, now, e and e.text or "-"))
-end
+-- (T-534) /mab debug's Arcane Salvo line moved to Debug/Report.lua; it reads R.DebugView() (end of this file)
 
 -- The Dominion of Argus bar (the numbers come from Dominion.lua, all plain; it
 -- calls this once for each change, nothing runs per frame). Each demon's segment
@@ -3013,4 +2948,15 @@ function R.Init()
         })
     end
     QueueLayout()
+end
+
+-- (T-534) read-only view for the /mab debug printers in the diagnostics part (Debug/Report.lua): class points, Soul
+-- Fragments and Arcane Salvo. Called only when /mab debug is typed; the tables are the live ones, the printers only
+-- read them. A secret in them is printed as a word there (their issecretvalue tests moved with them).
+function R.DebugView()
+    return {
+        tint = tintEntries, PointCfg = PointCfg, NormRules = NormRules, PlainNum = PlainNum,
+        souls = { on = soulsOn, dbg = soulsDbg, state = soulsState, meta = SOUL_META, dark = SOUL_DARK, whisp = SOUL_WHISP },
+        salvo = { id = SALVO_ID, fallback = SALVO_FALLBACK, max = salvoMax, src = salvoSrc },
+    }
 end
