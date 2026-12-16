@@ -1,6 +1,8 @@
 -- Settings (T-357, plan T-354): the one place where saved settings are written for the options
--- part (arch.ownership: only the core writes MyAuraBarsDB). The part keeps reading the live tables
--- (NS.StyleOf, NS.Group, NS.BarList(tag)[i], NS.db.resources..., NS.acct) and writes through:
+-- part (arch.ownership: only the core writes MyAuraBarsDB).
+-- Owner: Responsive Rita (Core). Load: core, after Core/Pack.lua.
+-- Must not: save a secret value (refused), copy a table on write, run the refresh in combat (it waits for PLAYER_REGEN_ENABLED).
+-- The part keeps reading the live tables (NS.StyleOf, NS.Group, NS.BarList(tag)[i], NS.db.resources..., NS.acct) and writes through:
 --
 --   NS.Set(t, key, value, hint)         t[key] = value, in place          -> true | false, why
 --   NS.SetEach(list, key, value, hint)  the same value on every table of list -> true, n | false, why

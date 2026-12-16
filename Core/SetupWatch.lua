@@ -1,7 +1,9 @@
--- SetupWatch (core, T-507): the half of the setup that has to run without the setup part. The tables the
--- guide's build and its window share (NS.Setup = G: G.CARDS, G.state, Red, SetBuilding, CooldownWindowShown,
--- HasAuras), and the "Set up this spec?" watch (T-75, T-163) with its event frame. The build steps themselves
--- (the lists, the resource rows, the cast bar, the quiet build of a new spec, T-308) are Core/Setup.lua, in the
+-- SetupWatch (core, T-507): the half of the setup that has to run without the setup part.
+-- Owner: Responsive Rita (Core). Load: core, after Core/Scale.lua.
+-- Must not: call NS.Welcome (it asks through NS.Fire), prompt or quiet-build in combat, make the spec entry it looks at.
+-- The tables the guide's build and its window share (NS.Setup = G: G.CARDS, G.state, Red, SetBuilding,
+-- CooldownWindowShown, HasAuras), and the "Set up this spec?" watch (T-75, T-163) with its event frame.
+-- The build steps themselves (the lists, the resource rows, the cast bar, the quiet build of a new spec, T-308) are Core/Setup.lua, in the
 -- setup part (the .toc's #@module Setup: My_Aura_Bars_Setup, LoadOnDemand), loaded out of combat only by
 -- NS.EnsureSetup (Core.lua) before the first one runs. UI/Welcome.lua (the window, the steps, the prompt and the
 -- toast frames) keeps using the same tables: NS.Setup.state, the same functions under the same names.

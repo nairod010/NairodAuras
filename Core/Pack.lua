@@ -1,5 +1,7 @@
 -- Pack (T-535, design T-528 rev. 3 §2.2-§2.3, §4.1): our own serializer for plain saved data, so the save can keep
 -- the bar lists of specs not played (and, from step 3, profiles not used) as one string instead of live tables.
+-- Owner: Responsive Rita (Core). Load: core, after Core/Data.lua.
+-- Must not: pack a secret, function, userdata or cyclic table (refused: nil, why), make frames, call protected API, write a global.
 -- Core, not a LoD part: the logout sweep (step 3) packs, and the load unpacks.
 --
 --   NS.Pack(value)         -> string | nil, why      value: a plain table (or string / number / boolean)

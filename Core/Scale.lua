@@ -1,4 +1,6 @@
 -- Scale: the size maths that every setup, new group and preview shares (core, no windows).
+-- Owner: Responsive Rita (Core). Load: core, after Core/Settings.lua.
+-- Must not: make frames or write saved settings: it reads the screen height and changes only the style tables handed to it.
 -- NS.Scale is the owner; UI/Looks.lua keeps NS.Looks.<name> as aliases of these.
 --   NS.Scale.ScreenFactor()    k = UI height / 1080, between 1 and 2 (1 when the height is unknown)
 --   NS.Scale.Scaled(v, k, key) v times k in whole numbers; key (a size key) keeps it inside the slider
