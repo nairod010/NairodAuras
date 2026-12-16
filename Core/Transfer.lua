@@ -1,5 +1,5 @@
 -- Transfer (core): export a setup as a text string, and import one. No window code: the
--- Profiles page in UI/Options.lua and UI/Profiles.lua (P.Toggle) use this through NS.Profiles.
+-- Profiles page in UI/Options/ProfilesPage.lua and UI/Profiles.lua (P.Toggle) use this through NS.Profiles.
 -- Owner: Responsive Rita (Core). Load: part Setup (CoreOwned), after Core/SetupBridge.lua.
 -- Must not: make frames, or import in combat (refused); its saved writes are allowed: the Setup part is core-owned (arch.ownership).
 --
