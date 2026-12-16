@@ -19,6 +19,13 @@
 local ADDON, NS = ...
 if NS.LoadMark then NS.LoadMark("loaded: DoomWinds.lua") end    -- (T-505) per-file load mark
 
+-- (T-530) only a warlock has this tracker: any other class stops here and the chunk is garbage (NS.Dominion
+-- stays nil = "bar unavailable"; every caller checks). If UnitClass gave nil, the file loads as before.
+do
+    local _, class = UnitClass("player")
+    if class and class ~= "WARLOCK" then return end
+end
+
 local D = {}
 NS.Dominion = D
 
@@ -70,11 +77,13 @@ local RING = 60
 local SEEN_GAP = 0.5
 local seenCd, seenTotem = {}, {}
 local ring, ringN, ringPos = {}, 0, 0
-for i = 1, RING do ring[i] = { t = 0, since = nil, kind = "", a = nil, b = nil } end
+-- (T-530) a slot is made the first time the ring reaches it (no 60 tables at load); DebugLines reads only
+-- the ringN slots that were written, so an unused ring is "nothing logged"
 
 local function Log(now, kind, a, b)
     ringPos = ringPos % RING + 1
     local r = ring[ringPos]
+    if not r then r = {}; ring[ringPos] = r end
     r.t, r.since, r.kind, r.a, r.b = now, lastTyrant and (now - lastTyrant) or nil, kind, a, b
     if ringN < RING then ringN = ringN + 1 end
 end

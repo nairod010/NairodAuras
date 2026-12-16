@@ -1189,130 +1189,20 @@ function CB.StartGCD()
 end
 
 ----------------------------------------------------------------------------
--- Samples for the options preview (T-244)
--- The sample bars are built, laid out and painted by the same code as the real ones
--- (BuildCastObj / LayoutCastObj / DrawMarks / DrawLatency / SetTime / ApplyName,
--- BuildGCDObj / LayoutGCDObj): only plain sample numbers, no game reads, no events, no
--- fade, no driver. A missing setting falls back to NS.DEFAULTS.castbars. Every function is
--- pcall-safe (an error goes to NS.Error; the return is then nil / no change).
---
---   CB.NewCastSample(parent)      -> obj | nil
---       obj.anchor (root frame, child of parent, unnamed, shown), and for hit frames:
---       obj.icon, obj.iconBorder, obj.sb, obj.bg, obj.name, obj.time, obj.lat, obj.border,
---       obj.spark, obj.gcdLine, obj.latency, obj.div
---   CB.StyleCastSample(obj)       -> fullW, fullH, left, top | nil
---       lays obj out from NS.db.castbars.cast; fullW / fullH: the whole drawing including
---       an outside icon; left / top: how far it reaches left of / above obj.anchor
---       (>= 0), so the caller can centre it: anchor TOPLEFT at (boxX + left, boxY - top).
---       Also obj.anchor's own size is W x H of the settings (snapped to pixels).
---   CB.PaintCastSample(obj, frac, kind)    frac 0..1 of a 2.5 s sample cast; kind "cast"
---       (fills) or "channel" (drains, channel colour when channelColorOn).
---       Name "Sample cast" (+ a sample rank when showRank), fixed icon, time text as the
---       real one (totalTime), spark, GCD line at 1.5 s (cast), 4 channel ticks (the last in
---       lastTickColor when lastTick), latency box 0.12 s + "120ms" (latency/latencyText).
---   CB.NewGCDSample(parent)       -> obj | nil    obj.anchor, obj.sb, obj.bg, obj.border, obj.spark
---   CB.StyleGCDSample(obj)        -> W, H | nil   from NS.db.castbars.gcd (orientation incl.
---       VERTICAL_DOWN reverse fill, textures, colours, border)
---   CB.PaintGCDSample(obj, frac)  frac 0..1: the fill (draining when deplete); the spark
---       only when horizontal and s.spark.
+-- Samples for the options preview (T-244, moved in T-529)
+-- CB.NewCastSample / StyleCastSample / PaintCastSample and CB.NewGCDSample / StyleGCDSample /
+-- PaintGCDSample (and their documentation) are in UI/Samples.lua, the Options part. They build,
+-- lay out and paint with the helpers of this file, shared through CB.SampleParts below.
 ----------------------------------------------------------------------------
 
-local SAMPLE_ICON = 136243      -- a fixed icon (Interface\Icons\Trade_Engineering)
-local SAMPLE_TOTAL = 2.5
-
--- the settings of one bar with the defaults behind them
-local function SampleSettings(which)
-    local s = NS.db and NS.db.castbars and NS.db.castbars[which]
-    local d = NS.DEFAULTS and NS.DEFAULTS.castbars and NS.DEFAULTS.castbars[which]
-    if not d then return s end
-    if not s then return d end
-    return setmetatable({}, { __index = function(_, k)
-        local v = s[k]
-        if v == nil then v = d[k] end
-        return v
-    end })
-end
-
-local function SampleFrac(frac)
-    if not Num(frac) then return 0 end
-    return math.max(0, math.min(1, frac))
-end
-
-local function SampleCall(what, f, ...)
-    local r = { pcall(f, ...) }
-    if not r[1] then
-        if NS.Error then NS.Error(what, r[2]) end
-        return nil
-    end
-    return unpack(r, 2)
-end
-
-function CB.NewCastSample(parent)
-    local o = {}
-    SampleCall("cast sample", BuildCastObj, o, parent, nil, false)
-    if not o.anchor then return nil end
-    return o
-end
-
-function CB.StyleCastSample(o)
-    if not (o and o.anchor) then return nil end
-    local W, H, minX, maxX, minY, maxY = SampleCall("cast sample style", LayoutCastObj, o, SampleSettings("cast"))
-    if not W then return nil end
-    return maxX - minX, maxY - minY, math.max(0, -minX), math.max(0, maxY)
-end
-
-function CB.PaintCastSample(o, frac, kind)
-    if not (o and o.anchor and o.barW) then return end
-    SampleCall("cast sample paint", function()
-        local s = SampleSettings("cast")
-        frac = SampleFrac(frac)
-        kind = kind == "channel" and "channel" or "cast"
-        local done = frac * SAMPLE_TOTAL
-        local left = SAMPLE_TOTAL - done
-        o.sb:SetMinMaxValues(0, SAMPLE_TOTAL)
-        o.sb:SetValue(kind == "channel" and left or done)
-        if kind == "channel" and s.channelColorOn then
-            Paint(o.sb, s, unpack(s.channelColor))
-        else
-            Paint(o.sb, s, BaseRGB(s))
-        end
-        o.spark:SetShown(s.spark == true)
-        o.icon:SetTexture(SAMPLE_ICON)
-        local text = "Sample cast"
-        if s.showRank then text = text .. " |cffb0b4bc(Rank 2)|r" end
-        ApplyName(o, s, text)
-        o.time:SetText("")
-        SetTime(o, s, left, SAMPLE_TOTAL)
-        local d = { plain = true, kind = kind, total = SAMPLE_TOTAL, gcd = 1.5, lag = 0.12 }
-        DrawMarks(o, s, d, { 0.2, 0.4, 0.6, 0.8 })
-        DrawLatency(o, s, d)
-    end)
-end
-
-function CB.NewGCDSample(parent)
-    local o = {}
-    SampleCall("GCD sample", BuildGCDObj, o, parent, nil, false)
-    if not o.anchor then return nil end
-    return o
-end
-
-function CB.StyleGCDSample(o)
-    if not (o and o.anchor) then return nil end
-    local W, H, vertical = SampleCall("GCD sample style", LayoutGCDObj, o, SampleSettings("gcd"), false)
-    if not W then return nil end
-    o.vertical = vertical
-    return W, H
-end
-
-function CB.PaintGCDSample(o, frac)
-    if not (o and o.anchor) then return end
-    SampleCall("GCD sample paint", function()
-        local s = SampleSettings("gcd")
-        frac = SampleFrac(frac)
-        o.sb:SetMinMaxValues(0, 1)
-        o.sb:SetValue(s.deplete and (1 - frac) or frac)
-        o.spark:SetShown(s.spark == true and not o.vertical)
-    end)
+-- What the sample painters of UI/Samples.lua share with the real bars, handed over read only when that file
+-- loads (a function, so each name is read when it is called).
+function CB.SampleParts()
+    return {
+        BuildCastObj = BuildCastObj, LayoutCastObj = LayoutCastObj, BuildGCDObj = BuildGCDObj,
+        LayoutGCDObj = LayoutGCDObj, Num = Num, Paint = Paint, BaseRGB = BaseRGB, ApplyName = ApplyName,
+        SetTime = SetTime, DrawMarks = DrawMarks, DrawLatency = DrawLatency,
+    }
 end
 
 ----------------------------------------------------------------------------
