@@ -1055,15 +1055,8 @@ function NS.GuideClosedByGame()
     NS.GuideWatch()
 end
 
--- one line for /mab debug
-function NS.GuideDebugLine()
-    return ("welcome guide: %s | world ready: %s | prompt shown by itself: %d (showing now: %s), guide opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
-        NS.WelcomeWhyNot() and ("not due (" .. NS.WelcomeWhyNot() .. ")") or "due",
-        tostring(NS.worldReady == true), guide.offered,
-        tostring(guide.offerShown == true),
-        guide.opened, guide.returns, guide.failed,
-        guide.blocked or "nothing", guide.closed or "not closed yet")
-end
+-- (T-534) the guide's counters, for the /mab debug line (Debug/Report.lua prints it; read only)
+function NS.GuideView() return guide end
 
 -- Making a profile, switching to one (SetProfile), resetting the profile or
 -- deleting a profile can make the guide due during play (an empty, not closed
@@ -1610,101 +1603,13 @@ SlashCmdList.MYAURABARS = function(msg)
     end
 end
 
+-- /mab debug. (T-534) The printers are in the diagnostics part (Debug/Report.lua, loaded by the slash command out of
+-- combat before this runs; once loaded it also runs in combat). Part not loaded (in combat, missing): one short line.
 function NS.Debug()
-    local P = NS.Print
-    local v = _G[NS.Mirror.VIEWER]
-    P("Tracked Bars viewer:", v and "found" or "MISSING", "| hidden by us:", tostring(NS.Mirror.hidden == true))
-    local lists, why = NS.Catalog.Lists()
-    P("catalog: bars", #lists.bars, "buffs", #lists.buffs, why and ("(" .. why .. ")") or "")
-    local target = UnitExists("target") and (UnitName("target") or "?") or "none"
-    P("target:", target, "| auras secret now:",
-        tostring(C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()))
-    local okD, lines = pcall(NS.Containers.Describe)
-    for _, line in ipairs(okD and lines or { "aura container: (describe failed)" }) do P(line) end
-    for _, o in ipairs(NS.Display.objs) do
-        local b = o.cfg
-        local extra
-        if o.viaContainer then
-            extra = "via Blizzard aura container, ids=" .. table.concat(b.spellIDs or {}, ",")
-        elseif b.source == "item" then
-            extra = ("item %s%s: %s"):format(tostring(NS.Items.ItemOf(b)), b.slot and (" (slot " .. b.slot .. ")") or "",
-                tostring(NS.Items.state[o]))
-        elseif b.source == "totem" then
-            extra = ("summon of %s: slot %s, timer via %s, length %s"):format(tostring(NS.Cooldowns.SpellOf(b)),
-                tostring(o.totemSlot or "-"), tostring(o.cdPath or "-"), tostring(b.totemDur or "unknown"))
-        elseif b.source == "cooldown" then
-            extra = ("cooldown of %s (checks %s): %s%s via %s, text: %s"):format(tostring(NS.Cooldowns.SpellOf(b)),
-                table.concat(NS.Cooldowns.Candidates(b), ","), tostring(NS.Cooldowns.state[o]),
-                o.cdSpell and (" on " .. o.cdSpell) or "", tostring(o.cdPath or "-"), tostring(o.textPath or "-"))
-        else
-            local ids = {}
-            for i, id in ipairs(b.spellIDs or {}) do
-                local sec = C_Secrets and C_Secrets.ShouldSpellAuraBeSecret
-                local ok, s = pcall(sec or function() return "?" end, id)
-                ids[i] = id .. (ok and (issecretvalue and issecretvalue(s) and "(?)" or (s == true and "(secret)" or "")) or "(err)")
-            end
-            extra = "FALLBACK direct lookup=" .. tostring(NS.Auras.state[o]) .. " ids=" .. table.concat(ids, ",")
-        end
-        local g = NS.Group(NS.GroupOf(b))
-        P(("  %s [%s] group=%s %s active=%s %s"):format(tostring(b.name), b.source, g and g.name or "?",
-            b.enabled and "" or "(off)", tostring(o.active == true), extra))
-        if b.id and NS.Catalog and NS.Catalog.DescribeFlags then
-            -- a bar from a Cooldown Manager entry: the game's plain flags for it
-            -- (out of combat; tells whether hasAura can be trusted)
-            local okF, flags = pcall(NS.Catalog.DescribeFlags, b.id)
-            if okF and type(flags) == "string" then P("    entry " .. b.id .. ": " .. flags) end
-        end
-        if b.source == "cooldown" then
-            -- what the swap check sees (Cooldowns.lua); a missing or failing describer is skipped
-            local describe = NS.Cooldowns and NS.Cooldowns.DescribeSwap
-            if type(describe) == "function" then
-                local ok, txt = pcall(describe, o)
-                if ok and type(txt) == "string" and txt ~= "" then P("    swap: " .. txt) end
-            end
-        end
+    local rep = NS.ProbeTool and NS.ProbeTool.Report
+    if rep and rep.Run then
+        rep.Run()
+        return
     end
-end
-
--- appended to /mab debug: the errors kept by NS.Error
-local baseDebug = NS.Debug
-function NS.Debug()
-    baseDebug()
-    NS.Print(NS.GuideDebugLine())
-    if NS.SettingsDebugLine then NS.Print(NS.SettingsDebugLine()) end   -- (T-357) Core/Settings.lua: sets, flushes, ms
-    if #NS.errors == 0 then
-        NS.Print("no errors recorded")
-    else
-        NS.Print("errors recorded (count, message):")
-        for _, msg in ipairs(NS.errors) do NS.Print(("  %dx %s"):format(NS.errors[msg].n, msg)) end
-    end
-    NS.DebugBlocks()
-end
-
--- (T-505, moved from Debug/Probe.lua) the module blocks of /mab debug, in the old order: each module's own lines
--- function (a module that is off or has none is skipped; an error is logged). Doom Winds: rule, state, stacks,
--- procs, last signals; Soul Fragments: both counters and maxima (plain or secret); Arcane Salvo slot (T-252);
--- class points colours (T-210); cooldown answers (T-447); the containers' cost (T-490, diagnostics part only);
--- item slots and rates (T-480); bar clocks (T-475); Dominion of Argus: ranks, lengths, last events.
-local DEBUG_BLOCKS = {
-    { "DoomWinds", "DebugLines", "Doom Winds debug" },
-    { "Resources", "SoulsDebug", "Soul Fragments debug" },
-    { "Resources", "SalvoDebug", "Arcane Salvo debug" },
-    { "Resources", "PointsDebug", "class points debug" },
-    { "Cooldowns", "DebugLines", "cooldown answers debug" },
-    { "ProbeTool", "ColdLines", "container cost debug" },
-    { "Items", "DebugLines", "item rate debug" },
-    { "Display", "ClockLines", "bar clocks debug" },
-    { "Dominion", "DebugLines", "Dominion debug" },
-}
-function NS.DebugBlocks()
-    for _, b in ipairs(DEBUG_BLOCKS) do
-        local m = NS[b[1]]
-        local fn = type(m) == "table" and m[b[2]]
-        if type(fn) == "function" then
-            local ok, err = pcall(fn, NS.Print)
-            if not ok then NS.Error(b[3], err) end
-        elseif b[1] == "ProbeTool" then
-            NS.Print("container cost lines: in the diagnostics part (loads with /mab debug out of combat).")
-        end
-    end
+    NS.Print(("errors recorded: %d. The debug report loads out of combat only: open /mab debug out of combat for details."):format(#NS.errors))
 end

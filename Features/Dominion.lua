@@ -19,6 +19,13 @@
 local ADDON, NS = ...
 if NS.LoadMark then NS.LoadMark("loaded: DoomWinds.lua") end    -- (T-505) per-file load mark
 
+-- (T-530) only a warlock has this tracker: any other class stops here and the chunk is garbage (NS.Dominion
+-- stays nil = "bar unavailable"; every caller checks). If UnitClass gave nil, the file loads as before.
+do
+    local _, class = UnitClass("player")
+    if class and class ~= "WARLOCK" then return end
+end
+
 local D = {}
 NS.Dominion = D
 
@@ -70,11 +77,13 @@ local RING = 60
 local SEEN_GAP = 0.5
 local seenCd, seenTotem = {}, {}
 local ring, ringN, ringPos = {}, 0, 0
-for i = 1, RING do ring[i] = { t = 0, since = nil, kind = "", a = nil, b = nil } end
+-- (T-530) a slot is made the first time the ring reaches it (no 60 tables at load); DebugLines reads only
+-- the ringN slots that were written, so an unused ring is "nothing logged"
 
 local function Log(now, kind, a, b)
     ringPos = ringPos % RING + 1
     local r = ring[ringPos]
+    if not r then r = {}; ring[ringPos] = r end
     r.t, r.since, r.kind, r.a, r.b = now, lastTyrant and (now - lastTyrant) or nil, kind, a, b
     if ringN < RING then ringN = ringN + 1 end
 end
@@ -468,18 +477,12 @@ function D.IsActive() return active end
 -- /mab debug
 ----------------------------------------------------------------------------
 
-function D.DebugLines(P)
-    if not active then return end
+-- (T-534) the lines themselves are in Debug/Report.lua (diagnostics part); this gives them the numbers, read only
+-- (all plain: our own clock and counts; the ring is the live table, slots 1..ringN were written, the last at ringPos)
+function D.DebugView()
+    if not active then return { active = false } end
     local pl, dl = Lengths()
-    local now = GetTime()
-    P(("Dominion of Argus: talent ranks %d / %d / %d, portal %d s, demon %d s, %s, demons %d, summoned %d, counter %d, portal %s"):format(
-        Rank(CFG.talent), Rank(CFG.portalTalent), Rank(CFG.demonTalent), pl, dl, sure and "sure" or "not sure", nd, total, counter,
-        portalEnd and ("%.1f s left"):format(portalEnd - now) or "closed"))
-    for i = ringN, 1, -1 do
-        local r = ring[(ringPos - i) % RING + 1]
-        local what = r.kind
-        if r.kind == "Hand" then what = ("Hand %d (%d of %d)"):format(r.a, r.b, CFG.casts)
-        elseif r.a then what = what .. " " .. tostring(r.a) end
-        P(("  %s s after the Tyrant: %s"):format(r.since and ("%.1f"):format(r.since) or "-", what))
-    end
+    return { active = true, rank1 = Rank(CFG.talent), rank2 = Rank(CFG.portalTalent), rank3 = Rank(CFG.demonTalent),
+        portalLen = pl, demonLen = dl, sure = sure, nd = nd, total = total, counter = counter, portalEnd = portalEnd,
+        ring = ring, ringN = ringN, ringPos = ringPos, RING = RING, casts = CFG.casts }
 end
