@@ -1434,11 +1434,12 @@ function CB.ApplyPositions()
     if NS.Display and NS.Display.built then NS.Display.PlaceGroups() end
 end
 
-CB.layouts, CB.layoutSkips = 0, 0         -- (T-503) plain counters for /mab perf load
+CB.layouts, CB.layoutSkips, CB.layoutLater = 0, 0, false   -- (T-503, T-506) plain fields for /mab perf load
 
 function CB.Layout()
     if not NS.db then return end
     CB.layouts = CB.layouts + 1
+    CB.layoutLater = false
     CB.LayoutCast()
     CB.LayoutGCD()
     CB.ApplyPositions()
@@ -1498,6 +1499,19 @@ end
 -- (T-449) one Lua function for the deferred layouts (not CB.Layout itself, see below): no closure per call
 local function RunLayout() CB.Layout() end
 
+-- (T-506) the PEW layout, then a cast already in progress is picked up
+local function LayoutAndResume()
+    CB.Layout()
+    if UnitCastingInfo("player") then CB.Start("cast")
+    elseif UnitChannelInfo("player") then CB.Start("channel") end
+end
+-- queued for the next frame by NS.LoadLater (Sources/Container.lua) at a login; CB.layoutLater says one waits
+local function LayoutLater(fn)
+    if not (NS.LoadLater and NS.LoadLater(fn)) then return false end
+    CB.layoutLater = true
+    return true
+end
+
 -- (T-429) the handler is CB.OnEvent, looked up at each event, so /mab perf can time it (Debug/Probe.lua)
 function CB.OnEvent(_, event, unit, castGUID, spellID)
     local e = event
@@ -1536,9 +1550,9 @@ function CB.OnEvent(_, event, unit, castGUID, spellID)
     elseif e == "UNIT_SPELLCAST_SENT" then
         C.sentAt = GetTime()
     elseif e == "PLAYER_ENTERING_WORLD" then
-        CB.Layout()
-        if UnitCastingInfo("player") then CB.Start("cast")
-        elseif UnitChannelInfo("player") then CB.Start("channel") end
+        -- (T-506) at a login / reload the layout (3.9 ms) and the resume of a cast in progress go to the next frame,
+        -- out of the build's tick; anywhere else (a zone-in later, combat) they run at once as before
+        if not LayoutLater(LayoutAndResume) then LayoutAndResume() end
     elseif e == "PLAYER_REGEN_ENABLED" then
         if blizzPending then CB.ApplyHideBlizzard() end
     elseif e == "UI_SCALE_CHANGED" or e == "DISPLAY_SIZE_CHANGED" then
@@ -1613,6 +1627,10 @@ function CB.Init()
     -- nothing left to do, and any layout since Init (a profile change, a setting) makes it redundant too.
     local atInit = CB.layouts
     C_Timer.After(0, function()
-        if CB.layouts == atInit then CB.Layout() else CB.layoutSkips = CB.layoutSkips + 1 end
+        if CB.layouts == atInit and not CB.layoutLater then
+            if not LayoutLater(RunLayout) then CB.Layout() end
+        else
+            CB.layoutSkips = CB.layoutSkips + 1
+        end
     end)
 end
