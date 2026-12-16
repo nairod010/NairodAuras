@@ -1043,6 +1043,7 @@ end
 -- styled at ADDON_LOADED with this key needs none of them again. Any value that is not a plain one (a nested
 -- table) prints as its address: a different key, so a full style: never a wrong skip.
 local keyBuf, keyN = {}, 0
+local preKeys = false                            -- (T-527) true from the pre-style until the first build has bound the bars (ClearPre)
 -- (T-520) every piece is "name=value": a key that differs says which piece (Bar:CanSkip's reason counters)
 local function KP(name, v)
     keyN = keyN + 1
@@ -1079,8 +1080,8 @@ local function BarsLook(o, s, f)
     L.outline = (s.outline ~= "") and s.outline or nil
     L.TL = NS.db.textLayout.bars
     L.fr, L.fg, L.fb, L.fa = GroupFill(s)
-    if keep then
-        L.barsGen = lookGen
+    if keep then L.barsGen = lookGen end
+    if keep and preKeys then                     -- (T-527) keys only while a pre-style is pending (ClearPre turns it off)
         keyN = 0
         KP("display", "bars"); KP("W", L.W); KP("h", L.h); KP("b", L.b); KP("px", L.px); KP("ih", L.ih)
         KP("tex", L.tex); KP("bgTex", L.bgTex); KP("font", L.font); KP("outline", L.outline)
@@ -1109,8 +1110,8 @@ local function IconsLook(o, s, f)
     L.font = NS.Media.Fetch("font", s.font)
     L.outline = (s.outline ~= "") and s.outline or nil
     L.TL = NS.db.textLayout.icons
-    if keep then
-        L.iconsGen = lookGen
+    if keep then L.iconsGen = lookGen end
+    if keep and preKeys then
         keyN = 0
         KP("display", "icons"); KP("b", L.b); KP("iw", L.iw); KP("ih", L.ih)
         KP("c1", L.c1); KP("c2", L.c2); KP("c3", L.c3); KP("c4", L.c4)
@@ -1135,6 +1136,7 @@ local skipCount = 0                              -- bars whose widget calls were
 -- nopre = bound with no pre-style, used = a second style call in the same bind found the shortcut already used,
 -- gid = another group than the pre-style's, key = the look key differs (fields: the first differing piece's name)
 local why
+local NOFIELDS = {}                              -- (T-527) the shared empty `fields` of a rebuild where no key differed
 local function FirstDiff(a, b)
     local ia, ib = a:gmatch("[^|]+"), b:gmatch("[^|]+")
     while true do
@@ -1161,13 +1163,36 @@ function Bar:CanSkip(L)
     if not (L.key and self.preKey == L.key) then
         if why then
             why.key = why.key + 1
+            -- (T-527) the piece-by-piece comparison and its table only exist once a key really differed
             local name = L.key and self.preKey and FirstDiff(self.preKey, L.key) or "(no key)"
+            if why.fields == NOFIELDS then why.fields = {} end
             why.fields[name] = (why.fields[name] or 0) + 1
         end
         return false
     end
     skipCount = skipCount + 1
     return true
+end
+
+-- (T-527) After the first build has bound the bars the pre-style has done its job: no bar keeps its key, gid or big
+-- flag, the key buffer is emptied, kept looks of groups that are gone are dropped (and the others lose their key
+-- string), and no later rebuild builds keys (preKeys). A bar that is still unbound (a spare in the pool) is cleared
+-- too: its pre-style belonged to this build's spec, and CanSkip answers "style fully" for a bar with no key.
+-- Never called by a rebuild that bound nothing (the pre-styled bars stay for the one that does).
+local function Unpre(o)
+    o.preKey, o.preGid, o.preBig, o.preOn, o.preCfg = nil, nil, nil, nil, nil
+end
+local function ClearPre()
+    if not preKeys then return end
+    preKeys = false
+    for _, o in ipairs(D.objs) do Unpre(o) end
+    for _, o in ipairs(D.pool) do Unpre(o) end
+    wipe(keyBuf)
+    keyN = 0
+    local groups = NS.db and NS.db.groups
+    for gid, L in pairs(looks) do
+        if not (D.groups[gid] and type(groups) == "table" and groups[gid]) then looks[gid] = nil else L.key = nil end
+    end
 end
 
 function Bar:RecordPre(L, big)
@@ -2498,7 +2523,7 @@ local function RebuildBody()
     bindT = bt
     lookGen, lookOn = lookGen + 1, true          -- (T-508) group looks kept for this bind loop (BarsLook / IconsLook)
     skipCount = 0                                -- (T-514) bars of this loop that skipped their widget calls
-    why = bt and { nopre = 0, used = 0, gid = 0, key = 0, fields = {} } or nil     -- (T-520) the reasons, for the count line
+    why = bt and { nopre = 0, used = 0, gid = 0, key = 0, fields = NOFIELDS } or nil     -- (T-520) the reasons, for the count line
     if bt then bt.why = why end
     local loopT0 = bt and debugprofilestop()
     local barList = NS.BarList()
@@ -2593,6 +2618,7 @@ local function RebuildBody()
     end
     lookOn = false
     why = nil
+    if #D.objs > 0 then ClearPre() end           -- (T-527) the bars are bound: the pre-style keys are no longer needed
     if bt then
         bt.skipped, bt.preStyled = skipCount, D.preStyled or 0        -- (T-514) "styled at load / skipped in build"
         bt.refreshed = D.preRefreshed or 0       -- (T-520) bars styled again before the build (scale changed after ADDON_LOADED)
@@ -2703,6 +2729,12 @@ function D.Rebuild()
     -- (T-492) the first build before that PLAYER_ENTERING_WORLD reads the talents fresh (a scan made before the
     -- game's data was there is dropped)
     if not D.built and not D.loadPewDone and NS.Talents then NS.Talents.cache = nil end
+    -- (T-527) pre-styled bars still pending: decide about the scale now, before this build binds them (see
+    -- D.PreStyleRefresh: the decision at PLAYER_LOGIN may not have come yet; one already made is not repeated)
+    if not D.built and preKeys then
+        local okR, errR = pcall(D.PreStyleRefresh, "build")
+        if not okR then NS.Error("pre-style refresh", errR) end
+    end
     D.built = true
     D.builtSpecInit = NS.SpecInitialized()       -- (T-492) for /mab perf load when the spec differs at PEW
     -- (T-453) what this build was made for (plain: the spec key and the profile table), so a zone-in can tell
@@ -2888,12 +2920,35 @@ function D.PreMake()
     local specs = type(db) == "table" and rawget(db, "specs")
     local classID = select(3, UnitClass("player"))
     if type(specs) ~= "table" or type(classID) ~= "number" then return 0 end
+    local okK, key = pcall(NS.SpecKey)
+    -- (T-514) while the game's spec data is not initialized its spec index may be another spec's (a login:
+    -- the T-492 wrong guess): the key the last build of THIS character ran with is the better guess; none
+    -- saved (a first login), or not this class's: the game's, as before
+    local predicted = okK and NS.SpecInitialized()      -- (T-527) a spec we trust: initialized data, or the saved key below
+    if okK and not predicted then
+        local last = NS.LastSpec and NS.LastSpec()
+        local ln = tonumber(last)
+        if type(last) == "string" and ln and math.floor(ln / 10) == classID and type(rawget(specs, last)) == "table" then
+            key, predicted = last, true
+        end
+    end
+    D.premadeSpec = okK and key or nil
+    local sd = okK and rawget(specs, key)
     local most = 0
-    for tag, sd in pairs(specs) do
-        local n = tonumber(tag)
-        if n and math.floor(n / 10) == classID and type(sd) == "table" then
-            local bars = rawget(sd, "bars")
-            if type(bars) == "table" and #bars > most then most = #bars end
+    -- (T-527) with a predicted spec, only its bar count (the spare frames of the other specs' longer lists were live
+    -- memory for nothing): a spec switch or an options change that needs more makes them in RebuildBody (CreateBar),
+    -- as ever; in combat that is a one-off hitch (frame creation is allowed there). No prediction: the longest list
+    -- of the class, as before.
+    local pbars = predicted and type(sd) == "table" and rawget(sd, "bars")
+    if type(pbars) == "table" then
+        most = #pbars
+    else
+        for tag, spd in pairs(specs) do
+            local n = tonumber(tag)
+            if n and math.floor(n / 10) == classID and type(spd) == "table" then
+                local bars = rawget(spd, "bars")
+                if type(bars) == "table" and #bars > most then most = #bars end
+            end
         end
     end
     if most > PREMAKE_MAX then most = PREMAKE_MAX end
@@ -2910,19 +2965,6 @@ function D.PreMake()
     -- (read only: NS.SpecData would make data); the login build's D.Group calls then find them. A spec that
     -- turns out another one, or a group made later, is made by D.Group in the rebuild as before.
     local madeG = 0
-    local okK, key = pcall(NS.SpecKey)
-    -- (T-514) while the game's spec data is not initialized its spec index may be another spec's (a login:
-    -- the T-492 wrong guess): the key the last build of THIS character ran with is the better guess; none
-    -- saved (a first login), or not this class's: the game's, as before
-    if okK and not NS.SpecInitialized() then
-        local last = NS.LastSpec and NS.LastSpec()
-        local ln = tonumber(last)
-        if type(last) == "string" and ln and math.floor(ln / 10) == classID and type(rawget(specs, last)) == "table" then
-            key = last
-        end
-    end
-    D.premadeSpec = okK and key or nil
-    local sd = okK and rawget(specs, key)
     local order = type(sd) == "table" and rawget(sd, "groupOrder")
     local groups = rawget(db, "groups")
     if type(order) == "table" and type(groups) == "table" then
@@ -2944,7 +2986,7 @@ function D.PreMake()
     local predUI, predK = NS.LastScale()
     if type(bars) == "table" then
         NS.SetPredictedScale(predUI, predK)
-        lookGen, lookOn = lookGen + 1, true
+        lookGen, lookOn, preKeys = lookGen + 1, true, true
         local okS, errS = pcall(function()
             for i = 1, math.min(#bars, #D.pool) do
                 local cfg, o = bars[i], D.pool[#D.pool - i + 1]
@@ -2955,6 +2997,7 @@ function D.PreMake()
         lookOn = false
         NS.SetPredictedScale(nil)                -- (always: no later NS.PixelSize may answer for a guess)
         if not okS then NS.Error("pre-style", errS) end
+        if styled == 0 then preKeys = false end
     end
     D.preStyled = styled
     -- (T-520) the screen scale the pre-style measured its pixels with: the predicted one when the character has a saved
@@ -2978,7 +3021,9 @@ function D.PreStyleRefresh(event)
     local sc, k = UIParent:GetEffectiveScale(), NS.PixelFactor()
     local same = sc == D.preScale and k == D.preK
     local src = D.preScaleSaved and "predicted" or "measured at load"
-    if event == "PLAYER_LOGIN" then D.loginSeen = true end
+    -- (T-527) "build": the first D.Rebuild that will bind is about to run (a spec-ready build can come before PLAYER_LOGIN,
+    -- and the scale may have moved since the last event): decided now, no deferral
+    if event == "PLAYER_LOGIN" or event == "build" then D.loginSeen = true end
     if not D.loginSeen then
         if NS.LoadMark and not same then
             NS.LoadMark(("pre-style refresh deferred at %s: scale %.4f (%s %.4f), decided at PLAYER_LOGIN"):format(
@@ -2987,9 +3032,14 @@ function D.PreStyleRefresh(event)
         return
     end
     if same then
-        if NS.LoadMark then NS.LoadMark(("pre-style refresh not needed at %s: scale as %s (%.4f)"):format(tostring(event), src, sc)) end
+        -- one "not needed" mark per login: a decision already marked at PLAYER_LOGIN is not repeated at the build
+        if NS.LoadMark and not D.preDecided then
+            NS.LoadMark(("pre-style refresh not needed at %s: scale as %s (%.4f)"):format(tostring(event), src, sc))
+        end
+        D.preDecided = true
         return
     end
+    D.preDecided = true
     D.preScale, D.preK, D.preScaleSaved = sc, k, false
     local t0 = debugprofilestop()
     local n = 0
