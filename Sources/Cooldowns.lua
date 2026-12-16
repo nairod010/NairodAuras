@@ -283,6 +283,37 @@ local passWhy = "forced"
 -- fed every sweep, is left alone). forceRun: the pass that is running feeds the running bars it reads (the follow-up).
 local REFEED = 2
 local forceRun = false
+-- (T-548) The fight recorder: while the player is in combat every cooldown feed adds to plain counters on the bar
+-- (bar.rc, one small table per bar made once and reused), so /mab debug can say after a fight what each bar was fed
+-- and by which pass, with no /mab debug typed mid-fight. Nothing here reads a game value: counts, our own pass
+-- names, GetTime, the spell id from our own list (a plain number) and a flag "the duration object came back at all"
+-- (issecret first, as FeedCooldown tests it). F.n = the fight's number, F.start / F.stop = GetTime of
+-- PLAYER_REGEN_DISABLED / ENABLED (F.stop is nil while the fight runs).
+local F = { n = 0, on = false, start = nil, stop = nil }
+C.fight = F
+local function Rec(bar, id, path, dur)
+    local r = bar.rc
+    if not r then
+        r = { by = {} }
+        bar.rc = r
+    end
+    local by = r.by
+    if r.fight ~= F.n then
+        -- the first feed of this fight: counters start again; the bar's own render counters (Render/Bars.lua) are
+        -- read as a difference, so their values now are the start
+        r.fight, r.feeds, r.nodur, r.idChg, r.id = F.n, 0, 0, 0, nil
+        for k in pairs(by) do by[k] = nil end
+        r.bind0, r.mode0, r.path0 = bar.bindN or 0, bar.modeChg or 0, bar.pathChg or 0
+        r.bindE, r.modeE, r.pathE = nil, nil, nil
+        r.first = GetTime()
+    end
+    r.feeds = r.feeds + 1
+    local w = passWhy
+    by[w] = (by[w] or 0) + 1
+    if not (issecret(dur) or dur ~= nil) then r.nodur = r.nodur + 1 end
+    if r.id ~= id then r.idChg, r.id = r.idChg + 1, id end
+    r.path, r.at = path, GetTime()
+end
 -- (T-468) the event that started the pass, for /mab perf's worst pass: evLast / evN are the last event name and the
 -- number of events since the last flush (set in C.OnEvent while prof is set); C.Flush hands them to the pass as
 -- passEv / passEvN, which UpdateAll reads and clears. Plain strings and numbers only.
@@ -368,6 +399,7 @@ local function Check(bar, id, test, swapKey)
                     local t0 = p and dps()
                     bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy       -- (T-544) when / why, for /mab debug and the refeed
                     bar:FeedCooldown(dur, cst, cln, crate)
+                    if F.on then Rec(bar, id, "charge", dur) end            -- (T-548) the fight recorder
                     if p then
                         p.feeds = p.feeds + (dps() - t0)
                         if cplain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
@@ -406,6 +438,7 @@ local function Check(bar, id, test, swapKey)
                 local t0 = p and dps()
                 bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy           -- (T-544) when / why, for /mab debug and the refeed
                 bar:FeedCooldown(dur, st, ln, rate)
+                if F.on then Rec(bar, id, plain and "plain" or "secret", dur) end    -- (T-548) the fight recorder
                 if p then
                     p.feeds = p.feeds + (dps() - t0)
                     if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
@@ -850,7 +883,9 @@ local EVENTS = { "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORL
     -- once per frame, as these come in bursts
     "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED", "SPELL_UPDATE_ICON",
     -- (T-407) what spell a bar stands for can change with talents and the spec: the index follows
-    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "PLAYER_SPECIALIZATION_CHANGED" }
+    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "PLAYER_SPECIALIZATION_CHANGED",
+    -- (T-548) the fight recorder's edges (C.OnEvent answers them first and makes no pass)
+    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
 local registered = false
 function SyncEvents()
     local want = #C.bars > 0
@@ -931,6 +966,19 @@ end
 local MarkFlush = NS.CdFlush.Mark
 
 function C.OnEvent(_, event, spellID, baseSpellID, category)
+    -- (T-548) the fight's edges: a new fight number and a start time; at its end the render counters are frozen
+    -- on each bar that was fed (so feeds after the fight do not count). No pass, nothing read from the game.
+    if event == "PLAYER_REGEN_DISABLED" then
+        F.n, F.on, F.start, F.stop = F.n + 1, true, GetTime(), nil
+        return
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        F.on, F.stop = false, GetTime()
+        for _, bar in ipairs(C.bars) do
+            local r = bar.rc
+            if r and r.fight == F.n then r.bindE, r.modeE, r.pathE = bar.bindN or 0, bar.modeChg or 0, bar.pathChg or 0 end
+        end
+        return
+    end
     if prof then evLast, evN = event, evN + 1 end
     if event == "SPELL_UPDATE_COOLDOWN" then
         -- the plain flags first: asked of a possibly secret payload before anything else

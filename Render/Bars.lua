@@ -274,11 +274,14 @@ function Bar:BindText(obj)
         mode = "real (no SetTimeModifier / BaseTime)"
     end
     if mod ~= nil and self.bindMod ~= mod and pcall(b.SetTimeModifier, b, mod) then self.bindMod = mod end
+    -- (T-548) the fight recorder (Sources/Cooldowns.lua, read by /mab debug): plain counters of ours, never reset here
+    if self.textMode ~= mode then self.modeChg, self.modeAt = (self.modeChg or 0) + 1, GetTime() end
     self.textMode = mode
     if not pcall(b.SetDuration, b, obj) then
         self:UnbindText()
         return false
     end
+    self.bindN, self.bindAt = (self.bindN or 0) + 1, GetTime()          -- (T-548) a new object handed to the text binding
     if not self.textBound then
         if not pcall(b.SetEnabled, b, true) then return false end
         self.textBound = true
@@ -359,6 +362,13 @@ function Bar:JoinDriver()
     WakeDriver()
 end
 
+-- (T-548) textPath changes are counted (pathChg) and stamped (pathAt) for the fight recorder; a plain string compare
+local function SetPath(self, v)
+    if self.textPath ~= v then
+        self.textPath, self.pathChg, self.pathAt = v, (self.pathChg or 0) + 1, GetTime()
+    end
+end
+
 function Bar:Tick()
     local c = self.clock
     if not c then return end
@@ -376,7 +386,7 @@ function Bar:Tick()
         if kind == "object" and showText then
             -- (T-439) the game draws this text: nothing written here. Only an ending clock (a summon) is
             -- watched, when its time is readable (as before: a secret one just runs on)
-            if self.textPath ~= "duration object (game text)" then self.textPath = "duration object (game text)" end
+            SetPath(self, "duration object (game text)")
             if c.ends then
                 local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
                 if (ok and Readable(left) and type(left) == "number" and left <= 0)
@@ -487,10 +497,10 @@ function Bar:Tick()
         self.textNext = now + step
         self.nextWork = self.textNext
         if ok and (issecret(left) or left ~= nil) and not plainOnly then
-            if self.textPath ~= "duration object" then self.textPath = "duration object" end
+            SetPath(self, "duration object")
             local okT = pcall(NS.SetTimeText, self.time, self.tFmt, lv or left)
             if okT then return end
-            self.textPath = "duration object (text refused)"
+            SetPath(self, "duration object (text refused)")
         end
         -- the object won't say (a secret one, to addon code): plain times
         if c.start and c.length then
@@ -501,10 +511,10 @@ function Bar:Tick()
                 self:LeaveDriver()
                 return
             end
-            self.textPath = "plain times"
+            SetPath(self, "plain times")
             NS.SetTimeText(self.time, self.tFmt, (rest > 0 and rest or 0) / k)
         else
-            self.textPath = ok and "none (no value)" or "none (refused)"
+            SetPath(self, ok and "none (no value)" or "none (refused)")
             self.time:SetText("")
         end
     end
