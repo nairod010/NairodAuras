@@ -1144,11 +1144,16 @@ local function FirstDiff(a, b)
     end
 end
 function Bar:CanSkip(L)
-    if not self.useFp then
+    -- useFp: true = a pre-style to check, false = the bind had none (counted as nopre in Bind), nil = already
+    -- consumed by an earlier style call of this bind (counted as used), or no bind at all
+    if self.useFp == nil then
         if why and self.inBind then why.used = why.used + 1 end
         return false
     end
+    if self.useFp == false then return false end
     self.useFp = nil
+    -- (an unbound pre-styled bar keeps preOn / preKey / preCfg until a bind takes it: its widgets were not touched
+    -- since PreStyle, so a later rebuild may still skip for it, the key and gid being checked as ever)
     if self.preGid ~= self.gid then
         if why then why.gid = why.gid + 1 end
         return false
