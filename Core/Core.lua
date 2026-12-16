@@ -1323,9 +1323,10 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
         else
             -- (T-501) the bar frames first, here where the game does not count the time (the spec may not be
             -- final yet, the frames do not depend on it): the login build then only binds them
-            local okP, made = pcall(NS.Display.PreMake)
+            local okP, made, madeG = pcall(NS.Display.PreMake)
             if not okP then NS.Error("pre-make bars", made) end
-            NS.LoadMark("bar frames made: " .. (okP and tostring(made) or "error"))
+            NS.LoadMark("bar frames made: " .. (okP and tostring(made) or "error")
+                .. ", group frames made: " .. (okP and tostring(madeG) or "error"))
             NS.Display.Init()
             NS.LoadMark("Display.Init done")
         end
