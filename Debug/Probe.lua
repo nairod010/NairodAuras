@@ -64,6 +64,13 @@ function P.ColdLines(print)
             print(string.format("  %s: %s | %s | %s", kind, Part("create", r.create), Part("add", r.add), Part("set (warm)", r.set)))
         end
     end
+    -- (T-493 L3) the group adds of rebuilds, queued and run in slices of about 12 ms (Sources/Container.lua K.stage)
+    local S = K.stage
+    if type(S) == "table" then
+        print(string.format("  staged group adds: %d queued, %d run in %d slices (worst slice %.1f ms, avg %.1f ms), %d added at once (combat or an earlier-order flush; worst %.1f ms), %d cancelled by a newer rebuild, %d failed",
+            S.queued or 0, (S.run or 0) - (S.sync or 0), S.slices or 0, S.worst or 0,
+            (S.slices or 0) > 0 and (S.sliceMs or 0) / S.slices or 0, S.sync or 0, S.syncWorst or 0, S.cancelled or 0, S.failed or 0))
+    end
 end
 
 function P.Docs()
@@ -1813,5 +1820,8 @@ function NS.PerfLoad()
             if #parts > half then print("     " .. table.concat(parts, ", ", half + 1, #parts)) end
         end
     end
+    -- (T-493) the containers' build cost and the staged group adds (slices, worst slice)
+    local okC, errC = pcall(P.ColdLines, print)
+    if not okC then NS.Error("perf load container lines", errC) end
 end
 if NS.LoadMark then NS.LoadMark("core files end (Probe.lua)") end
