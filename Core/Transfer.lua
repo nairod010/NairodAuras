@@ -496,6 +496,12 @@ function P.Import(t, opts)
         return true, ("Style \"%s\" saved%s."):format(name, opts.default and " and used for new groups" or "")
     end
     local target = opts.target
+    -- (T-543) a whole profile is read into its plain form first (packed spec lists unpacked): one that can't be read
+    -- is refused before anything is made or changed
+    if t.kind == "profile" and target ~= "add" then
+        local plain, why = NS.PlainProfileCopy(t.data)
+        if not plain then return false, why end
+    end
     if target == "new" then
         local name = opts.name and opts.name:match("^%s*(.-)%s*$") or ""
         if name == "" then return false, "Give the new profile a name." end
@@ -504,7 +510,8 @@ function P.Import(t, opts)
     end
     if t.kind == "profile" then
         if target == "add" then return false, "A whole profile can go into a new profile or replace this one." end
-        NS.ReplaceProfile(t.data)
+        local ok, why = NS.ReplaceProfile(t.data)
+        if not ok then return false, why or "The profile couldn't be replaced." end
         return true, ("Profile \"%s\" now holds the imported profile."):format(NS.ProfileName())
     end
     local mode = (target == "add") and "add" or "replace"

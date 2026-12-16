@@ -1615,13 +1615,43 @@ function NS.CopyProfileFrom(from)
     return true
 end
 
--- Replace the active profile's contents with `data` (an imported profile). (T-537) Packed keys in the data are
--- not taken: an import is the plain form (NS.ProfileSnapshot); a stray slot would stand for bars it doesn't show.
-function NS.ReplaceProfile(data)
-    if type(data) ~= "table" or not CanChange() then return false end
-    local p = NS.db
+-- (T-543) the plain form of profile data: a deep copy with every ACTIVE packed spec list read into its specs[k].bars
+-- (Data.lua's UnpackSpecIn on the copy: the same reader and conflict rule, a live non-empty list wins), then no
+-- packed key. Staged slots are skipped (their live list is the truth); packedKept strings are dropped (leftovers of
+-- a conflict whose live list already won; the import is a new profile body, not this save's history).
+-- nil, why when a list can't be read (nothing of the data is lost then: the caller changes nothing).
+function NS.PlainProfileCopy(data)
+    if type(data) ~= "table" then return nil, "The profile data is not a table." end
     local copy = NS.CopyTable(data)
+    local ps = rawget(copy, "packedSpecs")
+    if type(ps) == "table" then
+        local keys = {}
+        for k, slot in pairs(ps) do
+            if type(slot) == "table" and rawget(slot, "staged") ~= true and type(rawget(slot, "s")) == "string" then
+                keys[#keys + 1] = k
+            end
+        end
+        if #keys > 0 and not NS.UnpackSpecIn then return nil, "The packed spec lists can't be read now." end
+        local bad = 0
+        for _, k in ipairs(keys) do
+            if NS.UnpackSpecIn(copy, k) == false then bad = bad + 1 end
+        end
+        if bad > 0 then
+            return nil, ("%d spec list%s in the profile could not be read; nothing was changed."):format(bad, bad == 1 and "" or "s")
+        end
+    end
     copy.packedSpecs, copy.packedKept = nil, nil
+    return copy
+end
+
+-- Replace the active profile's contents with `data` (an imported profile), in its plain form (above: an import
+-- never keeps packed keys; a stray slot would stand for bars it doesn't show). true, or false, why (nothing changed).
+function NS.ReplaceProfile(data)
+    if type(data) ~= "table" then return false, "The profile data is not a table." end
+    if not CanChange() then return false, "Not in combat." end
+    local copy, why = NS.PlainProfileCopy(data)
+    if not copy then return false, why end
+    local p = NS.db
     wipe(p)
     for k, v in pairs(copy) do p[k] = v end
     Prepare(p)
