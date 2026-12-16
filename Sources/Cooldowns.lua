@@ -275,7 +275,8 @@ local soft = false
 -- the caller before UpdateAll (C.Flush, C.Sweep), put back to "forced" when the pass ends. A plain string.
 local passWhy = "forced"
 -- (T-544) A running cooldown is fed again on a timer and after every uncertain event, whatever its plain numbers say.
--- Why: the text is drawn by the game from the duration object the bar was last fed (BaseTime = real left / modRate). An
+-- Why: the text is drawn by the game from the duration object the bar was last fed (the Cooldown widget or the text
+-- binding of Render/Bars.lua; T-551: real left ÷ modRate, never BaseTime). An
 -- object is a snapshot; when the cooldown's rate or length changes in the game with no event that names this spell (a
 -- haste / rate effect starting, a reduction by another spell), the plain start / length / rate compared by the soft
 -- memory and SameFeed may not show it, so the bar kept counting the old object (2-7 s above the action button). REFEED
