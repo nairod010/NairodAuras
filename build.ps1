@@ -499,9 +499,7 @@ if ($blockNames.Count -gt 0) {
 # is scanned (CoreOwned too). Exempt by name: the export / import payload tables (t.specs[, d.specs[, data.specs[,
 # payload.specs[), which are plain data, never the saved store; and a line with "-- packed-ok: <reason>".
 # $packedPending: lines a parallel task is changing (a warning until it lands; then remove the entry).
-$packedPending = @(
-    @{ file = 'UI/Options.lua'; text = 'if NS.acct.profiles[name] then return false, "That name is already taken." end'; why = 'packing step 5 (Stylist)' }
-)
+$packedPending = @()      # empty since T-542 (the Options name check uses NS.ProfileExists); add @{ file; text; why } while a task lands
 $packedHits = New-Object System.Collections.Generic.List[string]
 $packedNote = 'skipped (no #@module blocks)'
 if ($blockNames.Count -gt 0) {

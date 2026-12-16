@@ -4860,7 +4860,7 @@ local function BuildProfilesPage()
         elseif share.what == "class" then payload = P.BuildClass(share.looks)
         elseif share.what == "style" then
             payload, perr = P.BuildStyle(share.style ~= "current" and share.style or nil)
-        else payload = P.BuildProfile() end
+        else payload, perr = P.BuildProfile() end     -- (T-542) nil, why when a packed list can't be read
         local text, err
         if payload then text, err = P.Encode(payload) else err = perr end
         if not text then
