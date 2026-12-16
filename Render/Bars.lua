@@ -3068,6 +3068,17 @@ function D.PreStyleRefresh(event)
     -- (T-527) "build": the first D.Rebuild that will bind is about to run (a spec-ready build can come before PLAYER_LOGIN,
     -- and the scale may have moved since the last event): decided now, no deferral
     if event == "PLAYER_LOGIN" or event == "build" then D.loginSeen = true end
+    -- (T-564) a SAVED guess that differs at PLAYER_LOGIN or a later scale event is not acted on before the build:
+    -- another addon may still set UIParent's scale to it (seen: 0.5333 at PLAYER_LOGIN, 0.64 set later, so a
+    -- refresh there styled every bar for a scale that never reached the build). The build decides ("build" below).
+    -- A guess measured at load (no saved scale) keeps the PLAYER_LOGIN decision as before.
+    if D.loginSeen and event ~= "build" and D.preScaleSaved and not same then
+        if NS.LoadMark then
+            NS.LoadMark(("pre-style refresh deferred at %s: scale %.4f (predicted %.4f), decided at the build"):format(
+                tostring(event), sc, D.preScale))
+        end
+        return
+    end
     if not D.loginSeen then
         if NS.LoadMark and not same then
             NS.LoadMark(("pre-style refresh deferred at %s: scale %.4f (%s %.4f), decided at PLAYER_LOGIN"):format(
