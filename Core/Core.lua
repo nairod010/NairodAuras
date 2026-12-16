@@ -1912,6 +1912,31 @@ local function LoadBuildValid()
     return true, "load inputs unchanged since the " .. tostring(D.builtWhy) .. " build"
 end
 
+-- (T-569) The login / reload PEW's kept-build work (positions, one full layout, the zone refresh), run once at the
+-- first OnUpdate after that event. WoW runs OnUpdate scripts after a frame's events and before it draws it, and no
+-- OnUpdate runs during a loading screen, so this is still before the first frame the player sees. On a login that
+-- OnUpdate is a later profiler tick than the loading screen's events (build Z2: the 16.4 ms tick ended before it);
+-- on a /reload it may share their tick (no gain there, no loss). One frame, made once; the reason is kept for the
+-- rebuild log (/mab perf load, "PEW skipped the rebuild", now at frame 1).
+local keepFrame, keepWhyQ
+local function KeepWork()
+    keepFrame:SetScript("OnUpdate", nil)
+    local D = NS.Display
+    local why = keepWhyQ
+    keepWhyQ = nil
+    local t0, h0 = debugprofilestop(), collectgarbage("count")
+    Try(D.ApplyPositions)
+    Try(D.Layout, false, true)
+    ZoneRefresh()
+    if D.LogSkip then D.LogSkip("PEW skipped the rebuild: " .. tostring(why), debugprofilestop() - t0, collectgarbage("count") - h0) end
+    NS.LoadMark("PEW kept-build work (positions, layout, refresh) done")
+end
+local function QueueKeepWork(why)
+    keepWhyQ = why
+    keepFrame = keepFrame or CreateFrame("Frame")
+    keepFrame:SetScript("OnUpdate", KeepWork)
+end
+
 -- (T-492) the spec key and whether the game's spec data is initialized, for the timeline marks
 local function SpecNote()
     return " [spec " .. tostring(NS.SpecKey()) .. (NS.SpecInitialized() and ", data initialized]" or ", data NOT initialized]")
@@ -2073,11 +2098,11 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
         -- (T-488, L1) what the skipped rebuild did besides building: the group positions (an anchor frame of an
         -- addon loaded after ours exists now), one full layout, and the zone-in refresh (every source read again,
         -- the containers asked for all their auras, the conditions, the width re-fit). Logged like a rebuild.
-        local t0, h0 = debugprofilestop(), collectgarbage("count")
-        Try(D.ApplyPositions)
-        Try(D.Layout, false, true)
-        ZoneRefresh()
-        if D.LogSkip then D.LogSkip("PEW skipped the rebuild: " .. tostring(keepWhy), debugprofilestop() - t0, collectgarbage("count") - h0) end
+        -- (T-569) done at the first OnUpdate after this PLAYER_ENTERING_WORLD (KeepWork below), not here: no frame
+        -- runs during the loading screen, so the build, this event and LOADING_SCREEN_DISABLED were one profiler
+        -- tick (build Z2 login: 16.4 ms, 2.6 of it this work). The first OnUpdate still comes before the first
+        -- frame is drawn, so the player sees the same first frame.
+        QueueKeepWork(keepWhy)
     elseif zoneIn then
         ZoneRefresh()       -- (T-453) what the skipped rebuild refreshed that a loading screen can change
     end
