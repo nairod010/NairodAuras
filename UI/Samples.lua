@@ -21,6 +21,7 @@ local RP = R and R.SampleParts and R.SampleParts()
 if RP then
     local BuildBarOn, BuildClassOn, BuildDominionOn = RP.BuildBarOn, RP.BuildClassOn, RP.BuildDominionOn
     local ClassColor, ColorOf, ColourClassFill, DB, DIM = RP.ClassColor, RP.ColorOf, RP.ColourClassFill, RP.DB, RP.DIM
+    local DoomCFG, DoomMode = RP.DoomCFG, RP.DoomMode
     local HideLines, HidePoints = RP.HideLines, RP.HidePoints
     local LayoutBarOn, LayoutClassOn, LayoutClassText, LayoutDominionOn = RP.LayoutBarOn, RP.LayoutClassOn, RP.LayoutClassText, RP.LayoutDominionOn
     local LayoutLines, LayoutPowerOn, LayoutSlices, MakeAnchor = RP.LayoutLines, RP.LayoutPowerOn, RP.LayoutSlices, RP.MakeAnchor
@@ -163,9 +164,9 @@ if RP then
                 sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
                 SetStaggerText(o.text, cfg, st)
             elseif key == "doomwinds" then
-                local CFGD = NS.DoomWinds and NS.DoomWinds.CFG
+                local CFGD = DoomCFG()
                 if not (CFGD and o.left) then return end
-                local deck = NS.DoomWinds.Get().mode == "deck"
+                local deck = DoomMode() == "deck"
                 local v
                 if deck then
                     v = { mode = "deck", size = CFGD.deck.size, count = math.floor(frac * CFGD.deck.size + 0.5),

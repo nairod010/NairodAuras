@@ -969,6 +969,7 @@ local function DoomWindsTip()
     local D = NS.DoomWinds
     local ok, g = pcall(function() return D and D.Get and D.Get() end)
     local mode = ok and type(g) == "table" and g.mode or nil
+    if not D and NS.Resources and NS.Resources.DoomMode then mode = NS.Resources.DoomMode() end   -- (T-530) file not loaded
     local what
     if mode == "since" then
         what = "Shows the stacks spent since the last Doom Winds proc, with marks at 20 and 60 and an estimated chance."
