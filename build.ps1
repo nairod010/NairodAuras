@@ -493,13 +493,52 @@ if ($blockNames.Count -gt 0) {
     if ($settingsHits.Count -gt 0) { $errors.Add("$($settingsHits.Count) direct saved-setting write(s) in the options part: use NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua), or add '-- settings-ok: <reason>' for a frame table") }
 }
 
+# (T-538, design T-528 step 7) packed-store reads: a profile or a spec's bar list may be kept packed (Core/Core.lua's
+# store), so a part file never indexes .profiles[ or .specs[ itself; it goes through NS.ProfileTable /
+# ProfileExists / ProfileList / ProfileSnapshot and NS.PeekSpec / SpecData / SpecBarCount / SpecHasBars. Every part
+# is scanned (CoreOwned too). Exempt by name: the export / import payload tables (t.specs[, d.specs[, data.specs[,
+# payload.specs[), which are plain data, never the saved store; and a line with "-- packed-ok: <reason>".
+# $packedPending: lines a parallel task is changing (a warning until it lands; then remove the entry).
+$packedPending = @()      # empty since T-542 (the Options name check uses NS.ProfileExists); add @{ file; text; why } while a task lands
+$packedHits = New-Object System.Collections.Generic.List[string]
+$packedNote = 'skipped (no #@module blocks)'
+if ($blockNames.Count -gt 0) {
+    $packedFiles = @(foreach ($packedMod in $modules.Keys) { $modules[$packedMod].files })
+    if ($script:orphan) { foreach ($packedOrphan in $script:orphan.Keys) { $packedFiles += @($script:orphan[$packedOrphan]) } }
+    $packedRx = '(?<recv>[A-Za-z_]\w*)?\s*\.\s*(?<key>profiles|specs)\s*\['
+    $packedExempt = @('t', 'd', 'data', 'payload')
+    foreach ($packedFile in $packedFiles) {
+        if (-not $packedFile.ToLower().EndsWith('.lua')) { continue }
+        $packedPath = Join-Path $src $packedFile
+        if (-not (Test-Path -LiteralPath $packedPath -PathType Leaf)) { continue }
+        $packedLines = [IO.File]::ReadAllLines($packedPath)
+        for ($packedNo = 0; $packedNo -lt $packedLines.Count; $packedNo++) {
+            $packedRaw = $packedLines[$packedNo]
+            if ($packedRaw -match '--\s*packed-ok:') { continue }
+            $packedCode = Get-ScanCode $packedRaw
+            foreach ($packedM in [regex]::Matches($packedCode, $packedRx)) {
+                if ($packedExempt -contains $packedM.Groups['recv'].Value) { continue }
+                $packedRel = $packedFile -replace '\\', '/'
+                $packedWait = $packedPending | Where-Object { $_.file -ieq $packedRel -and $_.text -eq $packedRaw.Trim() } | Select-Object -First 1
+                if ($packedWait) { $warnings.Add("packed-store read ${packedRel}:$($packedNo + 1) left for $($packedWait.why)") }
+                else { $packedHits.Add("${packedRel}:$($packedNo + 1): $($packedRaw.Trim())") }
+                break
+            }
+        }
+    }
+    $packedNote = "$($packedHits.Count) part line(s) indexing .profiles[ / .specs["
+    if ($packedHits.Count -gt 0) { $errors.Add("$($packedHits.Count) part line(s) index .profiles[ / .specs[ (the data may be packed): use NS.ProfileTable / ProfileSnapshot or NS.PeekSpec / SpecData, or add '-- packed-ok: <reason>'") }
+}
+
 Write-Host "Check $Toc"
 Write-Host "  parts: core ($($coreFiles.Count) files)$(foreach ($m in $modules.Keys) { ", $m -> $($modules[$m].folder) ($($modules[$m].files.Count) files$(if ($modules[$m].lod) { ', LoadOnDemand' }))" })"
 Write-Host "  luac -p: $luacNote"
 Write-Host "  guard check: $guardNote"
 Write-Host "  settings writes: $settingsNote"
+Write-Host "  packed-store reads: $packedNote"
 foreach ($w in $warnings) { Write-Host "  warning: $w" -ForegroundColor Yellow }
 foreach ($h in $settingsHits) { Write-Host "  settings write: $h" -ForegroundColor Yellow }
+foreach ($h in $packedHits) { Write-Host "  packed-store read: $h" -ForegroundColor Yellow }
 foreach ($e in $errors)   { Write-Host "  FAIL: $e" -ForegroundColor Red }
 if ($errors.Count -gt 0) { Write-Host "Check failed: $($errors.Count) problem(s)." -ForegroundColor Red; exit 1 }
 Write-Host "Check passed." -ForegroundColor Green

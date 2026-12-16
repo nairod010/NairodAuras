@@ -192,15 +192,123 @@ local function SetupSpecGroups(spec)
     end
 end
 
+----------------------------------------------------------------------------
+-- (T-535, design T-528 rev. 3 §1 rows 13-15 / 21, §2.1, §4.2, §4.5) Packed spec bar lists.
+-- A spec not played may keep its bars as one string (Core/Pack.lua) in its profile:
+--   p.specs[key]       = { groupOrder = {...} }            the stub: everything but the bars stays live
+--   p.packedSpecs[key] = { s = "MABP1:...", n = #bars, v = profile version[, staged = true] }
+-- An ACTIVE slot (no staged) holds the bars; a STAGED slot is only a write-ahead copy of a still-live list
+-- (the one migration session, step 3) and every reader here ignores it. Readers get the bars through:
+--   UnpackSpec(p, k)   the active slot's string back into p.specs[k].bars (the slot is cleared on success)
+--   NS.PeekSpec(key)   the spec entry, unpacked, or nil: never makes a spec (IsAuraGroup, SetupWatch)
+--   NS.SpecData(tag)   unpacks first, then makes a missing spec as ever
+--   NS.SpecBarCount(key) / NS.SpecHasBars(key)   the bar count without unpacking (D.PreMake, ProfileIsEmpty)
+-- A string that fails to read keeps its slot as it is (never overwritten, never removed), is reported once
+-- (NS.Error) and the spec has no bars this session; that state lives in a local weak table, never in the save.
+-- Nothing in this file packs: the store, the sweeps and the migration are Core/Core.lua's (step 3).
+----------------------------------------------------------------------------
+
+local packState = setmetatable({}, { __mode = "k" })   -- slot -> "bad" (failed to read); bars list -> "standIn"
+
+local function ActiveSlot(p, k)
+    local ps = type(p) == "table" and rawget(p, "packedSpecs")
+    local slot = type(ps) == "table" and rawget(ps, k)
+    if type(slot) == "table" and rawget(slot, "staged") ~= true and type(rawget(slot, "s")) == "string" then
+        return slot, ps
+    end
+    return nil
+end
+
+-- true: nothing packed for k, or unpacked now; false: an unreadable slot (kept as it is)
+local function UnpackSpec(p, k)
+    local slot, ps = ActiveSlot(p, k)
+    if not slot then return true end
+    if packState[slot] == "bad" then return false end
+    local specs = rawget(p, "specs")
+    if type(specs) ~= "table" then
+        specs = {}
+        p.specs = specs
+    end
+    local spec = rawget(specs, k)
+    local live = type(spec) == "table" and rawget(spec, "bars")
+    -- (§4.5) a live non-empty list next to an active slot (an older version built bars in the stub): the live list
+    -- wins and the string is kept aside, never dropped
+    if type(live) == "table" and next(live) ~= nil then
+        local kept = rawget(p, "packedKept")
+        if type(kept) ~= "table" then
+            kept = {}
+            p.packedKept = kept
+        end
+        kept[k] = { s = slot.s, n = slot.n, v = slot.v, at = "conflict" }
+        ps[k] = nil
+        if NS.Print then NS.Print("spec " .. k .. ": bars made by an older version are kept; the packed list before them is set aside (/mab debug).") end
+        return true
+    end
+    local bars, why = NS.Unpack and NS.Unpack(slot.s)
+    if type(bars) ~= "table" then
+        packState[slot] = "bad"
+        NS.Error("unpack", "spec " .. k .. ": " .. tostring(why or "the packer is not loaded") .. " (the packed list is kept)")
+        return false
+    end
+    if type(spec) ~= "table" then
+        spec = {}
+        specs[k] = spec
+    end
+    spec.bars = bars
+    ps[k] = nil
+    return true
+end
+
+function NS.PeekSpec(key)
+    local d = db()
+    if type(d) ~= "table" then return nil end
+    local k = Key(key)
+    UnpackSpec(d, k)
+    local specs = rawget(d, "specs")
+    local spec = type(specs) == "table" and rawget(specs, k)
+    return type(spec) == "table" and spec or nil
+end
+
+-- the bar count of a spec without unpacking it: the live list's, else an active slot's n; nil: no data
+function NS.SpecBarCount(key)
+    local d = db()
+    if type(d) ~= "table" then return nil end
+    local k = Key(key)
+    local specs = rawget(d, "specs")
+    local spec = type(specs) == "table" and rawget(specs, k)
+    local bars = type(spec) == "table" and rawget(spec, "bars")
+    if type(bars) == "table" then return #bars end
+    local slot = ActiveSlot(d, k)
+    local n = slot and rawget(slot, "n")
+    if type(n) == "number" then return n end
+    return nil
+end
+
+function NS.SpecHasBars(key)
+    local n = NS.SpecBarCount(key)
+    return type(n) == "number" and n > 0
+end
+
+-- (T-537) for Core/Core.lua's store: Prepare unpacks every active slot of a profile before a version step, and the
+-- logout sweep asks whether a slot failed to read ("bad") or a bars list stands in for one ("standIn")
+NS.UnpackSpecIn = UnpackSpec
+function NS.PackSpecState(x) return x ~= nil and packState[x] or nil end
+
 function NS.SpecData(tag)
     local d = db()
     local k = Key(tag)
+    local readable = UnpackSpec(d, k)            -- (T-535) a packed list comes back before anything is made
     local spec = d.specs[k]
     if not spec then
         spec = { bars = {} }
         d.specs[k] = spec
     end
-    spec.bars = spec.bars or {}
+    if not spec.bars then
+        spec.bars = {}
+        -- (§4.2) a list that could not be read: this empty one stands in for it this session (step 3's logout keeps
+        -- the slot and never packs over it)
+        if not readable then packState[spec.bars] = "standIn" end
+    end
     if not spec.groupOrder then SetupSpecGroups(spec) end
     return spec
 end
@@ -499,8 +607,8 @@ function NS.IsAuraGroup(gid)
     -- (T-514) the spec is only read, never made: NS.SpecData would create a spec that has no data yet (and claim or
     -- clone the template groups for it), which a style at a login's ADDON_LOADED must not do. A spec with no data
     -- has no bars, which is the answer SpecData's empty list gave.
-    local specs = NS.db and rawget(NS.db, "specs")
-    local spec = type(specs) == "table" and rawget(specs, NS.SpecKey())
+    -- (T-535) through NS.PeekSpec: a packed list is read back, and still no spec is ever made
+    local spec = NS.PeekSpec(NS.SpecKey())
     if type(spec) == "table" and type(spec.bars) == "table" then
         for _, b in ipairs(spec.bars) do
             if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "selfdebuff") then return true end

@@ -121,6 +121,29 @@ local function HasAuras()
             end
         end
     end
+    -- (T-538) spec lists kept packed (Core/Core.lua's store): only reached when no live list answered (the spec
+    -- played is live, so the common path never unpacks). A list is read back once through NS.PeekSpec (it then
+    -- stays live until the logout sweep); one that can't be read counts by its saved bar count.
+    local ps = type(db) == "table" and rawget(db, "packedSpecs")
+    if type(ps) == "table" then
+        local keys = {}
+        for k, slot in pairs(ps) do
+            if type(slot) == "table" and rawget(slot, "staged") ~= true then keys[#keys + 1] = k end
+        end
+        for _, k in ipairs(keys) do
+            local spec = NS.PeekSpec(k)
+            local bars = type(spec) == "table" and rawget(spec, "bars")
+            if type(bars) == "table" then
+                for _, b in ipairs(bars) do
+                    local gid = type(b) == "table" and rawget(b, "group")
+                    if not (gid and NS.Layouts.IsExtraGroup(gid)) then return true end
+                end
+            end
+            local slot = rawget(ps, k)
+            local n = type(slot) == "table" and rawget(slot, "n")
+            if type(slot) == "table" and (type(n) ~= "number" or n > 0) then return true end   -- unreadable: it had bars
+        end
+    end
     return false
 end
 G.HasAuras = HasAuras

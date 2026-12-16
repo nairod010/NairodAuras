@@ -185,7 +185,7 @@ local function AskName(mode, from, prompt)
             name = (name or ""):match("^%s*(.-)%s*$")
             if name == "" then return false, "Type a name." end
             if mode == "rename" and name == from then return false, "That is already its name." end
-            if NS.acct.profiles[name] then return false, "That name is already taken." end
+            if NS.ProfileExists(name) then return false, "That name is already taken." end
             local ok
             if mode == "rename" then
                 ok = NS.RenameProfile(from, name)
@@ -4860,7 +4860,7 @@ local function BuildProfilesPage()
         elseif share.what == "class" then payload = P.BuildClass(share.looks)
         elseif share.what == "style" then
             payload, perr = P.BuildStyle(share.style ~= "current" and share.style or nil)
-        else payload = P.BuildProfile() end
+        else payload, perr = P.BuildProfile() end     -- (T-542) nil, why when a packed list can't be read
         local text, err
         if payload then text, err = P.Encode(payload) else err = perr end
         if not text then
