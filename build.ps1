@@ -54,16 +54,32 @@
   files, every line that starts with "NS.<Name> =" (UIKit's NS.UI, Options'
   NS.Options, ...), so the list follows the .toc markers and can't go stale.
 
+  Lint (T-572, after luac -p; details at "lint" below): a globals-written scan
+  (luac -l, only MyAuraBarsDB and SLASH_MYAURABARS1/2 may be set), luacheck
+  (.luacheckrc) and LuaLS (.luarc.json, findings counted against
+  .lint-baseline.json). Each tool that isn't found is skipped with a warning.
+  Where they are found, first match wins:
+    luacheck: MAB_LUACHECK (the full path of luacheck.exe), then PATH
+    LuaLS:    MAB_LUALS (the full path of lua-language-server.exe), then PATH,
+              then the newest VS Code extension sumneko.lua-*
+    .\build.ps1 -Check -SkipLint            no luacheck / LuaLS (LuaLS takes about 20 s)
+    .\build.ps1 -Check -UpdateLintBaseline  rewrite .lint-baseline.json from today's
+                                            LuaLS findings (after fixing some: it may only shrink)
+
   Left out of the build: editor and tool settings (.vscode, .idea, .claude),
   git, the working copies (.work), scratch folders, --Build and --Install,
-  zips, scripts and other dev files.
+  zips, scripts, every file or folder whose name starts with a dot
+  (.editorconfig, .luarc.json, .luacheckrc, .lint-baseline.json) and other
+  dev files.
 #>
 param(
     [switch]$Check,
     [string]$OutDir = [Environment]::GetFolderPath('Desktop'),
     [string[]]$Install = @(),
     [string]$Toc = '',
-    [string]$GameRoot = ''
+    [string]$GameRoot = '',
+    [switch]$SkipLint,
+    [switch]$UpdateLintBaseline
 )
 
 $ErrorActionPreference = 'Stop'
@@ -330,6 +346,216 @@ if ($luac) {
     $ErrorActionPreference = 'Stop'
 }
 
+# ---------------------------------------------------------------- lint (T-572)
+# Three steps after luac -p. Rules and allow-list: .luacheckrc and .luarc.json
+# (the same globals in both); the code standard skill, rows K1-K9.
+#   globals written: luac -l lists every SETGLOBAL; only the names in
+#     $allowedSet may be set (an error, file:line each). Runs whenever luac does.
+#   luacheck (MAB_LUACHECK, then PATH): syntax errors and globals (E*, W111,
+#     W112, W113, W121, W122) fail; any other code is a warning.
+#   LuaLS (MAB_LUALS, then PATH, then the newest VS Code sumneko.lua-*
+#     extension) with Ketho's WoW API annotations: undefined-global and
+#     lowercase-global fail; every other code is counted per file and code
+#     against .lint-baseline.json. A count above its baseline fails; a count
+#     below it is a warning to shrink the baseline (-UpdateLintBaseline).
+# A tool that is not found is skipped with a warning; -SkipLint skips both.
+$lintFiles = @(@(foreach ($k in $listed.Keys) {
+    if ($k.EndsWith('.lua') -and (Test-Path -LiteralPath (Join-Path $src $listedPath[$k]) -PathType Leaf)) { $listedPath[$k] }
+}) | Sort-Object)
+$lintHits = New-Object System.Collections.Generic.List[string]
+function Get-DirVersion([string]$n) {
+    if ($n -match '-(\d+(?:\.\d+){1,3})') { return [version]$Matches[1] }
+    return [version]'0.0'
+}
+function Get-NewestExt([string]$pattern) {
+    $root = Join-Path $env:USERPROFILE '.vscode\extensions'
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { return @() }
+    return @(Get-ChildItem -LiteralPath $root -Directory -Filter $pattern -ErrorAction SilentlyContinue |
+        Sort-Object { Get-DirVersion $_.Name } -Descending)
+}
+
+# globals written
+$allowedSet = @('MyAuraBarsDB', 'SLASH_MYAURABARS1', 'SLASH_MYAURABARS2')
+$setNote = 'skipped (needs the Lua 5.1 luac)'
+if ($luac -and $luacNote -notlike 'skipped*') {
+    $ErrorActionPreference = 'Continue'
+    $setBad = 0
+    foreach ($rel in $lintFiles) {
+        $listing = & $luac -p -l (Join-Path $src $rel) 2>$null
+        foreach ($l in $listing) {
+            if ("$l" -match '\[(\d+)\]\s+SETGLOBAL\s.*;\s*(\S+)\s*$' -and $allowedSet -cnotcontains $Matches[2]) {
+                $errors.Add("global written: ${rel}:$($Matches[1]): $($Matches[2]) (only $($allowedSet -join ', '); use a local or NS)")
+                $setBad++
+            }
+        }
+    }
+    $ErrorActionPreference = 'Stop'
+    $setNote = "$($lintFiles.Count) files, $setBad write(s) outside $($allowedSet -join ', ')"
+}
+
+# luacheck
+$luacheckNote = 'skipped (-SkipLint)'
+if (-not $SkipLint) {
+    $luacheck = $null
+    if ($env:MAB_LUACHECK) {
+        if (Test-Path -LiteralPath $env:MAB_LUACHECK -PathType Leaf) { $luacheck = $env:MAB_LUACHECK }
+        else { $warnings.Add("MAB_LUACHECK points to a missing file: $env:MAB_LUACHECK") }
+    }
+    if (-not $luacheck) {
+        $cmd = Get-Command 'luacheck' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { $luacheck = $cmd.Source }
+    }
+    if (-not $luacheck) {
+        $luacheckNote = 'skipped (not found)'
+        $warnings.Add('luacheck skipped: not found (set MAB_LUACHECK to luacheck.exe, or put luacheck on PATH: luarocks install luacheck)')
+    } else {
+        $ErrorActionPreference = 'Continue'
+        Push-Location -LiteralPath $src
+        $res = @(& $luacheck --codes --no-color --formatter plain --config (Join-Path $src '.luacheckrc') @lintFiles 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+        Pop-Location
+        $ErrorActionPreference = 'Stop'
+        $failCodes = @('W111', 'W112', 'W113', 'W121', 'W122')
+        $nFail = 0; $nWarn = 0; $shown = 0
+        foreach ($l in $res) {
+            if ($l -notmatch '^(?<f>.+?):(?<ln>\d+):\d+(?:-\d+)?: \((?<c>[EW]\d+)\) (?<m>.*)$') { continue }
+            $hit = "$($Matches.f -replace '\\', '/'):$($Matches.ln) ($($Matches.c)) $($Matches.m)"
+            if ($Matches.c.StartsWith('E') -or $failCodes -contains $Matches.c) { $errors.Add("luacheck: $hit"); $nFail++ }
+            else {
+                $nWarn++
+                if ($shown -lt 40) { $lintHits.Add("luacheck: $hit"); $shown++ }
+            }
+        }
+        if ($nWarn -gt $shown) { $lintHits.Add("luacheck: ... and $($nWarn - $shown) more (run luacheck for the full list)") }
+        if ($code -ge 3) { $errors.Add("luacheck could not run (exit $code): $(($res | Select-Object -Last 3) -join ' ')") }
+        $luacheckNote = "$($lintFiles.Count) files, $nFail failing, $nWarn warning(s)"
+    }
+}
+
+# LuaLS
+$lualsNote = 'skipped (-SkipLint)'
+$baselinePath = Join-Path $src '.lint-baseline.json'
+if (-not $SkipLint) {
+    $luals = $null; $lualsFrom = ''
+    if ($env:MAB_LUALS) {
+        if (Test-Path -LiteralPath $env:MAB_LUALS -PathType Leaf) { $luals = $env:MAB_LUALS; $lualsFrom = 'MAB_LUALS' }
+        else { $warnings.Add("MAB_LUALS points to a missing file: $env:MAB_LUALS") }
+    }
+    if (-not $luals) {
+        $cmd = Get-Command 'lua-language-server' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { $luals = $cmd.Source; $lualsFrom = 'PATH' }
+    }
+    if (-not $luals) {
+        foreach ($d in (Get-NewestExt 'sumneko.lua-*')) {
+            $exe = Join-Path $d.FullName 'server\bin\lua-language-server.exe'
+            if (Test-Path -LiteralPath $exe -PathType Leaf) { $luals = $exe; $lualsFrom = "VS Code $($d.Name)"; break }
+        }
+    }
+    # Ketho's WoW API annotations: the library in .luarc.json, else the newest installed one
+    $cfg = Get-Content -LiteralPath (Join-Path $src '.luarc.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $libs = @(foreach ($p in @($cfg.'workspace.library')) {
+        $x = "$p" -replace '^~', $env:USERPROFILE
+        if (Test-Path -LiteralPath $x -PathType Container) { (Resolve-Path -LiteralPath $x).Path }
+    })
+    if ($libs.Count -eq 0) {
+        foreach ($d in (Get-NewestExt 'ketho.wow-api-*')) {
+            $x = Join-Path $d.FullName 'Annotations\Core'
+            if (Test-Path -LiteralPath $x -PathType Container) { $libs = @($x); break }
+        }
+    }
+    if (-not $luals) {
+        $lualsNote = 'skipped (not found)'
+        $warnings.Add('LuaLS skipped: not found (set MAB_LUALS to lua-language-server.exe, put it on PATH, or install the VS Code extension sumneko.lua)')
+    } elseif ($libs.Count -eq 0) {
+        $lualsNote = 'skipped (no WoW API annotations)'
+        $warnings.Add('LuaLS skipped: no WoW API annotations found (install the VS Code extension ketho.wow-api); the baseline counts assume them')
+    } else {
+        $cfg.'workspace.library' = $libs
+        $tmp = Join-Path $env:TEMP ('mab-lint-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp | Out-Null
+        $cfgPath = Join-Path $tmp 'luarc.json'
+        [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
+        $outPath = Join-Path $tmp 'check.json'
+        Write-Host "LuaLS: checking $($lintFiles.Count) files (about 20 s)..." -ForegroundColor DarkGray
+        $ErrorActionPreference = 'Continue'
+        $lualsVer = ((& $luals --version 2>&1 | ForEach-Object { "$_" }) -join ' ').Trim()
+        $res = @(& $luals "--check=$src" "--configpath=$cfgPath" "--logpath=$tmp" '--checklevel=Warning' '--check_format=json' "--check_out_path=$outPath" 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        $found = New-Object System.Collections.Generic.List[object]
+        $ran = $true
+        if (Test-Path -LiteralPath $outPath -PathType Leaf) {
+            $j = Get-Content -LiteralPath $outPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($prop in @($j.PSObject.Properties)) {
+                $full = ([Uri]::UnescapeDataString($prop.Name) -replace '^file:///', '') -replace '/', '\'
+                if (-not $full.StartsWith("$src\", [StringComparison]::OrdinalIgnoreCase)) { continue }
+                $rel = $full.Substring($src.Length + 1)
+                if (-not $listed.ContainsKey($rel.ToLower())) { continue }
+                $relFwd = $listedPath[$rel.ToLower()].Replace('\', '/')
+                foreach ($dg in @($prop.Value)) {
+                    $msg = ("$($dg.message)" -replace '\s+', ' ').Trim()
+                    $found.Add((New-Object PSObject -Property @{ file = $relFwd; line = ([int]$dg.range.start.line + 1); code = "$($dg.code)"; msg = $msg }))
+                }
+            }
+        } elseif (($res -join ' ') -notmatch 'no problems found') {
+            $ran = $false
+            $errors.Add("LuaLS wrote no result (exit $code): $(($res | Select-Object -Last 3) -join ' ')")
+        }
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        if ($ran) {
+            $alwaysFail = @('undefined-global', 'lowercase-global')
+            $cur = @{}; $curHits = @{}
+            foreach ($h in $found) {
+                $hit = "$($h.file):$($h.line) [$($h.code)] $($h.msg)"
+                if ($alwaysFail -contains $h.code) { $errors.Add("LuaLS: $hit"); continue }
+                $key = "$($h.file)|$($h.code)"
+                if (-not $cur.ContainsKey($key)) { $cur[$key] = 0; $curHits[$key] = New-Object System.Collections.Generic.List[string] }
+                $cur[$key]++
+                $curHits[$key].Add($hit)
+            }
+            $nBase = 0
+            foreach ($v in $cur.Values) { $nBase += $v }
+            if ($UpdateLintBaseline) {
+                [string[]]$keys = @($cur.Keys)
+                [Array]::Sort($keys, [StringComparer]::Ordinal)
+                $bl = New-Object System.Collections.Generic.List[string]
+                $bl.Add('{')
+                $bl.Add('    "_about": "LuaLS findings per file|code that build.ps1 -Check accepts (T-572). It may only shrink: fix findings, then run build.ps1 -Check -UpdateLintBaseline.",')
+                $bl.Add('    "luals": {')
+                for ($i = 0; $i -lt $keys.Count; $i++) {
+                    $sep = ','; if ($i -eq $keys.Count - 1) { $sep = '' }
+                    $bl.Add("        `"$($keys[$i])`": $($cur[$keys[$i]])$sep")
+                }
+                $bl.Add('    }')
+                $bl.Add('}')
+                [IO.File]::WriteAllText($baselinePath, (($bl -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
+                $lualsNote = "$lualsVer ($lualsFrom), $($found.Count) findings; baseline written ($nBase in $($keys.Count) file|code pairs)"
+            } elseif (-not (Test-Path -LiteralPath $baselinePath -PathType Leaf)) {
+                $errors.Add('LuaLS: no .lint-baseline.json (write it once with build.ps1 -Check -UpdateLintBaseline)')
+                $lualsNote = "$lualsVer ($lualsFrom), $($found.Count) findings, no baseline"
+            } else {
+                $base = @{}
+                $bj = Get-Content -LiteralPath $baselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                foreach ($p in @($bj.luals.PSObject.Properties)) { $base[$p.Name] = [int]$p.Value }
+                $over = 0
+                foreach ($key in ($cur.Keys | Sort-Object)) {
+                    $b = 0; if ($base.ContainsKey($key)) { $b = $base[$key] }
+                    if ($cur[$key] -gt $b) {
+                        $over++
+                        $errors.Add("LuaLS: $key has $($cur[$key]) finding(s), baseline $b (fix the new one, the list is above)")
+                        foreach ($hit in $curHits[$key]) { $lintHits.Add("LuaLS: $hit") }
+                    }
+                }
+                foreach ($key in ($base.Keys | Sort-Object)) {
+                    $c = 0; if ($cur.ContainsKey($key)) { $c = $cur[$key] }
+                    if ($c -lt $base[$key]) { $warnings.Add("LuaLS baseline can shrink: $key $($base[$key]) -> $c (run build.ps1 -Check -UpdateLintBaseline)") }
+                }
+                $lualsNote = "$lualsVer ($lualsFrom), $($found.Count) findings, $over file|code pair(s) above .lint-baseline.json"
+            }
+        }
+    }
+}
+
 # core lines that call a part's API without a guard on the same line
 $guardNote = 'skipped (no #@module blocks: every file is core)'
 $partApis = @()
@@ -533,10 +759,14 @@ if ($blockNames.Count -gt 0) {
 Write-Host "Check $Toc"
 Write-Host "  parts: core ($($coreFiles.Count) files)$(foreach ($m in $modules.Keys) { ", $m -> $($modules[$m].folder) ($($modules[$m].files.Count) files$(if ($modules[$m].lod) { ', LoadOnDemand' }))" })"
 Write-Host "  luac -p: $luacNote"
+Write-Host "  globals written: $setNote"
+Write-Host "  luacheck: $luacheckNote"
+Write-Host "  LuaLS: $lualsNote"
 Write-Host "  guard check: $guardNote"
 Write-Host "  settings writes: $settingsNote"
 Write-Host "  packed-store reads: $packedNote"
 foreach ($w in $warnings) { Write-Host "  warning: $w" -ForegroundColor Yellow }
+foreach ($h in $lintHits) { Write-Host "  lint: $h" -ForegroundColor Yellow }
 foreach ($h in $settingsHits) { Write-Host "  settings write: $h" -ForegroundColor Yellow }
 foreach ($h in $packedHits) { Write-Host "  packed-store read: $h" -ForegroundColor Yellow }
 foreach ($e in $errors)   { Write-Host "  FAIL: $e" -ForegroundColor Red }
@@ -568,6 +798,7 @@ $coreCount = 0
 foreach ($f in $all) {
     $r = Rel $f.FullName
     if ($skipExt -contains $f.Extension.ToLower()) { continue }
+    if ($r -match '(^|\\)\.') { continue }                 # dot files and folders: .editorconfig, .luarc.json, .luacheckrc, .lint-baseline.json (T-572)
     if ($inPart.ContainsKey($r.ToLower())) { continue }
     if ($f.Extension -ieq '.toc') { continue }            # written below
     Copy-Into $name $r
