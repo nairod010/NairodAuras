@@ -1561,21 +1561,30 @@ end
 --     does the same (K.OnEvent). A failed add (the game refused) is logged and K.pending asks for a full Apply.
 --   * a new K.Apply cancels the queue first (StageCancel), so a group is never added twice and a stale job never
 --     runs; the rebuild queues what is still missing.
---   * the load's frame 0 (ADDON_LOADED, NS.LoadFrameNo() == 0) adds at once: it is not counted in the peak time
---     and nothing is on screen yet. A login PEW rebuild, a spec swap and a zone rebuild stage.
+--   * the build inside ADDON_LOADED (NS.inAddonLoaded, set by Core) adds at once: it is not counted in the peak
+--     time and nothing is on screen yet. Every other out-of-combat build stages: the login build at
+--     PLAYER_TALENT_UPDATE / PEW (T-497, its jobs start at the first OnUpdate), a spec swap, a zone rebuild.
+--   * (T-497) a slice stops before a job whose expected cost (running estimate per kind) would pass STAGE_MS, once
+--     one job has run; one add alone may exceed the budget, nothing splits it.
 -- Plain numbers in K.stage, set up once; no OnUpdate runs while no job waits.
 ----------------------------------------------------------------------------
 local STAGE_MS = 12
 K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
-    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false }
+    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0 }
 local stageFrame = CreateFrame("Frame")
 local stageOn = false
 
 local function StageCanDefer()
     if InCombatLockdown() then return false end
-    local lf = NS.LoadFrameNo
-    return lf ~= nil and lf() > 0
+    -- (T-497) only the build inside ADDON_LOADED (not counted in the peak, spec final on /reload) adds at once; the
+    -- login build at PLAYER_TALENT_UPDATE / PEW, before the first OnUpdate, is staged too
+    return NS.inAddonLoaded ~= true
 end
+
+-- (T-497) running cost estimate per kind (player / target / clone), ms per add, from the real adds: the slice stops
+-- before an add that would push it past STAGE_MS. Starts at the cold-cost figures seen in build J.
+local addEst = { player = 8, target = 12, focus = 8, clone = 4 }
+local function AddKind(h, isClone) return isClone and "clone" or h.unit end
 
 -- One job: the group's add and what follows it (see above). Returns true when a group was added.
 local function RunJob(job)
@@ -1596,6 +1605,8 @@ local function RunJob(job)
     h.made = i
     if i == 1 then K.stage.placeDue = true end          -- (T-496) its first group: the container can be anchored now
     ColdNote(isClone and "clone" or unit, "add", t0, kb0)
+    local kind = AddKind(h, isClone)
+    addEst[kind] = (addEst[kind] or 8) * 0.6 + (dps() - t0) * 0.4   -- (T-497) the running estimate
     h.lsig = h.lsig or {}
     if isClone then
         h.lsig[i] = LayoutSig(gid, i)
@@ -1629,6 +1640,11 @@ local function StageRun(all)
     local did = 0
     while S.head <= S.n do
         local job = S.jobs[S.head]
+        if not all and did > 0 then
+            -- (T-497) not an add that is expected to push the slice past the budget (one alone may exceed it)
+            local est = addEst[AddKind(job.h, job.clone)] or 8
+            if dps() - t0 + est > STAGE_MS then S.deferredAdds = S.deferredAdds + 1 break end
+        end
         S.jobs[S.head] = nil
         S.head = S.head + 1
         SafeRun(job)
