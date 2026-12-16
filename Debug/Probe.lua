@@ -64,6 +64,14 @@ function P.ColdLines(print)
             print(string.format("  %s: %s | %s | %s", kind, Part("create", r.create), Part("add", r.add), Part("set (warm)", r.set)))
         end
     end
+    -- (T-503) which buttons of a group got the full Build (the ones a group can hand out), which stayed bare, and
+    -- the bare ones that had to be built late (a safety net, expected 0); the Castbars layouts that ran / were skipped
+    if type(K.btn) == "table" then
+        local CBr = NS.Castbars
+        print(string.format("  group buttons: %d fully built, %d bare, %d bare built late (expected 0); first-OnUpdate slices skipped %d; Castbars layouts %d, redundant first layout skipped %d",
+            K.btn.full or 0, K.btn.bare or 0, K.btn.late or 0, K.stage and K.stage.freshSkips or 0,
+            CBr and CBr.layouts or 0, CBr and CBr.layoutSkips or 0))
+    end
     -- (T-493 L3) the group adds of rebuilds, queued and run in slices of about 12 ms (Sources/Container.lua K.stage)
     local S = K.stage
     if type(S) == "table" then
