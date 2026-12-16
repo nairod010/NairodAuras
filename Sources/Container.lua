@@ -1570,7 +1570,7 @@ end
 ----------------------------------------------------------------------------
 local STAGE_MS = 12
 K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
-    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0 }
+    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0, touched = {} }
 local stageFrame = CreateFrame("Frame")
 local stageOn = false
 
@@ -1648,6 +1648,7 @@ local function StageRun(all)
         S.jobs[S.head] = nil
         S.head = S.head + 1
         SafeRun(job)
+        S.touched[job.h] = true                         -- (T-499) the slice styles only the holders it added to
         did = did + 1
         if not all and dps() - t0 >= STAGE_MS then break end
     end
@@ -1692,8 +1693,17 @@ local function StageStep()
         K.stage.placeDue = false
         K.pending = K.lastLists or true
     elseif StageRun(false) > 0 then
-        K.StyleAll()                                    -- the buttons the slice made
+        -- (T-499) diagnostics: ms and heap KB of the slice's StyleAll and placement (plain numbers, /mab perf load)
+        local S, t0, h0 = K.stage, dps(), heapKB("count")
+        -- the buttons the slice made: (T-499) only the containers / clones it added to (nothing else changed since
+        -- the last style; a full StyleAll per slice re-serialized every group's style into its signatures)
+        K.StyleAll(S.touched)
+        wipe(S.touched)
+        local t1, h1 = dps(), heapKB("count")
         PlaceDue()
+        S.styleMs, S.styleKB = (S.styleMs or 0) + (t1 - t0), (S.styleKB or 0) + (h1 - h0)
+        S.placeMs, S.placeKB = (S.placeMs or 0) + (dps() - t1), (S.placeKB or 0) + (heapKB("count") - h1)
+        if t1 - t0 > (S.styleWorst or 0) then S.styleWorst = t1 - t0 end
     end
 end
 
@@ -1967,14 +1977,16 @@ function K.Apply(lists)
 end
 
 -- Restyle every button the containers made (out of combat only).
-function K.StyleAll()
+-- only: (T-499) a set of holders (boxes / measuring clones) to style, the rest is left as it is; nil = all.
+-- Only the staged slices pass it (their adds change nothing else); the shared-row replan check is theirs to skip.
+function K.StyleAll(only)
     if K.Locked() then
         K.pending = K.pending or true
         return
     end
     -- a style change that decides what a shared row is (display, growth,
     -- perRow, columns): plan again, K.Apply ends with this function
-    if K.lastLists and not K.replanning then
+    if K.lastLists and not K.replanning and not only then
         for gid in pairs(K.lastLists) do
             if K.planKey[gid] and NS.IsLiveGroup(gid) and K.planKey[gid] ~= PlanKey(NS.StyleOf(gid)) then
                 K.replanning = true
@@ -1991,7 +2003,7 @@ function K.StyleAll()
         for gid, fr in pairs(K.rowFrames) do
             if K.rows[gid] and NS.IsLiveGroup(gid) then
                 for unit, cl in pairs(fr.clone) do
-                    if cl.used > 0 then
+                    if cl.used > 0 and (not only or only[cl]) then
                         local okF, errF = pcall(ApplyFlow, cl.frame, NS.StyleOf(gid), gid, unit)
                         if not okF then geterrorhandler()(errF) end
                         cl.lsig = cl.lsig or {}
@@ -2009,7 +2021,7 @@ function K.StyleAll()
             end
         end
         for _, box in ipairs(EachBox()) do
-            if NS.IsLiveGroup(box.gid) then
+            if NS.IsLiveGroup(box.gid) and (not only or only[box]) then
                 local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid), box.gid, box.unit)
                 if not okFlow then geterrorhandler()(errFlow) end
                 box.lsig = box.lsig or {}

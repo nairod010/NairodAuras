@@ -70,6 +70,11 @@ function P.ColdLines(print)
         print(string.format("  staged group adds: %d queued, %d run in %d slices (worst slice %.1f ms, avg %.1f ms), %d added at once (combat or an earlier-order flush; worst %.1f ms), %d cancelled by a newer rebuild, %d failed, %d placements waited for a group, %d slices ended early by the cost estimate",
             S.queued or 0, (S.run or 0) - (S.sync or 0), S.slices or 0, S.worst or 0,
             (S.slices or 0) > 0 and (S.sliceMs or 0) / S.slices or 0, S.sync or 0, S.syncWorst or 0, S.cancelled or 0, S.failed or 0, S.late or 0, S.deferredAdds or 0))
+        -- (T-499) what each slice does after its adds: one full K.StyleAll and the placement (heap KB of all addons)
+        if (S.slices or 0) > 0 and S.styleMs then
+            print(string.format("  after the slices' adds: StyleAll %.1f ms %+.0f KB in total (avg %.2f ms %+.1f KB, worst %.2f ms), placement %.1f ms %+.0f KB in total",
+                S.styleMs, S.styleKB or 0, S.styleMs / S.slices, (S.styleKB or 0) / S.slices, S.styleWorst or 0, S.placeMs or 0, S.placeKB or 0))
+        end
     end
 end
 
@@ -1774,9 +1779,17 @@ function NS.PerfLoad()
         elseif first then
             print(string.format("peak %.1f ms: already there at the first mark (set before this addon loaded? a /reload keeps the session peak)", last))
         end
+        -- (T-499) PeakTime is "highest time recorded since application startup" (Blizzard's API doc): a /reload keeps
+        -- it, so a value at the first mark (before any of our code ran) is from before the reload
+        if LT.peak[1] and LT.peak[1] > 0 then
+            print(string.format("  (PeakTime was already %.1f ms at the first core line: carried over from before this /reload; only a rise after it is this load's)", LT.peak[1]))
+        end
     else
         print("peak: the profiler gave no PeakTime.")
     end
+    -- (T-499) the addon's memory, read now (never during the load: the read walks every addon); garbage included
+    local kbNow = AddonKB()
+    print(string.format("addon memory: %s (read now, garbage included; /mab perf mem collects first and shows the live size)", KB(kbNow)))
     -- the slowest ticks the frame script saw and the marks in them. (T-492) LastTime read in an OnUpdate covers
     -- that frame's events before the script (build I login: the PEW marks share the first OnUpdate's GetTime and
     -- its LastTime held the PEW rebuild), so a tick's marks are the ones with that OnUpdate's GetTime
@@ -1818,6 +1831,13 @@ function NS.PerfLoad()
             local half = math.ceil(#parts / 2)
             print("     " .. table.concat(parts, ", ", 1, half))
             if #parts > half then print("     " .. table.concat(parts, ", ", half + 1, #parts)) end
+        end
+        -- (T-499) the "bind bars" step split per part, summed over the bars (Render/Bars.lua RebuildBody / Bar:Bind)
+        local b = r.bind
+        if b and b.n > 0 then
+            print(string.format("     bind bars, %d bars (%d made new): make %.1f ms, icon %.1f, style %.1f (look %.1f, timers %.1f), idle %.1f, load test %.1f%s, source add %.1f, rest %.1f ms",
+                b.n, b.made, b.create, b.icon, b.style, b.look, b.cache, b.idle, b.load, b.scan and " (talent scan in it)" or "",
+                b.add, b.rest))
         end
     end
     -- (T-493) the containers' build cost and the staged group adds (slices, worst slice)

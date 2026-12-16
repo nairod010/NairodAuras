@@ -30,8 +30,8 @@ end
 -- inside one of our handlers the delta is ours), InCombatLockdown and the profiler's PeakTime for this addon
 -- (it covers finished ticks only: the mark after a peak frame shows it). A frame script counts the frames and
 -- keeps each one's LastTime (T-492: it covers that frame's events before the script) until 3 s after the login / reload PLAYER_ENTERING_WORLD,
--- then takes the one addon memory read (UpdateAddOnMemoryUsage walks every addon: never inside a load frame)
--- and removes itself: nothing runs after the load. Marks come from Core.lua and the last core file.
+-- then removes itself: nothing runs after the load. (T-499) No addon memory read in any load tick
+-- (UpdateAddOnMemoryUsage walks every addon and is counted against us): /mab perf load reads it when typed. Marks come from Core.lua and the last core file.
 local LT = { n = 0, fn = 0, frames = 0, open = true, MAX = 48, FRAMES = 120,
     name = {}, ms = {}, t = {}, frame = {}, heap = {}, combat = {}, peak = {}, kb = {}, fT = {}, fLast = {} }
 for i = 1, LT.MAX do
@@ -80,13 +80,9 @@ ltFrame:SetScript("OnUpdate", function(self)
     end
     if now >= pew + 3 then
         self:SetScript("OnUpdate", nil)
-        local kb
-        if UpdateAddOnMemoryUsage and GetAddOnMemoryUsage then
-            UpdateAddOnMemoryUsage()
-            local v = GetAddOnMemoryUsage(ADDON)
-            if type(v) == "number" and not (issecretvalue and issecretvalue(v)) then kb = v end
-        end
-        LoadMarkAt("settled (PEW + 3 s)", debugprofilestop and debugprofilestop() or 0, now, collectgarbage("count"), kb)
+        -- (T-499) no addon memory read here: UpdateAddOnMemoryUsage walks every addon and its time was counted in
+        -- this tick (build K reload: the 40.2 ms peak tick held only this mark). /mab perf load reads it on demand.
+        LoadMarkAt("settled (PEW + 3 s)", debugprofilestop and debugprofilestop() or 0, now, collectgarbage("count"))
         LT.over50, LT.over100 = LoadMetric("CountTimeOver50Ms"), LoadMetric("CountTimeOver100Ms")
         LT.open = false
     end

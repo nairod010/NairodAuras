@@ -1486,7 +1486,11 @@ function Bar:ResetKept()
     self.bindMod = nil                           -- (T-489) the applied time modifier: set again on the next bind
 end
 
+-- (T-499) the bind bars split for /mab perf load: a table while a logged rebuild runs (RebuildBody), else nil
+local bindT
 function Bar:Bind(cfg)
+    local bt = bindT
+    local t0 = bt and debugprofilestop()
     self:ResetKept()
     self.cfg = cfg
     self.gid = NS.GroupOf(cfg)
@@ -1494,11 +1498,22 @@ function Bar:Bind(cfg)
     self.swapped = nil
     self.f:SetParent(D.Group(self.gid).anchor)
     self.f:Show()
+    local t1 = bt and debugprofilestop()
     self.icon:SetTexture(D.IconOf(cfg))
     self.stk:SetAlpha(1)
-    self:Style()
+    local t2 = bt and debugprofilestop()
+    self:StyleNow()                              -- (Bar:Style, in its two parts so each can be timed)
+    local t3 = bt and debugprofilestop()
+    self:TickCache()
+    local t4 = bt and debugprofilestop()
     self.name:SetText((cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "")
     self:FeedIdle()
+    if bt then
+        local t5 = debugprofilestop()
+        bt.icon, bt.look, bt.cache, bt.idle = bt.icon + (t2 - t1), bt.look + (t3 - t2), bt.cache + (t4 - t3), bt.idle + (t5 - t4)
+        bt.style = bt.style + (t4 - t2)
+        bt.bindRest = bt.bindRest + (t1 - t0)
+    end
 end
 
 ----------------------------------------------------------------------------
@@ -2150,6 +2165,7 @@ end
 local function RlogClose(r, result)
     if not r or rlogCur ~= r then return end
     rlogCur = nil
+    bindT = nil                                  -- (T-499) never left on by an error inside the bind loop
     local t, h = debugprofilestop(), collectgarbage("count")
     if #r.sName > 0 then
         local n = #r.sName + 1
@@ -2236,8 +2252,20 @@ local function RebuildBody()
     -- one container per group and unit
     local useContainer = NS.Containers.Ready()
     local lists = {}
+    -- (T-499) a logged rebuild splits its bind bars step (bindT, read by Bar:Bind; /mab perf load prints it)
+    local bt = rlogCur and { n = 0, made = 0, create = 0, icon = 0, style = 0, look = 0, cache = 0, idle = 0, bindRest = 0,
+        load = 0, add = 0, rest = 0, scan = NS.Talents and NS.Talents.cache == nil }
+    if bt then rlogCur.bind = bt end
+    bindT = bt
+    local loopT0 = bt and debugprofilestop()
     for _, cfg in ipairs(NS.BarList()) do
-        local o = table.remove(D.pool) or CreateBar()
+        local tA = bt and debugprofilestop()
+        local o = table.remove(D.pool)
+        if not o then
+            o = CreateBar()
+            if bt then bt.made = bt.made + 1 end
+        end
+        if bt then bt.n, bt.create = bt.n + 1, bt.create + (debugprofilestop() - tA) end
         D.objs[#D.objs + 1] = o
         o.viaContainer = nil
         o.resource = NS.StyleOf(NS.GroupOf(cfg)).display == "resources" or nil
@@ -2261,8 +2289,11 @@ local function RebuildBody()
         -- one broken bar is reported but never stops the rest from being made
         -- Bind styles the bar once; D.StyleAll(true) then leaves it alone
         o.freshStyled = xpcall(o.Bind, geterrorhandler(), o, cfg) or nil
+        local tL = bt and debugprofilestop()
         -- enabled, and its talent condition (if any) met
         o.loaded = cfg.enabled and NS.Talents.Pass(cfg) and NS.IsLiveGroup(NS.GroupOf(cfg)) or false
+        local tS = bt and debugprofilestop()
+        if bt then bt.load = bt.load + (tS - tL) end
         if o.loaded and o.resource then
             -- filled by the aura container's segment slots (overlays below); a charge
             -- spell's segments by Cooldowns.lua
@@ -2288,6 +2319,12 @@ local function RebuildBody()
                 NS.Auras.Add(o)
             end
         end
+        if bt then bt.add = bt.add + (debugprofilestop() - tS) end
+    end
+    if bt then
+        bindT = nil
+        -- rest: the loop's own work outside the timed parts (pool, flags, Bind's group / parent / show)
+        bt.rest = (debugprofilestop() - loopT0) - bt.create - bt.style - bt.icon - bt.idle - bt.load - bt.add
     end
     Mark("bind bars")
     if useContainer and not NS.Containers.Apply(lists) then
