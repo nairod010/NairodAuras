@@ -1,4 +1,7 @@
--- Media: fonts and bar textures. Three sources, one list per kind:
+-- Media: the fonts and bar textures the options and the bars pick from (NS.Media).
+-- Owner: Stylist (Media). Load: core, after Media\Files.lua.
+-- Must not: write MyAuraBarsDB, read auras or call protected API (it only lists files and registers them with LibSharedMedia).
+-- Three sources, one list per kind:
 --   the game's own files, the addon's Media folder (listed in Media\Files.lua),
 --   and anything other addons register with LibSharedMedia.
 -- The addon's files are registered with LibSharedMedia too, whenever it

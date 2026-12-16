@@ -1,7 +1,7 @@
--- OptionsBridge (Options part, first file): the part's own `...` table is a new, empty one;
--- this makes every read and write of NS in the part's files reach the core's NS table.
--- One folder (dev load): this file runs inside the core and NS already is the core table.
--- Rule for the part's files: no pairs(NS), next(NS, rawget(NS or rawset(NS (they would see the empty table).
+-- OptionsBridge: makes every read and write of NS in the Options part's files reach the core's NS table.
+-- Owner: Stylist (UI). Load: part Options, the part's first file (nothing before it).
+-- Must not: hold any logic, or let the part's files use pairs(NS), next(NS, rawget(NS or rawset(NS (they see the empty table).
+-- The part's own `...` table is a new, empty one. One folder (dev load): this file runs inside the core and NS already is it.
 local ADDON, NS = ...
 local CORE = "My_Aura_Bars"
 if ADDON == CORE then return end

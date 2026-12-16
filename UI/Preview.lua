@@ -1,10 +1,10 @@
--- Preview: a group drawn inside the options window as it will look in game.
--- It uses real Bar objects (Bars.lua, D.NewPreviewBar) with sample timers:
--- cooldowns empty and refill then read Ready, buffs and debuffs drain, a
--- sample stack count shows where stacks would, the pandemic effect lights up
--- near the end of an aura and a glow pulses mid-cycle. The whole drawing
--- scales down to fit the panel; the aura being edited is outlined. At the end
--- of the file: a look card (the standard layout in a given look, no group).
+-- Preview: a group drawn inside the options window as it will look in game, from real Bar objects (D.NewPreviewBar).
+-- Owner: Stylist (UI). Load: part Options, after UI\Unlock.lua.
+-- Must not: write MyAuraBarsDB directly, read auras or change a group's data (sample timers only), or run protected calls in combat.
+-- Sample timers: cooldowns empty and refill then read Ready, buffs and debuffs drain, a sample stack count shows
+-- where stacks would, the pandemic effect lights up near the end of an aura and a glow pulses mid-cycle. The
+-- drawing scales down to fit the panel; the aura being edited is outlined.
+-- At the end of the file: a look card (the standard layout in a given look, no group).
 local ADDON, NS = ...
 
 local PV = {}

@@ -1,5 +1,7 @@
--- LayoutsBuild (setup part, T-507): the half of UI/Layouts.lua that builds and changes a setup: a new group
--- (Place, MakeRaw, L.Make, L.Build), L.Replace, the cast bar's place (L.SetCast / L.UndoCast), the extra
+-- LayoutsBuild: the half of UI/Layouts.lua that builds and changes a setup (T-507).
+-- Owner: Stylist (UI). Load: part Setup, after Core\Setup.lua.
+-- Must not: write MyAuraBarsDB directly, load in combat (NS.EnsureSetup, out of combat only), or hold what runs at any time.
+-- It holds: a new group (Place, MakeRaw, L.Make, L.Build), L.Replace, the cast bar's place (L.SetCast / L.UndoCast), the extra
 -- resources (L.SizeExtras, L.SetResources / L.UndoResources) and the bars as wide as the icons (L.Fit,
 -- L.Refit, L.Separate and their Undo). Moved as they were; they are added to the same NS.Layouts table.
 -- This file is in the setup part (the .toc's #@module Setup: My_Aura_Bars_Setup, LoadOnDemand), loaded
