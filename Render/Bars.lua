@@ -1820,52 +1820,8 @@ function D.RefreshCdRate()
     if NS.Items and NS.Items.UpdateAll then pcall(NS.Items.UpdateAll) end
 end
 
-local function Yn(v) if issecret(v) then return "?" end return tostring(v) end
-local function PlainLeft(c, now)
-    local v
-    -- (T-481) secrecy is checked on the operands before any arithmetic
-    if c.kind == "times" then
-        if not issecret(c.expires) and type(c.expires) == "number" then v = c.expires - now end
-    elseif not issecret(c.start) and not issecret(c.length) and type(c.start) == "number" and type(c.length) == "number" then
-        v = c.length - (now - c.start)
-    end
-    if v then return string.format("%.1fs", v) end
-    return "-"
-end
-local function Num(v)
-    if issecret(v) then return "secret" end
-    return type(v) == "number" and string.format("%.4f", v) or "nil"
-end
--- the text mode of a bar, from our own plain fields
-local function TextMode(o, c)
-    if o.textBound then return o.textMode or "real" end
-    if not RateOn() then return "real" end
-    local k = c.rate
-    if k and k ~= 1 then return "base (plain ÷ rate)" end
-    return "real"
-end
-function D.ClockLines(print)
-    local now, n = GetTime(), 0
-    print("bar clocks (T-475; running cooldown / item bars; plain-left = from the plain start / length, never the game's object): nosleep="
-        .. tostring(NS.perfNoSleep == true) .. " drawfill=" .. tostring(NS.perfDrawFill == true))
-    print("  cooldown rate text (T-481): option=" .. tostring(RateOn()) .. "; BaseTime modifier on the text binding: " .. D.BaseTimeLine())
-    for _, o in ipairs(D.objs) do
-        local cfg, c = o.cfg, o.clock
-        if c and cfg and (cfg.source == "cooldown" or cfg.source == "item") and n < 12 then
-            n = n + 1
-            local id
-            if cfg.source == "item" then id = NS.Items and NS.Items.ItemOf and NS.Items.ItemOf(cfg)
-            else id = NS.Cooldowns and NS.Cooldowns.SpellOf and NS.Cooldowns.SpellOf(cfg) end
-            local shown = o.fill:IsShown()
-            print(("%s %s: kind=%s cdPath=%s textPath=%s textBound=%s fillGame=%s fill=%s swipeOn=%s tickSet=%s plain-left=%s rate=%s ratePlain=%s text=%s"):format(
-                cfg.source, type(id) == "number" and not issecret(id) and tostring(id) or "?", tostring(c.kind),
-                tostring(o.cdPath), tostring(o.textPath), tostring(o.textBound == true), tostring(o.fillGame == true),
-                issecret(shown) and "?" or (shown and "shown" or "hidden"), Yn(o.swipeOn == true),
-                tostring(o.tickSet == true), PlainLeft(c, now), Num(c.rate), Num(o.ratePlain), TextMode(o, c)))
-        end
-    end
-    if n == 0 then print("  no running cooldown or item bar") end
-end
+-- (T-534) the bar clock lines of /mab debug (T-475) moved to the diagnostics part (Debug/Report.lua); they read D.objs,
+-- D.RateOn and D.BaseTimeLine, which stay here.
 
 function Bar:Release()
     self.lyMode = nil

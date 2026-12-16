@@ -342,31 +342,4 @@ function I.Sweep(now)
     if any then Wake():At(now + 0.5) end
 end
 
--- (T-480) /mab debug: for each shown item the action slot found for it and that slot's modRate (a secret prints as
--- the word "secret"; nothing is compared). Run only when the command is typed.
-function I.DebugLines(print)
-    if #I.bars == 0 then return end
-    print("item cooldown rates (T-480; the action slot that holds the item, GetActionCooldown(slot).modRate):")
-    for _, bar in ipairs(I.bars) do
-        if bar.cfg then
-            local id = I.ItemOf(bar.cfg)
-            local label = (type(bar.cfg.name) == "string" and bar.cfg.name or "?") .. " (" .. tostring(id) .. ")"
-            if not id then
-                print("  " .. label .. ": no item")
-            else
-                local slot = ActionSlotOf(id)
-                local rate = "no slot"
-                if slot then
-                    local ok, info = pcall(C_ActionBar.GetActionCooldown, slot)
-                    if not ok then rate = "error"
-                    elseif issecret(info) then rate = "table secret"
-                    elseif type(info) ~= "table" then rate = "nil"
-                    elseif issecret(info.modRate) then rate = "secret"
-                    else rate = tostring(info.modRate) end
-                end
-                print("  " .. label .. " [" .. (InCombatLockdown() and "combat" or "no combat") .. "] slot=" .. tostring(slot)
-                    .. " modRate=" .. rate)
-            end
-        end
-    end
-end
+-- (T-534) the item cooldown rate lines of /mab debug (T-480) moved to the diagnostics part (Debug/Report.lua)
