@@ -2206,6 +2206,17 @@ function K.Describe()
     local out = { ("aura container: %s%s"):format(tostring(K.ok), K.why and (" (" .. K.why .. ")") or "") }
     out[#out + 1] = ("  name pass: scheduled=%s, ran=%d, retries=%d, late=%s"):format(
         tostring(K.relayoutScheduled == true), K.relayoutRan or 0, K.relayoutRetries or 0, tostring(K.relayoutLate == true))
+    -- (T-494) buttons whose last style did not finish (p.sig nil; our own flag, plain) and what waits for a restyle: a
+    -- button listed here after combat is one the template still draws at its own size
+    local nBtn, nUnstyled = 0, 0
+    for _, p in pairs(K.parts) do
+        if p.cfg ~= nil or p.key ~= nil then
+            nBtn = nBtn + 1
+            if not p.overlay and p.sig == nil then nUnstyled = nUnstyled + 1 end
+        end
+    end
+    out[#out + 1] = ("  restyle: buttons %d, last style unfinished %d (buttons of a sleeping group count too), pending=%s, overlays pending=%s, in combat=%s"):format(
+        nBtn, nUnstyled, tostring(K.pending ~= false and K.pending ~= nil), tostring(K.ovlStyle == true), tostring(InCombatLockdown()))
     for _, line in ipairs(K.DescribeRows()) do out[#out + 1] = line end
     -- "Debuffs on me": the kinds each group asks for, and which chosen debuffs the game shows in combat
     for gid in pairs(NS.db and NS.db.groups or {}) do
@@ -2370,7 +2381,14 @@ local function FirstStyle(kind, button, box, key, e)
     local p = box.parts[key]
     if p and e then
         local ok, err = pcall(STYLE[kind], button, p, e, true)
-        if not ok then geterrorhandler()(err) end
+        if not ok then
+            -- (T-494) a first style that did not finish leaves the slot with the template's own size and layout until
+            -- the next restyle. Whatever the reason (a refusal while the buttons are locked, in or out of combat), the
+            -- overlay restyle is asked for: RunPending (combat end, the restriction events, the 10 s ticker) runs
+            -- K.StyleOverlays, which sets the slot up again. Only a refusal stays quiet.
+            K.ovlStyle = true
+            if not K.Refused(err) then geterrorhandler()(err) end
+        end
     end
 end
 local INIT = {}
