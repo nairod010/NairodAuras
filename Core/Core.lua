@@ -1,4 +1,6 @@
--- Core: saved settings, per-spec bar lists, events and the slash command.
+-- Core: saved settings (NS.DEFAULTS and its migrations through DEFAULTS.version), per-spec bar lists, events and the slash command.
+-- Owner: Responsive Rita (Core). Load: core, the first file of the .toc.
+-- Must not: hook Blizzard code or frames, read auras, load a LoD part in combat (LoadPart refuses), write a global besides MyAuraBarsDB and the slash names.
 local ADDON, NS = ...
 local LT0 = { debugprofilestop and debugprofilestop() or 0, GetTime(), collectgarbage("count") }   -- (T-488) the first core line
 NS.ADDON = ADDON                                -- (T-347) the core addon's name, always "My_Aura_Bars": the options part reads the version through it
@@ -9,9 +11,8 @@ function NS.Print(...)
     print(NS.TITLE .. ":", ...)
 end
 
--- Errors from code that handles secret values: BugGrabber can't record them
--- (the game refuses error reports whose locals hold secrets), so the message
--- text alone is kept here, counted, and shown by /mab debug.
+-- Errors from code that handles secret values: BugGrabber can't record them (the game refuses error reports whose
+-- locals hold secrets), so the message text alone is kept here, counted, and shown by /mab debug.
 NS.errors = {}
 function NS.Error(where, err)
     local msg = where .. ": " .. ((issecretvalue and issecretvalue(err)) and "<secret>" or tostring(err))
@@ -278,9 +279,8 @@ end
 NS.optionsShown = false
 NS.previewWanted = false
 
--- Groups (each with its own position and look) are shared by every spec;
--- the bar list is per spec, because the Tracked Bars (and their cooldown
--- IDs) are. Each bar names the group it sits in.
+-- Groups (each with its own position and look) are shared by every spec; the bar list is per spec, because the
+-- Tracked Bars (and their cooldown IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
     version = 12,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for

@@ -1,4 +1,6 @@
 -- Data: specs, their groups and bars, and bars shared by every spec.
+-- Owner: Responsive Rita (Core). Load: core, after Core/Core.lua.
+-- Must not: touch Blizzard frames or call protected API; read talent or stack data in combat (those reads wait or keep the last answer).
 --
 -- MyAuraBarsDB layout:
 --   groups[gid]            = { name, pos, style }   (each group belongs to one spec)

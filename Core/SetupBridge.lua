@@ -1,7 +1,8 @@
--- SetupBridge (setup part, first file; T-507): the part's own `...` table is a new, empty one; this
--- makes every read and write of NS in the part's files reach the core's NS table (as UI/OptionsBridge.lua
--- does for the options part). One folder (dev load): this file runs inside the core and NS already is
--- the core table.
+-- SetupBridge (setup part, first file; T-507): the part's own `...` table is a new, empty one; this file makes every
+-- read and write of NS in the part's files reach the core's NS table (as UI/OptionsBridge.lua does for the options part).
+-- Owner: Responsive Rita (Core). Load: part Setup, its first file (after UI/Launcher.lua in the .toc).
+-- Must not: do anything but link NS to the core table; use pairs, next, rawget or rawset on NS.
+-- One folder (dev load): this file runs inside the core and NS already is the core table.
 -- Rule for the part's files: no pairs(NS), next(NS, rawget(NS or rawset(NS (they would see the empty table).
 -- The part (#@module Setup: My_Aura_Bars_Setup, LoadOnDemand): this file, Core/Transfer.lua,
 -- Features/ResourceChoices.lua, Core/Setup.lua, UI/LayoutsBuild.lua. Loaded out of combat only by

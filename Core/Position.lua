@@ -1,4 +1,6 @@
 -- Position: where the groups and the bars sit on screen (core, no windows).
+-- Owner: Responsive Rita (Core). Load: core, after Core/SetupWatch.lua.
+-- Must not: build the mover window (UI/Unlock.lua does); unlock or drag, size, undo or reset in combat; save the undo session.
 -- NS.Unlock is created here. This file holds everything the layouts, the bars and the
 -- cast / resource code need at login and in combat; UI/Unlock.lua (the mover window)
 -- adds its functions onto the same table.
