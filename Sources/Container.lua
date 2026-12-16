@@ -1264,6 +1264,11 @@ local function Filter(unit, cfg)
     return f
 end
 
+-- (T-493 L3) The group adds of a rebuild, queued and run in slices (defined after ConfigureClone, below).
+-- QueueAdd(holder, isClone, i, cfg) returns true when the add was queued (out of combat, not the first frame of the load),
+-- false when the caller must add the group now. holder.pend counts the holder's queued adds.
+local QueueAdd, StageCancel
+
 -- Point every aura group of one container at the bars that want it.
 local function Configure(box, list)
     local f, gid, unit = box.frame, box.gid, box.unit
@@ -1277,18 +1282,22 @@ local function Configure(box, list)
         box.lsig[key] = nil
         local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
         if i > box.made then
-            f:AddAuraGroup(key, Filter(unit, cfg), opts)
-            box.made = i
-            ColdNote(unit, "add", t0, kb0)
+            -- (T-493) a new group: queued for a later frame (its Set* and layout signature come with the add)
+            if not QueueAdd(box, false, i, cfg) then
+                f:AddAuraGroup(key, Filter(unit, cfg), opts)
+                box.made = i
+                ColdNote(unit, "add", t0, kb0)
+                box.lsig[key] = LayoutSig(gid, i)
+            end
         else
             f:SetAuraGroupFilterString(key, Filter(unit, cfg))
             f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
             f:SetAuraGroupLayout(key, opts.layout)
             f:SetAuraGroupEnabled(key, true)
             ColdNote(unit, "set", t0, kb0)
+            -- the layout just given: K.StyleAll need not set it again
+            box.lsig[key] = LayoutSig(gid, i)
         end
-        -- the layout just given: K.StyleAll need not set it again
-        box.lsig[key] = LayoutSig(gid, i)
     end
     -- groups are never removed (Blizzard keeps their frames); spare ones sleep
     for i = #list + 1, box.made do
@@ -1298,7 +1307,9 @@ local function Configure(box, list)
     end
     box.used = #list
     if #list == 0 then SetBoxShown(box, false) end      -- (T-452) nothing in it: hidden, its events off
-    Refetch(box)        -- (T-452) back from hidden: its auras are fetched again once its groups are set
+    -- (T-452) back from hidden: its auras are fetched again once its groups are set. (T-493) With adds still queued
+    -- the refetch waits for the last of them (the stage runner does it)
+    if (box.pend or 0) == 0 then Refetch(box) end
     return true
 end
 
@@ -1513,23 +1524,186 @@ local function ConfigureClone(cl, list)
         cl.lsig[i] = nil
         local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
         if i > cl.made then
-            f:AddAuraGroup(key, Filter(unit, cfg), opts)
-            cl.made = i
-            ColdNote("clone", "add", t0, kb0)
+            -- (T-493) queued for a later frame; the add, its layout signature, the suspend and the refetch follow it
+            if not QueueAdd(cl, true, i, cfg) then
+                f:AddAuraGroup(key, Filter(unit, cfg), opts)
+                cl.made = i
+                ColdNote("clone", "add", t0, kb0)
+                cl.lsig[i] = LayoutSig(gid, i)
+            end
         else
             f:SetAuraGroupFilterString(key, Filter(unit, cfg))
             f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
             f:SetAuraGroupLayout(key, opts.layout)
             f:SetAuraGroupEnabled(key, true)
             ColdNote("clone", "set", t0, kb0)
+            cl.lsig[i] = LayoutSig(gid, i)
         end
-        cl.lsig[i] = LayoutSig(gid, i)
     end
     for i = #list + 1, cl.made do f:SetAuraGroupEnabled("mab_measure_" .. i, false) end
     cl.used = #list
     if #list == 0 then SetBoxShown(cl, false) end       -- (T-452) a clone of a group with no centred plan sleeps hidden
     SuspendCloneButtons(cl)                             -- (T-472) after AddAuraGroup, before the refetch fills them
-    Refetch(cl)
+    if (cl.pend or 0) == 0 then Refetch(cl) end         -- (T-493) with adds queued: after the last of them
+end
+
+----------------------------------------------------------------------------
+-- (T-493 L3) STAGED GROUP ADDS. Each AddAuraGroup makes 10 buttons and costs 3-15 ms; a rebuild used to do all of
+-- them (about 230 ms on a full build) in one frame. Out of combat they are queued (one job per group, in the order
+-- the loops above meet them, which is the order of the groups in each container) and a one-frame OnUpdate runs jobs
+-- until about STAGE_MS have passed (at least one per frame). A job is one group, atomic: AddAuraGroup with the
+-- options the group has NOW, its layout signature, for a clone the suspend, and when it was the holder's last queued
+-- job, the refetch the holder was waiting for. Nothing else reads a group that is not added: StyleAll, the
+-- measuring loop and /mab debug stop at holder.made, which only grows when an add really happened. A slice ends with
+-- one K.StyleAll, so the new buttons are styled in the frame they appear.
+--   * combat: the queue is added at once, never deferred: QueueAdd refuses while InCombatLockdown (and runs what is
+--     queued first), the runner adds the rest in one go if combat is on when it runs, and PLAYER_REGEN_DISABLED
+--     does the same (K.OnEvent). A failed add (the game refused) is logged and K.pending asks for a full Apply.
+--   * a new K.Apply cancels the queue first (StageCancel), so a group is never added twice and a stale job never
+--     runs; the rebuild queues what is still missing.
+--   * the load's frame 0 (ADDON_LOADED, NS.LoadFrameNo() == 0) adds at once: it is not counted in the peak time
+--     and nothing is on screen yet. A login PEW rebuild, a spec swap and a zone rebuild stage.
+-- Plain numbers in K.stage, set up once; no OnUpdate runs while no job waits.
+----------------------------------------------------------------------------
+local STAGE_MS = 12
+K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
+    cancelled = 0, failed = 0, retries = 0 }
+local stageFrame = CreateFrame("Frame")
+local stageOn = false
+
+local function StageCanDefer()
+    if InCombatLockdown() then return false end
+    local lf = NS.LoadFrameNo
+    return lf ~= nil and lf() > 0
+end
+
+-- One job: the group's add and what follows it (see above). Returns true when a group was added.
+local function RunJob(job)
+    local h, isClone, i, cfg = job.h, job.clone, job.i, job.cfg
+    local pend = (h.pend or 1) - 1
+    h.pend = pend > 0 and pend or 0
+    if i ~= h.made + 1 then
+        -- already added, or an earlier add of the container failed (a gap): nothing to add; a gap asks for a new Apply
+        if i > h.made + 1 then K.pending = K.lastLists or true end
+        return false
+    end
+    local f, gid, unit = h.frame, h.gid, h.unit
+    local key = isClone and ("mab_measure_" .. i) or Key(gid, unit, i)
+    local opts = GroupOptions(gid, unit, i, cfg)
+    local t0, kb0 = dps(), heapKB("count")
+    if isClone then opts.initializeFrame = BareButton else K.cfgOf[key] = cfg end
+    f:AddAuraGroup(key, Filter(unit, cfg), opts)
+    h.made = i
+    ColdNote(isClone and "clone" or unit, "add", t0, kb0)
+    h.lsig = h.lsig or {}
+    if isClone then
+        h.lsig[i] = LayoutSig(gid, i)
+        SuspendCloneButtons(h)                          -- (T-472) right after the add, before the refetch
+    else
+        h.lsig[key] = LayoutSig(gid, i)
+    end
+    if h.pend == 0 then Refetch(h) end
+    return true
+end
+
+local function SafeRun(job)
+    local ok, res = pcall(RunJob, job)
+    if ok then return end
+    local S = K.stage
+    S.failed = S.failed + 1
+    NS.Error("staged container add", res)
+    -- the game refused this add: a full Apply asks again (after combat when it is on; a few tries out of combat)
+    K.pending = K.lastLists or true
+    if not InCombatLockdown() and S.retries < 3 then
+        S.retries = S.retries + 1
+        C_Timer.After(1, function() K.RunPending() end)
+    end
+end
+
+-- Runs queued jobs: all of them (all = true: combat, REGEN_DISABLED, an order that needs the earlier adds), or until
+-- STAGE_MS have passed with at least one. Returns how many ran.
+local function StageRun(all)
+    local S = K.stage
+    local t0 = dps()
+    local did = 0
+    while S.head <= S.n do
+        local job = S.jobs[S.head]
+        S.jobs[S.head] = nil
+        S.head = S.head + 1
+        SafeRun(job)
+        did = did + 1
+        if not all and dps() - t0 >= STAGE_MS then break end
+    end
+    if S.head > S.n then
+        S.n, S.head = 0, 1
+        if stageOn then
+            stageOn = false
+            stageFrame:SetScript("OnUpdate", nil)
+        end
+    end
+    if did > 0 then
+        local ms = dps() - t0
+        S.run = S.run + did
+        if all then
+            S.sync = S.sync + did
+            if ms > S.syncWorst then S.syncWorst = ms end
+        else
+            S.slices = S.slices + 1
+            S.sliceMs = S.sliceMs + ms
+            if ms > S.worst then S.worst = ms end
+        end
+    end
+    return did
+end
+
+local function StageStep()
+    if InCombatLockdown() then
+        -- (never deferred in combat) the rest at once; the new buttons are styled when combat is over
+        if StageRun(true) > 0 then K.pending = K.pending or true end
+    elseif StageRun(false) > 0 then
+        K.StyleAll()                                    -- the buttons the slice made
+    end
+end
+
+function QueueAdd(h, isClone, i, cfg)
+    local S = K.stage
+    if not StageCanDefer() then
+        if S.n >= S.head then StageRun(true) end        -- the container's earlier groups first: the order is kept
+        return false
+    end
+    S.n = S.n + 1
+    S.jobs[S.n] = { h = h, clone = isClone, i = i, cfg = cfg }
+    S.queued = S.queued + 1
+    h.pend = (h.pend or 0) + 1
+    if not stageOn then
+        stageOn = true
+        stageFrame:SetScript("OnUpdate", StageStep)
+    end
+    return true
+end
+
+-- a new Apply: whatever waits is dropped (the rebuild queues what is still missing)
+function StageCancel()
+    local S = K.stage
+    for j = S.head, S.n do
+        local job = S.jobs[j]
+        if job then
+            job.h.pend = 0
+            S.jobs[j] = nil
+            S.cancelled = S.cancelled + 1
+        end
+    end
+    S.n, S.head = 0, 1
+    if stageOn then
+        stageOn = false
+        stageFrame:SetScript("OnUpdate", nil)
+    end
+end
+
+-- PLAYER_REGEN_DISABLED: combat starts, so nothing may stay queued
+function K.StageFlush()
+    local S = K.stage
+    if S.n >= S.head and StageRun(true) > 0 then K.pending = K.pending or true end
 end
 
 -- Configure every measuring container (spare ones sleep). Returns the groups
@@ -1681,6 +1855,7 @@ function K.Apply(lists)
         return true
     end
     K.pending = false
+    StageCancel()       -- (T-493) adds still queued by an earlier rebuild: this one queues what is missing
     lists = WithKindGroups(lists)
     K.lastLists = lists
     -- make the containers that are newly wanted
@@ -1768,7 +1943,7 @@ function K.StyleAll()
                         if not okF then geterrorhandler()(errF) end
                         cl.lsig = cl.lsig or {}
                         local list = K.lastLists and K.lastLists[gid] and K.lastLists[gid][unit] or {}
-                        for i = 1, cl.used do
+                        for i = 1, math.min(cl.used, cl.made) do      -- (T-493) only groups that are added
                             local lsig = LayoutSig(gid, i)
                             if list[i] and not (lsig and cl.lsig[i] == lsig) then
                                 local opts = GroupOptions(gid, unit, i, list[i])
@@ -1785,7 +1960,7 @@ function K.StyleAll()
                 local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid), box.gid, box.unit)
                 if not okFlow then geterrorhandler()(errFlow) end
                 box.lsig = box.lsig or {}
-                for i = 1, box.used do
+                for i = 1, math.min(box.used, box.made) do    -- (T-493) only groups that are added
                     local key = Key(box.gid, box.unit, i)
                     local cfg = K.cfgOf[key]
                     if cfg then
@@ -1995,6 +2170,7 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("PLAYER_TARGET_CHANGED")
 ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+ev:RegisterEvent("PLAYER_REGEN_DISABLED")       -- (T-493) combat starts: staged group adds are added at once
 if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("ADDON_RESTRICTION_STATE_CHANGED") then
     ev:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
 end
@@ -2009,6 +2185,8 @@ function K.OnEvent(_, event, isLogin, isReload)
         end
     elseif event == "PLAYER_TARGET_CHANGED" then
         K.Refresh("target")
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        K.StageFlush()
     elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
         C_Timer.After(0.5, RunPending)
     else
@@ -2077,7 +2255,7 @@ function K.Describe()
             if issecretvalue and issecretvalue(v) then return "secret" end
             return tostring(v)
         end
-        for i = 1, box.used do
+        for i = 1, math.min(box.used, box.made) do      -- (T-493) only groups that are added
             local key = Key(box.gid, box.unit, i)
             -- the game picks which of a group's buttons carries the aura: look at
             -- the one showing, else at the first
