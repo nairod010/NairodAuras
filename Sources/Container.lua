@@ -1619,7 +1619,8 @@ end
 ----------------------------------------------------------------------------
 local STAGE_MS = 12
 K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
-    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0, touched = {}, fresh = false, freshSkips = 0 }
+    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0, touched = {}, fresh = false, freshSkips = 0,
+    slotQueued = 0, slotRun = 0, ovlRan = false }          -- (T-506) overlay slot jobs queued / added by a job
 local stageFrame = CreateFrame("Frame")
 local stageOn = false
 
@@ -1632,11 +1633,12 @@ end
 
 -- (T-497) running cost estimate per kind (player / target / clone), ms per add, from the real adds: the slice stops
 -- before an add that would push it past STAGE_MS. Starts at the cold-cost figures seen in build J.
-local addEst = { player = 8, target = 12, focus = 8, clone = 4 }
+local addEst = { player = 8, target = 12, focus = 8, clone = 4, overlay = 2 }
 local function AddKind(h, isClone) return isClone and "clone" or h.unit end
 
 -- One job: the group's add and what follows it (see above). Returns true when a group was added.
 local function RunJob(job)
+    if job.slot then return K.RunSlotJob(job) end       -- (T-506) an overlay slot add (defined with the overlays)
     local h, isClone, i, cfg = job.h, job.clone, job.i, job.cfg
     local pend = (h.pend or 1) - 1
     h.pend = pend > 0 and pend or 0
@@ -1691,7 +1693,7 @@ local function StageRun(all)
         local job = S.jobs[S.head]
         if not all and did > 0 then
             -- (T-497) not an add that is expected to push the slice past the budget (one alone may exceed it)
-            local est = addEst[AddKind(job.h, job.clone)] or 8
+            local est = addEst[job.slot and "overlay" or AddKind(job.h, job.clone)] or 8
             if dps() - t0 + est > STAGE_MS then S.deferredAdds = S.deferredAdds + 1 break end
         end
         S.jobs[S.head] = nil
@@ -1737,6 +1739,16 @@ end
 -- GetTime jumps and every timer due by then fires in the same tick) runs no slice; at most STAGE_SKIP_MAX such
 -- frames in a row, so a slow machine still adds its groups. Combat is handled first, as before.
 local STAGE_SKIP_EL, STAGE_SKIP_MAX = 0.2, 2
+
+-- (T-506) overlay slots were added: the fresh tint slots start empty, the resource bars feed them again at once
+-- (what ApplyOverlays does at its end when the slots exist then)
+local function OverlaysAdded()
+    local S = K.stage
+    if not S.ovlRan then return end
+    S.ovlRan = false
+    if #K.tints > 0 and K.onTintsApplied then pcall(K.onTintsApplied) end
+end
+
 local function StageStep(_, elapsed)
     local S0 = K.stage
     if S0.fresh and not InCombatLockdown() then
@@ -1758,9 +1770,10 @@ local function StageStep(_, elapsed)
         -- (T-496) lockdown is on: nothing is added or anchored now. The queue is dropped and a full Apply + Layout
         -- runs at PLAYER_REGEN_ENABLED (K.pending). Normally K.StageFlush already emptied the queue at
         -- REGEN_DISABLED, before the lockdown; this is the net for a queue that outlived it.
-        StageCancel()
+        StageCancel(true)
         K.stage.placeDue = false
         K.pending = K.lastLists or true
+        if K.ovlLast then K.ovlPending = K.ovlLast end  -- (T-506) the overlay slots that did not get added: at combat end
     elseif StageRun(false) > 0 then
         -- (T-499) diagnostics: ms and heap KB of the slice's StyleAll and placement (plain numbers, /mab perf load)
         local S, t0, h0 = K.stage, dps(), heapKB("count")
@@ -1770,9 +1783,22 @@ local function StageStep(_, elapsed)
         wipe(S.touched)
         local t1, h1 = dps(), heapKB("count")
         PlaceDue()
-        S.styleMs, S.styleKB = (S.styleMs or 0) + (t1 - t0), (S.styleKB or 0) + (h1 - h0)
+        OverlaysAdded()
+        S.styleMs, S.styleKB =(S.styleMs or 0) + (t1 - t0), (S.styleKB or 0) + (h1 - h0)
         S.placeMs, S.placeKB = (S.placeMs or 0) + (dps() - t1), (S.placeKB or 0) + (heapKB("count") - h1)
         if t1 - t0 > (S.styleWorst or 0) then S.styleWorst = t1 - t0 end
+    end
+end
+
+local function PushJob(job)
+    local S = K.stage
+    S.n = S.n + 1
+    S.jobs[S.n] = job
+    job.h.pend = (job.h.pend or 0) + 1
+    S.fresh = true                                      -- (T-503) the next OnUpdate runs no slice (see StageStep)
+    if not stageOn then
+        stageOn = true
+        stageFrame:SetScript("OnUpdate", StageStep)
     end
 end
 
@@ -1782,28 +1808,63 @@ function QueueAdd(h, isClone, i, cfg)
         if S.n >= S.head then StageRun(true) end        -- the container's earlier groups first: the order is kept
         return false
     end
-    S.n = S.n + 1
-    S.jobs[S.n] = { h = h, clone = isClone, i = i, cfg = cfg }
     S.queued = S.queued + 1
-    h.pend = (h.pend or 0) + 1
-    S.fresh = true                                      -- (T-503) the next OnUpdate runs no slice (see StageStep)
-    if not stageOn then
-        stageOn = true
-        stageFrame:SetScript("OnUpdate", StageStep)
-    end
+    PushJob({ h = h, clone = isClone, i = i, cfg = cfg })
     return true
 end
 
--- a new Apply: whatever waits is dropped (the rebuild queues what is still missing)
-function StageCancel()
+-- (T-506) An overlay slot add (kind, i of an overlay box), queued like a group add. Same rules: not in combat, not in
+-- ADDON_LOADED; the earlier queued jobs run first (their order is kept). The slot's entry is read when the job runs
+-- (box.entries), so a newer ApplyOverlays is followed and a slot nobody wants any more is not added. One job per slot.
+function K.QueueSlot(box, kind, i)
     local S = K.stage
+    if not StageCanDefer() then
+        if S.n >= S.head then StageRun(true) end
+        return false
+    end
+    local q = box.slotQ
+    if not q then q = {}; box.slotQ = q end
+    local qk = kind .. "#" .. i
+    if q[qk] then return true end                       -- already waiting
+    q[qk] = true
+    S.slotQueued = S.slotQueued + 1
+    PushJob({ h = box, slot = true, kind = kind, i = i })
+    return true
+end
+
+-- a new Apply: whatever waits is dropped (the rebuild queues what is still missing). (T-506) Overlay slot jobs stay
+-- (K.ApplyOverlays is not run again by a containers-only Apply and their entry is read when they run), unless
+-- dropAll (lockdown: nothing may be added; the caller leaves K.ovlPending for combat end).
+function StageCancel(dropAll)
+    local S = K.stage
+    local keep = 0
     for j = S.head, S.n do
         local job = S.jobs[j]
+        S.jobs[j] = nil
         if job then
-            job.h.pend = 0
-            S.jobs[j] = nil
-            S.cancelled = S.cancelled + 1
+            if job.slot and not dropAll then
+                keep = keep + 1
+                S.jobs[S.head + keep - 1] = job        -- packed to the front (S.head is the first free place)
+            else
+                if job.slot then
+                    local h = job.h
+                    h.pend = math.max(0, (h.pend or 1) - 1)
+                    if h.slotQ then h.slotQ[job.kind .. "#" .. job.i] = nil end
+                else
+                    job.h.pend = 0
+                end
+                S.cancelled = S.cancelled + 1
+            end
         end
+    end
+    if keep > 0 then
+        -- the kept jobs are packed from S.head: move them to 1..keep
+        local first = S.head
+        local moved = {}
+        for j = first, first + keep - 1 do moved[#moved + 1] = S.jobs[j]; S.jobs[j] = nil end
+        for j = 1, keep do S.jobs[j] = moved[j] end
+        S.n, S.head = keep, 1
+        return
     end
     S.n, S.head = 0, 1
     if stageOn then
@@ -1812,17 +1873,74 @@ function StageCancel()
     end
 end
 
+----------------------------------------------------------------------------
+-- (T-506) NS.LoadLater(fn): the cast bar and resource layouts of the login (Features/Castbars.lua,
+-- Features/Resources.lua) took 6.5 ms in the build's tick. In the first frames of a session, out of combat, outside
+-- ADDON_LOADED, fn is queued and runs at the first OnUpdate that is a LATER frame than the call (the first OnUpdate
+-- after the call is skipped: events come before the frame's OnUpdate, so it can be the same profiler tick, and a
+-- C_Timer.After(0) fires in it too). One shared frame, one wake, no timer per call; the same fn queued twice runs
+-- once. Returns true when queued; false means the caller does the work now (combat, ADDON_LOADED, later in the
+-- session: a zone-in or a settings change lays out at once as before). Nothing is shown unplaced meanwhile: at a login
+-- these frames are made by their first layout, so until it ran there is nothing to see. PLAYER_REGEN_DISABLED runs
+-- what waits (K.StageFlush), so a fight starts with everything laid out.
+----------------------------------------------------------------------------
+local laterFns, laterN, laterSkip = {}, 0, false
+local laterFrame = CreateFrame("Frame")
+K.stage.laterQueued, K.stage.laterRun, K.stage.laterFlushed = 0, 0, 0
+
+local function LaterRun()
+    local S = K.stage
+    local list, n = laterFns, laterN
+    laterFns, laterN = {}, 0
+    for k = 1, n do
+        local ok, err = pcall(list[k])
+        if not ok then NS.Error("deferred login layout", err) end
+        S.laterRun = S.laterRun + 1
+    end
+end
+
+local function LaterStep()
+    if laterSkip then laterSkip = false return end
+    laterFrame:SetScript("OnUpdate", nil)
+    LaterRun()
+end
+
+function NS.LoadLater(fn)
+    if InCombatLockdown() or NS.inAddonLoaded == true then return false end
+    local lf = NS.LoadFrameNo
+    if not (lf and lf() <= 2) then return false end
+    for k = 1, laterN do
+        if laterFns[k] == fn then return true end
+    end
+    laterN = laterN + 1
+    laterFns[laterN] = fn
+    laterSkip = true
+    K.stage.laterQueued = K.stage.laterQueued + 1
+    laterFrame:SetScript("OnUpdate", LaterStep)
+    return true
+end
+
+local function LaterFlush()
+    if laterN == 0 then return end
+    laterFrame:SetScript("OnUpdate", nil)
+    laterSkip = false
+    K.stage.laterFlushed = K.stage.laterFlushed + laterN
+    LaterRun()
+end
+
 -- PLAYER_REGEN_DISABLED: combat starts, so nothing may stay queued. InCombatLockdown() is still false in this
 -- event, so the adds, the styling and the placement of the rows that waited for a group (T-496) all happen
 -- here, in the same handler; the rows stand for the whole fight.
 function K.StageFlush()
     local S = K.stage
+    LaterFlush()                                        -- (T-506) the login layouts that wait for the next frame
     if S.n >= S.head and StageRun(true) > 0 then
         K.pending = K.pending or true
         if not InCombatLockdown() then
             local okS, errS = pcall(K.StyleAll)
             if not okS then NS.Error("staged flush style", errS) end
             PlaceDue()
+            OverlaysAdded()
         end
     end
 end
@@ -3005,8 +3123,12 @@ function STYLE.pip(button, p, e)
     end
 end
 
--- One slot of a box: made the first time, filter and look set again after.
-local function ApplySlot(box, kind, i, e)
+-- One slot of a box: made the first time, filter and look set again after. (T-506) The first time (a cold
+-- AddAuraSlot, 1.5 ms or more inside Blizzard) is queued with the group adds (K.QueueSlot) unless `now`: ADDON_LOADED,
+-- combat, a gate. Nothing reads a slot that is not there yet: StyleOverlays, Describe and the tint feed skip a missing
+-- button / part (e.tint stays nil), and the add styles the slot itself (STYLE below / FirstStyle).
+local function ApplySlot(box, kind, i, e, now)
+    if not now and i > box.made[kind] and not box.gate and K.QueueSlot(box, kind, i) then return end
     local f = box.frame
     local key = OverlayKey(kind, box.unit, i)
     local ok, err = pcall(function()
@@ -3034,6 +3156,38 @@ local function ApplySlot(box, kind, i, e)
     if not ok then
         if K.Refused(err) then K.ovlStyle = true else geterrorhandler()(err) end
     end
+end
+
+-- (T-506) a queued slot add, run by the stage runner out of combat (or in PLAYER_REGEN_DISABLED, before the
+-- lockdown). Reads the entry as it is NOW; a slot no list wants any more is not added (a later list queues it again).
+local slotRetry = false
+function K.RunSlotJob(job)
+    local box, kind, i = job.h, job.kind, job.i
+    box.pend = math.max(0, (box.pend or 1) - 1)
+    if box.slotQ then box.slotQ[kind .. "#" .. i] = nil end
+    local list = box.entries[kind]
+    local e = list and list[i]
+    local ran = false
+    if e then
+        local made = box.made[kind]
+        if i == made + 1 then
+            ApplySlot(box, kind, i, e, true)
+            ran = box.made[kind] >= i
+            if ran then
+                K.stage.slotRun = K.stage.slotRun + 1
+                K.stage.ovlRan = true
+            end
+        elseif i > made + 1 and not slotRetry then
+            -- an earlier add of this kind failed: ask for the overlays again in a moment
+            slotRetry = true
+            C_Timer.After(1, function()
+                slotRetry = false
+                if K.ovlLast and not InCombatLockdown() then K.ApplyOverlays(K.ovlLast) end
+            end)
+        end
+    end
+    if box.pend == 0 then Refetch(box) end
+    return ran
 end
 
 -- Slots from `from` on are not used now (they can't be removed: disabled).
@@ -3221,7 +3375,7 @@ function K.ApplyOverlays(entries)
                 box.entries[kind] = list
             end
             if not any then SetBoxShown(box, false) end -- nothing in it: hidden, its events off
-            Refetch(box)
+            if (box.pend or 0) == 0 then Refetch(box) end   -- (T-506) with slot adds queued: after the last of them
         end
     end
     -- the gates last; the bars' own state is read again at once (a reused bar
