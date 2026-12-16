@@ -72,6 +72,9 @@ UI\Preview.lua
 UI\StyleDesigner.lua
 UI\LookPicker.lua
 UI\Options\Base.lua
+UI\Options\Tree.lua
+UI\Options\AuraPage.lua
+UI\Options\AddPage.lua
 UI\Options\GeneralPage.lua
 UI\Options.lua
 UI\Welcome.lua
