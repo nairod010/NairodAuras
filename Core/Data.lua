@@ -13,6 +13,7 @@
 -- like a normal bar: the group stays on the link (it's per spec), everything
 -- else goes to the shared bar.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Core.lua") end    -- (T-505) per-file load marks: each names the file before
 
 local function db() return NS.db end
 

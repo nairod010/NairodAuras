@@ -20,6 +20,7 @@
 --     deck: the user's 49 procs in 2,008 stacks, never closer than 10 stacks).
 -- Every number is in CFG below.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Bars.lua + Resources.lua") end    -- (T-505) per-file load mark
 
 local DW = {}
 NS.DoomWinds = DW

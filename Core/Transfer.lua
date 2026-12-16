@@ -27,6 +27,7 @@
 -- (T-339) Split from UI/Profiles.lua: this file fills NS.Profiles; UI/Profiles.lua adds P.Toggle.
 -- An import tells the options window through NS.Fire("profileChanged").
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Scale.lua") end    -- (T-505) per-file load mark
 
 local P = {}
 NS.Profiles = P

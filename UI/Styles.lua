@@ -79,6 +79,7 @@
 -- data version does not change. Group data gets one optional field, g.styleSlot (the id of the
 -- extra slot an empty extra group was made for), so a second build does not make it again.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Looks.lua") end    -- (T-505) per-file load mark
 
 local S = {}
 NS.Styles = S

@@ -6,6 +6,7 @@
 ## OptionalDeps: LibSharedMedia-3.0, SharedMedia
 ## AllowAddOnTableAccess: 1
 ## X-Module-Options: My_Aura_Bars_Options, LoadOnDemand
+## X-Module-Diag: My_Aura_Bars_Diag, LoadOnDemand
 
 # Core
 Core\Core.lua
@@ -42,8 +43,10 @@ UI\Styles.lua
 UI\Layouts.lua
 # Settings page, compartment, minimap button
 UI\Launcher.lua
-# Debug
+# Diagnostics (/mab perf, debug, probe, docs): its own addon in a build (LoadOnDemand)
+#@module Diag
 Debug\Probe.lua
+#@end
 # The options window: its own addon in a build (LoadOnDemand), the last files here
 #@module Options
 UI\OptionsBridge.lua

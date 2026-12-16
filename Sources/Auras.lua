@@ -10,6 +10,7 @@
 -- secret (C_Secrets.ShouldSpellAuraBeSecret); then the lookup can fail and the
 -- bar keeps its last known state until the next readable update.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Mirror.lua") end    -- (T-505) per-file load mark
 
 local A = {}
 NS.Auras = A

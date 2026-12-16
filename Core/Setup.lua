@@ -31,6 +31,7 @@
 -- has auras, the spec is set up with that style without asking (QuietBuild), and a small
 -- message says so with Undo / Change... / OK.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Transfer.lua") end    -- (T-505) per-file load mark
 
 local G = {}
 NS.Setup = G

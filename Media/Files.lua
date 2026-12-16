@@ -12,6 +12,7 @@
 -- LibSharedMedia when one of them loads it, and media other addons
 -- register there show up in NairodCDM's menus too.
 local _, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Position.lua") end    -- (T-505) per-file load mark
 
 NS.MEDIA_FILES = {
     font = {
