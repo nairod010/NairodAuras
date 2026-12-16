@@ -74,6 +74,49 @@ function NS.SaveLastSpec(key)
     if a.lastSpec[NS.charKey] ~= key then a.lastSpec[NS.charKey] = key end
 end
 
+-- (T-522) The screen scale this character's last initialized build ran under: UIParent's effective scale and the
+-- game's pixel factor (NS.acct.lastScale[charKey] = { ui = , k = }, account level like lastSpec). The game may apply
+-- the UI scale after ADDON_LOADED; the pre-style (Render/Bars.lua D.PreMake) measures its pixels with this guess
+-- instead (NS.SetPredictedScale), so it gives the very numbers the build will. Only a guess: the look key of the
+-- build and D.PreStyleRefresh catch a wrong one.
+function NS.PixelFactor()
+    local k = PixelUtil and PixelUtil.GetPixelToUIUnitFactor and PixelUtil.GetPixelToUIUnitFactor() or 1
+    return k
+end
+
+local function PlainPositive(v)
+    return type(v) == "number" and not (issecretvalue and issecretvalue(v)) and v > 0 and v == v and v < math.huge
+end
+
+function NS.LastScale()
+    local a = NS.acct
+    local t = type(a) == "table" and a.lastScale
+    local e = type(t) == "table" and NS.charKey and t[NS.charKey]
+    if type(e) == "table" and PlainPositive(e.ui) and PlainPositive(e.k) then return e.ui, e.k end
+    return nil
+end
+
+-- plain numbers into the saved table, out of combat only (a build in combat saves at the next one)
+function NS.SaveLastScale()
+    if InCombatLockdown() then return end
+    local a = NS.acct
+    if type(a) ~= "table" or type(a.lastScale) ~= "table" or not NS.charKey then return end
+    local ui, k = UIParent:GetEffectiveScale(), NS.PixelFactor()
+    if not (PlainPositive(ui) and PlainPositive(k)) then return end
+    local e = a.lastScale[NS.charKey]
+    if type(e) ~= "table" then
+        a.lastScale[NS.charKey] = { ui = ui, k = k }
+    elseif e.ui ~= ui or e.k ~= k then
+        e.ui, e.k = ui, k
+    end
+end
+
+-- while set (only during the ADDON_LOADED pre-style), NS.PixelSize answers for this UIParent scale and pixel factor
+local predUI, predK
+function NS.SetPredictedScale(ui, k)
+    if PlainPositive(ui) and PlainPositive(k) then predUI, predK = ui, k else predUI, predK = nil, nil end
+end
+
 function NS.IsCurrentSpec(tag) return Key(tag) == Key() end
 
 local function ClassKey(tag)
@@ -685,6 +728,14 @@ function NS.PixelSize(f)
     local k = PixelUtil and PixelUtil.GetPixelToUIUnitFactor and PixelUtil.GetPixelToUIUnitFactor() or 1
     local s = f and f:GetEffectiveScale() or 1
     if not s or s <= 0 then s = 1 end
+    -- (T-522) a predicted screen scale (the pre-style at ADDON_LOADED): the frame keeps its own ratio to UIParent
+    if predUI then
+        k = predK
+        if f then
+            local u = UIParent:GetEffectiveScale()
+            if u and u > 0 then s = s / u * predUI end
+        end
+    end
     return k / s
 end
 

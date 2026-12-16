@@ -2725,7 +2725,10 @@ function D.Rebuild()
     local done = ReleaseLayout()
     D.builtOk = ok and true or false             -- (T-453)
     -- (T-514) the spec this build ran for, when the game's spec data was initialized: the next login's pre-make guess
-    if ok and D.builtSpecInit then NS.SaveLastSpec(D.builtSpec) end
+    if ok and D.builtSpecInit then
+        NS.SaveLastSpec(D.builtSpec)
+        NS.SaveLastScale()                       -- (T-522) the screen scale this build ran under: the next login's pre-style guess
+    end
     Mark("final layout")
     -- (T-488, L1) the rest of the load fingerprint (Core.lua LoadBuildValid), only until the login / reload
     -- PLAYER_ENTERING_WORLD has looked at it
@@ -2936,7 +2939,11 @@ function D.PreMake()
     -- (another group, a changed style, another spec) it styles in full, as before.
     local styled = 0
     local bars = type(sd) == "table" and rawget(sd, "bars")
+    -- (T-522) the screen scale the build will most likely see (saved by this character's last build): the pre-style
+    -- measures its pixels with it (NS.PixelSize), so it makes the same sizes and the same look key as the build
+    local predUI, predK = NS.LastScale()
     if type(bars) == "table" then
+        NS.SetPredictedScale(predUI, predK)
         lookGen, lookOn = lookGen + 1, true
         local okS, errS = pcall(function()
             for i = 1, math.min(#bars, #D.pool) do
@@ -2946,12 +2953,15 @@ function D.PreMake()
             end
         end)
         lookOn = false
+        NS.SetPredictedScale(nil)                -- (always: no later NS.PixelSize may answer for a guess)
         if not okS then NS.Error("pre-style", errS) end
     end
     D.preStyled = styled
-    -- (T-520) the effective scale the pre-style measured its pixels with: the game may apply the UI scale after
-    -- ADDON_LOADED (VARIABLES_LOADED / PLAYER_LOGIN); D.PreStyleRefresh styles again then, before the build
-    D.preScale = UIParent:GetEffectiveScale()
+    -- (T-520) the screen scale the pre-style measured its pixels with: the predicted one when the character has a saved
+    -- one, else the game's of this moment. The game may apply the UI scale after ADDON_LOADED (VARIABLES_LOADED /
+    -- PLAYER_LOGIN); D.PreStyleRefresh styles again at PLAYER_LOGIN only if the real scale then differs.
+    D.preScale, D.preK = predUI or UIParent:GetEffectiveScale(), predK or NS.PixelFactor()
+    D.preScaleSaved = predUI ~= nil
     if styled > 0 then D.WatchScale() end
     return made, madeG, styled
 end
@@ -2959,11 +2969,29 @@ end
 -- (T-520) The look key holds pixel-exact sizes, which follow the effective scale. If it changed after the pre-style
 -- (the UI scale cvar applied late) and before the first build, the pooled pre-styled bars are styled again for the
 -- new scale: out of combat, same code, the key still checked in the build (a stale one would only cost a full style).
-function D.PreStyleRefresh()
+-- (T-522) The pre-style measured with the saved scale of the last build when there is one (D.PreMake), so on a
+-- login with an unchanged UI scale nothing differs here. Events before PLAYER_LOGIN only note what they see (the
+-- scale may still move): the decision is taken at PLAYER_LOGIN and by a later scale event, the last moment before
+-- the first build. Every outcome is a load timeline mark (/mab perf load).
+function D.PreStyleRefresh(event)
     if InCombatLockdown() or D.built or #D.objs > 0 or not D.preStyled or D.preStyled == 0 then return end
-    local sc = UIParent:GetEffectiveScale()
-    if sc == D.preScale then return end
-    D.preScale = sc
+    local sc, k = UIParent:GetEffectiveScale(), NS.PixelFactor()
+    local same = sc == D.preScale and k == D.preK
+    local src = D.preScaleSaved and "predicted" or "measured at load"
+    if event == "PLAYER_LOGIN" then D.loginSeen = true end
+    if not D.loginSeen then
+        if NS.LoadMark and not same then
+            NS.LoadMark(("pre-style refresh deferred at %s: scale %.4f (%s %.4f), decided at PLAYER_LOGIN"):format(
+                tostring(event), sc, src, D.preScale))
+        end
+        return
+    end
+    if same then
+        if NS.LoadMark then NS.LoadMark(("pre-style refresh not needed at %s: scale as %s (%.4f)"):format(tostring(event), src, sc)) end
+        return
+    end
+    D.preScale, D.preK, D.preScaleSaved = sc, k, false
+    local t0 = debugprofilestop()
     local n = 0
     lookGen, lookOn = lookGen + 1, true
     local ok, err = pcall(function()
@@ -2976,6 +3004,10 @@ function D.PreStyleRefresh()
     lookOn = false
     if not ok then NS.Error("pre-style refresh", err) end
     D.preRefreshed = (D.preRefreshed or 0) + n            -- (shown on the count line of /mab perf load)
+    if NS.LoadMark then
+        NS.LoadMark(("pre-style refresh at %s: %d bars, %.1f ms (scale %.4f, was %s)"):format(
+            tostring(event), n, debugprofilestop() - t0, sc, src))
+    end
 end
 
 local scaleWatch
@@ -2986,12 +3018,12 @@ function D.WatchScale()
     scaleWatch:RegisterEvent("PLAYER_LOGIN")
     scaleWatch:RegisterEvent("UI_SCALE_CHANGED")
     scaleWatch:RegisterEvent("DISPLAY_SIZE_CHANGED")
-    scaleWatch:SetScript("OnEvent", function(self)
+    scaleWatch:SetScript("OnEvent", function(self, event)
         if D.built then
             self:UnregisterAllEvents()
             return
         end
-        local ok, err = pcall(D.PreStyleRefresh)
+        local ok, err = pcall(D.PreStyleRefresh, event)
         if not ok then NS.Error("pre-style refresh", err) end
     end)
 end
