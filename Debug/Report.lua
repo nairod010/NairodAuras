@@ -364,6 +364,20 @@ local function ProbeLine(bar, id)
             if M then
                 parts[2] = parts[2] .. " realLeft=" .. Probe1(dur.GetRemainingDuration, dur, M.RealTime)
                     .. " baseLeft=" .. Probe1(dur.GetRemainingDuration, dur, M.BaseTime)
+                -- (T-551) real left ÷ modRate is what the action button shows (BaseTime is not: it ends 10 s high); and
+                -- the text our bar shows now (its countdown widget's string when the widget draws it), when it is not secret
+                local okL, rl = pcall(dur.GetRemainingDuration, dur, M.RealTime)
+                local okM, mr = pcall(dur.GetModRate, dur)
+                local div = "-"
+                if okL and okM and not issecret(rl) and not issecret(mr) and type(rl) == "number" and type(mr) == "number"
+                    and mr > 0 then
+                    div = string.format("%.3f", rl / mr)
+                end
+                local w = bar.cdT
+                local fs = (bar.textWidget and w) and w:GetCountdownFontString() or bar.time
+                local okT, tx = pcall(fs.GetText, fs)
+                local shown = (not okT) and "error" or issecret(tx) and "secret" or tostring(tx)
+                parts[2] = parts[2] .. " realLeft/modRate=" .. div .. " ourText=" .. shown .. " (" .. tostring(bar.textMode or "-") .. ")"
             end
         end
     end
@@ -656,7 +670,7 @@ local function TextMode(o, c)
     if o.textBound then return o.textMode or "real" end
     if not D.RateOn() then return "real" end
     local k = c.rate
-    if k and k ~= 1 then return "base (plain ÷ rate)" end
+    if k and k ~= 1 then return "plain ÷ rate" end
     return "real"
 end
 local function ClockLines(print)
@@ -665,7 +679,7 @@ local function ClockLines(print)
     local now, n = GetTime(), 0
     print("bar clocks (T-475; running cooldown / item bars; plain-left = from the plain start / length, never the game's object): nosleep="
         .. tostring(NS.perfNoSleep == true) .. " drawfill=" .. tostring(NS.perfDrawFill == true))
-    print("  cooldown rate text (T-481): option=" .. tostring(D.RateOn()) .. "; BaseTime modifier on the text binding: " .. D.BaseTimeLine())
+    print("  cooldown rate text (T-481): option=" .. tostring(D.RateOn()) .. "; drawn by the Cooldown widget (real left ÷ modRate) when the rate is secret or the times are, by Lua (left ÷ rate) when both are plain")
     for _, o in ipairs(D.objs) do
         local cfg, c = o.cfg, o.clock
         if c and cfg and (cfg.source == "cooldown" or cfg.source == "item") and n < 12 then

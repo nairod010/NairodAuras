@@ -2525,8 +2525,8 @@ local function BuildDisplayPage(kind)
     f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
     -- (T-481) a profile-wide option: the cooldown time follows the cooldown rate (haste and similar)
     local rateTip = "When something makes your cooldowns recover faster (a cooldown rate below 1, such as 0.95), "
-        .. "real seconds show a few percent LESS than an action button does. On: the time counts like the action "
-        .. "buttons and the Cooldown Manager (both reach 0 together). Off: real seconds. "
+        .. "real seconds show a few percent LESS than an action button does. On: the time is the real time left "
+        .. "divided by the cooldown rate, the number the action buttons show (both reach 0 together). Off: real seconds. "
         .. "The fill and the swipe always run on real time."
     local rateToggle = f:Row("Cooldown time follows the cooldown rate (like action buttons)", Toggle(
         function() return NS.db.cdRateText ~= false end,

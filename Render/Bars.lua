@@ -199,36 +199,107 @@ end
 function Bar:UnbindText()
     if self.textBound then
         self.textBound = false
+        if self.textWidget then
+            -- (T-551) the Cooldown widget drew it (Bar:ShowCountdown): cleared, its numbers go
+            self.textWidget = false
+            local w = self.cdT
+            if w then pcall(w.Clear, w) end
+            return
+        end
         self.bindMod = nil                       -- (T-489) the next bind applies the modifier again
         pcall(self.textBind.SetEnabled, self.textBind, false)
     end
 end
 
+-- (T-551) The cooldown countdown as the action button draws it: a text-only Cooldown widget (no swipe, edge or
+-- bling), made once per bar, fed the cooldown's duration object (a secret one goes straight to the widget, which the
+-- game allows for untainted callers) and showing its number through our NS.TimeFormatter. The widget counts real
+-- left ÷ modRate, what the button shows. Its countdown FontString is given the look of self.time (font, size,
+-- outline, colour, shadow, anchors, justify) whenever a restyle marked cdTDirty, so only the number's source changes.
+local function SyncCountdown(self, w)
+    self.cdTDirty = false
+    local fs = w:GetCountdownFontString()
+    local t = self.time
+    local path, size, flags = t:GetFont()
+    if path and size then fs:SetFont(path, size, flags) end
+    local r, g, b, a = t:GetTextColor()
+    if r then fs:SetTextColor(r, g, b, a) end
+    local sr, sg, sb, sa = t:GetShadowColor()
+    local sx, sy = t:GetShadowOffset()
+    if sr then fs:SetShadowColor(sr, sg, sb, sa) end
+    if sx then fs:SetShadowOffset(sx, sy) end
+    fs:SetJustifyH(t:GetJustifyH())
+    fs:ClearAllPoints()
+    for i = 1, t:GetNumPoints() do
+        local p, rel, rp, x, y = t:GetPoint(i)
+        fs:SetPoint(p, rel, rp, x, y)
+    end
+    w:SetFrameLevel(self.text:GetFrameLevel() + 1)
+end
+
+function Bar:ShowCountdown(obj)
+    local w = self.cdT
+    if w == nil then
+        w = false
+        local ok, made = pcall(CreateFrame, "Cooldown", nil, self.text, "CooldownFrameTemplate")
+        if ok and made then
+            w = made
+            w:SetAllPoints(self.text)
+            w:SetDrawSwipe(false)
+            w:SetDrawEdge(false)
+            w:SetDrawBling(false)
+            w:SetHideCountdownNumbers(false)
+            pcall(w.SetMinimumCountdownDuration, w, 0)
+            self.cdTDirty = true
+        end
+        self.cdT = w
+    end
+    if not w then return false end
+    local fmt = self.tFmt
+    if self.cdTFmt ~= fmt then
+        local f = NS.TimeFormatter(fmt)
+        if not f or not pcall(w.SetCountdownFormatter, w, f) then return false end
+        self.cdTFmt = fmt
+    end
+    if self.cdTDirty ~= false and not pcall(SyncCountdown, self, w) then return false end
+    if not pcall(w.SetCooldownFromDurationObject, w, obj) then return false end
+    self.time:SetText("")                        -- the widget's number is the time; ours stays empty
+    if not self.textBound then
+        self.textBound, self.textWidget = true, true
+        self.textMode = "cooldown widget (real left / modRate)"
+    end
+    self.bindN, self.bindAt = (self.bindN or 0) + 1, GetTime()
+    return true
+end
+
 -- (T-481) "Cooldown time follows the cooldown rate" (profile option cdRateText, default on): the shown time is
--- the real time left × the spell's modRate, as on the action button. The fill and the swipe stay on real time.
+-- the real time left ÷ the spell's modRate, as on the action button. The fill and the swipe stay on real time.
 local function RateOn()
     local db = NS.db
     return not (db and db.cdRateText == false)
 end
 D.RateOn = RateOn
 
--- (T-483) whether the text binding can take a time modifier (BaseTime), for /mab debug
-local baseTimeLine                                -- (T-489) answered once: the API does not change in a session
-function D.BaseTimeLine()
-    if baseTimeLine then return baseTimeLine end
-    local CU = C_DurationUtil
-    local ok, b = false, nil
-    if CU and CU.CreateDurationTextBinding then ok, b = pcall(CU.CreateDurationTextBinding) end
-    local E = Enum and Enum.DurationTimeModifier
-    baseTimeLine = (ok and b and type(b.SetTimeModifier) == "function" and E and E.BaseTime) and "available" or "missing"
-    return baseTimeLine
-end
 
 function Bar:BindText(obj)
     if not self.tShow or self.hideOwnCooldown or not (issecret(obj) or obj ~= nil) then
         self:UnbindText()
         return false
     end
+    -- (T-551) A cooldown whose shown time follows the rate (the option on, the rate not known to be 1) is drawn by a
+    -- Cooldown widget fed the same object (Bar:ShowCountdown): the action button's own mechanism, whose number is real
+    -- left ÷ modRate. No time modifier of the text binding gives that number (BaseTime = length ÷ modRate − elapsed,
+    -- 10 s high at the real end), so BaseTime is not used for cooldown text.
+    -- A cooldown with a plain rate other than 1 and plain times (c.lua) is written by Bar:Tick: left ÷ rate.
+    local c = self.clock
+    local rateOn = c ~= nil and c.cdFeed == true and RateOn()
+    local wantW = rateOn and c.widget == true
+    if rateOn and c.lua == true then
+        self:UnbindText()
+        return false
+    end
+    if self.textBound and (self.textWidget == true) ~= wantW then self:UnbindText() end
+    if wantW and self:ShowCountdown(obj) then return true end
     local b = self.textBind
     if b == nil then
         b = false
@@ -239,10 +310,9 @@ function Bar:BindText(obj)
                 pcall(nb.SetZeroDurationText, nb, "")
                 pcall(nb.SetExpiredText, nb, "")
                 b = nb
-                -- (T-489) asked once per binding: can it take a time modifier (and are RealTime / BaseTime there)
+                -- (T-489) asked once per binding: can it take a time modifier (and is RealTime there)
                 local E = Enum and Enum.DurationTimeModifier
                 self.bindCanMod = type(nb.SetTimeModifier) == "function" and E ~= nil and E.RealTime ~= nil
-                    and E.BaseTime ~= nil
             end
         end
         self.textBind = b                        -- (false: no binding API here, the plain path stays)
@@ -259,20 +329,12 @@ function Bar:BindText(obj)
         pcall(b.SetUpdateInterval, b, (fmt == "dec1" or fmt == "mmss1") and 0.1 or 0.25)
         self.bindFmt = fmt
     end
-    -- (T-483) the game's own object always; BaseTime for a cooldown feed when the option is on (the object
-    -- carries the cooldown rate, so the text is the real left / modRate, the action button's number, with
-    -- no Lua arithmetic and in combat too); else RealTime. No modifier setter: real time, and the reason.
-    -- (T-489) the modifier is set only when it differs from the one applied (bindMod, like bindFmt);
-    -- SetDuration is set on every feed (a new object each time); SetEnabled only when not enabled yet.
-    local c = self.clock
-    local wantBase = c and c.cdFeed and RateOn()
+    -- (T-483) the game's own object always, in real time (T-551: never BaseTime). (T-489) the modifier is set
+    -- only when it differs from the one applied (bindMod, like bindFmt); SetDuration is set on every feed (a new
+    -- object each time); SetEnabled only when not enabled yet.
     local mode, mod = "real", nil
-    if self.bindCanMod then
-        local E = Enum.DurationTimeModifier
-        if wantBase then mode, mod = "base (game object)", E.BaseTime else mod = E.RealTime end
-    elseif wantBase then
-        mode = "real (no SetTimeModifier / BaseTime)"
-    end
+    if self.bindCanMod then mod = Enum.DurationTimeModifier.RealTime end
+    if wantW then mode = "real (cooldown widget refused)" end
     if mod ~= nil and self.bindMod ~= mod and pcall(b.SetTimeModifier, b, mod) then self.bindMod = mod end
     -- (T-548) the fight recorder (Sources/Cooldowns.lua, read by /mab debug): plain counters of ours, never reset here
     if self.textMode ~= mode then self.modeChg, self.modeAt = (self.modeChg or 0) + 1, GetTime() end
@@ -290,8 +352,7 @@ function Bar:BindText(obj)
 end
 
 -- (T-483) rate: the PLAIN cooldown rate (modRate) a plain clock's text follows, or nil (= 1). cdFeed: a
--- cooldown feed (FeedCooldown): its game-drawn text counts BaseTime of the game's own object (which carries
--- the rate, so this works with secret values too). Other feeds pass neither.
+-- cooldown feed (FeedCooldown), see below. Other feeds pass neither.
 function Bar:RunClock(kind, obj, start, length, ends, expires, rate, cdFeed)
     if self.tFmt == nil then self:TickCache() end
     local c = self.clockT
@@ -301,7 +362,10 @@ function Bar:RunClock(kind, obj, start, length, ends, expires, rate, cdFeed)
     end
     c.kind, c.obj, c.start, c.length, c.ends, c.expires = kind, obj, start, length, ends, expires
     c.rate = rate
-    c.cdFeed = cdFeed == true
+    -- (T-551) cdFeed: nil (not a cooldown), "bind" (the text binding, real time: rate 1), "lua" (a plain rate ≠ 1 with
+    -- plain times: Bar:Tick writes left ÷ rate) or "widget" (a secret rate or times: the Cooldown widget draws it)
+    c.cdFeed = cdFeed ~= nil and cdFeed ~= false
+    c.widget, c.lua = cdFeed == "widget", cdFeed == "lua"
     self.clock = c
     self.textNext = 0                            -- a new clock writes its text on the first frame (Bar:Tick)
     self.nextWork, driverNext = 0, 0
@@ -458,12 +522,10 @@ function Bar:Tick()
         if due then NS.SetTimeText(self.time, self.tFmt, (c.length - done) / k) end
     elseif c.kind == "object" and due then
         -- (T-489) RealTime explicitly: `lv = left / k` below needs real seconds whatever the default is
-        -- (T-545) a cooldown feed with the rate option on asks for BaseTime (= real left / modRate, the action button's
-        -- number) instead: this path writes the text when the game's own binding is not drawing it, and in combat the
-        -- left is secret, so it can't be divided here: BaseTime hands the game's own number straight to the text
+        -- (T-551) never BaseTime: a cooldown with a plain rate ≠ 1 is written here as real left ÷ rate (c.lua); a secret
+        -- rate is drawn by the Cooldown widget (Bar:ShowCountdown), not here
         local EM = Enum.DurationTimeModifier
-        local inBase = c.cdFeed == true and EM ~= nil and EM.BaseTime ~= nil and RateOn()
-        local ok, left = pcall(c.obj.GetRemainingDuration, c.obj, EM and (inBase and EM.BaseTime or EM.RealTime))
+        local ok, left = pcall(c.obj.GetRemainingDuration, c.obj, EM and EM.RealTime)
         if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
             self.nextWork = HUGE
             self:FeedIdle()
@@ -478,8 +540,8 @@ function Bar:Tick()
         -- be, so when the plain times are there they write the text instead (scaled), else it is real time.
         local step
         local lv                                 -- the readable left, scaled
-        if ok and Readable(left) and type(left) == "number" then lv = inBase and left or left / k end
-        local plainOnly = k ~= 1 and not lv and c.start and c.length and not inBase
+        if ok and Readable(left) and type(left) == "number" then lv = left / k end
+        local plainOnly = k ~= 1 and not lv and c.start and c.length
         if lv then
             step = TextStep(self.tFmt, lv) * k
         elseif c.start and c.length then
@@ -690,6 +752,15 @@ function Bar:FeedCooldown(dur, start, length, rate)
         self.ratePlain = 1
     end
     if k == 1 then k = nil end
+    -- (T-551) who draws the number (see RunClock): rate known (not secret) and 1 or absent → the binding; known ≠ 1
+    -- with plain times → Lua (left ÷ rate); a secret rate, or secret times → the Cooldown widget
+    local mode = "bind"
+    if issecret(rate) then
+        mode = "widget"
+    elseif type(rate) == "number" and rate > 0 and rate ~= 1 then
+        mode = (Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number"
+            and length > 0) and "lua" or "widget"
+    end
     local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
     -- (T-464) a fill that is not drawn (an icon group) is not driven: no SetTimerDuration, no range or
     -- value. Every decision is taken as if the call had worked (a duration object present = "duration
@@ -715,7 +786,7 @@ function Bar:FeedCooldown(dur, start, length, rate)
         self.cdPath = "duration object"
         self.timerOn, self.fillGame = true, false
         -- the plain times ride along for the text, if the object won't give it
-        self:RunClock("object", dur, plain and start or nil, plain and length or nil, nil, nil, k, true)
+        self:RunClock("object", dur, plain and start or nil, plain and length or nil, nil, nil, k, mode)
     elseif Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         self.cdPath = "plain times"
         if drawn then
@@ -739,7 +810,7 @@ function Bar:FeedCooldown(dur, start, length, rate)
             fill:SetMinMaxValues(0, 1)
             fill:SetValue(0)
         end
-        self:RunClock("object", dur, nil, nil, nil, nil, k, true)
+        self:RunClock("object", dur, nil, nil, nil, nil, k, mode)
     end
     self:Swipe(dur, start, length, rate)         -- (every feed: the duration may have changed)
     -- (T-416) a re-feed of a bar already shown this way (same path, grey on, active, spark set, nothing
@@ -1548,6 +1619,7 @@ function Bar:TickCache()
     WakeDriver()                                 -- (T-469)
     -- (T-439) a restyle may change the format (the binding's formatter and interval) or hide / show the text
     local c = self.clock
+    self.cdTDirty = true                         -- (T-551) the countdown widget's text takes the restyled font, colour and anchors
     if c then self:JoinDriver() end              -- (T-442) a bar that left the list (nothing to tick) has work again
     if c and c.kind == "object" then
         self:BindText(c.obj)                     -- (unbinds itself when the text is hidden; else Tick's plain path writes)
@@ -1835,7 +1907,7 @@ function D.RefreshCdRate()
 end
 
 -- (T-534) the bar clock lines of /mab debug (T-475) moved to the diagnostics part (Debug/Report.lua); they read D.objs,
--- D.RateOn and D.BaseTimeLine, which stay here.
+-- and D.RateOn, which stays here.
 
 function Bar:Release()
     self.lyMode = nil
