@@ -113,8 +113,17 @@ function P.BuildClass(withLooks)
 end
 
 -- the whole active profile (every class in it)
+-- (T-538) through NS.ProfileSnapshot: spec lists kept packed are read into the copy and no packed key is written
+-- (an export is always the plain form, which any version can import). A list that can't be read stops the export
+-- (a profile string missing bars would pass for a whole one): nil, why.
 function P.BuildProfile()
-    local data = NS.CopyTable(NS.db)
+    local data, lost = NS.ProfileSnapshot()
+    if type(data) ~= "table" then return nil, "the profile could not be read" end
+    if type(lost) == "number" and lost > 0 then
+        local why = lost .. " spec list(s) of this profile could not be read; nothing was exported (/mab debug)"
+        NS.Print(why)
+        return nil, why
+    end
     data.locked = nil
     return { addon = "MyAuraBars", v = DATA_V, kind = "profile", name = NS.ProfileName(), data = data }
 end
