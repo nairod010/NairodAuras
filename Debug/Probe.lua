@@ -125,8 +125,11 @@ function P.ColdLines(print)
     -- guess missed shows as "containers made" in the lines below (made by the build itself).
     local PC = K.pre
     if type(PC) == "table" and ((PC.box or 0) + (PC.clone or 0) + (PC.ovl or 0)) > 0 then
-        print(string.format("  containers pre-created at ADDON_LOADED: %d unit containers, %d measuring containers, %d overlay containers in %.2f ms (%+.0f KB heap, all addons)",
-            PC.box or 0, PC.clone or 0, PC.ovl or 0, PC.ms or 0, PC.kb or 0))
+        print(string.format("  containers pre-created at ADDON_LOADED for spec %s: %d unit containers, %d measuring containers, %d overlay containers in %.2f ms (%+.0f KB heap, all addons)",
+            tostring(PC.spec), PC.box or 0, PC.clone or 0, PC.ovl or 0, PC.ms or 0, PC.kb or 0))
+    elseif type(PC) == "table" and (PC.skip or PC.spec) then
+        print(string.format("  containers pre-created at ADDON_LOADED: none (spec %s: %s)", tostring(PC.spec),
+            tostring(PC.skip or "nothing the saved setup of that spec needs")))
     end
     local AT = K.applyT
     if type(AT) == "table" and (AT.n or 0) > 0 then

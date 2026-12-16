@@ -1352,7 +1352,8 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
                 .. ", group frames made: " .. (okP and tostring(madeG) or "error")
                 .. ", bars pre-styled: " .. (okP and tostring(styled) or "error")
                 .. ", for spec " .. tostring(NS.Display.premadeSpec))
-            -- (T-515, T-517) after PreMake: it picks the spec (D.premadeSpec) the containers are made for the aura containers the spec's saved setup will need, hidden, empty, unanchored (K.PreCreate)
+            -- (T-515, T-517) the aura containers the predicted spec's saved setup will need, hidden, empty, unanchored
+            -- (K.PreCreate); after PreMake, which picks the spec (D.premadeSpec) they are made for
             local okC, madeC = pcall(NS.Containers.PreCreate)
             if not okC then NS.Error("pre-create containers", madeC) end
             NS.LoadMark("aura containers made: " .. (okC and tostring(madeC) or "error"))

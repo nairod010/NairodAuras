@@ -3506,9 +3506,21 @@ function K.PreCreate()
     local specs = type(db) == "table" and rawget(db, "specs")
     local groups = type(db) == "table" and rawget(db, "groups")
     if type(specs) ~= "table" or type(groups) ~= "table" or not D or type(D.groups) ~= "table" then return 0 end
-    local okK, key = pcall(NS.SpecKey)
-    local sd = okK and rawget(specs, key)
-    if type(sd) ~= "table" then return 0 end
+    -- (T-517) the spec D.PreMake chose (D.premadeSpec): the game's while its spec data is initialized, else the key the last
+    -- build of this character ran with (NS.LastSpec). The game's own key at ADDON_LOADED of a fresh login is another
+    -- spec's (91 for 93), so NS.SpecKey is never used here. Made only when that key is sure enough: the game's data is
+    -- initialized, or it is the saved prediction; a first login (no saved spec) or a stale guess makes nothing and the
+    -- build creates the containers as before.
+    local key = D.premadeSpec
+    P.spec = key
+    if type(key) ~= "string" then P.skip = "no spec chosen by the pre-make" return 0 end
+    if not NS.SpecInitialized() and key ~= (NS.LastSpec and NS.LastSpec()) then
+        P.skip = "spec data not initialized and no saved last spec for this character"
+        return 0
+    end
+    P.skip = nil
+    local sd = rawget(specs, key)
+    if type(sd) ~= "table" then P.skip = "no saved setup for spec " .. key return 0 end
     local order, bars = rawget(sd, "groupOrder"), rawget(sd, "bars")
     if type(order) ~= "table" or type(bars) ~= "table" then return 0 end
     if not K.Ready() then return 0 end
