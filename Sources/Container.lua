@@ -24,6 +24,32 @@ K.parts = setmetatable({}, { __mode = "k" })   -- aura button -> our widgets
 K.cfgOf = {}                               -- aura group key -> the bar config it shows
 K.pending = false
 
+-- (T-490 S0.3) What the template's containers cost to make and fill, for /mab perf load: per kind of container
+-- ("player", "target" bar boxes, "clone" measuring boxes, "overlay" boxes, "gate" swap-gate boxes) and phase
+-- ("create" the container, "add" an AddAuraGroup / AddAuraSlot of a new group, "set" the Set* calls that point an
+-- existing group at a bar again): count, ms (debugprofilestop), KB of the Lua heap (collectgarbage("count"), all
+-- addons: a rough figure, a GC step inside shows as a smaller number), and the worst single ms. The table is made
+-- once and only added to when a container is built or configured (out of combat, never per frame): plain numbers.
+-- "cold" is the first build after login or /reload ("create" and "add"), "warm" is "set" and later ones.
+K.cold = {}
+for _, kind in ipairs({ "player", "target", "clone", "overlay", "gate" }) do
+    K.cold[kind] = {
+        create = { n = 0, ms = 0, kb = 0, max = 0 }, add = { n = 0, ms = 0, kb = 0, max = 0 },
+        set = { n = 0, ms = 0, kb = 0, max = 0 },
+    }
+end
+local dps, heapKB = debugprofilestop, collectgarbage
+local function ColdNote(kind, phase, t0, kb0)
+    local r = K.cold[kind]
+    r = r and r[phase]
+    if not r then return end
+    local ms = dps() - t0
+    r.n = r.n + 1
+    r.ms = r.ms + ms
+    r.kb = r.kb + (heapKB("count") - kb0)
+    if ms > r.max then r.max = ms end
+end
+
 -- One shared row (T-98): an icon group's own icons, buffs and debuffs stand in
 -- ONE row. See "One shared row" below.
 K.rows = {}         -- gid -> plan of a group laid out as one row (absent: one row per kind)
@@ -200,8 +226,10 @@ function K.Box(gid, unit)
     K.boxes[gid] = K.boxes[gid] or {}
     local box = K.boxes[gid][unit]
     if box then return box end
+    local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
     local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Auras",
         NS.Display.Group(gid).anchor, "CustomAuraContainerTemplate")
+    ColdNote(unit, "create", t0, kb0)
     if not ok or not f or type(f.AddAuraGroup) ~= "function" then
         K.ok = false
         K.why = ok and "container has no AddAuraGroup" or tostring(f)
@@ -1247,14 +1275,17 @@ local function Configure(box, list)
         K.cfgOf[key] = cfg
         local opts = GroupOptions(gid, unit, i, cfg)
         box.lsig[key] = nil
+        local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
         if i > box.made then
             f:AddAuraGroup(key, Filter(unit, cfg), opts)
             box.made = i
+            ColdNote(unit, "add", t0, kb0)
         else
             f:SetAuraGroupFilterString(key, Filter(unit, cfg))
             f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
             f:SetAuraGroupLayout(key, opts.layout)
             f:SetAuraGroupEnabled(key, true)
+            ColdNote(unit, "set", t0, kb0)
         end
         -- the layout just given: K.StyleAll need not set it again
         box.lsig[key] = LayoutSig(gid, i)
@@ -1402,8 +1433,10 @@ local function EnsureRowFrames(gid, plan)
     end
     for _, unit in ipairs(K.UNITS) do
         if plan.n[unit] > 0 and not fr.clone[unit] then
+            local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
             local ok, c = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Measure",
                 anchor, "CustomAuraContainerTemplate")
+            ColdNote("clone", "create", t0, kb0)
             if not ok or not c or type(c.AddAuraGroup) ~= "function" then
                 return false, "measuring container: " .. tostring(c)
             end
@@ -1478,14 +1511,17 @@ local function ConfigureClone(cl, list)
         local opts = GroupOptions(gid, unit, i, cfg)
         opts.initializeFrame = BareButton
         cl.lsig[i] = nil
+        local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
         if i > cl.made then
             f:AddAuraGroup(key, Filter(unit, cfg), opts)
             cl.made = i
+            ColdNote("clone", "add", t0, kb0)
         else
             f:SetAuraGroupFilterString(key, Filter(unit, cfg))
             f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
             f:SetAuraGroupLayout(key, opts.layout)
             f:SetAuraGroupEnabled(key, true)
+            ColdNote("clone", "set", t0, kb0)
         end
         cl.lsig[i] = LayoutSig(gid, i)
     end
@@ -2115,8 +2151,10 @@ K.BUFF_BORDER_COLOR = { 1, 0.95, 0.57, 1 }
 local function OverlayBox(unit)
     local box = K.ovl[unit]
     if box then return box end
+    local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
     local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_Overlay_" .. unit, UIParent,
         "CustomAuraContainerTemplate")
+    ColdNote("overlay", "create", t0, kb0)
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
     if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422)
@@ -2639,6 +2677,8 @@ local function ApplySlot(box, kind, i, e)
     local f = box.frame
     local key = OverlayKey(kind, box.unit, i)
     local ok, err = pcall(function()
+        local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
+        local ck = box.gate and "gate" or "overlay"
         if i > box.made[kind] then
             if kind == "full" then K.cfgOf[key] = e.cfg end
             box.frames[kind][i] = f:AddAuraSlot(key, FilterString(e), {
@@ -2646,10 +2686,12 @@ local function ApplySlot(box, kind, i, e)
                 initializeFrame = function(button) INIT[kind](button, box, key, e) end,
             })
             box.made[kind] = i
+            ColdNote(ck, "add", t0, kb0)
         else
             f:SetAuraSlotFilterString(key, FilterString(e))
             f:SetAuraSlotCandidateFilters(key, Filters(e))
             f:SetAuraSlotEnabled(key, true)
+            ColdNote(ck, "set", t0, kb0)
         end
         local button, p = box.frames[kind][i], box.parts[key]
         if button and p then
@@ -2709,7 +2751,9 @@ local function GateBox(unit, i)
         g:SetAlpha(0)
         gateFrames[name] = g
     end
+    local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
     local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_SwapGateBox_" .. name, g, "CustomAuraContainerTemplate")
+    ColdNote("gate", "create", t0, kb0)
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
     if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422)

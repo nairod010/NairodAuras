@@ -44,6 +44,28 @@ local function Wanted(sys)
     return false
 end
 
+-- (T-490 S0.3) NS.ProbeTool.ColdLines(print): what the template's containers cost to make and to configure since login
+-- or /reload (Sources/Container.lua's K.cold, plain numbers added when a container is built; nothing is measured here).
+-- ms and KB are debugprofilestop and collectgarbage("count") deltas, so the KB is the Lua heap of ALL addons (a rough
+-- figure, a GC step inside a call shows as less). "cold" = a container made, or a new group / slot added; "warm" = an
+-- existing group pointed at a bar again. Called from /mab debug; /mab perf load can call the same function.
+function P.ColdLines(print)
+    local K = NS.Containers
+    local cold = K and K.cold
+    if type(cold) ~= "table" then return end
+    print("container build cost since login (T-490; ms and KB of the Lua heap, all addons; cold = create / add group or slot, warm = set again):")
+    for _, kind in ipairs({ "player", "target", "clone", "overlay", "gate" }) do
+        local r = cold[kind]
+        if r then
+            local function Part(label, x)
+                if x.n == 0 then return label .. " -" end
+                return string.format("%s %d: %.2f ms (%.1f KB, worst %.2f ms)", label, x.n, x.ms, x.kb, x.max)
+            end
+            print(string.format("  %s: %s | %s | %s", kind, Part("create", r.create), Part("add", r.add), Part("set (warm)", r.set)))
+        end
+    end
+end
+
 function P.Docs()
     local load = C_AddOns and C_AddOns.LoadAddOn or LoadAddOn
     pcall(load, "Blizzard_APIDocumentation")
@@ -1073,6 +1095,11 @@ local function StartTiming(mode)
         -- category, with the plain category values counted in ucat, ucatN of them)
         sf = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, follow = 0, sweep = 0, safety = 0 },
         unamed = 0, usecret = 0, uplain = 0, ucat = {}, ucatN = 0,
+        -- (T-490) named events with a plain category 0 (ids pass, follow-up kept); ready feeds; follow-up passes that
+        -- changed a bar (Y) or nothing (N) by what scheduled them
+        ucat0 = 0, fready = 0,
+        fu = { unnamedY = 0, unnamedN = 0, secretY = 0, secretN = 0, plainY = 0, plainN = 0, cat0Y = 0, cat0N = 0,
+            unknownY = 0, unknownN = 0 },
         -- (T-468) the worst single Cooldowns.UpdateAll of the window (every field set by Cooldowns.lua when a pass beats ms)
         worst = { ms = 0, why = "", mode = "", ev = "", evN = 0, combat = false, bars = 0, nbars = 0, reads = 0, nreads = 0,
             feeds = 0, swap = 0, nov = 0, fplain = 0, fsecret = 0, reindex = 0, kb = 0, longMs = 0, longId = 0,
@@ -1309,6 +1336,17 @@ local function PrintWindow(print, now)
             parts[#parts + 1] = k .. " " .. tostring((now.causes[k] or 0) - (T.cdcause0[k] or 0))
         end
         print("  cooldown pass causes: " .. table.concat(parts, ", "))
+        -- (T-490 S0.5) the follow-up passes: changed a bar / changed nothing, by what scheduled them. A secret feed
+        -- counts as a change (it cannot be compared); SPELL_UPDATE_CHARGES never schedules a follow-up
+        local fu = cp.fu
+        if fu then
+            local fparts = {}
+            for _, k in ipairs({ "cat0", "unnamed", "secret", "plain", "unknown" }) do
+                fparts[#fparts + 1] = string.format("%s %d changed / %d nothing", k, fu[k .. "Y"] or 0, fu[k .. "N"] or 0)
+            end
+            print("  follow-up passes (T-490; by what scheduled them: category 0, unnamed event, secret category, other plain category): "
+                .. table.concat(fparts, "; "))
+        end
         if cp.passes > 0 then
             local n = cp.passes
             local rest = cp.total - cp.reindex - cp.reads - cp.feeds
@@ -1347,8 +1385,8 @@ local function PrintWindow(print, now)
             table.sort(keys, function(a, b) return (cp.ucat[a] or 0) > (cp.ucat[b] or 0) end)
             local tops = {}
             for i = 1, math.min(5, #keys) do tops[#tops + 1] = string.format("%s x%d", tostring(keys[i]), cp.ucat[keys[i]]) end
-            print(string.format("  uncertain cooldown events: unnamed %d, secret category %d, plain category %d%s",
-                cp.unamed or 0, cp.usecret or 0, cp.uplain or 0, #tops > 0 and ("; top categories: " .. table.concat(tops, ", ")) or ""))
+            print(string.format("  uncertain cooldown events: unnamed %d, secret category %d, plain category (not 0) %d, named category 0 (ids pass) %d%s",
+                cp.unamed or 0, cp.usecret or 0, cp.uplain or 0, cp.ucat0 or 0, #tops > 0 and ("; top categories: " .. table.concat(tops, ", ")) or ""))
         end
     end
     -- (T-465 P-A) the Items pass causes and the GCD reads by cause, the window's difference
@@ -1668,6 +1706,9 @@ function NS.Debug()
         local ok, err = pcall(CD.DebugLines, NS.Print)
         if not ok then NS.Error("cooldown answers debug", err) end
     end
+    -- (T-490 S0.3) what the containers cost to make and configure (also printed by /mab perf load, when that exists)
+    local okC, errC = pcall(P.ColdLines, NS.Print)
+    if not okC then NS.Error("container cost debug", errC) end
     -- (T-480) the action slot and rate of each shown item
     local IT = NS.Items
     if IT and IT.DebugLines then
