@@ -2110,8 +2110,85 @@ D.condFrame = CreateFrame("Frame")               -- (T-411: /mab perf; no script
 -- (C_AddOnProfiler.AddMeasuredCallEvent records only inside a MeasureCall and
 -- does nothing otherwise)
 local AddMark = C_AddOnProfiler and C_AddOnProfiler.AddMeasuredCallEvent
+-- (T-488) /mab perf load's rebuild log: the first RLOG_MAX calls of D.Rebuild this session (the load ones and
+-- the next ones), each with its cause, cold (no bar made yet) or warm, combat, the frame, the total ms and heap
+-- KB, and ms / KB per step (the steps Mark names). Nothing is kept or timed once the log is full.
+local RLOG_MAX = 14
+D.rlog = {}
+local rlogCur, rlogT, rlogH                      -- the open record, its last step's time and heap
 local function Mark(name)
     if AddMark then AddMark(name) end
+    local r = rlogCur
+    if r then
+        local t, h = debugprofilestop(), collectgarbage("count")
+        local n = #r.sName + 1
+        r.sName[n], r.sMs[n], r.sKB[n] = name, t - rlogT, h - rlogH
+        rlogT, rlogH = t, h
+    end
+end
+local function RlogNew(why)
+    local r = { why = why, cold = (#D.objs + #D.pool) == 0, gt = GetTime(), frame = NS.LoadFrameNo and NS.LoadFrameNo() or 0,
+        combat = InCombatLockdown() and true or false, sName = {}, sMs = {}, sKB = {} }
+    D.rlog[#D.rlog + 1] = r
+    return r
+end
+local function RlogClose(r, result)
+    if not r or rlogCur ~= r then return end
+    rlogCur = nil
+    local t, h = debugprofilestop(), collectgarbage("count")
+    if #r.sName > 0 then
+        local n = #r.sName + 1
+        r.sName[n], r.sMs[n], r.sKB[n] = "tail", t - rlogT, h - rlogH
+    end
+    r.ms, r.kb, r.result = t - r.t0, h - r.h0, result
+end
+local function RlogOpen(why)
+    -- (D.Rebuild is not re-entrant: a record still open was left by an error outside its xpcall)
+    if rlogCur then RlogClose(rlogCur, "stopped by an error") end
+    if #D.rlog >= RLOG_MAX then return nil end
+    if not why then
+        -- no cause given: the first caller outside this file (debugstack: plain text, diagnostics only)
+        local s = debugstack and debugstack(2, 6, 0)
+        local at
+        if type(s) == "string" then
+            for loc in s:gmatch("([%w_]+%.lua:%d+)") do
+                if not loc:find("^Bars%.lua") then at = loc break end
+            end
+        end
+        why = (at and at:find("^Talents%.lua") and "talents") or ("other: " .. (at or "?"))
+    end
+    local r = RlogNew(why)
+    r.t0, r.h0 = debugprofilestop(), collectgarbage("count")
+    rlogT, rlogH = r.t0, r.h0
+    rlogCur = r
+    return r
+end
+-- (T-488, L1) a login / reload PLAYER_ENTERING_WORLD that kept the first build (Core.lua): one line in the log
+function D.LogSkip(why, ms, kb)
+    if #D.rlog >= RLOG_MAX then return end
+    local r = RlogNew(why)
+    r.ms, r.kb, r.result = ms, kb, "kept the build: positions, layout, refresh"
+end
+-- (T-488, L1) the load fingerprint's parts that are not plain fields: the active talent config (a plain number,
+-- else nil) and how many media LibSharedMedia knows (all kinds; 0 without the library)
+function D.TalentConfigID()
+    local CT = C_ClassTalents
+    if not (CT and CT.GetActiveConfigID) then return nil end
+    local ok, id = pcall(CT.GetActiveConfigID)
+    if ok and not issecret(id) and type(id) == "number" then return id end
+    return nil
+end
+function D.MediaCount()
+    local lib = LibStub and LibStub("LibSharedMedia-3.0", true)
+    local mt = lib and lib.MediaTable
+    if type(mt) ~= "table" then return 0 end
+    local n = 0
+    for _, t in pairs(mt) do
+        if type(t) == "table" then
+            for _ in pairs(t) do n = n + 1 end
+        end
+    end
+    return n
 end
 
 -- The bars and groups are made here with the layout held (see D.Layout): every
@@ -2274,9 +2351,15 @@ local function ReleaseLayout()
 end
 
 function D.Rebuild()
+    local why = D.rebuildWhy                     -- (T-488) the caller's cause for the log, used once
+    D.rebuildWhy = nil
+    local r = RlogOpen(why)
     -- early in the login the game may not know the spec yet: wait for it,
     -- or a phantom "spec 0" would take over the groups
-    if not D.ready or not NS.SpecReady() then return end
+    if not D.ready or not NS.SpecReady() then
+        RlogClose(r, not D.ready and "not built: the display waits (D.Init not run yet)" or "not built: the spec is not known yet")
+        return
+    end
     D.built = true
     -- (T-453) what this build was made for (plain: the spec key and the profile table), so a zone-in can tell
     -- whether a rebuild would change anything (Core.lua); builtOk below: the body ran without an error
@@ -2296,15 +2379,28 @@ function D.Rebuild()
     local done = ReleaseLayout()
     D.builtOk = ok and true or false             -- (T-453)
     Mark("final layout")
+    -- (T-488, L1) the rest of the load fingerprint (Core.lua LoadBuildValid), only until the login / reload
+    -- PLAYER_ENTERING_WORLD has looked at it
+    D.builtDone, D.builtWhy = (ok and done) and true or false, why
+    if not D.loadPewDone then
+        local K = NS.Containers
+        D.builtContainer = (K and K.ok) == true
+        D.builtTalentCfg = D.TalentConfigID()
+        D.builtMedia = D.MediaCount()
+    end
     -- (T-428) a state shows at once, not 0.15 s later; also arms or stops the conditions wake-up
     local okC, errC = pcall(D.CheckConditions)
     if not okC then NS.Error("conditions", errC) end
-    if not (ok and done) then return end
+    if not (ok and done) then
+        RlogClose(r, ok and "built (layout still held)" or "built with an error")
+        return
+    end
     -- these read the finished layout (group boxes and their sizes)
     -- groups added / removed while unlocked get / lose their mover
     if NS.Unlock.active then NS.Unlock.Refresh() end
     -- groups matching their anchor's width re-fit (their aura count may have changed)
     NS.Unlock.QueueSync()
+    RlogClose(r, "built")
 end
 
 -- Whether a talent change flips any bar's load condition, or changes the number of
@@ -2400,5 +2496,6 @@ function D.Init()
     -- always start locked: unlock mode is for when you open it
     NS.Unlock.SetLocked(true)
     -- Rebuild makes the spec's groups (and waits if the spec isn't known yet)
+    D.rebuildWhy = D.rebuildWhy or "D.Init"      -- (T-488)
     D.Rebuild()
 end

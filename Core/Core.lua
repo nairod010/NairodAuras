@@ -1,6 +1,7 @@
 -- Core: saved settings, per-spec bar lists, events and the slash command.
 local ADDON, NS = ...
-NS.ADDON = ADDON                                 -- (T-347) the core addon's name, always "My_Aura_Bars": the options part reads the version through it
+local LT0 = { debugprofilestop and debugprofilestop() or 0, GetTime(), collectgarbage("count") }   -- (T-488) the first core line
+NS.ADDON = ADDON                                -- (T-347) the core addon's name, always "My_Aura_Bars": the options part reads the version through it
 
 NS.TITLE = "|cff4fc3f7NairodCDM|r"
 
@@ -22,6 +23,74 @@ function NS.Error(where, err)
         if #NS.errors < 20 then NS.errors[#NS.errors + 1] = msg end
     end
 end
+
+-- (T-488) The load timeline for /mab perf load (printed by Debug/Probe.lua, NS.PerfLoad). Plain numbers in
+-- tables made once here (MAX marks, FRAMES frame samples): each mark keeps its name, debugprofilestop, GetTime
+-- (the same within a frame), the frame number (OnUpdates seen so far), the Lua heap (collectgarbage("count"):
+-- inside one of our handlers the delta is ours), InCombatLockdown and the profiler's PeakTime for this addon
+-- (it covers finished ticks only: the mark after a peak frame shows it). A frame script counts the frames and
+-- keeps each one's LastTime (the tick before it) until 3 s after the login / reload PLAYER_ENTERING_WORLD,
+-- then takes the one addon memory read (UpdateAddOnMemoryUsage walks every addon: never inside a load frame)
+-- and removes itself: nothing runs after the load. Marks come from Core.lua and the last core file.
+local LT = { n = 0, fn = 0, frames = 0, open = true, MAX = 48, FRAMES = 120,
+    name = {}, ms = {}, t = {}, frame = {}, heap = {}, combat = {}, peak = {}, kb = {}, fT = {}, fLast = {} }
+for i = 1, LT.MAX do
+    LT.name[i], LT.ms[i], LT.t[i], LT.frame[i], LT.heap[i], LT.combat[i], LT.peak[i], LT.kb[i] = false, 0, 0, 0, 0, false, false, false
+end
+for i = 1, LT.FRAMES do LT.fT[i], LT.fLast[i] = 0, false end
+local function LoadMetric(m)
+    local E = Enum and Enum.AddOnProfilerMetric
+    local P = C_AddOnProfiler
+    if not (E and E[m] and P and P.GetAddOnMetric) then return false end
+    local ok, v = pcall(P.GetAddOnMetric, ADDON, E[m])
+    if ok and type(v) == "number" and not (issecretvalue and issecretvalue(v)) then return v end
+    return false
+end
+local function LoadMarkAt(name, ms, t, heap, kb)
+    local i = LT.n + 1
+    if i > LT.MAX then return end
+    LT.n = i
+    LT.name[i], LT.ms[i], LT.t[i], LT.frame[i], LT.heap[i] = name, ms, t, LT.frames, heap
+    LT.combat[i] = InCombatLockdown and InCombatLockdown() and true or false
+    LT.peak[i] = LoadMetric("PeakTime")
+    LT.kb[i] = kb or false
+end
+-- NS.LoadMark(name): one timeline mark (does nothing once the window is closed or full)
+function NS.LoadMark(name)
+    if not LT.open then return end
+    LoadMarkAt(name, debugprofilestop and debugprofilestop() or 0, GetTime(), collectgarbage("count"))
+end
+function NS.LoadFrameNo() return LT.frames end
+function NS.LoadTimeline() return LT end
+LoadMarkAt("first core line (Core.lua)", LT0[1], LT0[2], LT0[3])
+LT0 = nil
+local ltFrame = CreateFrame("Frame")
+ltFrame:SetScript("OnUpdate", function(self)
+    LT.frames = LT.frames + 1
+    local now = GetTime()
+    if LT.fn < LT.FRAMES then
+        LT.fn = LT.fn + 1
+        LT.fT[LT.fn], LT.fLast[LT.fn] = now, LoadMetric("LastTime")
+    end
+    local pew = LT.pewT
+    if not pew then return end
+    if not LT.afterPew then
+        LT.afterPew = true
+        NS.LoadMark("first frame after PEW")
+    end
+    if now >= pew + 3 then
+        self:SetScript("OnUpdate", nil)
+        local kb
+        if UpdateAddOnMemoryUsage and GetAddOnMemoryUsage then
+            UpdateAddOnMemoryUsage()
+            local v = GetAddOnMemoryUsage(ADDON)
+            if type(v) == "number" and not (issecretvalue and issecretvalue(v)) then kb = v end
+        end
+        LoadMarkAt("settled (PEW + 3 s)", debugprofilestop and debugprofilestop() or 0, now, collectgarbage("count"), kb)
+        LT.over50, LT.over100 = LoadMetric("CountTimeOver50Ms"), LoadMetric("CountTimeOver100Ms")
+        LT.open = false
+    end
+end)
 
 -- (T-425) A wake: one call of fn(now) at a GetTime time, through C_Timer (no OnUpdate between).
 --   local w = NS.NewWake(name, fn)
@@ -731,6 +800,7 @@ end
 local function ProbeFn(cmd)
     return (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
         or (cmd == "perfnocontainers" and NS.PerfNoContainers) or (cmd == "perfmem" and NS.PerfMem)
+        or (cmd == "perfload" and NS.PerfLoad)   -- (T-488)
         or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
 end
 function NS.RunProbe(cmd, arg)
@@ -978,6 +1048,7 @@ end
 local function Reload()
     if NS.Unlock and NS.Unlock.active then NS.Unlock.Exit() end
     NS.Catalog.Dirty()
+    NS.Display.rebuildWhy = "profile"            -- (T-488) /mab perf load's rebuild log
     NS.Display.Rebuild()
     NS.Mirror.ApplyHide()
     NS.Resources.QueueLayout()
@@ -1154,22 +1225,57 @@ local function ZoneRefresh()
     Try(NS.Unlock and NS.Unlock.QueueSync)
 end
 
+-- (T-488, L1) The login / reload PLAYER_ENTERING_WORLD rebuilt the bars D.Init had just built at ADDON_LOADED.
+-- It skips that second build when the first one is still what a build now would make; any doubt rebuilds.
+-- The build's inputs (Render/Bars.lua, RebuildBody): the profile, the spec's bar list, each bar's talent
+-- condition (D.LoadChanged, read with a fresh talent scan here), whether the game's aura container works, and
+-- the styles (media from LibSharedMedia: an addon loading after ours may register a font or texture the first
+-- build could not find, so the media count must be the same). Nothing in the build reads the Cooldown Manager.
+-- The talent config must be known and the same, the build must have finished without an error, and no
+-- combat lockdown (a reload that turned into combat rebuilds as it always did).
+-- Returns ok, reason (a plain string for /mab perf load).
+local function LoadBuildValid()
+    local D = NS.Display
+    if not (D and D.built) then return false, "not built yet" end
+    if D.builtOk ~= true or D.builtDone ~= true then return false, "the first build failed or did not finish" end
+    if InCombatLockdown() then return false, "in combat" end
+    if D.builtSpec ~= NS.SpecKey() then return false, "the spec changed" end
+    if D.builtDb ~= NS.db then return false, "the profile changed" end
+    local K = NS.Containers
+    if ((K and K.ok) == true) ~= (D.builtContainer == true) then return false, "the aura container state changed" end
+    local cfg = D.TalentConfigID and D.TalentConfigID()
+    if not cfg then return false, "talent config unknown" end
+    if cfg ~= D.builtTalentCfg then return false, "talent config changed or unknown at the first build" end
+    local media = D.MediaCount and D.MediaCount()
+    if not media or media ~= D.builtMedia then return false, "media registered since the first build" end
+    if NS.Talents then NS.Talents.cache = nil end   -- (a fresh scan: what a rebuild now would read)
+    local ok, changed = pcall(D.LoadChanged)
+    if not ok or changed == true then return false, "a talent flips a bar's load" end
+    return true, "load inputs unchanged since the " .. tostring(D.builtWhy) .. " build"
+end
+
 ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
+        NS.LoadMark("ADDON_LOADED start")
         self:UnregisterEvent("ADDON_LOADED")
         LoadStore()
+        NS.LoadMark("LoadStore done")
         -- plain frames: fine to make in combat too
         NS.Resources.Init()
+        NS.LoadMark("Resources.Init done")
         NS.Castbars.Init()
+        NS.LoadMark("Castbars.Init done")
         -- Never set up in combat (a reload mid-fight): the game locks the aura
         -- buttons then, and a half-built display shows odd frames. Wait for
         -- combat to end.
         if InCombatLockdown() then
             NS.waitingForCombat = true
             NS.Print("you're in combat: the bars will load when combat ends.")
+            NS.LoadMark("Display.Init deferred (combat)")
         else
             NS.Display.Init()
+            NS.LoadMark("Display.Init done")
         end
         self:RegisterEvent("PLAYER_ENTERING_WORLD")
         self:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
@@ -1178,7 +1284,17 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
             if Safe(e) then self:RegisterEvent(e) end
         end
         self:RegisterEvent("PLAYER_REGEN_ENABLED")
+        NS.LoadMark("ADDON_LOADED end")
         return
+    end
+    if LT.open then
+        -- (T-488) the load events in the timeline; the login / reload PLAYER_ENTERING_WORLD starts its 3 s end
+        if event == "PLAYER_ENTERING_WORLD" then
+            NS.LoadMark((arg1 == true and "PEW start (login)") or (arg2 == true and "PEW start (reload)") or "PEW start (zone-in)")
+            if arg1 == true or arg2 == true then LT.pewT = LT.pewT or GetTime() end
+        elseif event ~= "PLAYER_REGEN_ENABLED" or NS.waitingForCombat then
+            NS.LoadMark(event)
+        end
     end
     -- the loading screen: only tells the guide when the world is ready
     if event == "LOADING_SCREEN_ENABLED" or event == "LOADING_SCREEN_DISABLED" then
@@ -1189,8 +1305,10 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     if event == "PLAYER_REGEN_ENABLED" then
         if NS.waitingForCombat then
             NS.waitingForCombat = nil
+            NS.Display.rebuildWhy = "D.Init (after combat)"
             NS.Display.Init()
             NS.Mirror.ApplyHide()
+            NS.LoadMark("Display.Init (after combat) done")
         end
         if NS.openAfterCombat then
             -- the options first; a welcome window asked for meanwhile waits for
@@ -1212,20 +1330,51 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     -- PLAYER_ENTERING_WORLD, plain booleans), a zone-in whose build would differ (ZoneNeedsRebuild), or bars that
     -- still wait for the spec. Worked out before the conversion below, which may change the bars itself.
     local zoneIn = event == "PLAYER_ENTERING_WORLD" and not (arg1 == true or arg2 == true)
-    local rebuilds = event == "PLAYER_SPECIALIZATION_CHANGED" or not NS.Display.built
-        or (event == "PLAYER_ENTERING_WORLD" and (not zoneIn or ZoneNeedsRebuild()))
+    -- (T-488, L1) the login / reload: the build D.Init made at ADDON_LOADED stands when nothing it read changed
+    local D = NS.Display
+    local loadPew = event == "PLAYER_ENTERING_WORLD" and not zoneIn and not D.loadPewDone
+    local keep, keepWhy = false, nil
+    if loadPew then
+        D.loadPewDone = true          -- (the fingerprint below is taken by D.Rebuild only until now)
+        local okV, v, why = pcall(LoadBuildValid)
+        keep, keepWhy = okV and v == true, okV and why or "check failed"
+    end
+    local rebuilds = event == "PLAYER_SPECIALIZATION_CHANGED" or not D.built
+        or (event == "PLAYER_ENTERING_WORLD" and ((not zoneIn and not keep) or (zoneIn and ZoneNeedsRebuild())))
     -- T-182: icons of this spec the conversion could not decide yet (the game's aura list is of
     -- the spec played); marked bars are never looked at twice. Data only.
     if NS.ConvertDebuffBars and NS.db and (NS.db.version or 0) >= 10 and not InCombatLockdown() then
         local okC, done = pcall(NS.ConvertDebuffBars, NS.db)
         -- the events below that rebuild anyway need no second one; a skipped zone-in rebuild runs after all
         if okC and (done or 0) > 0 then
-            if zoneIn then rebuilds = true elseif not rebuilds then NS.Display.Rebuild() end
+            if zoneIn or keep then
+                rebuilds = true
+                if keep then keep, keepWhy = false, "the conversion changed bars" end
+            elseif not rebuilds then
+                D.rebuildWhy = "conversion"
+                D.Rebuild()
+            end
         end
     end
     -- (or the bars still wait for the game to report the spec)
     if rebuilds then
-        NS.Display.Rebuild()
+        if event == "PLAYER_ENTERING_WORLD" then
+            D.rebuildWhy = loadPew and ("PEW (" .. tostring(keepWhy) .. ")") or "PEW zone-in"
+        elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
+            D.rebuildWhy = "spec changed"
+        else
+            D.rebuildWhy = event
+        end
+        D.Rebuild()
+    elseif keep then
+        -- (T-488, L1) what the skipped rebuild did besides building: the group positions (an anchor frame of an
+        -- addon loaded after ours exists now), one full layout, and the zone-in refresh (every source read again,
+        -- the containers asked for all their auras, the conditions, the width re-fit). Logged like a rebuild.
+        local t0, h0 = debugprofilestop(), collectgarbage("count")
+        Try(D.ApplyPositions)
+        Try(D.Layout, false, true)
+        ZoneRefresh()
+        if D.LogSkip then D.LogSkip("PEW skipped the rebuild: " .. tostring(keepWhy), debugprofilestop() - t0, collectgarbage("count") - h0) end
     elseif zoneIn then
         ZoneRefresh()       -- (T-453) what the skipped rebuild refreshed that a loading screen can change
     end
@@ -1235,6 +1384,7 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     -- is there, and Blizzard closes the windows on PLAYER_ENTERING_WORLD): the
     -- watch opens it once the world is ready and the spec and bars are there.
     NS.GuideWatch()
+    if event == "PLAYER_ENTERING_WORLD" then NS.LoadMark("PEW end") end
 end)
 
 -- slash
@@ -1278,6 +1428,9 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "perf start alloc" then
         -- (T-444) the window plus KB allocated per timed area (Debug/Probe.lua)
         NS.RunProbe("perfstart", "alloc")
+    elseif msg == "perf load" then
+        -- (T-488) the load timeline and the rebuild log of this session (Debug/Probe.lua)
+        NS.RunProbe("perfload")
     elseif msg == "perf mem" then
         -- (T-444) live addon memory after a full collect, out of combat only (Debug/Probe.lua)
         NS.RunProbe("perfmem")

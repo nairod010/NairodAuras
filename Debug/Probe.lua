@@ -1688,3 +1688,94 @@ function NS.Debug()
         if not ok then NS.Error("Dominion debug", err) end
     end
 end
+
+-- (T-488) /mab perf load: the load timeline Core.lua recorded (NS.LoadTimeline) and the rebuild log
+-- (Render/Bars.lua, D.rlog). Reads plain numbers only; nothing is measured here.
+function NS.PerfLoad()
+    local print = NS.Print
+    local LT = NS.LoadTimeline and NS.LoadTimeline()
+    if not LT or LT.n == 0 then
+        print("perf load: no load timeline in this session.")
+        return
+    end
+    local function F(v) return v and string.format("%.1f", v) or "?" end
+    print("perf load: the load timeline (+ms since the mark before; frame = OnUpdates seen, the same GetTime is the same frame;")
+    print("  heap = Lua heap KB change since the mark before, ours inside one handler; peak = this addon's PeakTime, finished ticks only)")
+    local t1 = LT.ms[1]
+    for i = 1, LT.n do
+        local d = i > 1 and (LT.ms[i] - LT.ms[i - 1]) or 0
+        local dh = i > 1 and (LT.heap[i] - LT.heap[i - 1]) or 0
+        local sameFrame = i > 1 and LT.t[i] == LT.t[i - 1]
+        print(string.format("  %2d %-34s %+8.1f ms (at %8.1f) frame %3d%s heap %+7.0f KB  combat %s  peak %s%s",
+            i, tostring(LT.name[i]), d, LT.ms[i] - t1, LT.frame[i], sameFrame and " " or "*", dh,
+            LT.combat[i] and "YES" or "no", LT.peak[i] and F(LT.peak[i]) or "?",
+            LT.kb[i] and string.format("  addon %.0f KB", LT.kb[i]) or ""))
+    end
+    print("  (* = a new frame since the mark before: its heap change includes other addons)")
+    if LT.open then print("  the window is still open (it ends 3 s after the login / reload PLAYER_ENTERING_WORLD).") end
+    -- which phase holds the peak frame: the first mark whose PeakTime reached the last mark's
+    local last = LT.peak[LT.n]
+    if last then
+        local first
+        for i = 1, LT.n do
+            if LT.peak[i] and LT.peak[i] >= last then first = i break end
+        end
+        if first and first > 1 then
+            print(string.format("peak %.1f ms: set in a tick between mark %d (%s, frame %d) and mark %d (%s, frame %d)",
+                last, first - 1, tostring(LT.name[first - 1]), LT.frame[first - 1], first, tostring(LT.name[first]), LT.frame[first]))
+        elseif first then
+            print(string.format("peak %.1f ms: already there at the first mark (set before this addon loaded? a /reload keeps the session peak)", last))
+        end
+    else
+        print("peak: the profiler gave no PeakTime.")
+    end
+    -- the slowest ticks the frame script saw (LastTime of the tick before each OnUpdate) and the marks in them
+    local idx = {}
+    for k = 1, LT.fn do
+        if LT.fLast[k] then idx[#idx + 1] = k end
+    end
+    table.sort(idx, function(a, b) return LT.fLast[a] > LT.fLast[b] end)
+    if #idx > 0 then print(string.format("slowest ticks (of %d seen during the load):", LT.fn)) end
+    for j = 1, math.min(3, #idx) do
+        local k = idx[j]
+        local tickT
+        if k > 1 then
+            tickT = LT.fT[k - 1]
+        else
+            for i = 1, LT.n do
+                if LT.t[i] < LT.fT[1] and (not tickT or LT.t[i] > tickT) then tickT = LT.t[i] end
+            end
+        end
+        local names = {}
+        for i = 1, LT.n do
+            if tickT and LT.t[i] == tickT then names[#names + 1] = tostring(LT.name[i]) end
+        end
+        print(string.format("  %.1f ms, the tick before frame %d: %s", LT.fLast[k], k,
+            #names > 0 and table.concat(names, ", ") or "no mark in it (other code of ours: events, other modules' handlers)"))
+    end
+    if LT.over50 or LT.over100 then
+        print(string.format("ticks over 50 / 100 ms at the end of the window: %s / %s", tostring(LT.over50 or "?"), tostring(LT.over100 or "?")))
+    end
+    -- the rebuild log
+    local log = NS.Display and NS.Display.rlog
+    if not log or #log == 0 then
+        print("rebuilds: none logged.")
+        return
+    end
+    print(string.format("rebuilds (the first %d of this session):", #log))
+    for n, r in ipairs(log) do
+        print(string.format("  #%d %s: %s, %s, frame %d%s: %s ms, %s KB",
+            n, tostring(r.why), tostring(r.result or "open (an error?)"), r.cold and "cold" or "warm", r.frame or 0,
+            r.combat and ", IN COMBAT" or "", F(r.ms), r.kb and string.format("%+.0f", r.kb) or "?"))
+        if r.sName and #r.sName > 0 then
+            local parts = {}
+            for s = 1, #r.sName do
+                parts[#parts + 1] = string.format("%s %.1f ms %+.0f KB", tostring(r.sName[s]), r.sMs[s], r.sKB[s])
+            end
+            local half = math.ceil(#parts / 2)
+            print("     " .. table.concat(parts, ", ", 1, half))
+            if #parts > half then print("     " .. table.concat(parts, ", ", half + 1, #parts)) end
+        end
+    end
+end
+if NS.LoadMark then NS.LoadMark("core files end (Probe.lua)") end
