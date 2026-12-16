@@ -12,6 +12,7 @@
 # Core
 Core\Core.lua
 Core\Data.lua
+Core\Pack.lua
 Core\Settings.lua
 Core\Scale.lua
 Core\SetupWatch.lua

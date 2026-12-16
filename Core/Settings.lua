@@ -32,7 +32,7 @@
 -- ONE flush for the next frame (C_Timer.After(0)), so a dragged slider, an "every group" edit or
 -- eight textures at once give one StyleAll / Layout per frame. After the work: NS.Fire("settingsChanged").
 local ADDON, NS = ...
-if NS.LoadMark then NS.LoadMark("loaded: Data.lua") end    -- (T-505) per-file load mark
+if NS.LoadMark then NS.LoadMark("loaded: Pack.lua") end    -- (T-505) per-file load mark
 
 -- the refresh steps, in the order a flush runs them; each looks its function up when it runs
 -- (NS.Preview is in the options part and may not be loaded) and runs under pcall
