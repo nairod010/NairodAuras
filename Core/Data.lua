@@ -434,10 +434,15 @@ function NS.IsAuraGroup(gid)
     if type(g) ~= "table" then return false end
     if g.cdmList == "buffs" then return true end
     if g.cdmList ~= nil then return false end          -- essential, utility, bars, the extra resources
-    local ok, spec = pcall(NS.SpecData, NS.SpecKey())
-    if not (ok and type(spec) == "table" and type(spec.bars) == "table") then return false end
-    for _, b in ipairs(spec.bars) do
-        if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "selfdebuff") then return true end
+    -- (T-514) the spec is only read, never made: NS.SpecData would create a spec that has no data yet (and claim or
+    -- clone the template groups for it), which a style at a login's ADDON_LOADED must not do. A spec with no data
+    -- has no bars, which is the answer SpecData's empty list gave.
+    local specs = NS.db and rawget(NS.db, "specs")
+    local spec = type(specs) == "table" and rawget(specs, NS.SpecKey())
+    if type(spec) == "table" and type(spec.bars) == "table" then
+        for _, b in ipairs(spec.bars) do
+            if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "selfdebuff") then return true end
+        end
     end
     -- a group showing debuffs on you by kind (NS.Container.SetSelfDebuffs) is one too
     return type(g.selfDebuffs) == "table"
