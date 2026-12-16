@@ -198,6 +198,7 @@ end
 function Bar:UnbindText()
     if self.textBound then
         self.textBound = false
+        self.bindMod = nil                       -- (T-489) the next bind applies the modifier again
         pcall(self.textBind.SetEnabled, self.textBind, false)
     end
 end
@@ -211,12 +212,15 @@ end
 D.RateOn = RateOn
 
 -- (T-483) whether the text binding can take a time modifier (BaseTime), for /mab debug
+local baseTimeLine                                -- (T-489) answered once: the API does not change in a session
 function D.BaseTimeLine()
+    if baseTimeLine then return baseTimeLine end
     local CU = C_DurationUtil
     local ok, b = false, nil
     if CU and CU.CreateDurationTextBinding then ok, b = pcall(CU.CreateDurationTextBinding) end
     local E = Enum and Enum.DurationTimeModifier
-    return (ok and b and type(b.SetTimeModifier) == "function" and E and E.BaseTime) and "available" or "missing"
+    baseTimeLine = (ok and b and type(b.SetTimeModifier) == "function" and E and E.BaseTime) and "available" or "missing"
+    return baseTimeLine
 end
 
 function Bar:BindText(obj)
@@ -234,6 +238,10 @@ function Bar:BindText(obj)
                 pcall(nb.SetZeroDurationText, nb, "")
                 pcall(nb.SetExpiredText, nb, "")
                 b = nb
+                -- (T-489) asked once per binding: can it take a time modifier (and are RealTime / BaseTime there)
+                local E = Enum and Enum.DurationTimeModifier
+                self.bindCanMod = type(nb.SetTimeModifier) == "function" and E ~= nil and E.RealTime ~= nil
+                    and E.BaseTime ~= nil
             end
         end
         self.textBind = b                        -- (false: no binding API here, the plain path stays)
@@ -253,23 +261,27 @@ function Bar:BindText(obj)
     -- (T-483) the game's own object always; BaseTime for a cooldown feed when the option is on (the object
     -- carries the cooldown rate, so the text is the real left / modRate, the action button's number, with
     -- no Lua arithmetic and in combat too); else RealTime. No modifier setter: real time, and the reason.
+    -- (T-489) the modifier is set only when it differs from the one applied (bindMod, like bindFmt);
+    -- SetDuration is set on every feed (a new object each time); SetEnabled only when not enabled yet.
     local c = self.clock
-    local E = Enum and Enum.DurationTimeModifier
-    local mode, mod = "real", E and E.RealTime
-    if c and c.cdFeed and RateOn() then
-        if E and E.BaseTime and type(b.SetTimeModifier) == "function" then
-            mode, mod = "base (game object)", E.BaseTime
-        else
-            mode = "real (no SetTimeModifier / BaseTime)"
-        end
+    local wantBase = c and c.cdFeed and RateOn()
+    local mode, mod = "real", nil
+    if self.bindCanMod then
+        local E = Enum.DurationTimeModifier
+        if wantBase then mode, mod = "base (game object)", E.BaseTime else mod = E.RealTime end
+    elseif wantBase then
+        mode = "real (no SetTimeModifier / BaseTime)"
     end
-    if mod and type(b.SetTimeModifier) == "function" then pcall(b.SetTimeModifier, b, mod) end
+    if mod ~= nil and self.bindMod ~= mod and pcall(b.SetTimeModifier, b, mod) then self.bindMod = mod end
     self.textMode = mode
-    if not pcall(b.SetDuration, b, obj) or not pcall(b.SetEnabled, b, true) then
+    if not pcall(b.SetDuration, b, obj) then
         self:UnbindText()
         return false
     end
-    self.textBound = true
+    if not self.textBound then
+        if not pcall(b.SetEnabled, b, true) then return false end
+        self.textBound = true
+    end
     return true
 end
 
@@ -434,7 +446,9 @@ function Bar:Tick()
         if not self.fillGame then self.fill:SetValue(done) end
         if due then NS.SetTimeText(self.time, self.tFmt, (c.length - done) / k) end
     elseif c.kind == "object" and due then
-        local ok, left = pcall(c.obj.GetRemainingDuration, c.obj)
+        -- (T-489) RealTime explicitly: `lv = left / k` below needs real seconds whatever the default is
+        local EM = Enum.DurationTimeModifier
+        local ok, left = pcall(c.obj.GetRemainingDuration, c.obj, EM and EM.RealTime)
         if ok and Readable(left) and type(left) == "number" and left <= 0 and c.ends then
             self.nextWork = HUGE
             self:FeedIdle()
@@ -1469,6 +1483,7 @@ function Bar:ResetKept()
     -- (T-481 / T-483) the cooldown rate state: the last plain rate and the text mode
     self.ratePlain = nil
     self.textMode = nil
+    self.bindMod = nil                           -- (T-489) the applied time modifier: set again on the next bind
 end
 
 function Bar:Bind(cfg)
