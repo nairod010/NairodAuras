@@ -121,6 +121,16 @@ function P.ColdLines(print)
     -- (T-511) where K.Apply's time goes (the "Containers.Apply" of the rebuild): containers made, row plans and
     -- helpers, containers configured, measuring containers configured, the final style (its flow settings are not
     -- set twice any more: "flow repeats skipped"); the first Apply of the session is the login build's
+    -- (T-515) the containers made in ADDON_LOADED (hidden, empty): their cost is outside the build's tick. What the
+    -- guess missed shows as "containers made" in the lines below (made by the build itself).
+    local PC = K.pre
+    if type(PC) == "table" and ((PC.box or 0) + (PC.clone or 0) + (PC.ovl or 0)) > 0 then
+        print(string.format("  containers pre-created at ADDON_LOADED for spec %s: %d unit containers, %d measuring containers, %d overlay containers in %.2f ms (%+.0f KB heap, all addons)",
+            tostring(PC.spec), PC.box or 0, PC.clone or 0, PC.ovl or 0, PC.ms or 0, PC.kb or 0))
+    elseif type(PC) == "table" and (PC.skip or PC.spec) then
+        print(string.format("  containers pre-created at ADDON_LOADED: none (spec %s: %s)", tostring(PC.spec),
+            tostring(PC.skip or "nothing the saved setup of that spec needs")))
+    end
     local AT = K.applyT
     if type(AT) == "table" and (AT.n or 0) > 0 then
         local F = AT.first
@@ -1841,6 +1851,10 @@ function NS.PerfLoad()
             print(string.format("     bind bars, %d bars (%d made new): make %.1f ms, icon %.1f, style %.1f (look %.1f, timers %.1f), idle %.1f, load test %.1f%s, source add %.1f, rest %.1f ms",
                 b.n, b.made, b.create, b.icon, b.style, b.look, b.cache, b.idle, b.load, b.scan and " (talent scan in it)" or "",
                 b.add, b.rest))
+            -- (T-514) the pre-style at ADDON_LOADED (Render/Bars.lua D.PreMake): bars styled then / bars that skipped their widget calls here
+            if b.preStyled then
+                print(string.format("     styled at load / skipped in build: %d / %d of %d bars", b.preStyled, b.skipped or 0, b.n))
+            end
         end
     end
     -- (T-493) the containers' build cost and the staged group adds (slices, worst slice)

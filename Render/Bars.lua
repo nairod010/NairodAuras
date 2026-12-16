@@ -1037,6 +1037,35 @@ local function LookOf(o)
     return L, true
 end
 
+-- (T-514) The look's key: one string of every group value the skippable widget calls of a style read (sizes,
+-- resolved media paths, colours, text layout entries), built once per group per rebuild / pre-style (only
+-- when the look is kept). Two bars of one group with an equal key get the very same widget calls, so a bar
+-- styled at ADDON_LOADED with this key needs none of them again. Any value that is not a plain one (a nested
+-- table) prints as its address: a different key, so a full style: never a wrong skip.
+local keyBuf, keyN = {}, 0
+local function KP(v)
+    keyN = keyN + 1
+    keyBuf[keyN] = tostring(v)
+end
+local function KColor(c)
+    if type(c) == "table" then
+        KP(c[1]); KP(c[2]); KP(c[3]); KP(c[4])
+    else
+        KP(c)
+    end
+end
+local function KEntry(e)
+    if type(e) ~= "table" then KP(e) return end
+    local names = {}
+    for k in pairs(e) do names[#names + 1] = k end
+    table.sort(names, function(a, b) return tostring(a) < tostring(b) end)
+    for _, k in ipairs(names) do
+        KP(k)
+        local v = e[k]
+        if type(v) == "table" then KColor(v) else KP(v) end
+    end
+end
+
 -- the bars display of group style s, for bar o (its frame f gives the pixel size)
 local function BarsLook(o, s, f)
     local L, keep = LookOf(o)
@@ -1050,7 +1079,18 @@ local function BarsLook(o, s, f)
     L.outline = (s.outline ~= "") and s.outline or nil
     L.TL = NS.db.textLayout.bars
     L.fr, L.fg, L.fb, L.fa = GroupFill(s)
-    if keep then L.barsGen = lookGen end
+    if keep then
+        L.barsGen = lookGen
+        keyN = 0
+        KP("bars"); KP(L.W); KP(L.h); KP(L.b); KP(L.px); KP(L.ih); KP(L.tex); KP(L.bgTex); KP(L.font); KP(L.outline)
+        KColor(s.borderColor); KColor(s.bgColor)
+        KP(s.showIcon); KP(s.iconSide); KP(s.reverseFill == true); KP(s.fontSize); KP(s.stackSize); KP(s.width)
+        KP(s.showTime)
+        KEntry(L.TL.time); KEntry(L.TL.stacks); KEntry(L.TL.name)
+        L.key = table.concat(keyBuf, "|", 1, keyN)
+    else
+        L.key = nil
+    end
     return L
 end
 
@@ -1067,8 +1107,38 @@ local function IconsLook(o, s, f)
     L.font = NS.Media.Fetch("font", s.font)
     L.outline = (s.outline ~= "") and s.outline or nil
     L.TL = NS.db.textLayout.icons
-    if keep then L.iconsGen = lookGen end
+    if keep then
+        L.iconsGen = lookGen
+        keyN = 0
+        KP("icons"); KP(L.b); KP(L.iw); KP(L.ih); KP(L.c1); KP(L.c2); KP(L.c3); KP(L.c4); KP(L.fsz); KP(L.tsz); KP(L.ssz)
+        KP(L.above); KP(L.font); KP(L.outline)
+        KColor(s.borderColor)
+        KEntry(L.entry); KEntry(L.TL.time); KEntry(L.TL.name)
+        L.key = table.concat(keyBuf, "|", 1, keyN)
+    else
+        L.key = nil
+    end
     return L
+end
+
+-- (T-514) The styled-at-load shortcut. Bar:PreStyle (ADDON_LOADED, out of combat) styles a pre-made bar for the
+-- group the predicted spec's bar list puts it in and records preGid / preKey (the look's key) / preBig (the
+-- big stack count). Bar:Bind hands that over once (useFp) to the very next style, which skips the widget calls
+-- only when the bar is bound to the same gid and the look's key is the same; anything else is a full style as
+-- before. useFp is consumed by the first read, so no later restyle ever skips.
+local skipCount = 0                              -- bars whose widget calls were skipped in this rebuild
+function Bar:CanSkip(L)
+    if not self.useFp then return false end
+    self.useFp = nil
+    if not (L.key and self.preKey == L.key and self.preGid == self.gid) then return false end
+    skipCount = skipCount + 1
+    return true
+end
+
+function Bar:RecordPre(L, big)
+    if self.preStyling and L.key then
+        self.preGid, self.preKey, self.preBig, self.preOn = self.gid, L.key, big and true or false, true
+    end
 end
 
 -- Media.SetFont with the font path already looked up (same fallbacks)
@@ -1089,27 +1159,37 @@ function Bar:StyleIcon(s)
     local f, cfg = self.f, self.cfg
     local L = IconsLook(self, s, f)              -- (T-508) the group's shared geometry / text sizes
     local b, iw, ih = L.b, L.iw, L.ih
-    self.border:SetThickness(b)
+    -- (T-514) skip: styled at ADDON_LOADED for this group with this key (Bar:CanSkip); the texts too when neither
+    -- that pre-styled bar nor this one draws the big stack count
+    local skip = self:CanSkip(L)
+    local bigNow = (cfg and cfg.bigStacks) and true or false
+    local skipText = skip and not bigNow and not self.preBig
+    if not skip then
+        self.border:SetThickness(b)
+        f:SetSize(iw, ih)
+    end
     if self.div then self.div:Hide() end
-    f:SetSize(iw, ih)
     local parent = f:GetParent()
     if parent then f:SetFrameLevel(parent:GetFrameLevel() + 1) end
     self.cd:SetFrameLevel(f:GetFrameLevel() + 1)
     self.text:SetFrameLevel(f:GetFrameLevel() + 3)
 
     self.border:SetShown(b > 0)
-    self.border:SetVertexColor(unpack(s.borderColor))
-
-    self.icon:ClearAllPoints()
+    if not skip then
+        self.border:SetVertexColor(unpack(s.borderColor))
+        self.icon:ClearAllPoints()
+        self.icon:SetPoint("TOPLEFT", f, "TOPLEFT", b, -b)
+        self.icon:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -b, b)
+        self.icon:SetTexCoord(L.c1, L.c2, L.c3, L.c4)
+    end
     self.icon:Show()
-    self.icon:SetPoint("TOPLEFT", f, "TOPLEFT", b, -b)
-    self.icon:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -b, b)
-    self.icon:SetTexCoord(L.c1, L.c2, L.c3, L.c4)
     self.fill:Hide()
     self.spark:Hide()
 
-    self.cd:ClearAllPoints()
-    self.cd:SetAllPoints(self.icon)
+    if not skip then
+        self.cd:ClearAllPoints()
+        self.cd:SetAllPoints(self.icon)
+    end
     -- hideOwnCooldown (buffSwipe.replace): our swipe and the widget's own numbers stay hidden
     self.cd:SetAlpha(self.hideOwnCooldown and 0 or 1)
     self.swipeOn = not self.hideOwnCooldown      -- (T-464) Bar:Swipe drives it only while it is drawn
@@ -1118,7 +1198,7 @@ function Bar:StyleIcon(s)
     pcall(self.cd.SetReverse, self.cd, (aura and s.buffSwipeReverse ~= false) and true or false)
 
     local fsz, fpath, fout = L.fsz, L.font, L.outline
-    SetFontP(self.name, fpath, fsz, fout)
+    if not skipText then SetFontP(self.name, fpath, fsz, fout) end
     local TL = L.TL
     if cfg and cfg.bigStacks then
         self.time:ClearAllPoints()
@@ -1134,21 +1214,25 @@ function Bar:StyleIcon(s)
         self.time:SetJustifyH("RIGHT")
         self.stk:Show()
     else
-        -- (T-155: the drawn sizes follow where the count stands: a smaller time beside the
-        -- count on an aura icon's border, a count that stays clear of the time inside the others)
-        SetFontP(self.time, fpath, L.tsz, fout)
-        SetFontP(self.stk, fpath, L.ssz, fout)
-        D.PlaceText(self.time, self.icon, TL.time)
-        -- above the icon (aura groups only: T-154, the others get the same corner inside the
-        -- icon): on the outer frame, so the count's right edge is the border's
-        D.PlaceText(self.stk, L.above and f or self.icon, L.entry)
+        if not skipText then
+            -- (T-155: the drawn sizes follow where the count stands: a smaller time beside the
+            -- count on an aura icon's border, a count that stays clear of the time inside the others)
+            SetFontP(self.time, fpath, L.tsz, fout)
+            SetFontP(self.stk, fpath, L.ssz, fout)
+            D.PlaceText(self.time, self.icon, TL.time)
+            -- above the icon (aura groups only: T-154, the others get the same corner inside the
+            -- icon): on the outer frame, so the count's right edge is the border's
+            D.PlaceText(self.stk, L.above and f or self.icon, L.entry)
+        end
         self.stk:SetShown(s.showStacks)
     end
     self.time:SetShown(s.iconTimeText ~= false)
     -- icons show their name only if the text layout asks (fade, not hide: the
     -- game may drive it on aura buttons)
-    D.PlaceText(self.name, self.icon, TL.name)
-    self.name:SetWidth(0)
+    if not skipText then
+        D.PlaceText(self.name, self.icon, TL.name)
+        self.name:SetWidth(0)
+    end
     self.name:SetAlpha(TL.name.show and 1 or 0)
     if TL.name.show then
         self.name:Show()
@@ -1164,6 +1248,7 @@ function Bar:StyleIcon(s)
     end
     self:Grey(self.ready == false)
     -- the greyed copy under a "show while missing" aura
+    self:RecordPre(L, bigNow)
     self:ApplyGrey()
 end
 
@@ -1447,28 +1532,61 @@ function Bar:StyleNow()
     self.swipeOn = false
     self.icon:SetDesaturated(false)
     self.name:SetAlpha(1)
-    self.time:SetJustifyH("RIGHT")
+    -- whole pixels: borders, the icon and the fill line up exactly
+    local L = BarsLook(self, s, f)               -- (T-508) the group's shared sizes / media / text layout
+    local W, h, b, ih = L.W, L.h, L.b, L.ih
+    -- (T-514) skip: this bar was styled at ADDON_LOADED (Bar:PreStyle) for this group with this very key, and
+    -- nothing of it changed since: sizes, anchors, textures and fonts are as the calls below would leave them
+    local skip = self:CanSkip(L)
+    -- (the time's justification: the line below, then PlaceText's own in the geometry; a skip keeps PlaceText's)
+    if not skip then self.time:SetJustifyH("RIGHT") end
     if self.ready then
         if self.textBound then self:UnbindText() end
         self.time:SetText("Ready")
     end
-    -- whole pixels: borders, the icon and the fill line up exactly
-    local L = BarsLook(self, s, f)               -- (T-508) the group's shared sizes / media / text layout
-    local W, h, b, ih = L.W, L.h, L.b, L.ih
-    f:SetSize(W, h)
     local parent = f:GetParent()
-    if parent then f:SetFrameLevel(parent:GetFrameLevel() + 1) end
-    self.fill:SetFrameLevel(f:GetFrameLevel() + 1)
-    self.text:SetFrameLevel(f:GetFrameLevel() + 3)
-
+    if not skip then
+        f:SetSize(W, h)
+        if parent then f:SetFrameLevel(parent:GetFrameLevel() + 1) end
+        self.fill:SetFrameLevel(f:GetFrameLevel() + 1)
+        self.text:SetFrameLevel(f:GetFrameLevel() + 3)
+        self.border:SetThickness(b)
+        self.border:SetVertexColor(unpack(s.borderColor))
+    elseif parent then
+        f:SetFrameLevel(parent:GetFrameLevel() + 1)      -- (a SetParent in between: cheap, kept)
+        self.fill:SetFrameLevel(f:GetFrameLevel() + 1)
+        self.text:SetFrameLevel(f:GetFrameLevel() + 3)
+    end
     self.border:SetShown(b > 0)
-    self.border:SetThickness(b)
-    self.border:SetVertexColor(unpack(s.borderColor))
 
+    if s.showIcon then self.icon:Show() else self.icon:Hide() end
+    if not skip then self:StyleBarsGeometry(s, L) end
+    if cfg.customColor and cfg.color then        -- the bar's own colour wins over the group's
+        self.fill:SetStatusBarColor(unpack(cfg.color))
+    else
+        self.fill:SetStatusBarColor(L.fr, L.fg, L.fb, L.fa)
+    end
+    self.spark:SetShown(s.spark and self.active == true)
+    self.time:SetShown(s.showTime)
+    self.stk:SetShown(s.showStacks)
+    self.name:SetShown(s.showName)
+    if cfg.label and cfg.label ~= "" then
+        self.name:SetText(cfg.label)
+    elseif self.ownName then
+        self.name:SetText(self.ownName)       -- an aura button's name we write ourselves (Container.lua)
+    end
+    self:RecordPre(L)
+    self:ApplyGrey()
+end
+
+-- (T-514) the widget calls of a bars-display style that depend only on the group's style (and so were done at
+-- ADDON_LOADED for a bar that is bound to the same group with the same key, Bar:CanSkip)
+function Bar:StyleBarsGeometry(s, L)
+    local f = self.f
+    local b, ih = L.b, L.ih
     self.icon:ClearAllPoints()
     self.fill:ClearAllPoints()
     if s.showIcon then
-        self.icon:Show()
         self.icon:SetSize(ih, ih)
         self.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
         if s.iconSide == "RIGHT" then
@@ -1481,7 +1599,6 @@ function Bar:StyleNow()
             self.fill:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -b, b)
         end
     else
-        self.icon:Hide()
         self.fill:SetPoint("TOPLEFT", f, "TOPLEFT", b, -b)
         self.fill:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -b, b)
     end
@@ -1505,11 +1622,6 @@ function Bar:StyleNow()
     end
 
     self.fill:SetStatusBarTexture(L.tex)
-    if cfg.customColor and cfg.color then        -- the bar's own colour wins over the group's
-        self.fill:SetStatusBarColor(unpack(cfg.color))
-    else
-        self.fill:SetStatusBarColor(L.fr, L.fg, L.fb, L.fa)
-    end
     self.fill:SetReverseFill(s.reverseFill == true)
     self.bg:SetTexture(L.bgTex)
     self.bg:SetVertexColor(unpack(s.bgColor))
@@ -1517,7 +1629,6 @@ function Bar:StyleNow()
     self.spark:ClearAllPoints()
     self.spark:SetSize(math.max(8, ih * 0.6), ih * 2.2)
     self.spark:SetPoint("CENTER", self.fill:GetStatusBarTexture(), s.reverseFill and "LEFT" or "RIGHT", 0, 0)
-    self.spark:SetShown(s.spark and self.active == true)
 
     SetFontP(self.name, L.font, s.fontSize, L.outline)
     SetFontP(self.time, L.font, s.fontSize, L.outline)
@@ -1527,19 +1638,10 @@ function Bar:StyleNow()
     -- icon is hidden
     local TL = L.TL
     D.PlaceText(self.time, TextRegion(self, s, TL.time), TL.time)
-    self.time:SetShown(s.showTime)
     D.PlaceText(self.stk, TextRegion(self, s, TL.stacks), TL.stacks)
-    self.stk:SetShown(s.showStacks)
     D.PlaceText(self.name, TextRegion(self, s, TL.name), TL.name)
     -- a long name stops short of the bar's end rather than running over it
     self.name:SetWidth(math.max(20, s.width - (s.showIcon and ih or 0) - (s.showTime and 44 or 10)))
-    self.name:SetShown(s.showName)
-    if cfg.label and cfg.label ~= "" then
-        self.name:SetText(cfg.label)
-    elseif self.ownName then
-        self.name:SetText(self.ownName)       -- an aura button's name we write ourselves (Container.lua)
-    end
-    self:ApplyGrey()
 end
 
 -- (T-469) The feeds kept for a half that was not drawn (T-464) belong to the cfg that was fed: a pooled bar
@@ -1558,6 +1660,29 @@ end
 
 -- (T-499) the bind bars split for /mab perf load: a table while a logged rebuild runs (RebuildBody), else nil
 local bindT
+-- (T-514) ADDON_LOADED, out of combat (D.PreMake): style a still-unbound pre-made bar for cfg (a bar of the
+-- predicted spec's saved list) in group gid, from the saved group style only. Not a bind: no icon, no state, no
+-- source; the bar stays hidden, in D.pool. Resource displays are left alone (their style is never skipped).
+-- Returns true when the bar now holds a key (Bar:RecordPre) for the build to compare.
+function Bar:PreStyle(cfg, gid)
+    self.cfg, self.gid = cfg, gid
+    self.preOn, self.preKey = nil, nil
+    self.f:SetParent(D.Group(gid).anchor)
+    local s = S(self)
+    local done = false
+    if s.display == "bars" or s.display == "icons" then
+        self.preStyling = true
+        local ok, err = pcall(self.StyleNow, self)
+        self.preStyling = nil
+        done = ok and self.preKey ~= nil and self.preOn == true
+        if not ok then NS.Error("pre-style", err) end
+    end
+    if not done then self.preOn = nil end
+    self.f:Hide()
+    self.cfg, self.gid = nil, nil
+    return done
+end
+
 function Bar:Bind(cfg)
     local bt = bindT
     local t0 = bt and debugprofilestop()
@@ -1572,7 +1697,10 @@ function Bar:Bind(cfg)
     self.icon:SetTexture(D.IconOf(cfg))
     self.stk:SetAlpha(1)
     local t2 = bt and debugprofilestop()
+    self.useFp = self.preOn == true              -- (T-514) the one style that may use the pre-style's key
+    self.preOn = nil
     self:StyleNow()                              -- (Bar:Style, in its two parts so each can be timed)
+    self.useFp = nil
     local t3 = bt and debugprofilestop()
     self:TickCache()
     local t4 = bt and debugprofilestop()
@@ -2330,6 +2458,7 @@ local function RebuildBody()
     if bt then rlogCur.bind = bt end
     bindT = bt
     lookGen, lookOn = lookGen + 1, true          -- (T-508) group looks kept for this bind loop (BarsLook / IconsLook)
+    skipCount = 0                                -- (T-514) bars of this loop that skipped their widget calls
     local loopT0 = bt and debugprofilestop()
     for _, cfg in ipairs(NS.BarList()) do
         local tA = bt and debugprofilestop()
@@ -2396,6 +2525,8 @@ local function RebuildBody()
     end
     lookOn = false
     if bt then
+        bt.skipped, bt.preStyled = skipCount, D.preStyled or 0        -- (T-514) "styled at load / skipped in build"
+        D.preStyled = nil                        -- (the first build only; a later one shows 0)
         bindT = nil
         -- rest: the loop's own work outside the timed parts (pool, flags, Bind's group / parent / show)
         bt.rest = (debugprofilestop() - loopT0) - bt.create - bt.style - bt.icon - bt.idle - bt.load - bt.add
@@ -2523,6 +2654,8 @@ function D.Rebuild()
     lookOn = false                               -- (T-508) whatever the body did, no kept look outlives the rebuild
     local done = ReleaseLayout()
     D.builtOk = ok and true or false             -- (T-453)
+    -- (T-514) the spec this build ran for, when the game's spec data was initialized: the next login's pre-make guess
+    if ok and D.builtSpecInit then NS.SaveLastSpec(D.builtSpec) end
     Mark("final layout")
     -- (T-488, L1) the rest of the load fingerprint (Core.lua LoadBuildValid), only until the login / reload
     -- PLAYER_ENTERING_WORLD has looked at it
@@ -2705,6 +2838,17 @@ function D.PreMake()
     -- turns out another one, or a group made later, is made by D.Group in the rebuild as before.
     local madeG = 0
     local okK, key = pcall(NS.SpecKey)
+    -- (T-514) while the game's spec data is not initialized its spec index may be another spec's (a login:
+    -- the T-492 wrong guess): the key the last build of THIS character ran with is the better guess; none
+    -- saved (a first login), or not this class's: the game's, as before
+    if okK and not NS.SpecInitialized() then
+        local last = NS.LastSpec and NS.LastSpec()
+        local ln = tonumber(last)
+        if type(last) == "string" and ln and math.floor(ln / 10) == classID and type(rawget(specs, last)) == "table" then
+            key = last
+        end
+    end
+    D.premadeSpec = okK and key or nil
     local sd = okK and rawget(specs, key)
     local order = type(sd) == "table" and rawget(sd, "groupOrder")
     local groups = rawget(db, "groups")
@@ -2717,7 +2861,25 @@ function D.PreMake()
         end
     end
     D.premadeGroups = madeG
-    return made, madeG
+    -- (T-514) style the pre-made bars for that spec's saved list now, from the saved group styles only (Bar:PreStyle):
+    -- bar i of the list is the i-th the build takes from the pool's end. Whatever the build finds different
+    -- (another group, a changed style, another spec) it styles in full, as before.
+    local styled = 0
+    local bars = type(sd) == "table" and rawget(sd, "bars")
+    if type(bars) == "table" then
+        lookGen, lookOn = lookGen + 1, true
+        local okS, errS = pcall(function()
+            for i = 1, math.min(#bars, #D.pool) do
+                local cfg, o = bars[i], D.pool[#D.pool - i + 1]
+                local gid = type(cfg) == "table" and cfg.group
+                if o and type(gid) == "string" and D.groups[gid] and o:PreStyle(cfg, gid) then styled = styled + 1 end
+            end
+        end)
+        lookOn = false
+        if not okS then NS.Error("pre-style", errS) end
+    end
+    D.preStyled = styled
+    return made, madeG, styled
 end
 
 function D.Init()

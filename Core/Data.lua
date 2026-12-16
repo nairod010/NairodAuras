@@ -56,6 +56,24 @@ local function Key(tag)
 end
 NS.SpecKey = Key
 
+-- (T-514) The spec key (NS.SpecKey) of this character's last build that ran with the game's spec data
+-- initialized, kept per character in the account table (NS.acct.lastSpec[charKey]: never in a profile, which
+-- characters share). Only a guess for the next login's pre-make (D.PreMake); nothing reads it as the truth.
+function NS.LastSpec()
+    local a = NS.acct
+    local t = type(a) == "table" and a.lastSpec
+    local k = type(t) == "table" and NS.charKey and t[NS.charKey]
+    return type(k) == "string" and k or nil
+end
+
+-- a plain string write into the saved table, out of combat only (a build in combat saves at the next one)
+function NS.SaveLastSpec(key)
+    if InCombatLockdown() or type(key) ~= "string" then return end
+    local a = NS.acct
+    if type(a) ~= "table" or type(a.lastSpec) ~= "table" or not NS.charKey then return end
+    if a.lastSpec[NS.charKey] ~= key then a.lastSpec[NS.charKey] = key end
+end
+
 function NS.IsCurrentSpec(tag) return Key(tag) == Key() end
 
 local function ClassKey(tag)
@@ -416,10 +434,15 @@ function NS.IsAuraGroup(gid)
     if type(g) ~= "table" then return false end
     if g.cdmList == "buffs" then return true end
     if g.cdmList ~= nil then return false end          -- essential, utility, bars, the extra resources
-    local ok, spec = pcall(NS.SpecData, NS.SpecKey())
-    if not (ok and type(spec) == "table" and type(spec.bars) == "table") then return false end
-    for _, b in ipairs(spec.bars) do
-        if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "selfdebuff") then return true end
+    -- (T-514) the spec is only read, never made: NS.SpecData would create a spec that has no data yet (and claim or
+    -- clone the template groups for it), which a style at a login's ADDON_LOADED must not do. A spec with no data
+    -- has no bars, which is the answer SpecData's empty list gave.
+    local specs = NS.db and rawget(NS.db, "specs")
+    local spec = type(specs) == "table" and rawget(specs, NS.SpecKey())
+    if type(spec) == "table" and type(spec.bars) == "table" then
+        for _, b in ipairs(spec.bars) do
+            if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "selfdebuff") then return true end
+        end
     end
     -- a group showing debuffs on you by kind (NS.Container.SetSelfDebuffs) is one too
     return type(g.selfDebuffs) == "table"

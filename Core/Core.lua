@@ -570,7 +570,9 @@ local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMed
     -- T-308: false = a new spec is not set up by itself with the default style (absent = on, once a default is set)
     styleAutoBuild = true,
     -- T-505: true = the next load runs with the diagnostics part's load attribution (/mab perf load trace), one load only
-    loadTrace = true }
+    loadTrace = true,
+    -- T-514: { ["Name - Realm"] = spec key } the spec each character's last build ran for (NS.LastSpec)
+    lastSpec = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
@@ -690,6 +692,13 @@ local function LoadStore()
     -- T-505: only an explicit true means anything (a new key: nothing to migrate, an old save has none). Read and
     -- cleared at ADDON_LOADED (the trace is for one load).
     if root.loadTrace ~= true then root.loadTrace = nil end
+    -- T-514: the last spec per character (a guess for the next login's pre-make): account level, never in a
+    -- profile (profiles are shared by characters). A new key: nothing to migrate, an old save has none (the first
+    -- login then pre-makes for the game's own spec, as before); anything not a plain "key" string is dropped.
+    if type(root.lastSpec) ~= "table" then root.lastSpec = {} end
+    for ch, k in pairs(root.lastSpec) do
+        if type(ch) ~= "string" or type(k) ~= "string" then root.lastSpec[ch] = nil end
+    end
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
     for _, prof in pairs(root.profiles) do
@@ -1337,10 +1346,17 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
         else
             -- (T-501) the bar frames first, here where the game does not count the time (the spec may not be
             -- final yet, the frames do not depend on it): the login build then only binds them
-            local okP, made, madeG = pcall(NS.Display.PreMake)
+            local okP, made, madeG, styled = pcall(NS.Display.PreMake)
             if not okP then NS.Error("pre-make bars", made) end
             NS.LoadMark("bar frames made: " .. (okP and tostring(made) or "error")
-                .. ", group frames made: " .. (okP and tostring(madeG) or "error"))
+                .. ", group frames made: " .. (okP and tostring(madeG) or "error")
+                .. ", bars pre-styled: " .. (okP and tostring(styled) or "error")
+                .. ", for spec " .. tostring(NS.Display.premadeSpec))
+            -- (T-515, T-517) the aura containers the predicted spec's saved setup will need, hidden, empty, unanchored
+            -- (K.PreCreate); after PreMake, which picks the spec (D.premadeSpec) they are made for
+            local okC, madeC = pcall(NS.Containers.PreCreate)
+            if not okC then NS.Error("pre-create containers", madeC) end
+            NS.LoadMark("aura containers made: " .. (okC and tostring(madeC) or "error"))
             NS.Display.Init()
             NS.LoadMark("Display.Init done")
         end
