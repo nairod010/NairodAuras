@@ -6,6 +6,7 @@
 -- Blizzard API only. Nothing here is protected: every action is also what the
 -- /mab command does, and in combat it does what /mab does (or nothing).
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Layouts.lua") end    -- (T-505) per-file load mark
 
 local L = {}
 NS.Launcher = L
@@ -219,3 +220,5 @@ ev:SetScript("OnEvent", function(self)
     end)
     if not ok then NS.Error("launcher", err) end
 end)
+-- (T-505) the last core file (Debug/Probe.lua is the diagnostics part, loaded on demand)
+if NS.LoadMark then NS.LoadMark("loaded: Launcher.lua (core files end)") end

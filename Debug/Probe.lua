@@ -4,7 +4,26 @@
 -- 2. For 15 seconds, records what each UNIT_AURA on the target carries and
 --    which instance-ID based calls answer, then saves it all to
 --    MyAuraBarsDB.probe. /reload afterwards writes it to disk.
+-- (T-505) This file is the diagnostics part (the .toc's #@module Diag: My_Aura_Bars_Diag, LoadOnDemand): the core
+-- loads it on demand (Core.lua NS.EnsureDiag: /mab perf, debug, probe, docs; out of combat only). Like
+-- UI/OptionsBridge.lua, its own `...` table is new and empty in a build: every NS read and write here goes to the
+-- core's table through a proxy, and the rule is the same (no pairs / next / rawget / rawset on NS; NSC below is the
+-- core table itself, for the wrappers that need it). One folder (dev load): this file runs inside the core.
 local ADDON, NS = ...
+local CORE = "My_Aura_Bars"
+local NSC = NS                          -- the core's own NS table (NS itself in a one-folder load)
+if ADDON ~= CORE then
+    local A = C_AddOns
+    local ok, core = pcall(A and A.GetAddOnLocalTable, CORE)
+    if not ok or type(core) ~= "table" then
+        error("NairodCDM diagnostics: can't reach the core addon table (## AllowAddOnTableAccess missing?)")
+    end
+    if core ~= NS then
+        setmetatable(NS, { __index = core, __newindex = core })
+        NSC = core
+    end
+    ADDON = CORE                        -- the profiler and memory reads below are the core's
+end
 
 local issecret = issecretvalue or function() return false end
 
@@ -124,9 +143,11 @@ end
 
 -- /mab docs: the documentation alone, no combat needed
 function P.SaveDocs()
-    NS.db.probe = NS.db.probe or {}
-    NS.db.probe.docs = P.Docs()
-    NS.Print(("docs saved (%d systems). /reload to write them to disk."):format(#NS.db.probe.docs))
+    -- (T-505) a part file: saved data is written through Core/Settings.lua (nothing to redraw)
+    local docs = P.Docs()
+    if type(NS.db.probe) == "table" then NS.Set(NS.db.probe, "docs", docs, "none")
+    else NS.Set(NS.db, "probe", { docs = docs }, "none") end
+    NS.Print(("docs saved (%d systems). /reload to write them to disk."):format(#docs))
 end
 
 -- what each instance-ID call says about one aura instance
@@ -244,7 +265,7 @@ function P.Start()
         f:UnregisterAllEvents()
         Snapshot("snapshot at end")
         log[#log + 1] = "events seen " .. events
-        NS.db.probe = { log = log, docs = P.Docs() }
+        NS.Set(NS.db, "probe", { log = log, docs = P.Docs() }, "none")   -- (T-505) through Core/Settings.lua
         NS.Print("probe done and saved. /reload to write it to disk.")
     end)
 end
@@ -400,7 +421,7 @@ local AREAS = {
     -- (T-433) what Bar:Tick calls per tick, so its own time splits: the text write (NS.SetTimeText, looked up
     -- at call time by Bar:Tick, also under its pcall), the end of a clock (FeedIdle -> SetActive) and a restyle
     -- (TickCache). GetRemainingDuration is a C method on each duration object: it stays in Tick's own time.
-    { "settext", "NS.SetTimeText (time text write)", function() return NS end, "SetTimeText" },
+    { "settext", "NS.SetTimeText (time text write)", function() return NSC end, "SetTimeText" },
     { "bfeedidle", "Bar:FeedIdle", function() return NS.Display and NS.Display.Bar end, "FeedIdle" },
     { "bsetactive", "Bar:SetActive", function() return NS.Display and NS.Display.Bar end, "SetActive" },
     { "btickcache", "Bar:TickCache", function() return NS.Display and NS.Display.Bar end, "TickCache" },
@@ -1694,63 +1715,9 @@ function NS.Perf()
     PrintWindow(print, winNow)
 end
 
--- appended to /mab debug: the Doom Winds block while its bar is on (rule, state,
--- stacks, procs and the last signals: how many stacks and seconds since the one
--- before, how long after the spend, counted or ignored and why)
-local baseDebug = NS.Debug
-function NS.Debug()
-    baseDebug()
-    local DW = NS.DoomWinds
-    if DW and DW.DebugLines then
-        local ok, err = pcall(DW.DebugLines, NS.Print)
-        if not ok then NS.Error("Doom Winds debug", err) end
-    end
-    -- the Soul Fragments line while its bar is on: both counters (plain or secret,
-    -- value), both maxima, whether the Void Metamorphosis aura was plain, which is shown
-    local RS = NS.Resources
-    if RS and RS.SoulsDebug then
-        local ok, err = pcall(RS.SoulsDebug, NS.Print)
-        if not ok then NS.Error("Soul Fragments debug", err) end
-    end
-    -- the Arcane Salvo slot, its cached maximum and whether the game answers it now (T-252)
-    if RS and RS.SalvoDebug then
-        local ok, err = pcall(RS.SalvoDebug, NS.Print)
-        if not ok then NS.Error("Arcane Salvo debug", err) end
-    end
-    -- the per-point colours of the class resource (T-210)
-    if RS and RS.PointsDebug then
-        local ok, err = pcall(RS.PointsDebug, NS.Print)
-        if not ok then NS.Error("class points debug", err) end
-    end
-    -- (T-447) plain-or-secret answers of the running cooldown bars (cooldown table, duration object, charges)
-    local CD = NS.Cooldowns
-    if CD and CD.DebugLines then
-        local ok, err = pcall(CD.DebugLines, NS.Print)
-        if not ok then NS.Error("cooldown answers debug", err) end
-    end
-    -- (T-490 S0.3) what the containers cost to make and configure (also printed by /mab perf load, when that exists)
-    local okC, errC = pcall(P.ColdLines, NS.Print)
-    if not okC then NS.Error("container cost debug", errC) end
-    -- (T-480) the action slot and rate of each shown item
-    local IT = NS.Items
-    if IT and IT.DebugLines then
-        local ok, err = pcall(IT.DebugLines, NS.Print)
-        if not ok then NS.Error("item rate debug", err) end
-    end
-    -- (T-475) the clock line of each running cooldown / item bar (Render/Bars.lua)
-    local DD = NS.Display
-    if DD and DD.ClockLines then
-        local ok, err = pcall(DD.ClockLines, NS.Print)
-        if not ok then NS.Error("bar clocks debug", err) end
-    end
-    -- the Dominion of Argus block while its bar is on: talent ranks, lengths used,
-    -- the last events with the time since the Tyrant (replaces the in-game check)
-    local DM = NS.Dominion
-    if DM and DM.DebugLines then
-        local ok, err = pcall(DM.DebugLines, NS.Print)
-        if not ok then NS.Error("Dominion debug", err) end
-    end
-end
+-- (T-505) /mab debug's module blocks (Doom Winds, souls, salvo, points, cooldown answers, items, clocks, Dominion)
+-- moved to Core.lua's NS.Debug: they call the modules' own DebugLines and must work in combat without this part.
+-- Core calls P.ColdLines (below, the container cost lines) when this part is loaded.
 
 -- (T-488) /mab perf load: the load timeline Core.lua recorded (NS.LoadTimeline) and the rebuild log
 -- (Render/Bars.lua, D.rlog). Reads plain numbers only; nothing is measured here.
@@ -1880,8 +1847,8 @@ local LOAD_EXTRA = {
     { "Castbars.Layout", function() return NS.Castbars end, "Layout" },
     { "Talents.Scan", function() return NS.Talents end, "Scan" },
     { "Catalog.Dirty", function() return NS.Catalog end, "Dirty" },
-    { "NS.GuideWatch", function() return NS end, "GuideWatch" },
-    { "NS.Fire", function() return NS end, "Fire" },
+    { "NS.GuideWatch", function() return NSC end, "GuideWatch" },
+    { "NS.Fire", function() return NSC end, "Fire" },
 }
 local LW = { on = false, acc = {}, last = {}, swapped = {}, stage = { slice = 0, style = 0, place = 0 } }
 local function LWWrap(tbl, name, label)
@@ -1948,6 +1915,10 @@ end
 function P.LoadFrameLines(print, LT)
     if not (LT and LT.fn and LT.fn > 0 and LT.fWall) then return end
     print("load frames (per OnUpdate of the window: the profiler's LastTime for that frame; wall ms and GetTime since the OnUpdate before; ours = timed areas that grew since then, ms, inclusive):")
+    -- (T-505) the attribution runs only on a load that /mab perf load trace asked for
+    local traced = false
+    for k = 1, LT.fn do if LT.fTop[k] then traced = true break end end
+    if not traced then print("  (ours = - on every frame: this load was not traced. /mab perf load trace, then /reload, records it once.)") end
     local shown = 0
     for k = 1, LT.fn do
         local last, top = LT.fLast[k], LT.fTop[k]
@@ -1961,4 +1932,5 @@ function P.LoadFrameLines(print, LT)
         end
     end
 end
-if NS.LoadMark then NS.LoadMark("core files end (Probe.lua)") end
+-- (T-505) a mark only when the part loads inside the load window (/mab perf load trace); no-op otherwise
+if NS.LoadMark then NS.LoadMark("diagnostics part loaded (Probe.lua)") end

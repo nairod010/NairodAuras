@@ -11,6 +11,7 @@
 --   * C_Spell.GetSpellCooldownDuration / GetSpellChargeDuration: duration
 --     objects (AllowedWhenTainted) that a StatusBar runs by itself
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Auras.lua + Ants.xml + Container.lua") end    -- (T-505) per-file load mark
 
 local C = {}
 NS.Cooldowns = C

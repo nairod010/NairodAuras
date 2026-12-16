@@ -5,6 +5,7 @@
 -- methods. Anything fed may be secret: secrets are only handed to widget
 -- setters (inside pcall where the game may refuse them) and never compared.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Talents.lua") end    -- (T-505) per-file load mark
 
 local D = {}
 NS.Display = D
