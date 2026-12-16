@@ -1326,13 +1326,14 @@ local function MemBreakdown(print)
     end
     local acct, db = NS.acct, NS.db
     if type(acct) == "table" and type(db) == "table" then
-        local tag = NS.SpecTag and NS.SpecTag()
+        -- db.specs is keyed by NS.SpecKey() (a string), not the numeric SpecTag
+        local key = NS.SpecKey and NS.SpecKey()
         local specs = type(db.specs) == "table" and db.specs or {}
         local seen = {}
-        local here = SavedKB(specs[tag], seen)
+        local here = key ~= nil and SavedKB(rawget(specs, key), seen) or 0
         local otherSpecs, nOther = 0, 0
         for k, s in pairs(specs) do
-            if k ~= tag then otherSpecs = otherSpecs + SavedKB(s, seen); nOther = nOther + 1 end
+            if k ~= key then otherSpecs = otherSpecs + SavedKB(s, seen); nOther = nOther + 1 end
         end
         local active = SavedKB(db, seen) + here + otherSpecs
         local others, nProf = 0, 0
