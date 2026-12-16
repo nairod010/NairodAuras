@@ -17,8 +17,9 @@ NS.Castbars = CB
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local SPARK = "Interface\\CastingBar\\UI-CastingBar-Spark"
 local GCD_SPELL = 61304
+local GCD_SKIP = 0.1    -- (T-432) StartGCD reads the game again within this long of a known GCD's end
 local issecret = issecretvalue or function() return false end
-local function Plain(v) return v ~= nil and not issecret(v) end
+local function Plain(v) return not issecret(v) and v ~= nil end     -- (T-449) issecret first: a secret is never compared
 local function Num(v) return Plain(v) and type(v) == "number" end
 
 local function DB() return NS.db.castbars end
@@ -87,15 +88,25 @@ end
 
 -- the marks of a channel, as fractions of the time gone (0..1, ascending;
 -- the last one is the last hit before the end), or nil
+-- (T-516) The answer is one table, emptied and refilled by each call (its one caller, DrawMarks, uses it at
+-- once and keeps nothing): no table per channel. An own count (a number in tickCounts) is read as the
+-- { n = count } it used to be wrapped in, without the wrapper.
+local tickBuf = {}
+local NO_EXTRA = {}         -- (never written)
 function CB.TickMarks(spellID, length)
     if not Num(spellID) then return nil end
     local own = DB().cast.tickCounts
     local d = own and own[spellID]
-    if type(d) == "number" then d = { n = d } end
-    d = d or CB.TICKS[spellID]
-    if type(d) ~= "table" then return nil end
-    local out = {}
-    if d.every then
+    local ownN                              -- an own count: as { n = ownN } (no every, shots or talent)
+    if type(d) == "number" then
+        ownN = d
+    else
+        d = d or CB.TICKS[spellID]
+        if type(d) ~= "table" then return nil end
+    end
+    local out = tickBuf
+    wipe(out)
+    if not ownN and d.every then
         if not (Num(length) and length > 0) then return nil end
         local k = 1
         while k * d.every < length - 0.01 and k < 60 do
@@ -104,9 +115,11 @@ function CB.TickMarks(spellID, length)
         end
     else
         local segs
-        if d.shots then
+        if ownN then
+            segs = ownN
+        elseif d.shots then
             local m = d.shots
-            for id, more in pairs(d.extra or {}) do if Knows(id) then m = m + more end end
+            for id, more in pairs(d.extra or NO_EXTRA) do if Knows(id) then m = m + more end end
             segs = m - 1
         else
             segs = d.n
@@ -368,6 +381,7 @@ local function LayoutCastObj(o, s)
     o.latency:SetVertexColor(unpack(s.latencyColor))
 
     SetFont(o.name, s, s.nameSize)
+    o.fitCur = nil          -- (T-465) the layout set the base size: ApplyName's remembered size is not on the text any more
     SetFont(o.time, s, s.timerSize)
     SetFont(o.lat, s, math.max(7, math.floor(s.timerSize * 0.75 + 0.5)))
     o.name:SetTextColor(unpack(s.nameColor))
@@ -389,6 +403,9 @@ end
 function CB.LayoutCast()
     BuildCast()
     LayoutCastObj(C, DB().cast)
+    -- (T-452) switched off during a cast: its STOP events are no longer registered (SyncCastEvents), so
+    -- the cast ends here and cannot stay "active" until the next cast
+    if C.active and not DB().cast.enabled then CB.Stop() end
     if C.active then CB.Repaint() else CB.ShowIdle() end
 end
 
@@ -423,14 +440,47 @@ function CB.Repaint()
 end
 
 -- the name text on o, shrunk to fit if asked (shared with the sample)
+-- (T-449) The fitted size is remembered per plain name (o.fitMemo[text] = size), so a name seen before is
+-- set at its size at once, with no loop of SetFont / GetStringWidth. Only a plain string is ever a key (a
+-- secret name runs the loop as before and is never stored). The memory belongs to what the size depends
+-- on: when the font, outline, base size or the room changes (a restyle, a resize, the preview sample)
+-- it is emptied. It is also emptied past FIT_MAX names.
+local FIT_MAX = 64
 local function ApplyName(o, s, text)
     o.name:SetText(text)
     if s.fitName and Plain(text) then
+        local memo = o.fitMemo
+        if not memo then
+            memo = {}
+            o.fitMemo, o.fitN = memo, 0
+        end
+        if o.fitFont ~= s.font or o.fitOutline ~= s.outline or o.fitBase ~= s.nameSize or o.fitRoom ~= o.nameRoom then
+            wipe(memo)
+            o.fitN = 0
+            o.fitFont, o.fitOutline, o.fitBase, o.fitRoom = s.font, s.outline, s.nameSize, o.nameRoom
+        end
+        local key = type(text) == "string" and text or nil
+        local known = key and memo[key]
+        if known then
+            -- (T-465) o.fitCur is the size this function last set (cleared where the layout sets the base size):
+            -- the same size again is not written
+            if o.fitCur ~= known then
+                SetFont(o.name, s, known)
+                o.fitCur = known
+            end
+            return
+        end
         local size = s.nameSize
         SetFont(o.name, s, size)
         while size > 6 and o.name:GetStringWidth() > o.nameRoom do
             size = size - 1
             SetFont(o.name, s, size)
+        end
+        o.fitCur = size
+        if key then
+            if o.fitN >= FIT_MAX then wipe(memo) o.fitN = 0 end
+            memo[key] = size
+            o.fitN = o.fitN + 1
         end
     end
 end
@@ -445,6 +495,9 @@ local function SetName(text, spellID)
     end
     ApplyName(C, s, text)
 end
+
+-- (T-516) the empower stage marks' colour, one table (PlaceMark only reads it); was a new one per mark per cast
+local STAGE_MARK = { 1, 1, 1, 0.9 }
 
 -- The marks of object o from plain numbers d: d.plain, d.kind, d.spellID, d.total,
 -- d.empower, d.stageEnds, d.gcd (the real bar passes its own state C). tickFracs: marks to
@@ -469,7 +522,7 @@ local function DrawMarks(o, s, d, tickFracs)
     -- empower stages: a mark at the end of each stage
     if d.empower and d.stageEnds then
         for i, t in ipairs(d.stageEnds) do
-            if t < d.total then PlaceMark(o, Mark(o, o.stages, i, 2), t / d.total, { 1, 1, 1, 0.9 }) end
+            if t < d.total then PlaceMark(o, Mark(o, o.stages, i, 2), t / d.total, STAGE_MARK) end
         end
     end
     -- where the global cooldown ends inside a cast
@@ -557,6 +610,8 @@ end
 local TEXT_EVERY = 0.1
 local RANGE_EVERY = 0.2
 local castWake      -- (T-432) the wake that runs the tick while the game timer fills the bar (made below)
+local G = {}           -- (T-449) the GCD bar's state, declared here: CB.Start reads its plain times
+CB.gcd = G
 
 local function OnUpdate()
     if not C.active then return end
@@ -674,7 +729,10 @@ function CB.Start(kind)
         C.total = (endMs - startMs) / 1000
         if C.empower then
             -- stages end at their summed lengths; the hold at full power comes last
-            local sum, ends = 0, {}
+            local ends = C.endsBuf      -- (T-449) one table reused by every empowered cast
+            if not ends then ends = {} C.endsBuf = ends end
+            wipe(ends)
+            local sum = 0
             for i = 1, (Num(numStages) and numStages or 0) do
                 local ok, d = pcall(GetUnitEmpowerStageDuration, "player", i - 1)
                 if ok and Num(d) then sum = sum + d / 1000; ends[#ends + 1] = sum end
@@ -718,9 +776,16 @@ function CB.Start(kind)
             if ms > 0 then C.lag = ms / 1000 end
         end
         -- the global cooldown that started with this cast
+        -- (T-449) a plain GCD the GCD bar already holds and that is still running (not within GCD_SKIP of
+        -- its end, the T-432 rule) is the same GCD the game would answer: its plain length is used, no read.
+        -- Anything else (no known GCD, secret times, near the end) asks the game as before.
         C.gcd = nil
-        local ok, info = pcall(C_Spell.GetSpellCooldown, GCD_SPELL)
-        if ok and type(info) == "table" and Num(info.duration) then C.gcd = info.duration end
+        if G.active and G.plain and G.start and G.dur and GetTime() < G.start + G.dur - GCD_SKIP then
+            C.gcd = G.dur
+        else
+            local ok, info = pcall(C_Spell.GetSpellCooldown, GCD_SPELL)
+            if ok and type(info) == "table" and Num(info.duration) then C.gcd = info.duration end
+        end
     else
         -- secret times: the game runs the bar
         local T = Enum.StatusBarTimerDirection
@@ -773,6 +838,8 @@ function CB.ShowIdle()
     C.anchor:SetShown(s.enabled and s.alwaysShow == true)
 end
 
+local function FadeIfIdle() if not C.active then C.fade:Play() end end
+
 -- done: the cast finished (fade out); failed: "Interrupted" / "Failed" first
 function CB.Stop(done, failed)
     if not C.active then return end
@@ -789,7 +856,7 @@ function CB.Stop(done, failed)
         C.name:SetText(failed)
         C.time:SetText("")
         HideMarks(C.ticks); HideMarks(C.stages); C.gcdLine:Hide(); C.latency:Hide()
-        C_Timer.After(0.6, function() if not C.active then C.fade:Play() end end)
+        C_Timer.After(0.6, FadeIfIdle)      -- (T-449) one function, no closure per failed cast
         return
     end
     if done and C.kind == "cast" and C.plain then
@@ -805,8 +872,7 @@ end
 -- GCD bar
 ----------------------------------------------------------------------------
 
-local G = {}
-CB.gcd = G
+-- (T-449) G is declared above CB.Start (it reads the GCD bar's plain times)
 
 -- as BuildCastObj: the GCD bar's frames on the object o (the real bar G, or a sample)
 local function BuildGCDObj(o, parent, name, real)
@@ -864,6 +930,7 @@ end
 local FeedGCD          -- (T-418) defined with the GCD tick below
 
 function CB.LayoutGCD()
+    G.synced = false        -- (T-449) a layout (settings, preview, zone change) must be followed by a full UpdateGCD
     BuildGCD()
     LayoutGCDObj(G, DB().gcd, true)
     -- T-418: a running plain GCD is fed again (the deplete setting picks the timer's direction)
@@ -874,10 +941,23 @@ end
 -- T-390: how many times the game was asked for the GCD (a plain counter; /mab perf start window)
 CB.gcdReads = 0
 
-local function GCDInfo()
+-- (T-465 K2) why each read happened, and whether the answer's times were plain: plain counters, printed by
+-- /mab perf (Debug/Probe.lua, the window's difference).
+--   idle         StartGCD, no GCD known (or one with no plain times to compare)
+--   window       StartGCD, a known plain GCD within GCD_SKIP of its end or past it
+--   secretStart  StartGCD, a GCD with secret times and the poll interval passed
+--   tickEnd      GCDTick, a plain GCD's end came
+--   poll         GCDTick, a secret-times GCD looked at again (GCD_POLL)
+--   plain / secret  the answer's start and duration were / were not plain numbers
+CB.gcdWhy = { idle = 0, window = 0, secretStart = 0, tickEnd = 0, poll = 0, plain = 0, secret = 0 }
+
+local function GCDInfo(cause)
     CB.gcdReads = CB.gcdReads + 1
+    local why = CB.gcdWhy
+    why[cause] = why[cause] + 1
     local ok, info = pcall(C_Spell.GetSpellCooldown, GCD_SPELL)
     if not (ok and type(info) == "table") then return false end
+    if not issecret(info.startTime) and not issecret(info.duration) then why.plain = why.plain + 1 else why.secret = why.secret + 1 end
     local active = info.isActive
     if issecret(active) then active = nil end
     if active == nil and Num(info.duration) then active = info.duration > 0 end
@@ -889,7 +969,7 @@ end
 -- With secret times the game runs the bar (SetTimerDuration); the tick only looks for the end,
 -- asking at most every GCD_POLL seconds (GetTime only).
 local GCD_POLL = 0.1
-local GCD_SKIP = 0.1    -- (T-432) StartGCD reads the game again within this long of a known GCD's end
+-- (GCD_SKIP, 0.1: T-432, StartGCD reads the game again within this long of a known GCD's end; declared at the top)
 
 -- (T-429) No always-on OnUpdate on the GCD anchor. With plain times a NS.NewWake fires at the GCD's end
 -- (G.start + G.dur: plain numbers only; the game's timer moves the fill meanwhile); with secret times it
@@ -959,7 +1039,7 @@ local function GCDTick()
         return CB.StartGCD()
     end
     G.nextRead = now + GCD_POLL
-    local active, info = GCDInfo()
+    local active, info = GCDInfo((G.plain and G.start) and "tickEnd" or "poll")
     if not active then
         G.active = false
         G.start, G.dur = nil, nil
@@ -999,9 +1079,11 @@ function CB.UpdateGCD()
         gcdWake:Stop()
         SetDriver(false)
         G.anchor:Hide()
+        G.synced = false
         return
     end
     if CB.preview and not G.active then
+        G.synced = false
         ClearTimer(G.sb)    -- T-418: plain writes
         G.sb:SetMinMaxValues(0, 1)
         G.mmDur = nil
@@ -1009,6 +1091,10 @@ function CB.UpdateGCD()
         G.anchor:Show()
         return
     end
+    -- (T-449) G.synced: the bar was just brought up to date as wanted (running: shown and armed; idle: reset)
+    -- and nothing that changes it has happened since. A layout (every settings change and the preview go
+    -- through CB.LayoutGCD), an unwanted pass and the preview clear it; a cast event asks it (CastSync).
+    G.synced = true
     if G.active then
         G.anchor:Show()
         ArmGCD()            -- T-429: wanted again after a stop: the wake is armed again (a past end fires at once)
@@ -1022,30 +1108,48 @@ function CB.UpdateGCD()
     G.anchor:SetShown(s.alwaysShow == true)
 end
 
+-- (T-449) a cast or channel event: the GCD bar is brought up to date only when it can have changed. With
+-- "instant spells only" on, a cast starting or ending changes whether the bar is wanted, so it always is;
+-- otherwise a bar already brought up to date (G.synced, a plain flag) has nothing to rewrite.
+function CB.CastSyncGCD()
+    if G.synced and not DB().gcd.instantOnly then return end
+    CB.UpdateGCD()
+end
+
 function CB.StartGCD()
-    local s = DB().gcd
-    if not s.enabled then return end
-    BuildGCD()
     -- T-404: UNIT_SPELLCAST_SUCCEEDED and SPELL_UPDATE_COOLDOWN come ~20 times a second, often
     -- several in one frame. No repeat work for the same GCD:
     --  * once a GCD has started this frame, later calls in the frame stop here (GetTime, plain);
     --  * secret times while one runs: no read before GCD_POLL (T-390 limit); G.restart asks the
     --    tick to start over at its next read, so a GCD that began meanwhile is not missed;
     --  * plain times: the read is compared with G.start / G.dur, only when every value is plain.
+    -- (T-465 K1) These early-outs only look at our own plain fields (G.active is set only after the GCD bar was
+    -- built and enabled), so they run first: most calls (1619 of 2282 in one window) end here with no DB() and
+    -- no BuildGCD(). The decisions are the ones that came after them before.
     local now = GetTime()
-    if G.active and G.startedAt == now then return end
-    if G.active and not G.plain and G.nextRead and now < G.nextRead then
-        G.restart = true
-        return
+    if G.active then
+        if G.startedAt == now then return end
+        if not G.plain and G.nextRead and now < G.nextRead then
+            G.restart = true
+            return
+        end
+        -- (T-432) a plain GCD that is known and still running (not within GCD_SKIP of its end): no read. A
+        -- new GCD cannot start before it ends (an off-GCD spell starts none; a queued spell starts its GCD
+        -- at the end of this one, and its events come within GCD_SKIP of the end or after it, where the
+        -- read below runs). The wake at G.start + G.dur reads again at the end (GCDTick). What the read
+        -- would have caught inside the window: a GCD the game changes while it runs (reset or cut), which
+        -- the old read saw only as "not the same" and restarted; that shows at the next end now.
+        if G.plain and G.start and G.dur and now < G.start + G.dur - GCD_SKIP then return end
     end
-    -- (T-432) a plain GCD that is known and still running (not within GCD_SKIP of its end): no read. A
-    -- new GCD cannot start before it ends (an off-GCD spell starts none; a queued spell starts its GCD
-    -- at the end of this one, and its events come within GCD_SKIP of the end or after it, where the
-    -- read below runs). The wake at G.start + G.dur reads again at the end (GCDTick). What the read
-    -- would have caught inside the window: a GCD the game changes while it runs (reset or cut), which
-    -- the old read saw only as "not the same" and restarted; that shows at the next end now.
-    if G.active and G.plain and G.start and G.dur and now < G.start + G.dur - GCD_SKIP then return end
-    local active, info = GCDInfo()
+    local s = DB().gcd
+    if not s.enabled then return end
+    BuildGCD()
+    local cause = "idle"
+    if G.active then
+        if not G.plain then cause = "secretStart"
+        elseif G.start and G.dur then cause = "window" end
+    end
+    local active, info = GCDInfo(cause)
     if not active then return end
     if G.active and G.plain and G.start and G.dur and Num(info.startTime) and Num(info.duration)
         and info.startTime == G.start and info.duration == G.dur then
@@ -1072,135 +1176,33 @@ function CB.StartGCD()
     end
     G.spark:SetShown(s.spark and s.orientation == "HORIZONTAL")
     ArmGCD()        -- T-429: the wake (no always-on OnUpdate)
+    -- (T-449) a fresh plain GCD that is still running: GCDTick would only arm the wake again (done by
+    -- FeedGCD / ArmGCD above), and UpdateGCD would repeat what the last one found. When the bar was
+    -- brought up to date as wanted (G.synced) and "instant spells only" is off, only Show remains (the
+    -- spark was set above). Anything else (secret times, a GCD already over, not synced) runs both as before.
+    if G.plain and G.start and G.dur and now - G.start < G.dur and G.synced and not s.instantOnly then
+        G.anchor:Show()
+        return
+    end
     GCDTick()
     CB.UpdateGCD()
 end
 
 ----------------------------------------------------------------------------
--- Samples for the options preview (T-244)
--- The sample bars are built, laid out and painted by the same code as the real ones
--- (BuildCastObj / LayoutCastObj / DrawMarks / DrawLatency / SetTime / ApplyName,
--- BuildGCDObj / LayoutGCDObj): only plain sample numbers, no game reads, no events, no
--- fade, no driver. A missing setting falls back to NS.DEFAULTS.castbars. Every function is
--- pcall-safe (an error goes to NS.Error; the return is then nil / no change).
---
---   CB.NewCastSample(parent)      -> obj | nil
---       obj.anchor (root frame, child of parent, unnamed, shown), and for hit frames:
---       obj.icon, obj.iconBorder, obj.sb, obj.bg, obj.name, obj.time, obj.lat, obj.border,
---       obj.spark, obj.gcdLine, obj.latency, obj.div
---   CB.StyleCastSample(obj)       -> fullW, fullH, left, top | nil
---       lays obj out from NS.db.castbars.cast; fullW / fullH: the whole drawing including
---       an outside icon; left / top: how far it reaches left of / above obj.anchor
---       (>= 0), so the caller can centre it: anchor TOPLEFT at (boxX + left, boxY - top).
---       Also obj.anchor's own size is W x H of the settings (snapped to pixels).
---   CB.PaintCastSample(obj, frac, kind)    frac 0..1 of a 2.5 s sample cast; kind "cast"
---       (fills) or "channel" (drains, channel colour when channelColorOn).
---       Name "Sample cast" (+ a sample rank when showRank), fixed icon, time text as the
---       real one (totalTime), spark, GCD line at 1.5 s (cast), 4 channel ticks (the last in
---       lastTickColor when lastTick), latency box 0.12 s + "120ms" (latency/latencyText).
---   CB.NewGCDSample(parent)       -> obj | nil    obj.anchor, obj.sb, obj.bg, obj.border, obj.spark
---   CB.StyleGCDSample(obj)        -> W, H | nil   from NS.db.castbars.gcd (orientation incl.
---       VERTICAL_DOWN reverse fill, textures, colours, border)
---   CB.PaintGCDSample(obj, frac)  frac 0..1: the fill (draining when deplete); the spark
---       only when horizontal and s.spark.
+-- Samples for the options preview (T-244, moved in T-529)
+-- CB.NewCastSample / StyleCastSample / PaintCastSample and CB.NewGCDSample / StyleGCDSample /
+-- PaintGCDSample (and their documentation) are in UI/Samples.lua, the Options part. They build,
+-- lay out and paint with the helpers of this file, shared through CB.SampleParts below.
 ----------------------------------------------------------------------------
 
-local SAMPLE_ICON = 136243      -- a fixed icon (Interface\Icons\Trade_Engineering)
-local SAMPLE_TOTAL = 2.5
-
--- the settings of one bar with the defaults behind them
-local function SampleSettings(which)
-    local s = NS.db and NS.db.castbars and NS.db.castbars[which]
-    local d = NS.DEFAULTS and NS.DEFAULTS.castbars and NS.DEFAULTS.castbars[which]
-    if not d then return s end
-    if not s then return d end
-    return setmetatable({}, { __index = function(_, k)
-        local v = s[k]
-        if v == nil then v = d[k] end
-        return v
-    end })
-end
-
-local function SampleFrac(frac)
-    if not Num(frac) then return 0 end
-    return math.max(0, math.min(1, frac))
-end
-
-local function SampleCall(what, f, ...)
-    local r = { pcall(f, ...) }
-    if not r[1] then
-        if NS.Error then NS.Error(what, r[2]) end
-        return nil
-    end
-    return unpack(r, 2)
-end
-
-function CB.NewCastSample(parent)
-    local o = {}
-    SampleCall("cast sample", BuildCastObj, o, parent, nil, false)
-    if not o.anchor then return nil end
-    return o
-end
-
-function CB.StyleCastSample(o)
-    if not (o and o.anchor) then return nil end
-    local W, H, minX, maxX, minY, maxY = SampleCall("cast sample style", LayoutCastObj, o, SampleSettings("cast"))
-    if not W then return nil end
-    return maxX - minX, maxY - minY, math.max(0, -minX), math.max(0, maxY)
-end
-
-function CB.PaintCastSample(o, frac, kind)
-    if not (o and o.anchor and o.barW) then return end
-    SampleCall("cast sample paint", function()
-        local s = SampleSettings("cast")
-        frac = SampleFrac(frac)
-        kind = kind == "channel" and "channel" or "cast"
-        local done = frac * SAMPLE_TOTAL
-        local left = SAMPLE_TOTAL - done
-        o.sb:SetMinMaxValues(0, SAMPLE_TOTAL)
-        o.sb:SetValue(kind == "channel" and left or done)
-        if kind == "channel" and s.channelColorOn then
-            Paint(o.sb, s, unpack(s.channelColor))
-        else
-            Paint(o.sb, s, BaseRGB(s))
-        end
-        o.spark:SetShown(s.spark == true)
-        o.icon:SetTexture(SAMPLE_ICON)
-        local text = "Sample cast"
-        if s.showRank then text = text .. " |cffb0b4bc(Rank 2)|r" end
-        ApplyName(o, s, text)
-        o.time:SetText("")
-        SetTime(o, s, left, SAMPLE_TOTAL)
-        local d = { plain = true, kind = kind, total = SAMPLE_TOTAL, gcd = 1.5, lag = 0.12 }
-        DrawMarks(o, s, d, { 0.2, 0.4, 0.6, 0.8 })
-        DrawLatency(o, s, d)
-    end)
-end
-
-function CB.NewGCDSample(parent)
-    local o = {}
-    SampleCall("GCD sample", BuildGCDObj, o, parent, nil, false)
-    if not o.anchor then return nil end
-    return o
-end
-
-function CB.StyleGCDSample(o)
-    if not (o and o.anchor) then return nil end
-    local W, H, vertical = SampleCall("GCD sample style", LayoutGCDObj, o, SampleSettings("gcd"), false)
-    if not W then return nil end
-    o.vertical = vertical
-    return W, H
-end
-
-function CB.PaintGCDSample(o, frac)
-    if not (o and o.anchor) then return end
-    SampleCall("GCD sample paint", function()
-        local s = SampleSettings("gcd")
-        frac = SampleFrac(frac)
-        o.sb:SetMinMaxValues(0, 1)
-        o.sb:SetValue(s.deplete and (1 - frac) or frac)
-        o.spark:SetShown(s.spark == true and not o.vertical)
-    end)
+-- What the sample painters of UI/Samples.lua share with the real bars, handed over read only when that file
+-- loads (a function, so each name is read when it is called).
+function CB.SampleParts()
+    return {
+        BuildCastObj = BuildCastObj, LayoutCastObj = LayoutCastObj, BuildGCDObj = BuildGCDObj,
+        LayoutGCDObj = LayoutGCDObj, Num = Num, Paint = Paint, BaseRGB = BaseRGB, ApplyName = ApplyName,
+        SetTime = SetTime, DrawMarks = DrawMarks, DrawLatency = DrawLatency,
+    }
 end
 
 ----------------------------------------------------------------------------
@@ -1337,8 +1339,12 @@ function CB.ApplyPositions()
     if NS.Display and NS.Display.built then NS.Display.PlaceGroups() end
 end
 
+CB.layouts, CB.layoutSkips, CB.layoutLater = 0, 0, false   -- (T-503, T-506) plain fields for /mab perf load
+
 function CB.Layout()
     if not NS.db then return end
+    CB.layouts = CB.layouts + 1
+    CB.layoutLater = false
     CB.LayoutCast()
     CB.LayoutGCD()
     CB.ApplyPositions()
@@ -1359,38 +1365,80 @@ local ev = CreateFrame("Frame")
 -- CB.StartGCD, which returns at once when the GCD bar is off), so they are registered only while it is
 -- enabled. Called from CB.UpdateGCD (every layout and settings change goes through it) and CB.Init.
 local gcdEvents = false
+
+-- (T-452) The cast events (14 player events) are registered only while something uses them: the cast bar
+-- (it is enabled), or the GCD bar with "instant spells only" (a cast starting or ending changes whether
+-- it is wanted). With both off, every start / stop / delayed / channel / empower / sent event was a
+-- dispatch that did nothing (CB.Start returns on a disabled cast bar). Called from CB.SyncGCDEvents, i.e.
+-- from every layout and settings change (all go through CB.Layout) and from CB.Init: the same frame.
+local CAST_EVENTS = { "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED",
+    "UNIT_SPELLCAST_DELAYED", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_UPDATE", "UNIT_SPELLCAST_CHANNEL_STOP",
+    "UNIT_SPELLCAST_EMPOWER_START", "UNIT_SPELLCAST_EMPOWER_UPDATE", "UNIT_SPELLCAST_EMPOWER_STOP",
+    "UNIT_SPELLCAST_INTERRUPTIBLE", "UNIT_SPELLCAST_NOT_INTERRUPTIBLE", "UNIT_SPELLCAST_SENT" }
+local castEvents = false
+local function SyncCastEvents()
+    local db = DB()
+    local want = db.cast.enabled == true or (db.gcd.enabled == true and db.gcd.instantOnly == true)
+    if want == castEvents then return end
+    castEvents = want
+    for _, e in ipairs(CAST_EVENTS) do
+        if want then pcall(ev.RegisterUnitEvent, ev, e, "player") else ev:UnregisterEvent(e) end
+    end
+end
+
 function CB.SyncGCDEvents()
     if not NS.db then return end
+    SyncCastEvents()
     local want = DB().gcd.enabled == true
     if want == gcdEvents then return end
     gcdEvents = want
     if want then
-        ev:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+        NS.CdEvent.On("cast", CB, "OnEvent")        -- (T-471) Core's one SPELL_UPDATE_COOLDOWN dispatcher
         pcall(ev.RegisterUnitEvent, ev, "UNIT_SPELLCAST_SUCCEEDED", "player")
     else
-        ev:UnregisterEvent("SPELL_UPDATE_COOLDOWN")
+        NS.CdEvent.Off("cast")
         ev:UnregisterEvent("UNIT_SPELLCAST_SUCCEEDED")
     end
+end
+
+-- (T-449) one Lua function for the deferred layouts (not CB.Layout itself, see below): no closure per call
+local function RunLayout() CB.Layout() end
+
+-- (T-506) the PEW layout, then a cast already in progress is picked up
+local function LayoutAndResume()
+    CB.Layout()
+    if UnitCastingInfo("player") then CB.Start("cast")
+    elseif UnitChannelInfo("player") then CB.Start("channel") end
+end
+-- queued for the next frame by NS.LoadLater (Sources/Container.lua) at a login; CB.layoutLater says one waits
+local function LayoutLater(fn)
+    if not (NS.LoadLater and NS.LoadLater(fn)) then return false end
+    CB.layoutLater = true
+    return true
 end
 
 -- (T-429) the handler is CB.OnEvent, looked up at each event, so /mab perf can time it (Debug/Probe.lua)
 function CB.OnEvent(_, event, unit, castGUID, spellID)
     local e = event
-    if e == "UNIT_SPELLCAST_START" or e == "UNIT_SPELLCAST_DELAYED" then
+    -- (T-449) the most frequent events first (SPELL_UPDATE_COOLDOWN, SUCCEEDED); the branches are
+    -- exclusive, so the order changes nothing else
+    if e == "SPELL_UPDATE_COOLDOWN" or e == "UNIT_SPELLCAST_SUCCEEDED" then
+        CB.StartGCD()
+    elseif e == "UNIT_SPELLCAST_START" or e == "UNIT_SPELLCAST_DELAYED" then
         CB.Start("cast")
-        CB.UpdateGCD()
+        CB.CastSyncGCD()
     elseif e == "UNIT_SPELLCAST_CHANNEL_START" or e == "UNIT_SPELLCAST_CHANNEL_UPDATE" then
         CB.Start("channel")
-        CB.UpdateGCD()
+        CB.CastSyncGCD()
     elseif e == "UNIT_SPELLCAST_EMPOWER_START" or e == "UNIT_SPELLCAST_EMPOWER_UPDATE" then
         CB.Start("empower")
-        CB.UpdateGCD()
+        CB.CastSyncGCD()
     elseif e == "UNIT_SPELLCAST_STOP" then
         if C.kind == "cast" then CB.Stop(true) end
-        CB.UpdateGCD()
+        CB.CastSyncGCD()
     elseif e == "UNIT_SPELLCAST_CHANNEL_STOP" or e == "UNIT_SPELLCAST_EMPOWER_STOP" then
         if not UnitChannelInfo("player") then CB.Stop(true) end
-        CB.UpdateGCD()
+        CB.CastSyncGCD()
     elseif e == "UNIT_SPELLCAST_INTERRUPTED" then
         if C.active and not UnitCastingInfo("player") and not UnitChannelInfo("player") then
             C.batchEnd = nil
@@ -1406,18 +1454,16 @@ function CB.OnEvent(_, event, unit, castGUID, spellID)
         if C.active then CB.Repaint() end
     elseif e == "UNIT_SPELLCAST_SENT" then
         C.sentAt = GetTime()
-    elseif e == "UNIT_SPELLCAST_SUCCEEDED" or e == "SPELL_UPDATE_COOLDOWN" then
-        CB.StartGCD()
     elseif e == "PLAYER_ENTERING_WORLD" then
-        CB.Layout()
-        if UnitCastingInfo("player") then CB.Start("cast")
-        elseif UnitChannelInfo("player") then CB.Start("channel") end
+        -- (T-506) at a login / reload the layout (3.9 ms) and the resume of a cast in progress go to the next frame,
+        -- out of the build's tick; anywhere else (a zone-in later, combat) they run at once as before
+        if not LayoutLater(LayoutAndResume) then LayoutAndResume() end
     elseif e == "PLAYER_REGEN_ENABLED" then
         if blizzPending then CB.ApplyHideBlizzard() end
     elseif e == "UI_SCALE_CHANGED" or e == "DISPLAY_SIZE_CHANGED" then
         -- a Lua function, not CB.Layout itself: another file hooks CB.Layout (hooksecurefunc
         -- makes it a C function, which C_Timer.After refuses)
-        C_Timer.After(0, function() CB.Layout() end)
+        C_Timer.After(0, RunLayout)
     end
 end
 ev:SetScript("OnEvent", function(...) CB.OnEvent(...) end)
@@ -1429,13 +1475,9 @@ function CB.Init()
         and (p.relTo == nil or p.relTo == "UIParent") then
         DB().cast.pos = { auto = true }
     end
-    for _, e in ipairs({ "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED",
-        "UNIT_SPELLCAST_DELAYED", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_UPDATE", "UNIT_SPELLCAST_CHANNEL_STOP",
-        "UNIT_SPELLCAST_EMPOWER_START", "UNIT_SPELLCAST_EMPOWER_UPDATE", "UNIT_SPELLCAST_EMPOWER_STOP",
-        "UNIT_SPELLCAST_INTERRUPTIBLE", "UNIT_SPELLCAST_NOT_INTERRUPTIBLE", "UNIT_SPELLCAST_SENT" }) do
-        pcall(ev.RegisterUnitEvent, ev, e, "player")
-    end
-    CB.SyncGCDEvents()      -- T-429: SPELL_UPDATE_COOLDOWN and UNIT_SPELLCAST_SUCCEEDED, only with the GCD bar on
+    -- (T-452) the cast events and (T-429) SPELL_UPDATE_COOLDOWN / UNIT_SPELLCAST_SUCCEEDED: registered by
+    -- what is switched on (SyncCastEvents, the GCD bar's two events)
+    CB.SyncGCDEvents()
     ev:RegisterEvent("PLAYER_ENTERING_WORLD")
     ev:RegisterEvent("PLAYER_REGEN_ENABLED")
     ev:RegisterEvent("UI_SCALE_CHANGED")
@@ -1485,5 +1527,15 @@ function CB.Init()
     end
     Register("res:cast", "cast", "Cast bar", function() BuildCast(); return C.anchor end)
     Register("res:gcd", "gcd", "GCD bar", function() BuildGCD(); return G.anchor end)
-    C_Timer.After(0, function() CB.Layout() end)
+    -- (T-503) the first layout, a frame later. At a login / reload the PLAYER_ENTERING_WORLD handler lays out
+    -- before this timer fires (same tick as the build, 4.4 ms in build M's /mab perf load): then this one has
+    -- nothing left to do, and any layout since Init (a profile change, a setting) makes it redundant too.
+    local atInit = CB.layouts
+    C_Timer.After(0, function()
+        if CB.layouts == atInit and not CB.layoutLater then
+            if not LayoutLater(RunLayout) then CB.Layout() end
+        else
+            CB.layoutSkips = CB.layoutSkips + 1
+        end
+    end)
 end

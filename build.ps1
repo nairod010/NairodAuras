@@ -47,7 +47,9 @@
   the same line (a rough regex: it lists file:line to look at, it never fails);
   a settings-writes scan of the part files (writes to saved settings that do
   not go through NS.Set / NS.SetEach / NS.Edit, Core/Settings.lua; an error,
-  file:line each, rules in the code below).
+  file:line each, rules in the code below). A part declared with the flag
+  CoreOwned (## X-Module-Setup: My_Aura_Bars_Setup, LoadOnDemand, CoreOwned)
+  is the core's own logic loaded on demand and is not scanned (T-507).
   A part's NS tables are not listed by hand: they are read from the part's own
   files, every line that starts with "NS.<Name> =" (UIKit's NS.UI, Options'
   NS.Options, ...), so the list follows the .toc markers and can't go stale.
@@ -209,15 +211,17 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
         $mName, $parts = $Matches[1], ($Matches[2] -split ',')
         $folder = $parts[0].Trim()
         $lod = $false
+        $coreOwned = $false                         # (T-507) see the settings-writes scan below
         foreach ($p in ($parts | Select-Object -Skip 1)) {
             $p = $p.Trim()
             if ($p -ieq 'LoadOnDemand') { $lod = $true }
-            elseif ($p) { $errors.Add("toc line ${ln}: unknown X-Module flag '$p' (only LoadOnDemand)") }
+            elseif ($p -ieq 'CoreOwned') { $coreOwned = $true }
+            elseif ($p) { $errors.Add("toc line ${ln}: unknown X-Module flag '$p' (only LoadOnDemand, CoreOwned)") }
         }
         if ($folder -notmatch '^[A-Za-z0-9_]+$') { $errors.Add("toc line ${ln}: X-Module-$mName folder '$folder' is not a plain folder name") }
         elseif ($folder -ieq $name) { $errors.Add("toc line ${ln}: X-Module-$mName can't use the core folder name") }
         if ($modules.Contains($mName)) { $errors.Add("toc line ${ln}: X-Module-$mName is declared twice") }
-        else { $modules[$mName] = @{ folder = $folder; lod = $lod; line = $ln; files = (New-Object System.Collections.Generic.List[string]) } }
+        else { $modules[$mName] = @{ folder = $folder; lod = $lod; coreOwned = $coreOwned; line = $ln; files = (New-Object System.Collections.Generic.List[string]) } }
         continue                                    # never in the core .toc
     }
     if ($t -match '^##\s*([^:]+?)\s*:\s*(.*)$') {
@@ -418,7 +422,11 @@ if ($blockNames.Count -gt 0) {
     # (T-363) every variable here has a scan name of its own: this block runs in script scope, and a
     # plain name ($all, $k, $p, $n, $m...) would overwrite the build's own (T-357 replaced $all, the
     # file list of step 3, with the lines of the last scanned file, and every build crashed in Rel)
-    $scanFiles = @(foreach ($scanMod in $modules.Keys) { $modules[$scanMod].files })
+    # (T-507) a CoreOwned part is the core's own logic loaded on demand (the setup's build steps, export / import:
+    # they wrote saved data before they moved and redraw what they change themselves): not scanned. Every other
+    # part (the options window, the diagnostics) is.
+    $scanFiles = @(foreach ($scanMod in $modules.Keys) { if (-not $modules[$scanMod].coreOwned) { $modules[$scanMod].files } })
+    $scanSkipped = @(foreach ($scanMod in $modules.Keys) { if ($modules[$scanMod].coreOwned) { $scanMod } })
     if ($script:orphan) { foreach ($scanOrphan in $script:orphan.Keys) { $scanFiles += @($script:orphan[$scanOrphan]) } }
     $rule1 = $scanStart + 'NS\.(db|acct)' + $scanTarget + $scanMore
     $rule1t = '(' + $scanTblFn + '|' + $scanLooksFn + ')NS\.(db|acct)\b'
@@ -480,8 +488,46 @@ if ($blockNames.Count -gt 0) {
         }
     }
     $settingsNote = "$($settingsHits.Count) direct saved-setting writes in the options part"
+    if ($scanSkipped.Count -gt 0) { $settingsNote += " (not scanned, CoreOwned: $($scanSkipped -join ', '))" }
     # (T-360) an error since the part writes through NS.Set / NS.SetEach / NS.Edit everywhere
     if ($settingsHits.Count -gt 0) { $errors.Add("$($settingsHits.Count) direct saved-setting write(s) in the options part: use NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua), or add '-- settings-ok: <reason>' for a frame table") }
+}
+
+# (T-538, design T-528 step 7) packed-store reads: a profile or a spec's bar list may be kept packed (Core/Core.lua's
+# store), so a part file never indexes .profiles[ or .specs[ itself; it goes through NS.ProfileTable /
+# ProfileExists / ProfileList / ProfileSnapshot and NS.PeekSpec / SpecData / SpecBarCount / SpecHasBars. Every part
+# is scanned (CoreOwned too). Exempt by name: the export / import payload tables (t.specs[, d.specs[, data.specs[,
+# payload.specs[), which are plain data, never the saved store; and a line with "-- packed-ok: <reason>".
+# $packedPending: lines a parallel task is changing (a warning until it lands; then remove the entry).
+$packedPending = @()      # empty since T-542 (the Options name check uses NS.ProfileExists); add @{ file; text; why } while a task lands
+$packedHits = New-Object System.Collections.Generic.List[string]
+$packedNote = 'skipped (no #@module blocks)'
+if ($blockNames.Count -gt 0) {
+    $packedFiles = @(foreach ($packedMod in $modules.Keys) { $modules[$packedMod].files })
+    if ($script:orphan) { foreach ($packedOrphan in $script:orphan.Keys) { $packedFiles += @($script:orphan[$packedOrphan]) } }
+    $packedRx = '(?<recv>[A-Za-z_]\w*)?\s*\.\s*(?<key>profiles|specs)\s*\['
+    $packedExempt = @('t', 'd', 'data', 'payload')
+    foreach ($packedFile in $packedFiles) {
+        if (-not $packedFile.ToLower().EndsWith('.lua')) { continue }
+        $packedPath = Join-Path $src $packedFile
+        if (-not (Test-Path -LiteralPath $packedPath -PathType Leaf)) { continue }
+        $packedLines = [IO.File]::ReadAllLines($packedPath)
+        for ($packedNo = 0; $packedNo -lt $packedLines.Count; $packedNo++) {
+            $packedRaw = $packedLines[$packedNo]
+            if ($packedRaw -match '--\s*packed-ok:') { continue }
+            $packedCode = Get-ScanCode $packedRaw
+            foreach ($packedM in [regex]::Matches($packedCode, $packedRx)) {
+                if ($packedExempt -contains $packedM.Groups['recv'].Value) { continue }
+                $packedRel = $packedFile -replace '\\', '/'
+                $packedWait = $packedPending | Where-Object { $_.file -ieq $packedRel -and $_.text -eq $packedRaw.Trim() } | Select-Object -First 1
+                if ($packedWait) { $warnings.Add("packed-store read ${packedRel}:$($packedNo + 1) left for $($packedWait.why)") }
+                else { $packedHits.Add("${packedRel}:$($packedNo + 1): $($packedRaw.Trim())") }
+                break
+            }
+        }
+    }
+    $packedNote = "$($packedHits.Count) part line(s) indexing .profiles[ / .specs["
+    if ($packedHits.Count -gt 0) { $errors.Add("$($packedHits.Count) part line(s) index .profiles[ / .specs[ (the data may be packed): use NS.ProfileTable / ProfileSnapshot or NS.PeekSpec / SpecData, or add '-- packed-ok: <reason>'") }
 }
 
 Write-Host "Check $Toc"
@@ -489,8 +535,10 @@ Write-Host "  parts: core ($($coreFiles.Count) files)$(foreach ($m in $modules.K
 Write-Host "  luac -p: $luacNote"
 Write-Host "  guard check: $guardNote"
 Write-Host "  settings writes: $settingsNote"
+Write-Host "  packed-store reads: $packedNote"
 foreach ($w in $warnings) { Write-Host "  warning: $w" -ForegroundColor Yellow }
 foreach ($h in $settingsHits) { Write-Host "  settings write: $h" -ForegroundColor Yellow }
+foreach ($h in $packedHits) { Write-Host "  packed-store read: $h" -ForegroundColor Yellow }
 foreach ($e in $errors)   { Write-Host "  FAIL: $e" -ForegroundColor Red }
 if ($errors.Count -gt 0) { Write-Host "Check failed: $($errors.Count) problem(s)." -ForegroundColor Red; exit 1 }
 Write-Host "Check passed." -ForegroundColor Green

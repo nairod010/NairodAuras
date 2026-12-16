@@ -1,19 +1,21 @@
 ## Interface: 120100, 120105, 120107, 120200
 ## Title: |cff4fc3f7Nairod|rCDM
 ## Notes: Companion to Blizzard's Cooldown Manager (CDM): restyles its tracked bars into your own stacked bars and icons, plus totems, resource bars and castbars. Mirrors the CDM, doesn't replace it: keep the Cooldown Manager enabled. /mab
-## Version: 1.47.0
+## Version: 1.48.0
 ## SavedVariables: MyAuraBarsDB
 ## OptionalDeps: LibSharedMedia-3.0, SharedMedia
 ## AllowAddOnTableAccess: 1
 ## X-Module-Options: My_Aura_Bars_Options, LoadOnDemand
+## X-Module-Diag: My_Aura_Bars_Diag, LoadOnDemand
+## X-Module-Setup: My_Aura_Bars_Setup, LoadOnDemand, CoreOwned
 
 # Core
 Core\Core.lua
 Core\Data.lua
+Core\Pack.lua
 Core\Settings.lua
 Core\Scale.lua
-Core\Transfer.lua
-Core\Setup.lua
+Core\SetupWatch.lua
 Core\Position.lua
 # Media
 Media\Files.lua
@@ -34,7 +36,10 @@ Render\Bars.lua
 Features\Resources.lua
 Features\DoomWinds.lua
 Features\Dominion.lua
-Features\ResourceChoices.lua
+Features\Res_Souls.lua
+Features\Res_DoomBar.lua
+Features\Res_Runes.lua
+Features\Res_Salvo.lua
 Features\Castbars.lua
 # Data the options and the core share (no frames)
 UI\Looks.lua
@@ -42,11 +47,24 @@ UI\Styles.lua
 UI\Layouts.lua
 # Settings page, compartment, minimap button
 UI\Launcher.lua
-# Debug
+# The setup's build steps, export / import and the resource list (the guide, a style's apply, a quiet build of
+# a new spec, the options): its own addon in a build (LoadOnDemand), loaded before the options part
+#@module Setup
+Core\SetupBridge.lua
+Core\Transfer.lua
+Features\ResourceChoices.lua
+Core\Setup.lua
+UI\LayoutsBuild.lua
+#@end
+# Diagnostics (/mab perf, debug, probe, docs): its own addon in a build (LoadOnDemand)
+#@module Diag
 Debug\Probe.lua
+Debug\Report.lua
+#@end
 # The options window: its own addon in a build (LoadOnDemand), the last files here
 #@module Options
 UI\OptionsBridge.lua
+UI\Samples.lua
 UI\UIKit.lua
 UI\Unlock.lua
 UI\Preview.lua

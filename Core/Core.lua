@@ -1,6 +1,7 @@
 -- Core: saved settings, per-spec bar lists, events and the slash command.
 local ADDON, NS = ...
-NS.ADDON = ADDON                                 -- (T-347) the core addon's name, always "My_Aura_Bars": the options part reads the version through it
+local LT0 = { debugprofilestop and debugprofilestop() or 0, GetTime(), collectgarbage("count") }   -- (T-488) the first core line
+NS.ADDON = ADDON                                -- (T-347) the core addon's name, always "My_Aura_Bars": the options part reads the version through it
 
 NS.TITLE = "|cff4fc3f7NairodCDM|r"
 
@@ -22,6 +23,93 @@ function NS.Error(where, err)
         if #NS.errors < 20 then NS.errors[#NS.errors + 1] = msg end
     end
 end
+
+-- (T-488) The load timeline for /mab perf load (printed by Debug/Probe.lua, NS.PerfLoad). Plain numbers in
+-- tables made once here (MAX marks, FRAMES frame samples): each mark keeps its name, debugprofilestop, GetTime
+-- (the same within a frame), the frame number (OnUpdates seen so far), the Lua heap (collectgarbage("count"):
+-- inside one of our handlers the delta is ours), InCombatLockdown and the profiler's PeakTime for this addon
+-- (it covers finished ticks only: the mark after a peak frame shows it). A frame script counts the frames and
+-- keeps each one's LastTime (T-492: it covers that frame's events before the script) until 3 s after the login / reload PLAYER_ENTERING_WORLD,
+-- then removes itself: nothing runs after the load. (T-499) No addon memory read in any load tick
+-- (UpdateAddOnMemoryUsage walks every addon and is counted against us): /mab perf load reads it when typed. Marks come from Core.lua, Bars.lua and (T-505) the top of every core file
+-- ("loaded: <the file before>": the heap delta on that line is that file's code, tables and frames, plus its parser garbage
+-- when no collection ran between). (T-505) The printing (NS.PerfLoad) and the per-frame attribution are the diagnostics
+-- part (Debug/Probe.lua, loaded on demand); the attribution runs only on a load /mab perf load trace asked for.
+-- (T-501) per frame sample also: debugprofilestop (fWall), the OnUpdate's elapsed (fEl) and what of ours ran since
+-- the sample before (fTop, a short text from Debug/Probe.lua's load attribution). The window closes 3 s of REAL time
+-- (debugprofilestop) after that PLAYER_ENTERING_WORLD: on a /reload GetTime jumps by seconds between the first two
+-- frames (build L: GetTime passed PEW + 3 s 330 ms after it), which closed it after 2 frames.
+-- (T-505) MAX 96: every core file adds one mark (Data.lua ... Launcher.lua: "loaded: <the file before>")
+local LT = { n = 0, fn = 0, frames = 0, open = true, MAX = 96, FRAMES = 120,
+    name = {}, ms = {}, t = {}, frame = {}, heap = {}, combat = {}, peak = {}, kb = {}, fT = {}, fLast = {},
+    fWall = {}, fEl = {}, fTop = {} }
+for i = 1, LT.MAX do
+    LT.name[i], LT.ms[i], LT.t[i], LT.frame[i], LT.heap[i], LT.combat[i], LT.peak[i], LT.kb[i] = false, 0, 0, 0, 0, false, false, false
+end
+for i = 1, LT.FRAMES do LT.fT[i], LT.fLast[i], LT.fWall[i], LT.fEl[i], LT.fTop[i] = 0, false, 0, 0, false end
+local function LoadMetric(m)
+    local E = Enum and Enum.AddOnProfilerMetric
+    local P = C_AddOnProfiler
+    if not (E and E[m] and P and P.GetAddOnMetric) then return false end
+    local ok, v = pcall(P.GetAddOnMetric, ADDON, E[m])
+    if ok and type(v) == "number" and not (issecretvalue and issecretvalue(v)) then return v end
+    return false
+end
+local function LoadMarkAt(name, ms, t, heap, kb)
+    local i = LT.n + 1
+    if i > LT.MAX then return end
+    LT.n = i
+    LT.name[i], LT.ms[i], LT.t[i], LT.frame[i], LT.heap[i] = name, ms, t, LT.frames, heap
+    LT.combat[i] = InCombatLockdown and InCombatLockdown() and true or false
+    LT.peak[i] = LoadMetric("PeakTime")
+    LT.kb[i] = kb or false
+end
+-- NS.LoadMark(name): one timeline mark (does nothing once the window is closed or full)
+function NS.LoadMark(name)
+    if not LT.open then return end
+    LoadMarkAt(name, debugprofilestop and debugprofilestop() or 0, GetTime(), collectgarbage("count"))
+end
+function NS.LoadFrameNo() return LT.frames end
+function NS.LoadTimeline() return LT end
+LoadMarkAt("first core line (Core.lua)", LT0[1], LT0[2], LT0[3])
+LT0 = nil
+local ltFrame = CreateFrame("Frame")
+ltFrame:SetScript("OnUpdate", function(self, elapsed)
+    LT.frames = LT.frames + 1
+    local now = GetTime()
+    local wall = debugprofilestop and debugprofilestop() or 0
+    if LT.fn < LT.FRAMES then
+        local k = LT.fn + 1
+        LT.fn = k
+        LT.fT[k], LT.fLast[k], LT.fWall[k] = now, LoadMetric("LastTime"), wall
+        LT.fEl[k] = type(elapsed) == "number" and elapsed or 0
+        local A = NS.LoadAttribSample               -- (T-501, Debug/Probe.lua)
+        if A then
+            local okA, top = pcall(A)
+            LT.fTop[k] = okA and top or false
+        end
+    end
+    local pew = LT.pewWall
+    if not pew then return end
+    if not LT.afterPew then
+        LT.afterPew = true
+        NS.LoadMark("first frame after PEW")
+    end
+    if wall >= pew + 3000 then
+        self:SetScript("OnUpdate", nil)
+        if NS.LoadAttribStop then pcall(NS.LoadAttribStop) end
+        -- (T-499) no addon memory read here: UpdateAddOnMemoryUsage walks every addon and its time was counted in
+        -- this tick (build K reload: the 40.2 ms peak tick held only this mark). /mab perf load reads it on demand.
+        -- (T-566) the scale is only shown here, no longer saved: the T-564 save at this mark stored the session's
+        -- later scale (0.5333, set by another addon after the build without a scale event) while the load build
+        -- saw 0.64, so every load predicted wrong. The load build saves it (Render/Bars.lua, NS.SaveLastScale).
+        local sc = UIParent:GetEffectiveScale()
+        local scTxt = (type(sc) == "number" and not (issecretvalue and issecretvalue(sc))) and ("%.4f"):format(sc) or "?"
+        LoadMarkAt("settled (PEW + 3 s), scale " .. scTxt, wall, now, collectgarbage("count"))
+        LT.over50, LT.over100 = LoadMetric("CountTimeOver50Ms"), LoadMetric("CountTimeOver100Ms")
+        LT.open = false
+    end
+end)
 
 -- (T-425) A wake: one call of fn(now) at a GetTime time, through C_Timer (no OnUpdate between).
 --   local w = NS.NewWake(name, fn)
@@ -69,6 +157,88 @@ function NS.NewWake(name, fn)
     return w
 end
 
+-- (T-471) SPELL_UPDATE_COOLDOWN comes about 17 times a second in combat and Cooldowns, Items and Castbars all
+-- want it. One frame receives it here and hands it on, in a fixed order, to the modules that subscribed:
+--   NS.CdEvent.On(name, tbl, key)   name is "cd", "items" or "cast"; the handler is tbl[key], looked up at every
+--                                   event (so /mab perf's wrappers time it) and called as tbl[key](frame, event,
+--                                   spellID, baseSpellID, category)
+--   NS.CdEvent.Off(name)            the module needs the event no more
+-- The event is registered only while at least one module is subscribed. The three arguments go through
+-- untouched (they may be secret: nothing here compares or indexes them). A handler that fails is logged
+-- (NS.Error) and does not stop the others, as three frames used to be independent.
+-- The order is the order of the old frames' handlers by the spec of T-471: Cooldowns, Items, Castbars.
+local CD_ORDER = { "cd", "items", "cast" }
+local cdTbl, cdKey = {}, {}
+local cdOn = 0                  -- how many are subscribed
+local cdFrame = CreateFrame("Frame")
+NS.CdEvent = {}
+local function CdDispatch(self, event, a, b, c)
+    for i = 1, 3 do
+        local name = CD_ORDER[i]
+        local t = cdTbl[name]
+        if t then
+            local ok, err = pcall(t[cdKey[name]], self, event, a, b, c)
+            if not ok then NS.Error("cooldown event " .. name, err) end
+        end
+    end
+end
+function NS.CdEvent.On(name, tbl, key)
+    if CD_ORDER[1] ~= name and CD_ORDER[2] ~= name and CD_ORDER[3] ~= name then return end
+    if type(tbl) ~= "table" or type(key) ~= "string" then return end
+    if not cdTbl[name] then cdOn = cdOn + 1 end
+    cdTbl[name], cdKey[name] = tbl, key
+    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("SPELL_UPDATE_COOLDOWN") then
+        cdFrame:RegisterEvent("SPELL_UPDATE_COOLDOWN")      -- a second call for a registered event does nothing
+    end
+end
+function NS.CdEvent.Off(name)
+    if not cdTbl[name] then return end
+    cdTbl[name], cdKey[name] = nil, nil
+    cdOn = cdOn - 1
+    if cdOn <= 0 then
+        cdOn = 0
+        cdFrame:UnregisterEvent("SPELL_UPDATE_COOLDOWN")
+    end
+end
+cdFrame:SetScript("OnEvent", CdDispatch)
+NS.cdEventFrame = cdFrame       -- read by Debug/Probe.lua
+
+-- (T-471) one shared one-frame flush for Cooldowns and Items. A module marks it (NS.CdFlush.Mark("cd" | "items")) in
+-- the frame its event came; the OnUpdate runs after the frame's events and before the draw, removes itself first,
+-- then runs the marked modules' Flush in the order Cooldowns, Items (what the two one-frame scripts did; each
+-- Flush still tests its own flags). The Flush functions are looked up on the module tables at run time.
+local flushOn, flushCd, flushIt = false, false, false
+local cdFlushFrame = CreateFrame("Frame")
+NS.CdFlush = {}
+local function CdFlushScript(self)
+    self:SetScript("OnUpdate", nil)
+    flushOn = false
+    local doCd, doIt = flushCd, flushIt
+    flushCd, flushIt = false, false
+    if doCd then
+        local C = NS.Cooldowns
+        if C then
+            local ok, err = pcall(C.Flush)
+            if not ok then NS.Error("cooldown flush", err) end
+        end
+    end
+    if doIt then
+        local I = NS.Items
+        if I then
+            local ok, err = pcall(I.Flush)
+            if not ok then NS.Error("items flush", err) end
+        end
+    end
+end
+function NS.CdFlush.Mark(name)
+    if name == "cd" then flushCd = true elseif name == "items" then flushIt = true else return end
+    if not flushOn then
+        flushOn = true
+        cdFlushFrame:SetScript("OnUpdate", CdFlushScript)
+    end
+end
+NS.cdFlushFrame = cdFlushFrame      -- read by Debug/Probe.lua
+
 -- T-327: the seams between this core and the options part (UI/*.lua, later a
 -- LoadOnDemand addon). The core never calls NS.Options / NS.Welcome / NS.Probe
 -- directly: it fires events the part listens to, reads flags the part sets, and
@@ -112,12 +282,15 @@ NS.previewWanted = false
 -- the bar list is per spec, because the Tracked Bars (and their cooldown
 -- IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 11,
+    version = 12,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
     locked = true,
     hideBlizzard = true,
+    -- (T-481) the cooldown time text follows the cooldown rate (modRate) like the action buttons; the fill and
+    -- the swipe stay on real time. Merge fills the key into older profiles, so no migration.
+    cdRateText = true,
     -- a new group's starting position and look
     pos = { point = "CENTER", x = 0, y = -180 },
     style = {
@@ -400,7 +573,18 @@ local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMed
     -- T-267 (UI/Styles.lua): the saved styles, the name of the default one, and the version of that data
     styles = true, defaultStyle = true, styleVersion = true,
     -- T-308: false = a new spec is not set up by itself with the default style (absent = on, once a default is set)
-    styleAutoBuild = true }
+    styleAutoBuild = true,
+    -- T-505: true = the next load runs with the diagnostics part's load attribution (/mab perf load trace), one load only
+    loadTrace = true,
+    -- T-514: { ["Name - Realm"] = spec key } the spec each character's last build ran for (NS.LastSpec)
+    lastSpec = true,
+    -- T-522: { ["Name - Realm"] = { ui = UIParent effective scale, k = pixel factor } } of each character's last build (NS.LastScale)
+    lastScale = true,
+    -- T-537 (design T-528): 1 once the account's migration session ended; the profiles not in use, packed
+    -- ({ [name] = { s, users, v[, staged] } }); packed strings set aside by the conflict rule ({ [name] = { s, at } })
+    packVersion = true, packedProfiles = true, packedKept = true,
+    -- T-550: one plain line, what the last logout's spec sweep did (shown by /mab perf mem; nothing decides on it)
+    packLastLogout = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
@@ -419,6 +603,19 @@ end
 
 -- defaults and migrations for one profile
 local function Prepare(p)
+    -- T-537 (design T-528 §1 row 2): a profile that has steps to run gets every packed spec list back first, so a
+    -- step that touches bars meets them all (the logout packs them again). Only active slots: staged ones are copies.
+    local ps = rawget(p, "packedSpecs")
+    if type(ps) == "table" then
+        for k, slot in pairs(ps) do      -- (a slot with no string holds nothing: dropped)
+            if type(slot) ~= "table" or type(rawget(slot, "s")) ~= "string" then ps[k] = nil end
+        end
+        if (p.version or 0) < NS.DEFAULTS.version and NS.UnpackSpecIn then
+            local keys = {}
+            for k in pairs(ps) do keys[#keys + 1] = k end
+            for _, k in ipairs(keys) do NS.UnpackSpecIn(p, k) end
+        end
+    end
     -- T-148: a profile saved before the Soul Fragments bar whose power bar is off
     -- (that player wants none of our resource bars) gets the new bar off too; any
     -- other profile gets it on by the defaults. Before the defaults are merged:
@@ -473,6 +670,11 @@ local function Prepare(p)
         end
         p.version = 11
     end
+    -- T-537 (version 12): the profile may hold packed spec lists (p.packedSpecs, design T-528 §2.1). Nothing to
+    -- change in the data; older versions ignore the key (their SpecData sees a stub { groupOrder } as empty).
+    if (p.version or 0) < 12 then
+        p.version = 12
+    end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
     -- 1.5: the pandemic look was per group: keep the first group's
@@ -491,6 +693,440 @@ local function Prepare(p)
     NS.FixSummons(p)
     return p
 end
+
+----------------------------------------------------------------------------
+-- (T-537) The packed store (design T-528 rev. 3 §2.1, §3, §4). Profiles not in use and the bar lists of specs not
+-- played are kept as one string each (Core/Pack.lua), so the save holds fewer live tables:
+--   MyAuraBarsDB.packedProfiles[name] = { s, users, v[, staged] }    the profile itself is out of .profiles
+--   p.packedSpecs[key]                = { s, n, v[, staged] }        p.specs[key] keeps { groupOrder }
+-- An ACTIVE slot (no staged) is the data. A STAGED slot is a write-ahead copy of a table that is still live (the
+-- account's one migration session: §4.3); every reader ignores it, every pack writes it again from the live table,
+-- and a later session promotes it (a fresh verified pack, then the table is dropped). The save written at the end
+-- of the migration session holds both forms: that file is the backup; the next save (after promotion) replaces it.
+-- Rules: no table is dropped without a string that read back the same (NS.PackVerified); a string that can't be
+-- read is never overwritten or removed; session state lives only in the locals below, never in MyAuraBarsDB.
+----------------------------------------------------------------------------
+
+local loadedName                                         -- the profile really in NS.db (set next to every NS.db write)
+local migrating = false                                  -- root.packVersion was absent at this load
+local stagedNow = setmetatable({}, { __mode = "k" })     -- slot -> true: staged in this session
+local profBad = setmetatable({}, { __mode = "k" })       -- profile slot -> true: failed to read in this session
+local packReported = {}                                  -- "what" -> true: one NS.Error per session per item
+
+local function PackError(what, why)
+    if packReported[what] then return end
+    packReported[what] = true
+    NS.Error("pack", what .. ": " .. tostring(why) .. " (kept as it was)")
+end
+
+local function PackedProfiles(make)
+    local root = NS.acct
+    if type(root) ~= "table" then return nil end
+    local P = rawget(root, "packedProfiles")
+    if type(P) ~= "table" then
+        if not make then return nil end
+        P = {}
+        root.packedProfiles = P
+    end
+    return P
+end
+
+local function ActiveProfileSlot(name)
+    local P = PackedProfiles()
+    local slot = P and name ~= nil and rawget(P, name)
+    if type(slot) == "table" and rawget(slot, "staged") ~= true and type(rawget(slot, "s")) == "string" then return slot end
+    return nil
+end
+
+local function ValidName(name)
+    name = type(name) == "string" and name:match("^%s*(.-)%s*$") or ""
+    if name == "" then return nil end
+    return name
+end
+
+-- a stored name, live or packed (no trimming: the names as saved)
+local function Exists(name)
+    if name == nil then return false end
+    local P = NS.acct and NS.acct.profiles
+    return (type(P) == "table" and type(rawget(P, name)) == "table") or ActiveProfileSlot(name) ~= nil
+end
+
+-- the characters on a profile, from root.chars now (recomputed at every pack: never copied)
+local function Users(name)
+    local out = {}
+    for char, p in pairs(NS.acct.chars) do
+        if p == name then out[#out + 1] = char end
+    end
+    table.sort(out)
+    return out
+end
+
+-- The profile table of `name`, read back from its string when it is packed (the slot is cleared then). nil, why:
+-- no such profile, or a string that can't be read (kept as it is, reported once).
+function NS.ProfileTable(name)
+    local root = NS.acct
+    if type(root) ~= "table" or name == nil then return nil, "missing" end
+    local live = rawget(root.profiles, name)
+    if type(live) == "table" then return live end
+    local slot = ActiveProfileSlot(name)
+    if not slot then return nil, "missing" end
+    if profBad[slot] then return nil, "unreadable" end
+    local t, why = NS.Unpack(slot.s)
+    if type(t) ~= "table" then
+        profBad[slot] = true
+        PackError("profile " .. tostring(name), why)
+        return nil, "unreadable"
+    end
+    root.profiles[name] = t
+    PackedProfiles()[name] = nil
+    return t
+end
+
+-- a fresh table of `name`'s data that shares nothing with the saved one: a deep copy of a live profile, or its
+-- string read into a new table (the slot is left as it is). nil, why on failure.
+local function ProfileCopy(name)
+    local P = NS.acct.profiles
+    local live = rawget(P, name)
+    if type(live) == "table" then return NS.CopyTable(live) end
+    local slot = ActiveProfileSlot(name)
+    if not slot then return nil, "missing" end
+    local t, why = NS.Unpack(slot.s)
+    if type(t) ~= "table" then
+        PackError("profile " .. tostring(name), why)
+        return nil, "unreadable"
+    end
+    return t
+end
+
+-- Pack one live profile that is not the one in use. Staged (the migration session) or straight to active; a
+-- staged slot from an earlier session is promoted. true when a string was written.
+local function PackProfile(name, t)
+    local root = NS.acct
+    if type(t) ~= "table" or name == loadedName or t == NS.db then return false end
+    local P = PackedProfiles(true)
+    local slot = rawget(P, name)
+    if type(slot) == "table" and rawget(slot, "staged") ~= true then return false end   -- (a conflict: LoadStore's rule)
+    local s, why = NS.PackVerified(t)
+    if not s then
+        PackError("profile " .. tostring(name), why)
+        return false
+    end
+    if type(slot) == "table" then
+        slot.s, slot.users, slot.v = s, Users(name), t.version
+        if stagedNow[slot] then return true end            -- staged again from the live table: never stale
+        slot.staged = nil                                  -- promoted: the string is the data now
+        root.profiles[name] = nil
+        return true
+    end
+    slot = { s = s, users = Users(name), v = t.version }
+    if migrating then
+        slot.staged = true
+        stagedNow[slot] = true
+        P[name] = slot
+        return true
+    end
+    P[name] = slot
+    root.profiles[name] = nil
+    return true
+end
+
+-- Pack one spec bar list of profile p (string keys only). Same staged / promote / active rule as profiles; an
+-- active slot that failed to read is never packed over (§4.2).
+-- (T-550) second return: what happened, for the logout report (packed / staged / already packed / unreadable /
+-- no list / empty / refused)
+local function PackSpec(p, k)
+    if type(k) ~= "string" then return false, "refused" end
+    local specs = rawget(p, "specs")
+    local spec = type(specs) == "table" and rawget(specs, k)
+    local bars = type(spec) == "table" and rawget(spec, "bars")
+    local ps = rawget(p, "packedSpecs")
+    local slot = type(ps) == "table" and rawget(ps, k)
+    if type(slot) == "table" and rawget(slot, "staged") ~= true then
+        if NS.PackSpecState and NS.PackSpecState(slot) == "bad" and type(bars) == "table" then
+            if next(bars) ~= nil then
+                -- bars made this session in the list that stood in for an unreadable one: they stay live, and the
+                -- unreadable string is set aside (never dropped)
+                local kept = rawget(p, "packedKept")
+                if type(kept) ~= "table" then
+                    kept = {}
+                    p.packedKept = kept
+                end
+                kept[k] = { s = slot.s, n = slot.n, v = slot.v, at = "unreadable" }
+                ps[k] = nil
+            else
+                spec.bars = nil                            -- the empty stand-in: the save stays as it was
+            end
+            return false, "unreadable"
+        end
+        return false, "already packed"
+    end
+    if type(bars) ~= "table" then
+        if type(slot) == "table" then slot.staged = nil end   -- a copy whose list is gone: it is the data now
+        return false, "no list"
+    end
+    if next(bars) == nil then
+        if type(slot) == "table" then ps[k] = nil end      -- nothing to keep a copy of
+        return false, "empty"
+    end
+    local s, why = NS.PackVerified(bars)
+    if not s then
+        PackError("spec " .. k, why)
+        return false, "refused"
+    end
+    if type(ps) ~= "table" then
+        ps = {}
+        p.packedSpecs = ps
+    end
+    if type(slot) == "table" then
+        slot.s, slot.n, slot.v = s, #bars, p.version
+        if stagedNow[slot] then return true, "staged" end
+        slot.staged = nil
+        spec.bars = nil
+        return true, "packed"
+    end
+    slot = { s = s, n = #bars, v = p.version }
+    if migrating then
+        slot.staged = true
+        stagedNow[slot] = true
+        ps[k] = slot
+        return true, "staged"
+    end
+    ps[k] = slot
+    spec.bars = nil
+    return true, "packed"
+end
+
+-- (T-550) The specs this session built with the game's spec data initialized (Data.lua's NS.SaveLastSpec notes each,
+-- also in combat). Session only. The logout keeps these lists live, plus the predicted one (LastSpec), the spec the
+-- last build ran for, and the game's spec of the moment when its data is initialized then; it packs the others. With
+-- no spec known this session (no initialized build, data not initialized now) it packs no spec list.
+local playedSpecs = {}
+function NS.NoteSpecPlayed(key)
+    if type(key) == "string" then playedSpecs[key] = true end
+end
+
+local function SpecKeep()
+    local keep, names = {}, {}
+    local function Add(k, why)
+        if type(k) == "string" and not keep[k] then
+            keep[k] = why
+            names[#names + 1] = k .. " " .. why
+        end
+    end
+    local known = next(playedSpecs) ~= nil
+    for k in pairs(playedSpecs) do Add(k, "played") end
+    local initNow = NS.SpecInitialized and NS.SpecInitialized() and NS.SpecReady and NS.SpecReady()
+    if initNow then
+        local okK, key = pcall(NS.SpecKey)
+        if okK then
+            Add(key, "current")
+            known = true
+        end
+    end
+    local D = NS.Display
+    if type(D) == "table" then Add(rawget(D, "builtSpec"), "built") end
+    Add(NS.LastSpec and NS.LastSpec(), "predicted")
+    table.sort(names)
+    return keep, known, initNow and true or false, names
+end
+
+-- Every spec key of profile p (live lists and packed slots), sorted.
+local function SpecKeys(p)
+    local keys, seen = {}, {}
+    for _, src in ipairs({ rawget(p, "specs"), rawget(p, "packedSpecs") }) do
+        if type(src) == "table" then
+            for k in pairs(src) do
+                if not seen[k] then
+                    seen[k] = true
+                    keys[#keys + 1] = k
+                end
+            end
+        end
+    end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    return keys
+end
+
+-- The spec part of the logout sweep (doPack) or its dry run (what a logout now would do): one plain line with the
+-- counts by reason. Kept lists drop a staged copy (their live table is the truth) only when packing.
+local function SpecReport(p, doPack)
+    local keep, known, initNow, names = SpecKeep()
+    local head = (doPack and "logout" or "a logout now") .. ": spec data " .. (initNow and "initialized" or "NOT initialized")
+    if not known then
+        return head .. "; no spec known this session, so no spec list " .. (doPack and "was" or "would be") .. " packed"
+    end
+    local n = { packed = 0, staged = 0, kept = 0, ["already packed"] = 0, empty = 0, ["no list"] = 0, unreadable = 0,
+        refused = 0, error = 0 }
+    local ps = rawget(p, "packedSpecs")
+    for _, k in ipairs(SpecKeys(p)) do
+        if keep[k] then
+            n.kept = n.kept + 1
+            local slot = type(ps) == "table" and rawget(ps, k)
+            if doPack and type(slot) == "table" and rawget(slot, "staged") == true then ps[k] = nil end
+        elseif doPack then
+            local ok, packed, why = pcall(PackSpec, p, k)
+            if not ok then
+                PackError("spec " .. tostring(k), packed)
+                why = "error"
+            end
+            n[why] = (n[why] or 0) + 1
+        else
+            -- the dry run: PackSpec's tests without writing anything
+            local spec = type(rawget(p, "specs")) == "table" and rawget(p.specs, k)
+            local bars = type(spec) == "table" and rawget(spec, "bars")
+            local slot = type(ps) == "table" and rawget(ps, k)
+            local why
+            if type(slot) == "table" and rawget(slot, "staged") ~= true then why = "already packed"
+            elseif type(bars) ~= "table" then why = "no list"
+            elseif next(bars) == nil then why = "empty"
+            else why = migrating and "staged" or "packed" end
+            n[why] = n[why] + 1
+        end
+    end
+    local packed = n.packed + n.staged
+    local parts = {}
+    for _, r in ipairs({ "already packed", "empty", "no list", "unreadable", "refused", "error" }) do
+        if n[r] > 0 then parts[#parts + 1] = r .. " " .. n[r] end
+    end
+    return ("%s; %s %d%s; kept live %d (%s)%s"):format(head, doPack and "packed" or "would pack", packed,
+        n.staged > 0 and (" (" .. n.staged .. " staged)") or "", n.kept, table.concat(names, ", "),
+        #parts > 0 and ("; not packed: " .. table.concat(parts, ", ")) or "")
+end
+
+-- /mab perf mem (Debug/Probe.lua): the last logout's spec sweep (saved, a diagnostic line only: nothing reads it to
+-- decide) and what a logout now would do
+function NS.PackSpecLines()
+    local root = NS.acct
+    local last = type(root) == "table" and rawget(root, "packLastLogout")
+    local now
+    if type(NS.db) == "table" then
+        local ok, rep = pcall(SpecReport, NS.db, false)
+        now = ok and rep or ("the dry run failed: " .. tostring(rep))
+    end
+    return type(last) == "string" and last or "logout: none recorded yet", now or "a logout now: no profile loaded"
+end
+
+-- The sweep: every live profile but the one in use; at logout also this profile's spec lists but the one played
+-- and the predicted one, only once the game's spec data is initialized (§3). Every item under pcall: a sweep never
+-- breaks a logout or a load.
+local function Sweep(atLogout)
+    local root = NS.acct
+    if type(root) ~= "table" or type(root.profiles) ~= "table" then return end
+    local names = {}
+    for name, t in pairs(root.profiles) do
+        if name ~= loadedName and type(t) == "table" and t ~= NS.db then names[#names + 1] = name end
+    end
+    for _, name in ipairs(names) do
+        local ok, err = pcall(PackProfile, name, root.profiles[name])
+        if not ok then PackError("profile " .. tostring(name), err) end
+    end
+    -- the profile in use needs no copy (its live table is the truth)
+    local P = PackedProfiles()
+    local own = P and loadedName ~= nil and rawget(P, loadedName)
+    if type(own) == "table" and rawget(own, "staged") == true then P[loadedName] = nil end
+    if atLogout and type(NS.db) == "table" then
+        -- (T-550) the spec lists: decided from what this session knew (SpecKeep), never from the game's spec data
+        -- at PLAYER_LOGOUT (C_SpecializationInfo.IsInitialized() is not true there in game: the T-537 gate on it
+        -- skipped every spec list at every logout)
+        local okR, rep = pcall(SpecReport, NS.db, true)
+        if okR then
+            rawset(root, "packLastLogout", rep)
+        else
+            PackError("spec sweep", rep)
+            rawset(root, "packLastLogout", "logout: the spec sweep failed: " .. tostring(rep))
+        end
+    end
+    if atLogout and migrating then root.packVersion = 1 end
+end
+
+-- LoadStore's checks of the packed store, before any name is resolved: shape, and the profile conflict rule
+-- (§4.5: a live profile and an active slot of one name: the live one wins, the string is set aside)
+local function NormaliseStore(root)
+    local P = rawget(root, "packedProfiles")
+    if P ~= nil and type(P) ~= "table" then
+        root.packedProfiles = nil
+        P = nil
+    end
+    if rawget(root, "packedKept") ~= nil and type(root.packedKept) ~= "table" then root.packedKept = nil end
+    if not P then return end
+    local names = {}
+    for name in pairs(P) do names[#names + 1] = name end
+    for _, name in ipairs(names) do
+        local slot = P[name]
+        if type(name) ~= "string" or type(slot) ~= "table" or type(rawget(slot, "s")) ~= "string" then
+            P[name] = nil
+        else
+            if type(rawget(slot, "users")) ~= "table" then slot.users = {} end
+            local live = rawget(root.profiles, name)
+            if rawget(slot, "staged") == true then
+                if type(live) ~= "table" then slot.staged = nil end     -- the copy outlived its table: it is the data
+            elseif type(live) == "table" then
+                local kept = root.packedKept or {}
+                root.packedKept = kept
+                local key = name
+                while kept[key] ~= nil do key = key .. " *" end
+                kept[key] = { s = slot.s, v = slot.v, at = "conflict" }
+                P[name] = nil
+                NS.Print("profile " .. name .. ": the one made by an older version is kept; the packed one before it is set aside (/mab debug).")
+            end
+        end
+    end
+end
+
+-- (§4.6) after an older version: a character it put back on Default that exactly one packed profile lists as
+-- its user goes back to that profile (only this character: the only one this load knows)
+local function RepairMapping(root)
+    local char = NS.charKey
+    if root.chars[char] ~= "Default" then return end
+    local P = PackedProfiles()
+    if not P then return end
+    local found
+    for name, slot in pairs(P) do
+        if name ~= "Default" and rawget(slot, "staged") ~= true and type(slot.users) == "table" then
+            for _, u in ipairs(slot.users) do
+                if u == char then
+                    if found then return end                -- more than one: leave it
+                    found = name
+                end
+            end
+        end
+    end
+    if found then
+        root.chars[char] = found
+        NS.Print("profile " .. found .. " is this character's again (an older version had moved it to Default).")
+    end
+end
+
+-- (§4.3) the copy of the profile in use for an export: every packed spec list read into the copy, no packed keys
+-- (an older version can import it). Returns the copy and how many lists could not be read (0 normally).
+function NS.ProfileSnapshot()
+    local copy = NS.CopyTable(NS.db)
+    local lost = 0
+    local ps = copy.packedSpecs
+    if type(ps) == "table" then
+        for k, slot in pairs(ps) do
+            if type(slot) == "table" and slot.staged ~= true and type(slot.s) == "string" then
+                local bars = NS.Unpack(slot.s)
+                if type(bars) == "table" then
+                    if type(copy.specs) ~= "table" then copy.specs = {} end
+                    local sp = copy.specs[k]
+                    if type(sp) ~= "table" then
+                        sp = {}
+                        copy.specs[k] = sp
+                    end
+                    if type(sp.bars) ~= "table" or next(sp.bars) == nil then sp.bars = bars end
+                else
+                    lost = lost + 1
+                end
+            end
+        end
+    end
+    copy.packedSpecs, copy.packedKept = nil, nil
+    return copy, lost
+end
+
+-- the logout sweep (the SavedVariables are written after PLAYER_LOGOUT, so the strings reach the file)
+NS.PackSweep = Sweep
 
 local function LoadStore()
     local root = MyAuraBarsDB or {}
@@ -517,6 +1153,23 @@ local function LoadStore()
     root.styleVersion = root.styleVersion or 1
     -- T-308: only an explicit false means anything (a new key: nothing to migrate, an old save has none)
     if root.styleAutoBuild ~= false then root.styleAutoBuild = nil end
+    -- T-505: only an explicit true means anything (a new key: nothing to migrate, an old save has none). Read and
+    -- cleared at ADDON_LOADED (the trace is for one load).
+    if root.loadTrace ~= true then root.loadTrace = nil end
+    -- T-514: the last spec per character (a guess for the next login's pre-make): account level, never in a
+    -- profile (profiles are shared by characters). A new key: nothing to migrate, an old save has none (the first
+    -- login then pre-makes for the game's own spec, as before); anything not a plain "key" string is dropped.
+    if type(root.lastSpec) ~= "table" then root.lastSpec = {} end
+    for ch, k in pairs(root.lastSpec) do
+        if type(ch) ~= "string" or type(k) ~= "string" then root.lastSpec[ch] = nil end
+    end
+    -- T-522: the last screen scale per character (a guess for the next login's pre-style), account level like
+    -- lastSpec: a new key, nothing to migrate (an old save has none: the first login pre-styles with the game's
+    -- scale of that moment, as before); an entry that is not { ui = n, k = n } is dropped (NS.LastScale checks the numbers).
+    if type(root.lastScale) ~= "table" then root.lastScale = {} end
+    for ch, e in pairs(root.lastScale) do
+        if type(ch) ~= "string" or type(e) ~= "table" then root.lastScale[ch] = nil end
+    end
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
     for _, prof in pairs(root.profiles) do
@@ -524,18 +1177,48 @@ local function LoadStore()
     end
     NS.acct = root
     NS.charKey = CharKey()
+    -- (T-537) the packed store: shape and conflicts first, then the session kind, then the §4.6 repair
+    NormaliseStore(root)
+    migrating = rawget(root, "packVersion") == nil
+    RepairMapping(root)
+    -- the profile: through ProfileExists / ProfileTable (live or packed). A mapped profile whose string can't be
+    -- read leaves this character's mapping as it is (Default stands in for this session; the string is kept).
     local name = root.chars[NS.charKey]
-    if not root.profiles[name] then name = "Default" end
-    root.profiles[name] = root.profiles[name] or {}
-    root.chars[NS.charKey] = name
-    NS.db = Prepare(root.profiles[name])
+    if not Exists(name) then name = "Default" end      -- (NS.ProfileExists' rule on the name as saved)
+    local p = NS.ProfileTable(name)
+    local fellBack = false
+    if not p and name ~= "Default" then
+        fellBack = true
+        NS.Print("profile " .. tostring(name) .. " could not be read; Default is used this session and the saved one is kept (/mab debug).")
+        name = "Default"
+        p = NS.ProfileTable(name)
+    end
+    if not p then
+        -- no Default at all (or an unreadable one: its string stays in packedProfiles, set aside by the next
+        -- conflict check only if a live Default exists then; here the new empty table is live)
+        p = {}
+        root.profiles[name] = p
+    end
+    if not fellBack then root.chars[NS.charKey] = name end
+    loadedName = name
+    NS.db = Prepare(p)
+    -- the login sweep: every other live profile (never this one, never a spec list: the spec is not known yet)
+    local okS, errS = pcall(Sweep, false)
+    if not okS then PackError("login sweep", errS) end
+    -- the spec the player is likely to log in on is read now, before the first build asks for it
+    local last = NS.LastSpec and NS.LastSpec()
+    if last and NS.PeekSpec then pcall(NS.PeekSpec, last) end
     -- a profile with an aura is no longer "empty": a "closed" mark from when it
     -- was empty is forgotten (building and later removing everything makes the
     -- guide due again)
     if not NS.ProfileIsEmpty(NS.db) then NS.db.guideClosed = nil end
 end
 
-function NS.ProfileName() return NS.acct.chars[NS.charKey] end
+-- the profile in NS.db (loadedName); before the store is loaded, the character's mapping
+function NS.ProfileName()
+    if loadedName ~= nil then return loadedName end
+    return NS.acct and NS.acct.chars[NS.charKey]
+end
 
 -- The welcome guide: when it is due, and when it comes by itself.
 --
@@ -577,27 +1260,53 @@ NS.guideState = guide                           -- blocked / closed / shown / of
 -- Never loads in combat (returns false: the caller queues, as /mab does with
 -- NS.openAfterCombat). When the load fails, Blizzard's reason is printed.
 local OPTIONS_ADDON = "My_Aura_Bars_Options"
-function NS.EnsureOptions()
-    if NS.Options then return true end
+-- (T-505) one loader for both parts: folder, what to call it in a message, and its NS table once it ran
+local function LoadPart(folder, what, present)
+    if present() then return true end
     if InCombatLockdown() then return false end
     local A = C_AddOns
-    if not (A and A.DoesAddOnExist and A.LoadAddOn and A.DoesAddOnExist(OPTIONS_ADDON)) then return false end
-    local ok, loaded, reason = pcall(A.LoadAddOn, OPTIONS_ADDON)
+    if not (A and A.DoesAddOnExist and A.LoadAddOn and A.DoesAddOnExist(folder)) then return false end
+    local ok, loaded, reason = pcall(A.LoadAddOn, folder)
     if not ok then
-        NS.Error("load options", loaded)
-        NS.Print("the options could not be loaded.")
+        NS.Error("load " .. what, loaded)
+        NS.Print("the " .. what .. " could not be loaded.")
         return false
     end
     if not loaded then
         local text = reason and (_G["ADDON_" .. tostring(reason)] or tostring(reason)) or "unknown reason"
-        NS.Print("the options could not be loaded: " .. text)
+        NS.Print("the " .. what .. " could not be loaded: " .. text)
         return false
     end
-    if not NS.Options then
-        NS.Print("the options did not start.")
+    if not present() then
+        NS.Print("the " .. what .. " did not start.")
         return false
     end
     return true
+end
+local function OptionsPresent() return NS.Options ~= nil end
+-- (T-507) the setup part (Core/Transfer.lua, Features/ResourceChoices.lua, Core/Setup.lua, UI/LayoutsBuild.lua: the
+-- setup's build steps, export / import, the resource list). Needed by the options part (its pages and the guide
+-- call them, UI/Profiles.lua adds to NS.Profiles as it loads), by a style's apply / undo (UI/Styles.lua) and by
+-- the quiet build of a new spec (Core/SetupWatch.lua). Same rules: never in combat; true when it is there.
+local SETUP_ADDON = "My_Aura_Bars_Setup"
+local function SetupPresent()
+    local L = NS.Layouts
+    return L ~= nil and L.Build ~= nil
+end
+function NS.EnsureSetup()
+    return LoadPart(SETUP_ADDON, "setup part", SetupPresent)
+end
+function NS.EnsureOptions()
+    if OptionsPresent() then return true end
+    if not NS.EnsureSetup() then return false end     -- (T-507) first: the options use it as they load
+    return LoadPart(OPTIONS_ADDON, "options", OptionsPresent)
+end
+-- (T-505) the diagnostics part (Debug/Probe.lua: /mab perf, probe, docs, the container cost lines of /mab debug
+-- and the load attribution of /mab perf load trace). Same rules: never in combat; true when Probe is there.
+local DIAG_ADDON = "My_Aura_Bars_Diag"
+local function DiagPresent() return NS.ProbeTool ~= nil end
+function NS.EnsureDiag()
+    return LoadPart(DIAG_ADDON, "diagnostics", DiagPresent)
 end
 
 -- Stubs: each loads the part first. They return what the real function returns, or
@@ -643,14 +1352,20 @@ end
 
 -- /mab probe | perf | docs (Debug/Probe.lua). Loads the part only if the tool is not there.
 -- (T-423) also perfnocontainers; arg goes to the tool ("dispatch" for /mab perf start dispatch)
+-- (T-505) the tool is the diagnostics part: loaded here, out of combat only (once loaded it also runs in combat)
 local function ProbeFn(cmd)
     return (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
-        or (cmd == "perfnocontainers" and NS.PerfNoContainers)
+        or (cmd == "perfnocontainers" and NS.PerfNoContainers) or (cmd == "perfmem" and NS.PerfMem)
+        or (cmd == "perfload" and NS.PerfLoad)   -- (T-488)
         or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
 end
 function NS.RunProbe(cmd, arg)
     local run = ProbeFn(cmd)
-    if not run and NS.EnsureOptions() then run = ProbeFn(cmd) end
+    if not run and InCombatLockdown() then
+        NS.Print("the diagnostics load out of combat only: type it again after combat.")
+        return false
+    end
+    if not run and NS.EnsureDiag() then run = ProbeFn(cmd) end
     if not run then
         NS.Print("the diagnostics are not available.")
         return false
@@ -670,6 +1385,16 @@ function NS.ProfileIsEmpty(p)
                 if type(entry) == "table" and type(entry.bars) == "table" and next(entry.bars) ~= nil then
                     return false
                 end
+            end
+        end
+    end
+    -- (T-537) a packed spec list counts by its n (active slots only: a staged one is a copy of a live list)
+    local ps = rawget(p, "packedSpecs")
+    if type(ps) == "table" then
+        for _, slot in pairs(ps) do
+            if type(slot) == "table" and rawget(slot, "staged") ~= true and type(rawget(slot, "s")) == "string" then
+                local n = rawget(slot, "n")
+                if type(n) ~= "number" or n > 0 then return false end
             end
         end
     end
@@ -832,15 +1557,8 @@ function NS.GuideClosedByGame()
     NS.GuideWatch()
 end
 
--- one line for /mab debug
-function NS.GuideDebugLine()
-    return ("welcome guide: %s | world ready: %s | prompt shown by itself: %d (showing now: %s), guide opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
-        NS.WelcomeWhyNot() and ("not due (" .. NS.WelcomeWhyNot() .. ")") or "due",
-        tostring(NS.worldReady == true), guide.offered,
-        tostring(guide.offerShown == true),
-        guide.opened, guide.returns, guide.failed,
-        guide.blocked or "nothing", guide.closed or "not closed yet")
-end
+-- (T-534) the guide's counters, for the /mab debug line (Debug/Report.lua prints it; read only)
+function NS.GuideView() return guide end
 
 -- Making a profile, switching to one (SetProfile), resetting the profile or
 -- deleting a profile can make the guide due during play (an empty, not closed
@@ -872,9 +1590,19 @@ function NS.OptionsClosed()
     end)
 end
 
+-- every profile name, live or packed (active slots: a staged one has its live table)
 function NS.ProfileList()
-    local out = {}
-    for name in pairs(NS.acct.profiles) do out[#out + 1] = name end
+    local out, seen = {}, {}
+    for name in pairs(NS.acct.profiles) do
+        seen[name] = true
+        out[#out + 1] = name
+    end
+    local P = PackedProfiles()
+    if P then
+        for name in pairs(P) do
+            if not seen[name] and ActiveProfileSlot(name) then out[#out + 1] = name end
+        end
+    end
     table.sort(out)
     return out
 end
@@ -893,6 +1621,7 @@ end
 local function Reload()
     if NS.Unlock and NS.Unlock.active then NS.Unlock.Exit() end
     NS.Catalog.Dirty()
+    NS.Display.rebuildWhy = "profile"            -- (T-488) /mab perf load's rebuild log
     NS.Display.Rebuild()
     NS.Mirror.ApplyHide()
     NS.Resources.QueueLayout()
@@ -908,22 +1637,44 @@ local function CanChange()
     return true
 end
 
-local function ValidName(name)
-    name = type(name) == "string" and name:match("^%s*(.-)%s*$") or ""
-    if name == "" then return nil end
-    return name
-end
-
--- Switch this character to a profile (made empty if it doesn't exist).
+-- Switch this character to a profile (made empty if it doesn't exist). (T-537) The new profile is in hand (read
+-- from its string if packed) before anything changes; the old one is packed only after the switch, and never
+-- when it is the same profile.
 function NS.SetProfile(name)
     name = ValidName(name)
     if not name or not CanChange() then return false end
-    NS.acct.profiles[name] = NS.acct.profiles[name] or {}
-    NS.acct.chars[NS.charKey] = name
-    NS.db = Prepare(NS.acct.profiles[name])
+    local root = NS.acct
+    if name == loadedName then
+        root.chars[NS.charKey] = name
+        loadedName = name
+        NS.db = Prepare(NS.db)
+        Reload()
+        NS.Print("profile: " .. name)
+        NS.GuideMayBeDue()
+        return true
+    end
+    local new, why = NS.ProfileTable(name)
+    if not new then
+        if why == "unreadable" then
+            NS.Print("profile " .. name .. " could not be read; it is kept as it is (/mab debug).")
+            return false
+        end
+        new = {}
+        root.profiles[name] = new
+    end
+    local old, oldName = NS.db, loadedName
+    root.chars[NS.charKey] = name
+    loadedName = name
+    NS.db = Prepare(new)
     Reload()
     NS.Print("profile: " .. name)
     NS.GuideMayBeDue()                          -- an empty profile that is not closed: the guide may come
+    -- the profile left behind: packed now when no other character of this session can need it live (a failure
+    -- keeps it live; the logout sweep tries again)
+    if oldName ~= nil and rawget(root.profiles, oldName) == old then
+        local ok, err = pcall(PackProfile, oldName, old)
+        if not ok then PackError("profile " .. tostring(oldName), err) end
+    end
     return true
 end
 
@@ -931,43 +1682,90 @@ end
 function NS.NewProfile(name, copyFrom)
     name = ValidName(name)
     if not name then return false end
-    if NS.acct.profiles[name] then
+    if Exists(name) then
         NS.Print("a profile named " .. name .. " already exists.")
         return false
     end
     if not CanChange() then return false end
-    local src = copyFrom and NS.acct.profiles[copyFrom]
-    NS.acct.profiles[name] = src and NS.CopyTable(src) or {}
+    local src
+    if copyFrom ~= nil and Exists(copyFrom) then
+        src = ProfileCopy(copyFrom)
+        if not src then
+            NS.Print("profile " .. tostring(copyFrom) .. " could not be read; nothing was made (/mab debug).")
+            return false
+        end
+    end
+    NS.acct.profiles[name] = src or {}
     return NS.SetProfile(name)
 end
 
--- Replace the active profile's contents with a copy of another's.
+-- Replace the active profile's contents with a copy of another's (live or packed: the source is left as it is).
 function NS.CopyProfileFrom(from)
-    local src = NS.acct.profiles[from]
-    if not src or from == NS.ProfileName() or not CanChange() then return false end
+    if from == nil or from == NS.ProfileName() or not Exists(from) then return false end
+    if rawget(NS.acct.profiles, from) == NS.db then return false end   -- the source is the table in use
+    if not CanChange() then return false end
+    local copy = ProfileCopy(from)
+    if not copy then
+        NS.Print("profile " .. tostring(from) .. " could not be read; nothing was copied (/mab debug).")
+        return false
+    end
     local p = NS.db
     wipe(p)
-    for k, v in pairs(NS.CopyTable(src)) do p[k] = v end
+    for k, v in pairs(copy) do p[k] = v end
     Prepare(p)
     Reload()
     NS.Print("copied " .. from .. " into " .. NS.ProfileName())
     return true
 end
 
--- Replace the active profile's contents with `data` (an imported profile).
+-- (T-543) the plain form of profile data: a deep copy with every ACTIVE packed spec list read into its specs[k].bars
+-- (Data.lua's UnpackSpecIn on the copy: the same reader and conflict rule, a live non-empty list wins), then no
+-- packed key. Staged slots are skipped (their live list is the truth); packedKept strings are dropped (leftovers of
+-- a conflict whose live list already won; the import is a new profile body, not this save's history).
+-- nil, why when a list can't be read (nothing of the data is lost then: the caller changes nothing).
+function NS.PlainProfileCopy(data)
+    if type(data) ~= "table" then return nil, "The profile data is not a table." end
+    local copy = NS.CopyTable(data)
+    local ps = rawget(copy, "packedSpecs")
+    if type(ps) == "table" then
+        local keys = {}
+        for k, slot in pairs(ps) do
+            if type(slot) == "table" and rawget(slot, "staged") ~= true and type(rawget(slot, "s")) == "string" then
+                keys[#keys + 1] = k
+            end
+        end
+        if #keys > 0 and not NS.UnpackSpecIn then return nil, "The packed spec lists can't be read now." end
+        local bad = 0
+        for _, k in ipairs(keys) do
+            if NS.UnpackSpecIn(copy, k) == false then bad = bad + 1 end
+        end
+        if bad > 0 then
+            return nil, ("%d spec list%s in the profile could not be read; nothing was changed."):format(bad, bad == 1 and "" or "s")
+        end
+    end
+    copy.packedSpecs, copy.packedKept = nil, nil
+    return copy
+end
+
+-- Replace the active profile's contents with `data` (an imported profile), in its plain form (above: an import
+-- never keeps packed keys; a stray slot would stand for bars it doesn't show). true, or false, why (nothing changed).
 function NS.ReplaceProfile(data)
-    if type(data) ~= "table" or not CanChange() then return false end
+    if type(data) ~= "table" then return false, "The profile data is not a table." end
+    if not CanChange() then return false, "Not in combat." end
+    local copy, why = NS.PlainProfileCopy(data)
+    if not copy then return false, why end
     local p = NS.db
     wipe(p)
-    for k, v in pairs(NS.CopyTable(data)) do p[k] = v end
+    for k, v in pairs(copy) do p[k] = v end
     Prepare(p)
     Reload()
     return true
 end
 
+-- a profile of that name, live or packed (an active slot; a staged one always has its live table)
 function NS.ProfileExists(name)
     name = ValidName(name)
-    return name ~= nil and NS.acct.profiles[name] ~= nil
+    return name ~= nil and Exists(name)
 end
 
 function NS.ResetProfile()
@@ -980,27 +1778,37 @@ function NS.ResetProfile()
     return true
 end
 
+-- (T-537) live and packed entries move together (a staged copy too); loadedName follows the profile in use
 function NS.RenameProfile(old, new)
     new = ValidName(new)
     local P = NS.acct.profiles
-    if not (new and P[old]) or new == old then return false end
-    if P[new] then
+    if not (new and old ~= nil and Exists(old)) or new == old then return false end
+    local PP = PackedProfiles()
+    if Exists(new) or rawget(P, new) ~= nil or (PP and rawget(PP, new) ~= nil) then
         NS.Print("a profile named " .. new .. " already exists.")
         return false
     end
-    P[new], P[old] = P[old], nil
+    local slot = PP and rawget(PP, old)
+    P[new], P[old] = rawget(P, old), nil
+    if PP and slot ~= nil then PP[new], PP[old] = slot, nil end
     for char, p in pairs(NS.acct.chars) do
         if p == old then NS.acct.chars[char] = new end
     end
+    if loadedName == old then loadedName = new end
+    if type(slot) == "table" then slot.users = Users(new) end
     NS.Fire("profileChanged")
     return true
 end
 
--- Delete a profile other than the active one; characters on it go back to Default.
+-- Delete a profile other than the active one; characters on it go back to Default. (T-537) Live and packed
+-- entries go together; refused for the table in use whatever its name.
 function NS.DeleteProfile(name)
     local P = NS.acct.profiles
-    if not P[name] or name == NS.ProfileName() then return false end
+    if name == nil or not Exists(name) or name == NS.ProfileName() then return false end
+    if rawget(P, name) == NS.db then return false end
     P[name] = nil
+    local PP = PackedProfiles()
+    if PP then PP[name] = nil end
     for char, p in pairs(NS.acct.chars) do
         if p == name then NS.acct.chars[char] = nil end
     end
@@ -1019,23 +1827,167 @@ local function Safe(name)
 end
 
 ev:RegisterEvent("ADDON_LOADED")
-ev:SetScript("OnEvent", function(self, event, arg1)
+ev:RegisterEvent("PLAYER_LOGOUT")               -- (T-537) the packing sweep, before the SavedVariables are written
+-- (T-453) A zone-in (PLAYER_ENTERING_WORLD that is neither the login nor a /reload) rebuilds the bars only when
+-- the build would differ: never built, the last build failed, another spec or profile than the build was made
+-- for, or a talent flips a bar's load (D.LoadChanged). Nothing else a rebuild reads can change across a loading
+-- screen: a bar loads by enabled + talent + live group (no zone or instance rule), and settings, profile, spec
+-- and talent changes rebuild when they happen. What the rebuild also refreshed is done by ZoneRefresh instead.
+local function ZoneNeedsRebuild()
+    local D = NS.Display
+    if not (D and D.built) or D.builtOk ~= true then return true end
+    if D.builtSpec ~= NS.SpecKey() or D.builtDb ~= NS.db then return true end
+    local ok, changed = pcall(D.LoadChanged)
+    return not ok or changed == true
+end
+
+-- (T-453) the refreshes the skipped rebuild did that can change across a loading screen: every source read again
+-- (auras, cooldowns with a forced pass, totem slots, items), the game's aura containers asked for all their auras
+-- (bar boxes and measuring clones through K.Refresh, the overlay boxes and swap gates of both units), the
+-- grey-if conditions (no target after a zone-in) and the width re-fit. Each step under pcall; plain calls, also
+-- fine in combat. Kept as they were, outside: Catalog.Dirty, Mirror.ApplyHide, Fire("refresh"), GuideWatch,
+-- and every module's own PLAYER_ENTERING_WORLD work (Cooldowns, Items, Resources, Castbars, Setup, DoomWinds,
+-- Dominion, Layouts, the container's login relayout).
+local function Try(fn, ...)
+    if type(fn) ~= "function" then return end
+    local ok, err = pcall(fn, ...)
+    if not ok then NS.Error("zone-in refresh", err) end
+end
+local function ZoneRefresh()
+    Try(NS.Auras.UpdateAll)
+    Try(NS.Cooldowns.UpdateAll)
+    Try(NS.Totems.Sync)
+    Try(NS.Items.UpdateAll)
+    local K = NS.Containers
+    if K and K.Ready and K.Ready() and not K.perfOff then
+        Try(K.Refresh, "player")
+        Try(K.Refresh, "target")
+        for _, unit in ipairs({ "player", "target" }) do
+            local box = type(K.ovl) == "table" and K.ovl[unit]
+            if type(box) == "table" and box.frame then Try(box.frame.UpdateAllAuras, box.frame) end
+            local gates = type(K.gates) == "table" and K.gates[unit]
+            if type(gates) == "table" then
+                for _, g in ipairs(gates) do
+                    if g.bar and g.frame then Try(g.frame.UpdateAllAuras, g.frame) end
+                end
+            end
+        end
+    end
+    Try(NS.Display.CheckConditions)
+    -- groups that match an anchor's width re-fit, as the end of a rebuild asks (the anchor may lay out again)
+    Try(NS.Unlock and NS.Unlock.QueueSync)
+end
+
+-- (T-488, L1) The login / reload PLAYER_ENTERING_WORLD rebuilt the bars D.Init had just built at ADDON_LOADED.
+-- It skips that second build when the first one is still what a build now would make; any doubt rebuilds.
+-- The build's inputs (Render/Bars.lua, RebuildBody): the profile, the spec's bar list, each bar's talent
+-- condition (D.LoadChanged, read with a fresh talent scan here), whether the game's aura container works, and
+-- the styles (media from LibSharedMedia: an addon loading after ours may register a font or texture the first
+-- build could not find, so the media count must be the same). Nothing in the build reads the Cooldown Manager.
+-- The talent config must be known and the same, the build must have finished without an error, and no
+-- combat lockdown (a reload that turned into combat rebuilds as it always did).
+-- Returns ok, reason (a plain string for /mab perf load).
+local function LoadBuildValid()
+    local D = NS.Display
+    if not (D and D.built) then return false, "not built yet" end
+    if D.builtOk ~= true or D.builtDone ~= true then return false, "the first build failed or did not finish" end
+    if InCombatLockdown() then return false, "in combat" end
+    if D.builtSpec ~= NS.SpecKey() then
+        -- (T-492) both keys and whether the game's spec data was initialized then and now, for /mab perf load
+        return false, string.format("the spec changed: %s at the %s build (spec data %s), %s now (%s)",
+            tostring(D.builtSpec), tostring(D.builtWhy), D.builtSpecInit and "initialized" or "NOT initialized",
+            tostring(NS.SpecKey()), NS.SpecInitialized() and "initialized" or "NOT initialized")
+    end
+    if D.builtDb ~= NS.db then return false, "the profile changed" end
+    local K = NS.Containers
+    if ((K and K.ok) == true) ~= (D.builtContainer == true) then return false, "the aura container state changed" end
+    local cfg = D.TalentConfigID and D.TalentConfigID()
+    if not cfg then return false, "talent config unknown" end
+    if cfg ~= D.builtTalentCfg then return false, "talent config changed or unknown at the first build" end
+    local media = D.MediaCount and D.MediaCount()
+    if not media or media ~= D.builtMedia then return false, "media registered since the first build" end
+    if NS.Talents then NS.Talents.cache = nil end   -- (a fresh scan: what a rebuild now would read)
+    local ok, changed = pcall(D.LoadChanged)
+    if not ok or changed == true then return false, "a talent flips a bar's load" end
+    return true, "load inputs unchanged since the " .. tostring(D.builtWhy) .. " build"
+end
+
+-- (T-569) The login / reload PEW's kept-build work (positions, one full layout, the zone refresh), run once at the
+-- first OnUpdate after that event. WoW runs OnUpdate scripts after a frame's events and before it draws it, and no
+-- OnUpdate runs during a loading screen, so this is still before the first frame the player sees. On a login that
+-- OnUpdate is a later profiler tick than the loading screen's events (build Z2: the 16.4 ms tick ended before it);
+-- on a /reload it may share their tick (no gain there, no loss). One frame, made once; the reason is kept for the
+-- rebuild log (/mab perf load, "PEW skipped the rebuild", now at frame 1).
+local keepFrame, keepWhyQ
+local function KeepWork()
+    keepFrame:SetScript("OnUpdate", nil)
+    local D = NS.Display
+    local why = keepWhyQ
+    keepWhyQ = nil
+    local t0, h0 = debugprofilestop(), collectgarbage("count")
+    Try(D.ApplyPositions)
+    Try(D.Layout, false, true)
+    ZoneRefresh()
+    if D.LogSkip then D.LogSkip("PEW skipped the rebuild: " .. tostring(why), debugprofilestop() - t0, collectgarbage("count") - h0) end
+    NS.LoadMark("PEW kept-build work (positions, layout, refresh) done")
+end
+local function QueueKeepWork(why)
+    keepWhyQ = why
+    keepFrame = keepFrame or CreateFrame("Frame")
+    keepFrame:SetScript("OnUpdate", KeepWork)
+end
+
+-- (T-492) the spec key and whether the game's spec data is initialized, for the timeline marks
+local function SpecNote()
+    return " [spec " .. tostring(NS.SpecKey()) .. (NS.SpecInitialized() and ", data initialized]" or ", data NOT initialized]")
+end
+
+ev:SetScript("OnEvent", function(self, event, arg1, arg2)
+    if event == "PLAYER_LOGOUT" then
+        -- (T-537) other profiles + spec lists not in play, as strings (only once the store was loaded)
+        if loadedName ~= nil then
+            local ok, err = pcall(Sweep, true)
+            if not ok then PackError("logout sweep", err) end
+        end
+        return
+    end
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
+        NS.LoadMark("ADDON_LOADED start" .. SpecNote())
+        NS.inAddonLoaded = true                  -- (T-497) read by Container's StageCanDefer: this build stays synchronous
         self:UnregisterEvent("ADDON_LOADED")
         LoadStore()
+        NS.LoadMark("LoadStore done")
         -- plain frames: fine to make in combat too
         NS.Resources.Init()
+        NS.LoadMark("Resources.Init done")
         NS.Castbars.Init()
+        NS.LoadMark("Castbars.Init done")
         -- Never set up in combat (a reload mid-fight): the game locks the aura
         -- buttons then, and a half-built display shows odd frames. Wait for
         -- combat to end.
         if InCombatLockdown() then
             NS.waitingForCombat = true
             NS.Print("you're in combat: the bars will load when combat ends.")
+            NS.LoadMark("Display.Init deferred (combat)")
         else
+            -- (T-501) the bar frames first, here where the game does not count the time (the spec may not be
+            -- final yet, the frames do not depend on it): the login build then only binds them
+            local okP, made, madeG, styled = pcall(NS.Display.PreMake)
+            if not okP then NS.Error("pre-make bars", made) end
+            NS.LoadMark("bar frames made: " .. (okP and tostring(made) or "error")
+                .. ", group frames made: " .. (okP and tostring(madeG) or "error")
+                .. ", bars pre-styled: " .. (okP and tostring(styled) or "error")
+                .. ", for spec " .. tostring(NS.Display.premadeSpec))
+            -- (T-515, T-517) the aura containers the predicted spec's saved setup will need, hidden, empty, unanchored
+            -- (K.PreCreate); after PreMake, which picks the spec (D.premadeSpec) they are made for
+            local okC, madeC = pcall(NS.Containers.PreCreate)
+            if not okC then NS.Error("pre-create containers", madeC) end
+            NS.LoadMark("aura containers made: " .. (okC and tostring(madeC) or "error"))
             NS.Display.Init()
+            NS.LoadMark("Display.Init done")
         end
+        NS.inAddonLoaded = false
         self:RegisterEvent("PLAYER_ENTERING_WORLD")
         self:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
         for _, e in ipairs({ "COOLDOWN_VIEWER_DATA_LOADED", "COOLDOWN_VIEWER_TABLE_HOTFIXED", "TRAIT_CONFIG_UPDATED",
@@ -1043,7 +1995,34 @@ ev:SetScript("OnEvent", function(self, event, arg1)
             if Safe(e) then self:RegisterEvent(e) end
         end
         self:RegisterEvent("PLAYER_REGEN_ENABLED")
+        -- (T-501) the load window's attribution starts now (every file is loaded); it ends with the window.
+        -- (T-505) it is in the diagnostics part: loaded here only when /mab perf load trace asked for this one
+        -- load (never in combat). Without it, /mab perf load prints the plain timeline the core keeps.
+        if NS.acct and NS.acct.loadTrace then
+            NS.acct.loadTrace = nil
+            if LT.open and not InCombatLockdown() then
+                NS.EnsureDiag()
+                NS.LoadMark("diagnostics part loaded (trace)")
+            end
+        end
+        if LT.open and NS.LoadAttribStart then
+            local okW, errW = pcall(NS.LoadAttribStart)
+            if not okW then NS.Error("load attribution", errW) end
+        end
+        NS.LoadMark("ADDON_LOADED end")
         return
+    end
+    if LT.open then
+        -- (T-488) the load events in the timeline; the login / reload PLAYER_ENTERING_WORLD starts its 3 s end
+        if event == "PLAYER_ENTERING_WORLD" then
+            NS.LoadMark(((arg1 == true and "PEW start (login)") or (arg2 == true and "PEW start (reload)") or "PEW start (zone-in)") .. SpecNote())
+            if arg1 == true or arg2 == true then
+                LT.pewT = LT.pewT or GetTime()
+                LT.pewWall = LT.pewWall or (debugprofilestop and debugprofilestop() or 0)   -- (T-501) the window's end is real time
+            end
+        elseif event ~= "PLAYER_REGEN_ENABLED" or NS.waitingForCombat then
+            NS.LoadMark(event .. SpecNote())
+        end
     end
     -- the loading screen: only tells the guide when the world is ready
     if event == "LOADING_SCREEN_ENABLED" or event == "LOADING_SCREEN_DISABLED" then
@@ -1054,8 +2033,10 @@ ev:SetScript("OnEvent", function(self, event, arg1)
     if event == "PLAYER_REGEN_ENABLED" then
         if NS.waitingForCombat then
             NS.waitingForCombat = nil
+            NS.Display.rebuildWhy = "D.Init (after combat)"
             NS.Display.Init()
             NS.Mirror.ApplyHide()
+            NS.LoadMark("Display.Init (after combat) done")
         end
         if NS.openAfterCombat then
             -- the options first; a welcome window asked for meanwhile waits for
@@ -1073,18 +2054,57 @@ ev:SetScript("OnEvent", function(self, event, arg1)
     end
     -- the Tracked Bars list may have changed, or the spec's
     NS.Catalog.Dirty()
+    -- (T-453) does this event rebuild the bars: a spec change, the login or a /reload (arg1 / arg2 of
+    -- PLAYER_ENTERING_WORLD, plain booleans), a zone-in whose build would differ (ZoneNeedsRebuild), or bars that
+    -- still wait for the spec. Worked out before the conversion below, which may change the bars itself.
+    local zoneIn = event == "PLAYER_ENTERING_WORLD" and not (arg1 == true or arg2 == true)
+    -- (T-488, L1) the login / reload: the build D.Init made at ADDON_LOADED stands when nothing it read changed
+    local D = NS.Display
+    local loadPew = event == "PLAYER_ENTERING_WORLD" and not zoneIn and not D.loadPewDone
+    local keep, keepWhy = false, nil
+    if loadPew then
+        D.loadPewDone = true          -- (the fingerprint below is taken by D.Rebuild only until now)
+        local okV, v, why = pcall(LoadBuildValid)
+        keep, keepWhy = okV and v == true, okV and why or "check failed"
+    end
+    local rebuilds = event == "PLAYER_SPECIALIZATION_CHANGED" or not D.built
+        or (event == "PLAYER_ENTERING_WORLD" and ((not zoneIn and not keep) or (zoneIn and ZoneNeedsRebuild())))
     -- T-182: icons of this spec the conversion could not decide yet (the game's aura list is of
     -- the spec played); marked bars are never looked at twice. Data only.
     if NS.ConvertDebuffBars and NS.db and (NS.db.version or 0) >= 10 and not InCombatLockdown() then
         local okC, done = pcall(NS.ConvertDebuffBars, NS.db)
-        -- the events below that rebuild anyway need no second one
-        local rebuilds = event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD"
-            or not NS.Display.built
-        if okC and (done or 0) > 0 and not rebuilds then NS.Display.Rebuild() end
+        -- the events below that rebuild anyway need no second one; a skipped zone-in rebuild runs after all
+        if okC and (done or 0) > 0 then
+            if zoneIn or keep then
+                rebuilds = true
+                if keep then keep, keepWhy = false, "the conversion changed bars" end
+            elseif not rebuilds then
+                D.rebuildWhy = "conversion"
+                D.Rebuild()
+            end
+        end
     end
     -- (or the bars still wait for the game to report the spec)
-    if event == "PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_ENTERING_WORLD" or not NS.Display.built then
-        NS.Display.Rebuild()
+    if rebuilds then
+        if event == "PLAYER_ENTERING_WORLD" then
+            D.rebuildWhy = loadPew and ("PEW (" .. tostring(keepWhy) .. ")") or "PEW zone-in"
+        elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
+            D.rebuildWhy = "spec changed"
+        else
+            D.rebuildWhy = event
+        end
+        D.Rebuild()
+    elseif keep then
+        -- (T-488, L1) what the skipped rebuild did besides building: the group positions (an anchor frame of an
+        -- addon loaded after ours exists now), one full layout, and the zone-in refresh (every source read again,
+        -- the containers asked for all their auras, the conditions, the width re-fit). Logged like a rebuild.
+        -- (T-569) done at the first OnUpdate after this PLAYER_ENTERING_WORLD (KeepWork below), not here: no frame
+        -- runs during the loading screen, so the build, this event and LOADING_SCREEN_DISABLED were one profiler
+        -- tick (build Z2 login: 16.4 ms, 2.6 of it this work). The first OnUpdate still comes before the first
+        -- frame is drawn, so the player sees the same first frame.
+        QueueKeepWork(keepWhy)
+    elseif zoneIn then
+        ZoneRefresh()       -- (T-453) what the skipped rebuild refreshed that a loading screen can change
     end
     NS.Mirror.ApplyHide()
     NS.Fire("refresh")
@@ -1092,6 +2112,7 @@ ev:SetScript("OnEvent", function(self, event, arg1)
     -- is there, and Blizzard closes the windows on PLAYER_ENTERING_WORLD): the
     -- watch opens it once the world is ready and the spec and bars are there.
     NS.GuideWatch()
+    if event == "PLAYER_ENTERING_WORLD" then NS.LoadMark("PEW end") end
 end)
 
 -- slash
@@ -1118,7 +2139,13 @@ SlashCmdList.MYAURABARS = function(msg)
             NS.Print("minimap button " .. (NS.acct.minimap.hide and "hidden." or "shown."))
         end
     elseif msg == "debug" then
+        -- (T-505) the container cost lines are in the diagnostics part: loaded first, out of combat only
+        if not InCombatLockdown() then NS.EnsureDiag() end
         NS.Debug()
+    elseif msg == "debug cd" then
+        -- (T-553) the short cooldown text readout (Debug/Report.lua, Rep.RunCd)
+        if not InCombatLockdown() then NS.EnsureDiag() end
+        NS.DebugCd()
     elseif msg == "probe" then
         NS.RunProbe("probe")
     elseif msg == "perf" then
@@ -1129,6 +2156,24 @@ SlashCmdList.MYAURABARS = function(msg)
     elseif msg == "perf start dispatch" then
         -- (T-423) the window plus the OnUpdate dispatch measure (Debug/Probe.lua)
         NS.RunProbe("perfstart", "dispatch")
+    elseif msg == "perf start detail" then
+        -- (T-457) the window plus the per-frame profiler read, its histogram and the worst frames (Debug/Probe.lua)
+        NS.RunProbe("perfstart", "detail")
+    elseif msg == "perf start alloc" then
+        -- (T-444) the window plus KB allocated per timed area (Debug/Probe.lua)
+        NS.RunProbe("perfstart", "alloc")
+    elseif msg == "perf load" then
+        -- (T-488) the load timeline and the rebuild log of this session (Debug/Probe.lua)
+        NS.RunProbe("perfload")
+    elseif msg == "perf load trace" then
+        -- (T-505) the next load (one only) also records what of ours ran per frame: it loads the diagnostics
+        -- part at ADDON_LOADED. An account flag, cleared at that load.
+        NS.acct.loadTrace = not NS.acct.loadTrace or nil
+        NS.Print(NS.acct.loadTrace and "perf load trace ON for the next load: /reload, then /mab perf load."
+            or "perf load trace off.")
+    elseif msg == "perf mem" then
+        -- (T-444) live addon memory after a full collect, out of combat only (Debug/Probe.lua)
+        NS.RunProbe("perfmem")
     elseif msg == "perf nocontainers" then
         -- (T-423) our aura containers off until /reload, out of combat only (Debug/Probe.lua)
         NS.RunProbe("perfnocontainers")
@@ -1173,71 +2218,24 @@ SlashCmdList.MYAURABARS = function(msg)
     end
 end
 
+-- /mab debug. (T-534) The printers are in the diagnostics part (Debug/Report.lua, loaded by the slash command out of
+-- combat before this runs; once loaded it also runs in combat). Part not loaded (in combat, missing): one short line.
 function NS.Debug()
-    local P = NS.Print
-    local v = _G[NS.Mirror.VIEWER]
-    P("Tracked Bars viewer:", v and "found" or "MISSING", "| hidden by us:", tostring(NS.Mirror.hidden == true))
-    local lists, why = NS.Catalog.Lists()
-    P("catalog: bars", #lists.bars, "buffs", #lists.buffs, why and ("(" .. why .. ")") or "")
-    local target = UnitExists("target") and (UnitName("target") or "?") or "none"
-    P("target:", target, "| auras secret now:",
-        tostring(C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()))
-    local okD, lines = pcall(NS.Containers.Describe)
-    for _, line in ipairs(okD and lines or { "aura container: (describe failed)" }) do P(line) end
-    for _, o in ipairs(NS.Display.objs) do
-        local b = o.cfg
-        local extra
-        if o.viaContainer then
-            extra = "via Blizzard aura container, ids=" .. table.concat(b.spellIDs or {}, ",")
-        elseif b.source == "item" then
-            extra = ("item %s%s: %s"):format(tostring(NS.Items.ItemOf(b)), b.slot and (" (slot " .. b.slot .. ")") or "",
-                tostring(NS.Items.state[o]))
-        elseif b.source == "totem" then
-            extra = ("summon of %s: slot %s, timer via %s, length %s"):format(tostring(NS.Cooldowns.SpellOf(b)),
-                tostring(o.totemSlot or "-"), tostring(o.cdPath or "-"), tostring(b.totemDur or "unknown"))
-        elseif b.source == "cooldown" then
-            extra = ("cooldown of %s (checks %s): %s%s via %s, text: %s"):format(tostring(NS.Cooldowns.SpellOf(b)),
-                table.concat(NS.Cooldowns.Candidates(b), ","), tostring(NS.Cooldowns.state[o]),
-                o.cdSpell and (" on " .. o.cdSpell) or "", tostring(o.cdPath or "-"), tostring(o.textPath or "-"))
-        else
-            local ids = {}
-            for i, id in ipairs(b.spellIDs or {}) do
-                local sec = C_Secrets and C_Secrets.ShouldSpellAuraBeSecret
-                local ok, s = pcall(sec or function() return "?" end, id)
-                ids[i] = id .. (ok and (issecretvalue and issecretvalue(s) and "(?)" or (s == true and "(secret)" or "")) or "(err)")
-            end
-            extra = "FALLBACK direct lookup=" .. tostring(NS.Auras.state[o]) .. " ids=" .. table.concat(ids, ",")
-        end
-        local g = NS.Group(NS.GroupOf(b))
-        P(("  %s [%s] group=%s %s active=%s %s"):format(tostring(b.name), b.source, g and g.name or "?",
-            b.enabled and "" or "(off)", tostring(o.active == true), extra))
-        if b.id and NS.Catalog and NS.Catalog.DescribeFlags then
-            -- a bar from a Cooldown Manager entry: the game's plain flags for it
-            -- (out of combat; tells whether hasAura can be trusted)
-            local okF, flags = pcall(NS.Catalog.DescribeFlags, b.id)
-            if okF and type(flags) == "string" then P("    entry " .. b.id .. ": " .. flags) end
-        end
-        if b.source == "cooldown" then
-            -- what the swap check sees (Cooldowns.lua); a missing or failing describer is skipped
-            local describe = NS.Cooldowns and NS.Cooldowns.DescribeSwap
-            if type(describe) == "function" then
-                local ok, txt = pcall(describe, o)
-                if ok and type(txt) == "string" and txt ~= "" then P("    swap: " .. txt) end
-            end
-        end
-    end
-end
-
--- appended to /mab debug: the errors kept by NS.Error
-local baseDebug = NS.Debug
-function NS.Debug()
-    baseDebug()
-    NS.Print(NS.GuideDebugLine())
-    if NS.SettingsDebugLine then NS.Print(NS.SettingsDebugLine()) end   -- (T-357) Core/Settings.lua: sets, flushes, ms
-    if #NS.errors == 0 then
-        NS.Print("no errors recorded")
+    local rep = NS.ProbeTool and NS.ProbeTool.Report
+    if rep and rep.Run then
+        rep.Run()
         return
     end
-    NS.Print("errors recorded (count, message):")
-    for _, msg in ipairs(NS.errors) do NS.Print(("  %dx %s"):format(NS.errors[msg].n, msg)) end
+    NS.Print(("errors recorded: %d. The debug report loads out of combat only: open /mab debug out of combat for details."):format(#NS.errors))
+end
+
+-- /mab debug cd (T-553): the short cooldown text readout; the diagnostics part prints it (one line when it is not loaded)
+function NS.DebugCd()
+    local rep = NS.ProbeTool and NS.ProbeTool.Report
+    if rep and rep.RunCd then
+        local ok, err = pcall(rep.RunCd)
+        if not ok then NS.Error("debug cd", err) end
+        return
+    end
+    NS.Print("/mab debug cd loads the diagnostics part out of combat only: type it out of combat once, then it also works in combat.")
 end

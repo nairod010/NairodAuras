@@ -24,6 +24,7 @@
 --              Capture, Commit, CheckSession, FlushNudge, BeginSession, PointXY, RectUI,
 --              EffectiveGroup)
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: SetupWatch.lua") end    -- (T-505) per-file load mark
 
 local U = {}
 NS.Unlock = U

@@ -75,6 +75,12 @@ function PV.New(parent)
         self:PlusLeave()
         self.press = nil
         if self.drag then self:EndDrag(false) else self:Unwatch() end
+        -- (T-442) the sample clocks stop with the panel (they left the shared driver's list only when fed
+        -- idle): the sample keys are cleared so Panel:Step feeds each bar again on the next show
+        for _, o in ipairs(self.bars) do
+            o:StopClock()
+            o.pvCycle, o.pvState, o.pvGoldKey = nil, nil, nil
+        end
     end)
     f:SetScript("OnUpdate", function(_, dt) self:Tick(dt) end)
     return self
@@ -2561,6 +2567,7 @@ local function DoomMode(e)
     local D = NS.DoomWinds
     local ok, g = pcall(function() return D and D.Get and D.Get() end)
     if ok and type(g) == "table" and g.mode == "since" then return "since" end
+    if not D and NS.Resources and NS.Resources.DoomMode then return NS.Resources.DoomMode() end   -- (T-530) file not loaded
     return "deck"
 end
 

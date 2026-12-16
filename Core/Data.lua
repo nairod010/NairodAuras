@@ -13,6 +13,7 @@
 -- like a normal bar: the group stays on the link (it's per spec), everything
 -- else goes to the shared bar.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Core.lua") end    -- (T-505) per-file load marks: each names the file before
 
 local function db() return NS.db end
 
@@ -37,11 +38,92 @@ function NS.SpecReady()
     return type(tag) == "number" and tag % 10 ~= 0
 end
 
+-- (T-492) Is the game's spec data initialized? Blizzard's own spec frame reads nothing before it
+-- (Blizzard_ClassSpecializationsFrame.lua, UpdateSpecFrame / UpdateSpecContents: C_SpecializationInfo.IsInitialized).
+-- At a login's ADDON_LOADED it is not yet, and GetSpecialization may then answer a spec index that is not the
+-- character's (a non-zero one, so SpecReady passes). A client without the function counts as initialized.
+function NS.SpecInitialized()
+    local SI = C_SpecializationInfo
+    if not (SI and SI.IsInitialized) then return true end
+    local ok, v = pcall(SI.IsInitialized)
+    if not ok or (issecretvalue and issecretvalue(v)) then return true end
+    return v ~= false
+end
+
 local function Key(tag)
     if tag == nil then tag = NS.SpecTag() end
     return tostring(tag)
 end
 NS.SpecKey = Key
+
+-- (T-514) The spec key (NS.SpecKey) of this character's last build that ran with the game's spec data
+-- initialized, kept per character in the account table (NS.acct.lastSpec[charKey]: never in a profile, which
+-- characters share). Only a guess for the next login's pre-make (D.PreMake); nothing reads it as the truth.
+function NS.LastSpec()
+    local a = NS.acct
+    local t = type(a) == "table" and a.lastSpec
+    local k = type(t) == "table" and NS.charKey and t[NS.charKey]
+    return type(k) == "string" and k or nil
+end
+
+-- a plain string write into the saved table, out of combat only (a build in combat saves at the next one)
+function NS.SaveLastSpec(key)
+    -- (T-550) the session's own note first, in combat too (Core.lua's logout sweep keeps this spec's list live)
+    if NS.NoteSpecPlayed then NS.NoteSpecPlayed(key) end
+    if InCombatLockdown() or type(key) ~= "string" then return end
+    local a = NS.acct
+    if type(a) ~= "table" or type(a.lastSpec) ~= "table" or not NS.charKey then return end
+    if a.lastSpec[NS.charKey] ~= key then a.lastSpec[NS.charKey] = key end
+end
+
+-- (T-522) The screen scale this character's last initialized build ran under: UIParent's effective scale and the
+-- game's pixel factor (NS.acct.lastScale[charKey] = { ui = , k = }, account level like lastSpec). The game may apply
+-- the UI scale after ADDON_LOADED; the pre-style (Render/Bars.lua D.PreMake) measures its pixels with this guess
+-- instead (NS.SetPredictedScale), so it gives the very numbers the build will. Only a guess: the look key of the
+-- build and D.PreStyleRefresh catch a wrong one.
+function NS.PixelFactor()
+    local k = PixelUtil and PixelUtil.GetPixelToUIUnitFactor and PixelUtil.GetPixelToUIUnitFactor() or 1
+    return k
+end
+
+local function PlainPositive(v)
+    return type(v) == "number" and not (issecretvalue and issecretvalue(v)) and v > 0 and v == v and v < math.huge
+end
+
+function NS.LastScale()
+    local a = NS.acct
+    local t = type(a) == "table" and a.lastScale
+    local e = type(t) == "table" and NS.charKey and t[NS.charKey]
+    if type(e) == "table" and PlainPositive(e.ui) and PlainPositive(e.k) then return e.ui, e.k end
+    return nil
+end
+
+-- plain numbers into the saved table, out of combat only (a build in combat saves at the next one).
+-- Returns the saved ui scale (a plain number) when it stored it, else nil.
+-- (T-566) Called by the session's first initialized build only (Render/Bars.lua): the guess is for the pre-style,
+-- which must match the scale the LOAD build sees. That can differ from the session's later scale: build Z saw 0.64
+-- at the build while 0.5333 (another addon's pixel-perfect scale, set later without a scale event) was what a save
+-- at PEW + 3 s stored, so every load predicted 0.5333 and styled 26 bars again at the build.
+function NS.SaveLastScale()
+    if InCombatLockdown() then return end
+    local a = NS.acct
+    if type(a) ~= "table" or type(a.lastScale) ~= "table" or not NS.charKey then return end
+    local ui, k = UIParent:GetEffectiveScale(), NS.PixelFactor()
+    if not (PlainPositive(ui) and PlainPositive(k)) then return end
+    local e = a.lastScale[NS.charKey]
+    if type(e) ~= "table" then
+        a.lastScale[NS.charKey] = { ui = ui, k = k }
+    elseif e.ui ~= ui or e.k ~= k then
+        e.ui, e.k = ui, k
+    end
+    return ui
+end
+
+-- while set (only during the ADDON_LOADED pre-style), NS.PixelSize answers for this UIParent scale and pixel factor
+local predUI, predK
+function NS.SetPredictedScale(ui, k)
+    if PlainPositive(ui) and PlainPositive(k) then predUI, predK = ui, k else predUI, predK = nil, nil end
+end
 
 function NS.IsCurrentSpec(tag) return Key(tag) == Key() end
 
@@ -118,15 +200,123 @@ local function SetupSpecGroups(spec)
     end
 end
 
+----------------------------------------------------------------------------
+-- (T-535, design T-528 rev. 3 §1 rows 13-15 / 21, §2.1, §4.2, §4.5) Packed spec bar lists.
+-- A spec not played may keep its bars as one string (Core/Pack.lua) in its profile:
+--   p.specs[key]       = { groupOrder = {...} }            the stub: everything but the bars stays live
+--   p.packedSpecs[key] = { s = "MABP1:...", n = #bars, v = profile version[, staged = true] }
+-- An ACTIVE slot (no staged) holds the bars; a STAGED slot is only a write-ahead copy of a still-live list
+-- (the one migration session, step 3) and every reader here ignores it. Readers get the bars through:
+--   UnpackSpec(p, k)   the active slot's string back into p.specs[k].bars (the slot is cleared on success)
+--   NS.PeekSpec(key)   the spec entry, unpacked, or nil: never makes a spec (IsAuraGroup, SetupWatch)
+--   NS.SpecData(tag)   unpacks first, then makes a missing spec as ever
+--   NS.SpecBarCount(key) / NS.SpecHasBars(key)   the bar count without unpacking (D.PreMake, ProfileIsEmpty)
+-- A string that fails to read keeps its slot as it is (never overwritten, never removed), is reported once
+-- (NS.Error) and the spec has no bars this session; that state lives in a local weak table, never in the save.
+-- Nothing in this file packs: the store, the sweeps and the migration are Core/Core.lua's (step 3).
+----------------------------------------------------------------------------
+
+local packState = setmetatable({}, { __mode = "k" })   -- slot -> "bad" (failed to read); bars list -> "standIn"
+
+local function ActiveSlot(p, k)
+    local ps = type(p) == "table" and rawget(p, "packedSpecs")
+    local slot = type(ps) == "table" and rawget(ps, k)
+    if type(slot) == "table" and rawget(slot, "staged") ~= true and type(rawget(slot, "s")) == "string" then
+        return slot, ps
+    end
+    return nil
+end
+
+-- true: nothing packed for k, or unpacked now; false: an unreadable slot (kept as it is)
+local function UnpackSpec(p, k)
+    local slot, ps = ActiveSlot(p, k)
+    if not slot then return true end
+    if packState[slot] == "bad" then return false end
+    local specs = rawget(p, "specs")
+    if type(specs) ~= "table" then
+        specs = {}
+        p.specs = specs
+    end
+    local spec = rawget(specs, k)
+    local live = type(spec) == "table" and rawget(spec, "bars")
+    -- (§4.5) a live non-empty list next to an active slot (an older version built bars in the stub): the live list
+    -- wins and the string is kept aside, never dropped
+    if type(live) == "table" and next(live) ~= nil then
+        local kept = rawget(p, "packedKept")
+        if type(kept) ~= "table" then
+            kept = {}
+            p.packedKept = kept
+        end
+        kept[k] = { s = slot.s, n = slot.n, v = slot.v, at = "conflict" }
+        ps[k] = nil
+        if NS.Print then NS.Print("spec " .. k .. ": bars made by an older version are kept; the packed list before them is set aside (/mab debug).") end
+        return true
+    end
+    local bars, why = NS.Unpack and NS.Unpack(slot.s)
+    if type(bars) ~= "table" then
+        packState[slot] = "bad"
+        NS.Error("unpack", "spec " .. k .. ": " .. tostring(why or "the packer is not loaded") .. " (the packed list is kept)")
+        return false
+    end
+    if type(spec) ~= "table" then
+        spec = {}
+        specs[k] = spec
+    end
+    spec.bars = bars
+    ps[k] = nil
+    return true
+end
+
+function NS.PeekSpec(key)
+    local d = db()
+    if type(d) ~= "table" then return nil end
+    local k = Key(key)
+    UnpackSpec(d, k)
+    local specs = rawget(d, "specs")
+    local spec = type(specs) == "table" and rawget(specs, k)
+    return type(spec) == "table" and spec or nil
+end
+
+-- the bar count of a spec without unpacking it: the live list's, else an active slot's n; nil: no data
+function NS.SpecBarCount(key)
+    local d = db()
+    if type(d) ~= "table" then return nil end
+    local k = Key(key)
+    local specs = rawget(d, "specs")
+    local spec = type(specs) == "table" and rawget(specs, k)
+    local bars = type(spec) == "table" and rawget(spec, "bars")
+    if type(bars) == "table" then return #bars end
+    local slot = ActiveSlot(d, k)
+    local n = slot and rawget(slot, "n")
+    if type(n) == "number" then return n end
+    return nil
+end
+
+function NS.SpecHasBars(key)
+    local n = NS.SpecBarCount(key)
+    return type(n) == "number" and n > 0
+end
+
+-- (T-537) for Core/Core.lua's store: Prepare unpacks every active slot of a profile before a version step, and the
+-- logout sweep asks whether a slot failed to read ("bad") or a bars list stands in for one ("standIn")
+NS.UnpackSpecIn = UnpackSpec
+function NS.PackSpecState(x) return x ~= nil and packState[x] or nil end
+
 function NS.SpecData(tag)
     local d = db()
     local k = Key(tag)
+    local readable = UnpackSpec(d, k)            -- (T-535) a packed list comes back before anything is made
     local spec = d.specs[k]
     if not spec then
         spec = { bars = {} }
         d.specs[k] = spec
     end
-    spec.bars = spec.bars or {}
+    if not spec.bars then
+        spec.bars = {}
+        -- (§4.2) a list that could not be read: this empty one stands in for it this session (step 3's logout keeps
+        -- the slot and never packs over it)
+        if not readable then packState[spec.bars] = "standIn" end
+    end
     if not spec.groupOrder then SetupSpecGroups(spec) end
     return spec
 end
@@ -337,9 +527,11 @@ function NS.TimeFormatter(fmt)
         else
             bps[#bps + 1] = { threshold = 0, step = 1, rounding = R.Up, format = "%.0f" }
         end
-        bps[#bps + 1] = { threshold = 60, format = "%.0f:%02.0f", components = {
+        -- (T-555) the game rounds the TOTAL seconds up, then splits (109.3 s is 110 s, "1:50"): the breakpoint's own
+        -- step / rounding act on the input before the components divide it, which then only split whole seconds
+        bps[#bps + 1] = { threshold = 60, step = 1, rounding = R.Up, format = "%.0f:%02.0f", components = {
             { div = 60, step = 1, rounding = down }, { mod = 60, step = 1, rounding = down } } }
-        bps[#bps + 1] = { threshold = 3600, format = "%.0f:%02.0f:%02.0f", components = {
+        bps[#bps + 1] = { threshold = 3600, step = 1, rounding = R.Up, format = "%.0f:%02.0f:%02.0f", components = {
             { div = 3600, step = 1, rounding = down }, { div = 60, mod = 60, step = 1, rounding = down },
             { mod = 60, step = 1, rounding = down } } }
     end
@@ -352,8 +544,8 @@ end
 function NS.TimeString(fmt, v)
     if fmt == "dec1" or (fmt == "mmss1" and v < 10) then return string.format("%.1f", v) end
     if fmt ~= "mmss" and fmt ~= "mmss1" or v < 60 then return string.format("%.0f", math.ceil(v)) end
-    local t = math.floor(v)
-    if t >= 3600 then
+    local t = math.ceil(v)          -- (T-555) the total seconds round up first, like the game: 109.3 s is "1:50"
+    if v >= 3600 then
         return string.format("%d:%02d:%02d", math.floor(t / 3600), math.floor(t / 60) % 60, t % 60)
     end
     return string.format("%d:%02d", math.floor(t / 60), t % 60)
@@ -361,12 +553,32 @@ end
 
 -- Puts a time on a FontString: plain numbers in Lua, secret ones through the
 -- game's formatter (which takes them), else whole seconds.
+-- (T-518) A plain time is written with SetFormattedText: the FontString formats it, so no Lua string is
+-- made per write. The branches, formats and arguments are NS.TimeString's, one for one (same text):
+--   dec1, or mmss1 under 10 s      "%.1f", v
+--   dec0 / any other format, or mmss / mmss1 under 60 s      "%.0f", math.ceil(v)
+--   mmss / mmss1 from 1 hour       "%d:%02d:%02d", hours, minutes, seconds of math.ceil(v) (T-555: the total rounds up first)
+--   mmss / mmss1 from 1 minute     "%d:%02d", minutes, seconds of math.ceil(v)
+--   (the choice of breakpoint is on the unrounded v: 59.3 s shows "60", 3599.4 s shows "60:00")
+-- NS.TimeString stays for the callers that need the string itself (the preview).
 local issecretTF = issecretvalue or function() return false end
+local mfloor, mceil = math.floor, math.ceil
 function NS.SetTimeText(fs, fmt, v)
     if not issecretTF(v) then
         if type(v) ~= "number" then fs:SetText("") return end
         if v < 0 then v = 0 end
-        fs:SetText(NS.TimeString(fmt, v))
+        if fmt == "dec1" or (fmt == "mmss1" and v < 10) then
+            fs:SetFormattedText("%.1f", v)
+        elseif fmt ~= "mmss" and fmt ~= "mmss1" or v < 60 then
+            fs:SetFormattedText("%.0f", mceil(v))
+        else
+            local t = mceil(v)          -- (T-555) the total seconds round up first (109.3 s: "1:50"), as NS.TimeString
+            if v >= 3600 then
+                fs:SetFormattedText("%d:%02d:%02d", mfloor(t / 3600), mfloor(t / 60) % 60, t % 60)
+            else
+                fs:SetFormattedText("%d:%02d", mfloor(t / 60), t % 60)
+            end
+        end
         return
     end
     -- (T-436) dec1 is the single breakpoint { threshold 0, format "%.1f" } of NS.TimeFormatter, no step: the
@@ -403,10 +615,15 @@ function NS.IsAuraGroup(gid)
     if type(g) ~= "table" then return false end
     if g.cdmList == "buffs" then return true end
     if g.cdmList ~= nil then return false end          -- essential, utility, bars, the extra resources
-    local ok, spec = pcall(NS.SpecData, NS.SpecKey())
-    if not (ok and type(spec) == "table" and type(spec.bars) == "table") then return false end
-    for _, b in ipairs(spec.bars) do
-        if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "selfdebuff") then return true end
+    -- (T-514) the spec is only read, never made: NS.SpecData would create a spec that has no data yet (and claim or
+    -- clone the template groups for it), which a style at a login's ADDON_LOADED must not do. A spec with no data
+    -- has no bars, which is the answer SpecData's empty list gave.
+    -- (T-535) through NS.PeekSpec: a packed list is read back, and still no spec is ever made
+    local spec = NS.PeekSpec(NS.SpecKey())
+    if type(spec) == "table" and type(spec.bars) == "table" then
+        for _, b in ipairs(spec.bars) do
+            if b.group == gid and (b.source == "player" or b.source == "target" or b.source == "selfdebuff") then return true end
+        end
     end
     -- a group showing debuffs on you by kind (NS.Container.SetSelfDebuffs) is one too
     return type(g.selfDebuffs) == "table"
@@ -519,9 +736,45 @@ do
     f:SetScript("OnEvent", function() maxEpoch = maxEpoch + 1 end)
 end
 
+-- (T-507, moved from Features/ResourceChoices.lua, which is in the setup part now: the bars ask it at any time)
+-- The hand-set maximum rules, by the aura's own (first) ID: the maximum the game does not give right. hand: the
+-- number; handIf: a talent (spell ID) that must be taken for it to apply. The resource list's rows
+-- (ResourceChoices.lua) take their hand / handIf from here: one table for both.
+NS.HAND_RULES = {
+    [203981] = { hand = 6 },                     -- Soul Fragments (DEMONHUNTER:2)
+    [192081] = { hand = 8 },                     -- Ironfur (DRUID:3)
+    [54149] = { hand = 2, handIf = 392907 },     -- Infusion of Light (PALADIN:1), with Inflorescence of the Sunwell
+}
+local handLast = {}   -- aura ID -> the last answer given out of combat (false = none)
+
+-- Is this talent taken? NS.Talents.Has (Sources/Talents.lua) reads the active loadout's tree; out of combat
+-- only; an unreadable or failed answer is "not taken" (the same test as ResourceChoices.lua's Known).
+local function HandKnown(id)
+    if not (id and NS.Talents and NS.Talents.Has) or InCombatLockdown() then return false end
+    local ok, k = pcall(NS.Talents.Has, id)
+    return ok and k ~= nil and not (issecretvalue and issecretvalue(k)) and k == true
+end
+
+-- The maximum the list sets for an aura where the game's answer is wrong
+-- (Soul Fragments 6, Ironfur 8, Infusion of Light 2 with its talent 392907), or
+-- nil: no rule, or the rule's talent is not taken now (then the game's answer
+-- counts). Asked by NS.MaxStacks for a bar with cfg.maxRule. Out of combat it is
+-- worked out each time (so a talent change is followed); in combat the last
+-- answer given out of combat is returned and nothing is read. (Also NS.Resources.HandMax, set by
+-- ResourceChoices.lua when the setup part is loaded.)
+function NS.HandMax(auraID)
+    local row = auraID and NS.HAND_RULES[auraID]
+    if not row then return nil end
+    if InCombatLockdown() then return handLast[auraID] or nil end
+    local n = row.hand
+    if row.handIf and not HandKnown(row.handIf) then n = nil end
+    handLast[auraID] = n or false
+    return n
+end
+
 -- cfg.maxRule (nil by default; set by Resources.AddChoice on a bar built from the
 -- resource list): the game's answer is wrong for this aura, so a rule of the
--- resource list may give the number (NS.Resources.HandMax: Soul Fragments 6,
+-- resource list may give the number (NS.HandMax above: Soul Fragments 6,
 -- Ironfur 8, Infusion of Light 2 with its talent). It is asked each time, so it
 -- follows a talent change, and it comes after a number the player set by hand
 -- (cfg.maxStacks) and before the game's answer. No rule answer = the game's answer.
@@ -560,9 +813,8 @@ function NS.MaxStacks(cfg)
     end
     local n = tonumber(cfg.maxStacks)
     if not (n and n > 0) and cfg.maxRule then
-        local R = NS.Resources
         local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
-        local ok, h = pcall(function() return R and R.HandMax and R.HandMax(id) end)
+        local ok, h = pcall(NS.HandMax, id)      -- (T-507: in the core, was Resources.HandMax)
         if ok and type(h) == "number" and h > 0 then return math.max(1, math.min(20, math.floor(h))) end
     end
     if not (n and n > 0) then
@@ -595,6 +847,14 @@ function NS.PixelSize(f)
     local k = PixelUtil and PixelUtil.GetPixelToUIUnitFactor and PixelUtil.GetPixelToUIUnitFactor() or 1
     local s = f and f:GetEffectiveScale() or 1
     if not s or s <= 0 then s = 1 end
+    -- (T-522) a predicted screen scale (the pre-style at ADDON_LOADED): the frame keeps its own ratio to UIParent
+    if predUI then
+        k = predK
+        if f then
+            local u = UIParent:GetEffectiveScale()
+            if u and u > 0 then s = s / u * predUI end
+        end
+    end
     return k / s
 end
 

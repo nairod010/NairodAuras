@@ -26,6 +26,9 @@
 --
 -- (T-339) Split from UI/Profiles.lua: this file fills NS.Profiles; UI/Profiles.lua adds P.Toggle.
 -- An import tells the options window through NS.Fire("profileChanged").
+-- (T-507) In the setup part (#@module Setup: My_Aura_Bars_Setup, LoadOnDemand): only the options window exports
+-- and imports, and NS.EnsureOptions loads this part first. UI/Styles.lua reads P.LOOK_KEYS with its own copy as
+-- the fallback.
 local ADDON, NS = ...
 
 local P = {}
@@ -110,8 +113,17 @@ function P.BuildClass(withLooks)
 end
 
 -- the whole active profile (every class in it)
+-- (T-538) through NS.ProfileSnapshot: spec lists kept packed are read into the copy and no packed key is written
+-- (an export is always the plain form, which any version can import). A list that can't be read stops the export
+-- (a profile string missing bars would pass for a whole one): nil, why.
 function P.BuildProfile()
-    local data = NS.CopyTable(NS.db)
+    local data, lost = NS.ProfileSnapshot()
+    if type(data) ~= "table" then return nil, "the profile could not be read" end
+    if type(lost) == "number" and lost > 0 then
+        local why = lost .. " spec list(s) of this profile could not be read; nothing was exported (/mab debug)"
+        NS.Print(why)
+        return nil, why
+    end
     data.locked = nil
     return { addon = "MyAuraBars", v = DATA_V, kind = "profile", name = NS.ProfileName(), data = data }
 end
@@ -484,6 +496,12 @@ function P.Import(t, opts)
         return true, ("Style \"%s\" saved%s."):format(name, opts.default and " and used for new groups" or "")
     end
     local target = opts.target
+    -- (T-543) a whole profile is read into its plain form first (packed spec lists unpacked): one that can't be read
+    -- is refused before anything is made or changed
+    if t.kind == "profile" and target ~= "add" then
+        local plain, why = NS.PlainProfileCopy(t.data)
+        if not plain then return false, why end
+    end
     if target == "new" then
         local name = opts.name and opts.name:match("^%s*(.-)%s*$") or ""
         if name == "" then return false, "Give the new profile a name." end
@@ -492,7 +510,8 @@ function P.Import(t, opts)
     end
     if t.kind == "profile" then
         if target == "add" then return false, "A whole profile can go into a new profile or replace this one." end
-        NS.ReplaceProfile(t.data)
+        local ok, why = NS.ReplaceProfile(t.data)
+        if not ok then return false, why or "The profile couldn't be replaced." end
         return true, ("Profile \"%s\" now holds the imported profile."):format(NS.ProfileName())
     end
     local mode = (target == "add") and "add" or "replace"

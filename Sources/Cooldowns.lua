@@ -11,11 +11,16 @@
 --   * C_Spell.GetSpellCooldownDuration / GetSpellChargeDuration: duration
 --     objects (AllowedWhenTainted) that a StatusBar runs by itself
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Auras.lua + Ants.xml + Container.lua") end    -- (T-505) per-file load mark
 
 local C = {}
 NS.Cooldowns = C
 
 local issecret = issecretvalue or function() return false end
+-- (T-459) the built-ins the pass uses, as upvalues (a global lookup each time otherwise). C_Spell is the
+-- table itself, not its functions: a hook another addon puts on a field is still seen.
+local pcall, ipairs, type, wipe, GetTime = pcall, ipairs, type, wipe, GetTime
+local C_Spell = C_Spell
 
 C.bars = {}
 
@@ -26,15 +31,24 @@ C.bars = {}
 local index = {}            -- [spellID] = { bar, ... } (the lists are kept and refilled)
 local stale = true          -- the index is not what the bars are now
 local gen = 0               -- one number per Reindex: a bar's cdGen says which index it is in
+-- (T-509 A1) a Reindex marked a bar (cdWant) that no pass has read yet: it is not in the short list of an ids pass,
+-- so the passes that walk every bar run until one has read it
+local strayWant = false
 
+local SyncEvents     -- (T-452) defined with the event frame below
 function C.Clear()
     wipe(C.bars)
     for _, l in pairs(index) do wipe(l) end
     stale = true
+    SyncEvents()
 end
 function C.Add(bar)
+    -- (T-563) a pooled bar rebound to another spell starts the fight recorder's counts again: the next Rec takes a fresh
+    -- baseline (the render counters are read as differences)
+    if bar.rc then bar.rc.fight = nil end
     C.bars[#C.bars + 1] = bar
     stale = true
+    SyncEvents()
 end
 
 -- the spell whose cooldown a bar follows: the ability, not its aura
@@ -159,12 +173,63 @@ local function CooldownOf(id)
     return m or nil
 end
 
+-- (T-445) GetSpellCharges answers nil for a spell without charges, and the same spell is asked by every
+-- read of every bar (and again by a swap test). Two savings, neither changes an answer:
+--   * a spell that answered "no charges" with a plain answer (nil, or a plain maxCharges of 1 or less) is
+--     remembered with the index generation (noChg[id] = gen) and not asked again until the next Reindex
+--     (spells, talents and spec changes make one) or a SPELL_UPDATE_CHARGES event (C.Flush clears it);
+--   * inside one UpdateAll pass a charge spell's table is asked once (chMemo), as cdMemo does for the
+--     cooldown table.
+-- An error or a secret answer is never remembered as "no charges". The counters in `prof` count real calls.
+local noChg = {}
+local chMemo = {}
+
+local function ChargesOf(id)
+    if noChg[id] == gen then return nil end
+    if inPass then
+        local m = chMemo[id]
+        if m ~= nil then return m or nil end
+    end
+    local p = prof
+    local t0 = p and dps()
+    local ok, c = pcall(C_Spell.GetSpellCharges, id)
+    if p then
+        p.reads = p.reads + (dps() - t0)
+        p.nreads = p.nreads + 1
+    end
+    if not ok then return nil end
+    if not issecret(c) then
+        local none = c == nil
+        if not none and type(c) == "table" then
+            local m = c.maxCharges
+            none = not issecret(m) and type(m) == "number" and m <= 1
+        end
+        if none then
+            noChg[id] = gen
+            return c
+        end
+    end
+    if inPass then chMemo[id] = c or false end
+    return c
+end
+
 -- A readable table's NeverSecret field (nil when the table can't be read).
 local function Flag(t, key)
-    if t == nil or issecret(t) or type(t) ~= "table" then return nil end
+    if issecret(t) or t == nil or type(t) ~= "table" then return nil end
     local v = t[key]
     if issecret(v) then return nil end
     return v
+end
+
+-- (T-459) a cooldown table's two plain flags in one call: the table is tested once, then each value. The same
+-- answers as Flag(info, "isActive"), Flag(info, "isOnGCD"): nil, nil for a table that can't be read, nil for a
+-- value that is secret.
+local function CdFlags(t)
+    if issecret(t) or t == nil or type(t) ~= "table" then return nil, nil end
+    local a, g = t.isActive, t.isOnGCD
+    if issecret(a) then a = nil end
+    if issecret(g) then g = nil end
+    return a, g
 end
 
 -- Asks the game (one pcall, plain number) which spell stands in for the bar's now and keeps it with
@@ -190,7 +255,7 @@ local function Reindex()
     for _, l in pairs(index) do wipe(l) end
     for _, bar in ipairs(C.bars) do
         if bar.cfg then
-            if RefreshBar(bar) then bar.cdWant = true end
+            if RefreshBar(bar) then bar.cdWant = true strayWant = true end
             for _, id in ipairs(bar.cdList) do
                 local l = index[id]
                 if not l then l = {} index[id] = l end
@@ -208,21 +273,107 @@ end
 -- The memory is in bar.cdSigState ("cd" | "ready"), cdSigId, cdSigStart, cdSigLen, cdSigCfg,
 -- cdSigSwap; bar.cdEnd is the plain end time of a running cooldown (the sweep's schedule).
 local soft = false
+-- (T-465 P-B) why the pass that is running was made, for /mab perf's count of secret feeds by pass: "forced" (a
+-- direct C.UpdateAll() or UpdateBar), "ids", "uncertain", "charges", "override", "follow", "sweep", "safety". Set by
+-- the caller before UpdateAll (C.Flush, C.Sweep), put back to "forced" when the pass ends. A plain string.
+local passWhy = "forced"
+-- (T-544) A running cooldown is fed again on a timer and after every uncertain event, whatever its plain numbers say.
+-- Why: the text is drawn by the game from the duration object the bar was last fed (the Cooldown widget or the text
+-- binding of Render/Bars.lua; T-551: real left ÷ modRate, never BaseTime). An
+-- object is a snapshot; when the cooldown's rate or length changes in the game with no event that names this spell (a
+-- haste / rate effect starting, a reduction by another spell), the plain start / length / rate compared by the soft
+-- memory and SameFeed may not show it, so the bar kept counting the old object (2-7 s above the action button). REFEED
+-- is the longest a running bar goes without a fresh object (a bar fed in the last REFEED s, a secret one in combat is
+-- fed every sweep, is left alone). forceRun: the pass that is running feeds the running bars it reads (the follow-up).
+local REFEED = 2
+local forceRun = false
+-- (T-548) The fight recorder: while the player is in combat every cooldown feed adds to plain counters on the bar
+-- (bar.rc, one small table per bar made once and reused), so /mab debug can say after a fight what each bar was fed
+-- and by which pass, with no /mab debug typed mid-fight. Nothing here reads a game value: counts, our own pass
+-- names, GetTime, the spell id from our own list (a plain number) and a flag "the duration object came back at all"
+-- (issecret first, as FeedCooldown tests it). F.n = the fight's number, F.start / F.stop = GetTime of
+-- PLAYER_REGEN_DISABLED / ENABLED (F.stop is nil while the fight runs).
+local F = { n = 0, on = false, start = nil, stop = nil }
+C.fight = F
+local function Rec(bar, id, path, dur)
+    local r = bar.rc
+    if not r then
+        r = { by = {} }
+        bar.rc = r
+    end
+    local by = r.by
+    if r.fight ~= F.n then
+        -- the first feed of this fight: counters start again; the bar's own render counters (Render/Bars.lua) are
+        -- read as a difference, so their values now are the start
+        r.fight, r.feeds, r.nodur, r.idChg, r.id = F.n, 0, 0, 0, nil
+        for k in pairs(by) do by[k] = nil end
+        r.bind0, r.mode0, r.path0 = bar.bindN or 0, bar.modeChg or 0, bar.pathChg or 0
+        r.bindE, r.modeE, r.pathE = nil, nil, nil
+        r.first = GetTime()
+    end
+    r.feeds = r.feeds + 1
+    local w = passWhy
+    by[w] = (by[w] or 0) + 1
+    if not (issecret(dur) or dur ~= nil) then r.nodur = r.nodur + 1 end
+    if r.id ~= id then r.idChg, r.id = r.idChg + 1, id end
+    r.path, r.at = path, GetTime()
+end
+-- (T-468) the event that started the pass, for /mab perf's worst pass: evLast / evN are the last event name and the
+-- number of events since the last flush (set in C.OnEvent while prof is set); C.Flush hands them to the pass as
+-- passEv / passEvN, which UpdateAll reads and clears. Plain strings and numbers only.
+local evLast, evN = nil, 0
+local passEv, passEvN = nil, 0
+-- (T-490 S0.5) what scheduled the follow-up pass that is running ("unnamed" | "secret" | "plain" | "cat0" | "unknown", our
+-- own strings; set by C.Sweep, nil for any other pass), and the keys of its changed / unchanged counters in prof.fu
+local passFuCause = nil
+local FU_KEYS = { unnamed = { "unnamedY", "unnamedN" }, secret = { "secretY", "secretN" }, plain = { "plainY", "plainN" },
+    cat0 = { "cat0Y", "cat0N" }, unknown = { "unknownY", "unknownN" } }
+-- a secret feed, counted for the window (prof only; the keys are the fixed strings above, set in Debug/Probe.lua)
+local function CountSecretFeed(p)
+    local sf = p.sf
+    local n = sf and sf[passWhy]
+    if n then sf[passWhy] = n + 1 end
+end
 
-local function PlainNum(v) return not issecret(v) and type(v) == "number" end
+-- (T-459) PlainNum and SwapKey were helper functions; both are inline now (see Check and UpdateBar). The
+-- swap key is the swapped / replaced flags as one number: (swapped and 2 or 0) + (replaced and 1 or 0), a
+-- change of either must feed the bar again.
 
--- the swapped / replaced flags as one number: a change of either must feed the bar again
-local function SwapKey(bar)
-    return (bar.swapped and 2 or 0) + (bar.replaced and 1 or 0)
+-- (T-456) A plain re-feed of exactly what the bar was last fed is skipped. bar.cdFedId / cdFedStart / cdFedLen
+-- are the spell and the plain start and length of the last real FeedCooldown from here (nil after a secret or
+-- a missing one, and after a forced pass). The bar must still be in the state that feed left it in, the same
+-- test Bar:FeedCooldown makes to take its short way: cdOn (the path it set; FeedIdle, FeedReady, FeedRange,
+-- FeedValue, StopClock, a restyle and Release all clear it), active, grey and the swapped flag. Exact ==
+-- on numbers that issecret said are plain (the caller checks), no tolerance: a moved start or length feeds.
+-- What a feed does besides (the bar's timer, clock and swipe) would be rewritten with the same numbers.
+-- (T-480) The cooldown rate (modRate, chargeModRate) rides along: `rate` is a plain number or nil (the caller checked
+-- issecret; a secret rate makes the feed "not plain", as a secret start does), kept in bar.cdFedRate / cdSigRate. A
+-- changed plain rate feeds again.
+local function SameFeed(bar, id, st, ln, rate)
+    local on = bar.cdOn
+    return on ~= nil and on == bar.cdPath and bar.cdFedId == id and bar.cdFedStart == st and bar.cdFedLen == ln
+        and bar.cdFedRate == rate
+        and bar.active == true and bar.cdGrey == true and bar.cdOnSwap == (bar.swapped == true)
+end
+
+-- remembers a real feed (call it right after bar:FeedCooldown; `plain`: start, length and rate are plain)
+local function NoteFeed(bar, id, st, ln, plain, rate)
+    if plain then
+        bar.cdFedId, bar.cdFedStart, bar.cdFedLen, bar.cdFedRate = id, st, ln, rate
+    else
+        bar.cdFedId = nil
+    end
 end
 
 -- One spell: "cooldown" (already fed to the bar, unless `test`) | "ready" |
 -- nil (the game won't say). With test = true nothing is fed: a read-only look.
-local function Check(bar, id, test)
+-- swapKey (T-459): SwapKey(bar), worked out once by UpdateBar after bar.swapped / bar.replaced are set
+-- (nil for a test look, which feeds nothing).
+local function Check(bar, id, test, swapKey)
     local S = C_Spell
 
     -- charge spells: the next charge's recharge, and the count
-    local charges = Call(S.GetSpellCharges, id)
+    local charges = ChargesOf(id)
     local maxCharges = Flag(charges, "maxCharges")
     if type(maxCharges) == "number" and maxCharges > 1 then
         if not test then
@@ -238,17 +389,26 @@ local function Check(bar, id, test)
         end
         if Flag(charges, "isActive") == true then
             if not test then
-                local dur = Call(S.GetSpellChargeDuration, id)
+                local cst, cln = charges.cooldownStartTime, charges.cooldownDuration
+                -- (T-480) the recharge's rate, raw to the bar; plain (a number or nil) only when issecret says so
+                local crate = charges.chargeModRate
+                local cplain = not issecret(cst) and not issecret(cln) and not issecret(crate)
+                    and type(cst) == "number" and type(cln) == "number"
                 local p = prof
-                local t0 = p and dps()
-                bar:FeedCooldown(dur, charges.cooldownStartTime, charges.cooldownDuration)
-                if p then
-                    p.feeds = p.feeds + (dps() - t0)
-                    if PlainNum(charges.cooldownStartTime) and PlainNum(charges.cooldownDuration) then
-                        p.fplain = p.fplain + 1
-                    else
-                        p.fsecret = p.fsecret + 1
+                if cplain and SameFeed(bar, id, cst, cln, crate) then
+                    -- (T-456) the same recharge, already running on the bar: nothing to feed
+                    if p then p.fskip = p.fskip + 1 end
+                else
+                    local dur = Call(S.GetSpellChargeDuration, id)
+                    local t0 = p and dps()
+                    bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy       -- (T-544) when / why, for /mab debug and the refeed
+                    bar:FeedCooldown(dur, cst, cln, crate)
+                    if F.on then Rec(bar, id, "charge", dur) end            -- (T-548) the fight recorder
+                    if p then
+                        p.feeds = p.feeds + (dps() - t0)
+                        if cplain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
                     end
+                    NoteFeed(bar, id, cst, cln, cplain, crate)
                 end
             end
             return "cooldown"
@@ -258,30 +418,42 @@ local function Check(bar, id, test)
 
     -- plain cooldowns: on cooldown unless it's only the global cooldown
     local info = CooldownOf(id)
-    local active, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
+    local active, onGCD = CdFlags(info)
     if active == nil then return nil end
     if active == true and onGCD ~= true then
         if not test then
             local st, ln = info.startTime, info.duration
-            local plain = PlainNum(st) and PlainNum(ln)
+            -- (T-459) PlainNum(st) and PlainNum(ln), inline: both checked for secrecy before either type test
+            -- (T-480) the cooldown's rate, raw to the bar; "plain" also needs it to be a number or nil (issecret first)
+            local rate = info.modRate
+            local plain = not issecret(st) and not issecret(ln) and not issecret(rate)
+                and type(st) == "number" and type(ln) == "number"
             if soft and plain and bar.cdSigState == "cd" and bar.cdSigId == id and bar.cdSigStart == st
-                and bar.cdSigLen == ln and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == SwapKey(bar) then
+                and bar.cdSigLen == ln and bar.cdSigRate == rate and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == swapKey then
                 -- the same cooldown, already running on the bar
+            elseif plain and SameFeed(bar, id, st, ln, rate) then
+                -- (T-456) the same spell, start and length as the last feed, and the bar still in that state
+                -- (what the soft memory above cannot say when it was cleared: a charge spell, a forced pass)
+                local p = prof
+                if p then p.fskip = p.fskip + 1 end
             else
                 local dur = Call(S.GetSpellCooldownDuration, id, true)
                 local p = prof
                 local t0 = p and dps()
-                bar:FeedCooldown(dur, st, ln)
+                bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy           -- (T-544) when / why, for /mab debug and the refeed
+                bar:FeedCooldown(dur, st, ln, rate)
+                if F.on then Rec(bar, id, plain and "plain" or "secret", dur) end    -- (T-548) the fight recorder
                 if p then
                     p.feeds = p.feeds + (dps() - t0)
-                    if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 end
+                    if plain then p.fplain = p.fplain + 1 else p.fsecret = p.fsecret + 1 CountSecretFeed(p) end
                 end
                 if plain then
                     bar.cdSigState, bar.cdSigId, bar.cdSigStart, bar.cdSigLen = "cd", id, st, ln
-                    bar.cdSigCfg, bar.cdSigSwap = bar.cfg, SwapKey(bar)
+                    bar.cdSigCfg, bar.cdSigSwap, bar.cdSigRate = bar.cfg, swapKey, rate
                 else
                     bar.cdSigState = nil
                 end
+                NoteFeed(bar, id, st, ln, plain, rate)
             end
             bar.cdEnd = plain and (st + ln) or nil
         end
@@ -304,7 +476,9 @@ local function Swapped(bar, base, o)
     if not o then return false end
     if Check(bar, o, true) ~= "ready" then return false end
     if Check(bar, base, true) ~= "cooldown" then return false end
-    for _, id in ipairs(cfg.cdIDs or EMPTY) do
+    local extra = cfg.cdIDs or EMPTY
+    for i = 1, #extra do
+        local id = extra[i]
         if type(id) == "number" and id ~= o and id ~= base and Check(bar, id, true) == "cooldown" then
             return false
         end
@@ -329,7 +503,7 @@ end
 -- Returns "cooldown" | "ready" | nil (not a charge spell / unanswered).
 local function FeedChargeBar(bar, id)
     local S = C_Spell
-    local charges = Call(S.GetSpellCharges, id)
+    local charges = ChargesOf(id)
     local maxC = Flag(charges, "maxCharges")
     if type(maxC) ~= "number" or maxC < 2 then
         -- no charges (the talent that gave the extra one is gone, or the game says
@@ -337,7 +511,7 @@ local function FeedChargeBar(bar, id)
         -- Ready or only the GCD: full; on cooldown: empty and the segment recharges
         -- through the cooldown's duration object (never read). The number follows.
         local info = CooldownOf(id)
-        local cdOn, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
+        local cdOn, onGCD = CdFlags(info)
         if cdOn == nil then return nil end
         local one, dur = 1, nil
         if cdOn == true and onGCD ~= true then
@@ -360,7 +534,7 @@ local function FeedChargeBar(bar, id)
         full = maxC
     elseif active == true then
         local info = CooldownOf(id)
-        local cdOn, onGCD = Flag(info, "isActive"), Flag(info, "isOnGCD")
+        local cdOn, onGCD = CdFlags(info)
         if cdOn == true and onGCD ~= true then
             full = 0
         elseif maxC == 2 then
@@ -393,8 +567,8 @@ function C.UpdateBar(bar)
     if bar.cfg and bar.cfg.charges and bar.charges then
         bar.cdCharges = true
         bar.cdSigState = nil
-        for _, id in ipairs(list) do
-            local res = FeedChargeBar(bar, id)
+        for i = 1, #list do
+            local res = FeedChargeBar(bar, list[i])
             if res then return res end
         end
         return nil
@@ -406,9 +580,25 @@ function C.UpdateBar(bar)
     -- replaced: the game shows a replacement, whatever its cooldown (the glow
     -- that waits for it); swapped: the replacement is ready as well
     bar.replaced = o ~= nil
-    local okS, sw = pcall(Swapped, bar, base, o)
+    -- (T-459) a bar with no override is never swapped (Swapped's first test): no pcall for it. The flags are
+    -- set before anything is fed (Bar:ApplyGrey and SameFeed read them).
+    local okS, sw = true, false
+    if o then
+        local p = prof
+        if p then
+            -- (M1) override bars read, and the time of the swap test without the game reads inside it
+            local t0, r0 = dps(), p.reads
+            okS, sw = pcall(Swapped, bar, base, o)
+            p.swap = p.swap + (dps() - t0) - (p.reads - r0)
+            p.nov = p.nov + 1
+        else
+            okS, sw = pcall(Swapped, bar, base, o)
+        end
+    end
     bar.swapped = okS and sw == true
     if not okS then NS.Error("cooldown swap " .. tostring(base), sw) end
+    -- (T-459) SwapKey once for this read: the soft memory and the ready test compare it
+    local swapKey = (bar.swapped and 2 or 0) + (bar.replaced and 1 or 0)
     -- the gate of a swap-only glow (Container.lua) follows at once
     if bar.swapGate and NS.Containers and NS.Containers.GateBar then
         local p = prof
@@ -417,8 +607,9 @@ function C.UpdateBar(bar)
         if p then p.feeds = p.feeds + (dps() - t0) end
     end
     local answered = false
-    for _, id in ipairs(list) do
-        local res = Check(bar, id)
+    for i = 1, #list do
+        local id = list[i]
+        local res = Check(bar, id, nil, swapKey)
         if res == "cooldown" then
             bar.cdSpell = id
             return "cooldown"
@@ -427,68 +618,22 @@ function C.UpdateBar(bar)
     end
     if not answered then return nil end
     bar.cdSpell = nil
+    bar.cdFeedAt, bar.cdFeedWhy = nil, nil      -- (T-563) not running: the refeed's "fed lately" stamp and its pass end with the cooldown
     -- ready again after ready (a global cooldown came and went): nothing to feed
-    if not (soft and bar.cdSigState == "ready" and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == SwapKey(bar)) then
+    if not (soft and bar.cdSigState == "ready" and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == swapKey) then
         local p = prof
         local t0 = p and dps()
         bar:FeedReady()
-        if p then p.feeds = p.feeds + (dps() - t0) end
-        bar.cdSigState, bar.cdSigCfg, bar.cdSigSwap = "ready", bar.cfg, SwapKey(bar)
+        if p then p.feeds = p.feeds + (dps() - t0) p.fready = p.fready + 1 end
+        bar.cdSigState, bar.cdSigCfg, bar.cdSigSwap = "ready", bar.cfg, swapKey
     end
     return "ready"
 end
 
--- /mab debug: one plain line that tells apart how the game swaps the icon (an
--- override spell the game reports by default / only when known, or only the
--- icon changing). Secret values print as "secret", nothing is compared.
-local function Plain(v)
-    if issecret(v) then return "secret" end
-    return tostring(v)
-end
-local function Field(t, key)
-    if t == nil then return "nil" end
-    if issecret(t) then return "secret" end
-    if type(t) ~= "table" then return "?" end
-    return Plain(t[key])
-end
-local function Probe(fn, ...)
-    local ok, v = pcall(fn, ...)
-    if not ok then return "err" end
-    return Plain(v)
-end
-function C.DescribeSwap(bar)
-    local ok, text = pcall(function()
-        local S = C_Spell
-        local base = C.SpellOf(bar.cfg)
-        if not base then return "swap: no spell" end
-        local parts = { "swap " .. Plain(base) }
-        local ov = S.GetOverrideSpell and Probe(S.GetOverrideSpell, base) or "?"
-        local ovAll = S.GetOverrideSpell and Probe(S.GetOverrideSpell, base, 0, false) or "?"
-        parts[#parts + 1] = "override=" .. ov .. " (onlyKnown=false: " .. ovAll .. ")"
-        local function Cd(label, id)
-            local okC, info = pcall(S.GetSpellCooldown, id)
-            if not okC then info = nil end
-            parts[#parts + 1] = ("%s isActive=%s isOnGCD=%s"):format(label, Field(info, "isActive"), Field(info, "isOnGCD"))
-        end
-        Cd("base", base)
-        local o = S.GetOverrideSpell and select(2, pcall(S.GetOverrideSpell, base))
-        if type(o) == "number" and not issecret(o) and o ~= base then Cd("override", o) end
-        local okT, icon, orig, cond = pcall(S.GetSpellTexture, base)
-        if okT then
-            parts[#parts + 1] = ("texture=%s original=%s conditional=%s"):format(Plain(icon), Plain(orig), Plain(cond))
-        else
-            parts[#parts + 1] = "texture=err"
-        end
-        parts[#parts + 1] = "iconSpell=" .. Plain(C.IconSpell(bar.cfg)) .. " (remembered " .. Plain(C.iconSpell[bar.cfg]) .. ")"
-        parts[#parts + 1] = "swapped=" .. Plain(bar.swapped)
-        parts[#parts + 1] = "replaced=" .. Plain(bar.replaced)
-        parts[#parts + 1] = "gate=" .. (NS.Containers and NS.Containers.DescribeGate and NS.Containers.DescribeGate(bar) or "none")
-        return table.concat(parts, ", ")
-    end)
-    return ok and text or ("swap: error " .. tostring(text))
-end
+-- (T-534) /mab debug's DescribeSwap and the cooldown answers lines moved to the diagnostics part (Debug/Report.lua).
 
 C.state = setmetatable({}, { __mode = "k" })
+local state = C.state       -- (T-459) the same table (made once, never replaced): one field lookup less per use
 
 -- passes counted for /mab perf (Debug/Probe.lua): a plain counter, since login
 C.updates, C.updatesSince = 0, GetTime()
@@ -504,7 +649,7 @@ local selRunning, selCharges, selWide = false, false, false
 
 local function Wants(bar)
     if bar.cdWant then return true end
-    local st = C.state[bar]
+    local st = state[bar]
     -- a bar the game has not answered yet: only the passes that look wide ask for it
     if st == nil then return selWide end
     if selRunning and (st == "cooldown" or bar.swapGate) then return true end
@@ -531,7 +676,7 @@ local uncertainAt = 0       -- GetTime of the flush that last saw an uncertain e
 
 local function FollowWants(bar, now)
     if bar.cdWant then return true end
-    local running = C.state[bar] == "cooldown"
+    local running = state[bar] == "cooldown"
     -- a plain end that has come is read at once (what the sweep's Due does), whatever RUN_GAP says and
     -- even when the uncertain pass read the bar a moment ago (T-434); cdEnd is a plain number by
     -- construction (nil for a secret cooldown)
@@ -545,13 +690,30 @@ local function FollowWants(bar, now)
     return true
 end
 
--- the bars the spells in `ids` (a set { [spellID] = true }) stand for, marked for the next pass
+-- the bars the spells in `ids` (a set { [spellID] = true }) stand for, marked for the next pass.
+-- (T-509 A1) They are also listed once each in `marked` (bar.cdMk says it is there), so an event that names only
+-- spells (an ids pass) walks this short list instead of every bar twice (Flush's look for work, UpdateAll's loop).
+local marked = {}
 local function MarkIds(ids)
     for id in pairs(ids) do
         local l = index[id]
         if l then
-            for i = 1, #l do l[i].cdWant = true end
+            for i = 1, #l do
+                local bar = l[i]
+                bar.cdWant = true
+                if not bar.cdMk then
+                    bar.cdMk = true
+                    marked[#marked + 1] = bar
+                end
+            end
         end
+    end
+end
+-- (T-509 A1) the list is emptied after the pass; the flag goes with it
+local function ClearMarked()
+    for i = 1, #marked do
+        marked[i].cdMk = nil
+        marked[i] = nil
     end
 end
 
@@ -560,7 +722,7 @@ end
 -- swap-only glow is looked at every sweep, as before.
 local function Due(bar, now)
     if bar.swapGate then return true end
-    if C.state[bar] ~= "cooldown" then return false end
+    if state[bar] ~= "cooldown" then return false end
     local e = bar.cdEnd
     return e == nil or now >= e
 end
@@ -577,47 +739,135 @@ local ArmSweep
 --   UpdateAll("follow")  (T-431) the follow-up after an uncertain event: FollowWants picks the bars, soft
 -- C.updates counts every pass that ran. The index is made again first when it is stale (and for
 -- the forced pass: the callers that rebuild bars).
-function C.UpdateAll(mode, selective)
+function C.UpdateAll(mode, selective, list)
     C.updates = C.updates + 1
     local p = prof
     local tStart = p and dps()
+    -- (T-468) the worst single pass of a /mab perf window: the counters at the start, so the end can say what this
+    -- pass alone spent (plain numbers), the longest single bar read, and the heap at the start
+    local b0, r0, nr0, f0, sw0, nv0, fp0, fs0, kb0, rx0
+    local longMs, longBar, longRes = 0, nil, nil
+    local sch, fr0 = 0, 0       -- (T-490 S0.5) bars whose state changed in this pass; the ready feeds at its start
+    if p then
+        fr0 = p.fready
+        b0, r0, nr0, f0, sw0, nv0, fp0, fs0 = p.bars, p.reads, p.nreads, p.feeds, p.swap, p.nov, p.fplain, p.fsecret
+        kb0 = collectgarbage("count")
+    end
     if stale or mode == nil then
         Reindex()
-        if p then p.reindex = p.reindex + (dps() - tStart) end
+        if p then rx0 = dps() - tStart p.reindex = p.reindex + rx0 end
     end
     soft = mode ~= nil
-    local now = mode == "sweep" and GetTime() or nil
-    wipe(cdMemo)
+    -- (T-459) the memos are emptied at the end of every pass; only a pass that was cut short by an error
+    -- (inPass still true) leaves them full, so only then are they emptied here
+    if inPass then
+        wipe(cdMemo)
+        wipe(chMemo)
+    end
     inPass = true
     local need = false      -- (T-427) a bar is left on cooldown or swap-gated: the sweep must run
-    local tNow = GetTime()  -- (T-431) when each bar read in this pass was read (bar.cdReadAt)
-    for _, bar in ipairs(C.bars) do
-        if mode == nil then bar.cdSigState = nil end
+    local tNow = GetTime()  -- (T-431) when each bar read in this pass was read (bar.cdReadAt); (T-459) also the sweep's `now`
+    -- (T-459) which bars the pass reads, decided once: 0 every bar, 1 the due ones (sweep), 2 the follow-up's
+    -- (FollowWants), 3 the ones Wants picks. A marked bar (cdWant) is read in 2 and 3 without the call.
+    local kind = 0
+    if mode == "sweep" then kind = 1
+    elseif mode == "follow" then kind = 2
+    elseif mode == "refeed" then kind = 4      -- (T-544) the running bars not fed for REFEED s
+    elseif selective then kind = 3 end
+    -- (T-509 A1) `list`: the bars an ids event marked (kind 3 only); every one of them is read, nothing else is looked at
+    local bars = list or C.bars
+    for i = 1, #bars do
+        local bar = bars[i]
+        if not bar then break end
+        if mode == nil then bar.cdSigState, bar.cdFedId = nil, nil end     -- (T-456) a forced pass feeds every bar
         local skip = false
-        if now then skip = not Due(bar, now)
-        elseif mode == "follow" then skip = not FollowWants(bar, tNow)
-        elseif selective then skip = not Wants(bar) end
+        if kind ~= 0 then
+            if kind == 1 then skip = not Due(bar, tNow)
+            elseif bar.cdWant then skip = false
+            elseif kind == 2 then skip = not FollowWants(bar, tNow)
+            elseif kind == 4 then
+                -- our own clock only (bar.cdFeedAt is a GetTime of ours): a running bar fed lately is left alone
+                local fa = bar.cdFeedAt
+                skip = state[bar] ~= "cooldown" or (fa ~= nil and tNow - fa < REFEED)
+            else skip = not Wants(bar) end
+        end
         if not skip then
+            -- (T-544) a running bar read by a refeed / forced pass is fed again whatever its plain numbers say
+            if (kind == 4 or forceRun) and state[bar] == "cooldown" then bar.cdSigState, bar.cdFedId = nil, nil end
             bar.cdWant = nil
             bar.cdReadAt = tNow
             if p then p.bars = p.bars + 1 end
-            local ok, res = pcall(C.UpdateBar, bar)
-            if ok then
-                if res then C.state[bar] = res end
+            local ok, res
+            local prev = p and state[bar]       -- (T-490 S0.5) a state change is a change
+            if p then
+                -- (M1) the whole of the bar's read, for the split of the pass's rest
+                local t0 = dps()
+                ok, res = pcall(C.UpdateBar, bar)
+                local dt = dps() - t0
+                p.body = p.body + dt
+                if dt > longMs then longMs, longBar, longRes = dt, bar, res end
             else
-                NS.Error("cooldown " .. tostring(C.SpellOf(bar.cfg)), res)
+                ok, res = pcall(C.UpdateBar, bar)
             end
-            if C.state[bar] == "cooldown" or bar.swapGate then need = true end
+            if ok then
+                if res then state[bar] = res end
+            else
+                NS.Error("cooldown " .. tostring(bar.cfg and C.SpellOf(bar.cfg)), res)
+            end
+            if p and state[bar] ~= prev then sch = sch + 1 end
+            if state[bar] == "cooldown" or bar.swapGate then need = true end
         end
     end
     inPass = false
     wipe(cdMemo)
+    wipe(chMemo)
     soft = false
+    -- (T-509 A1) a pass that looked at every bar and honours the marks has read what a Reindex marked
+    if not list and kind ~= 1 and kind ~= 4 then strayWant = false end
+    local why, evName, evCount = passWhy, passEv, passEvN
+    passWhy = "forced"      -- (T-465) the next pass says again what it is for
+    passEv, passEvN = nil, 0
+    local fuCause = passFuCause
+    passFuCause = nil
     if need then ArmSweep() end
     if p then
+        local ms = dps() - tStart
+        -- (T-490 S0.5) a follow-up pass: did it change a bar? A real feed (plain ones that SameFeed / the soft memory did
+        -- not skip, and every secret one: it cannot be compared), a ready feed, or a state change
+        local keys = fuCause and FU_KEYS[fuCause]
+        if keys and p.fu then
+            local changed = (p.fplain - fp0) + (p.fsecret - fs0) + (p.fready - fr0) + sch > 0
+            local k = changed and keys[1] or keys[2]
+            p.fu[k] = p.fu[k] + 1
+        end
         p.passes = p.passes + 1
-        p.total = p.total + (dps() - tStart)
+        p.total = p.total + ms
         p.nbars = p.nbars + #C.bars
+        local w = p.worst
+        if w and ms > w.ms then
+            -- (T-468) a new worst single pass: kept as plain numbers and our own strings (the event's name is the
+            -- game's plain string; the spell is the bar's own configured id, a plain number)
+            w.ms, w.why, w.mode = ms, why, mode or "all"
+            w.ev, w.evN = evName or "", evCount
+            w.combat = InCombatLockdown() and true or false
+            w.bars, w.nbars = p.bars - b0, #C.bars
+            w.reads, w.nreads = p.reads - r0, p.nreads - nr0
+            w.feeds, w.swap, w.nov = p.feeds - f0, p.swap - sw0, p.nov - nv0
+            w.fplain, w.fsecret = p.fplain - fp0, p.fsecret - fs0
+            w.reindex = rx0 or 0
+            w.kb = collectgarbage("count") - kb0
+            w.longMs = longMs
+            local id = longBar and longBar.cfg and C.SpellOf(longBar.cfg)
+            w.longId = (type(id) == "number" and not issecret(id)) and id or 0
+            w.longRes = longRes or "none"
+            w.longOv = longBar and longBar.cdOv ~= nil or false
+            w.longCh = longBar and longBar.cdCharges == true or false
+            w.caller = ""
+            if mode == nil and debugstack then
+                local okS, s = pcall(debugstack, 2, 1, 0)
+                if okS and type(s) == "string" then w.caller = s:sub(1, 160) end
+            end
+        end
     end
 end
 
@@ -626,17 +876,45 @@ end
 local ev = CreateFrame("Frame")
 C.frame = ev   -- (T-412) read by Debug/Probe.lua
 -- pet abilities report their cooldowns with the pet bar's events
-for _, e in ipairs({ "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
+-- (T-452) registered only while cooldown bars exist (the Items pattern, T-427): C.Add / C.Clear call
+-- SyncEvents in the same frame as the rebuild, which then makes a forced pass of the new bars, so
+-- nothing an event would have said is missed. With no bar every one of these events was a wasted
+-- dispatch (the handler's first test is the bar count).
+-- (T-471) SPELL_UPDATE_COOLDOWN is not on this frame any more: Core's one dispatcher (NS.CdEvent) hands it to
+-- C.OnEvent, subscribed and dropped with the others below.
+local EVENTS = { "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD",
     "PET_BAR_UPDATE_COOLDOWN", "PET_BAR_UPDATE", "UNIT_PET",
     -- a swap (Darkglare's replacement) starts or ends: look at once, but only
     -- once per frame, as these come in bursts
     "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED", "SPELL_UPDATE_ICON",
     -- (T-407) what spell a bar stands for can change with talents and the spec: the index follows
-    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "PLAYER_SPECIALIZATION_CHANGED" }) do
-    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
-        -- only our own pet matters: other players' pets don't wake us
-        if e == "UNIT_PET" or e == "PLAYER_SPECIALIZATION_CHANGED" then ev:RegisterUnitEvent(e, "player")
-        else ev:RegisterEvent(e) end
+    "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "PLAYER_SPECIALIZATION_CHANGED",
+    -- (T-548) the fight recorder's edges (C.OnEvent answers them first and makes no pass)
+    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
+local registered = false
+function SyncEvents()
+    local want = #C.bars > 0
+    if want == registered then return end
+    registered = want
+    -- (T-563, T-548 nit) the fight recorder is settled when the events are registered again: with no bar the edges are
+    -- not heard, so a fight that ended meanwhile is closed here, and bars made in the middle of a fight start one. An
+    -- unregister leaves F alone (nothing to count), so a Clear then Add rebuild in combat keeps the same fight.
+    if want then
+        if InCombatLockdown() then
+            if not F.on then F.n, F.on, F.start, F.stop = F.n + 1, true, GetTime(), nil end
+        elseif F.on then
+            F.on, F.stop = false, GetTime()      -- the fight ended while we were not listening
+        end
+    end
+    if want then NS.CdEvent.On("cd", C, "OnEvent") else NS.CdEvent.Off("cd") end
+    for _, e in ipairs(EVENTS) do
+        if not want then
+            ev:UnregisterEvent(e)
+        elseif not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
+            -- only our own pet matters: other players' pets don't wake us
+            if e == "UNIT_PET" or e == "PLAYER_SPECIALIZATION_CHANGED" then ev:RegisterUnitEvent(e, "player")
+            else ev:RegisterEvent(e) end
+        end
     end
 end
 -- T-397: every event only marks the bars dirty; the OnUpdate below runs one UpdateAll on the same
@@ -674,8 +952,17 @@ local dirty = false
 local chargesSeen = false
 local idsDirty = false
 local uncertain, overrideSeen, followUp = false, false, false
+-- (T-490) a named SPELL_UPDATE_COOLDOWN with a plain category 0 was seen: an ids pass, but the follow-up stays
+local cat0Seen = false
+-- (T-490 S0.5) what scheduled the follow-up, kept only while /mab perf runs: the flags are set in C.OnEvent and read
+-- (and cleared) when the follow-up runs; passFuCause tells UpdateAll which one this follow-up is
+local fuUn, fuSe, fuPl, fuC0 = false, false, false, false
 local passIds = {}
-C.causes = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, followup = 0, safety = 0, sweep = 0 }
+-- (T-509 A1) passes made by event flushes, plain counters for /mab perf: narrow = the marked bars only (narrowBars
+-- = how many were read in them), scan = every bar looked at (uncertain, charges, override, a Reindex mark), all = a
+-- forced / "all bars" request, none = an event whose spells no bar follows (no pass)
+C.passStat = { narrow = 0, narrowBars = 0, scan = 0, all = 0, none = 0 }
+C.causes = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, followup = 0, safety = 0, sweep = 0, refeed = 0 }
 local SAFETY = 4            -- seconds between the soft looks at every bar while one is recovering
 
 -- a payload number, if it is plain, is a spell the pass will look for
@@ -686,25 +973,67 @@ local function AddId(v)
     end
 end
 
--- (T-427) No always-on OnUpdate. An event sets its flags and arms a one-frame OnUpdate (FlushScript):
--- it runs after the frame's events and before the draw, as the old per-frame script did, removes
--- itself first, then runs C.Flush. The 0.5 s sweep is a NS.NewWake, armed only while a bar is on
--- cooldown or swap-gated, or a follow-up is waiting. The scripts call C.OnEvent / C.Flush / C.Sweep
+-- (T-427) No always-on OnUpdate. An event sets its flags and marks the shared one-frame flush
+-- (T-471: NS.CdFlush, Core.lua, which Items uses too): it runs after the frame's events and before the draw,
+-- as the old per-frame script did, and calls C.Flush. The 0.5 s sweep is a NS.NewWake, armed only while a bar
+-- is on cooldown or swap-gated, or a follow-up is waiting. The scripts call C.OnEvent / C.Flush / C.Sweep
 -- through the table so /mab perf can time them (Debug/Probe.lua).
-local armed = false
-local function FlushScript()
-    ev:SetScript("OnUpdate", nil)
-    armed = false
-    C.Flush()
-end
+local MarkFlush = NS.CdFlush.Mark
 
 function C.OnEvent(_, event, spellID, baseSpellID, category)
+    -- (T-548) the fight's edges: a new fight number and a start time; at its end the render counters are frozen
+    -- on each bar that was fed (so feeds after the fight do not count). No pass, nothing read from the game.
+    if event == "PLAYER_REGEN_DISABLED" then
+        F.n, F.on, F.start, F.stop = F.n + 1, true, GetTime(), nil
+        return
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        F.on, F.stop = false, GetTime()
+        for _, bar in ipairs(C.bars) do
+            local r = bar.rc
+            if r and r.fight == F.n then r.bindE, r.modeE, r.pathE = bar.bindN or 0, bar.modeChg or 0, bar.pathChg or 0 end
+        end
+        return
+    end
+    if prof then evLast, evN = event, evN + 1 end
     if event == "SPELL_UPDATE_COOLDOWN" then
         -- the plain flags first: asked of a possibly secret payload before anything else
         local named = not issecret(spellID) and type(spellID) == "number"
         if named then AddId(spellID) end
         if not issecret(baseSpellID) then AddId(baseSpellID) end
-        if not named or issecret(category) or category ~= nil then uncertain = true end
+        -- (T-490 A1) the order matters: no plain spell, or a secret category, is uncertain BEFORE any comparison of the
+        -- category. A plain category 0 is "no category" (Blizzard's CooldownViewerItemData.lua:176 only acts on
+        -- `spellCategory ~= 0`): the event is as good as a nil category, an ids pass for the named spell. It still
+        -- schedules the follow-up (cat0Seen), so what the wider pass used to read at once is read 0.5 s later at most.
+        local p = prof
+        if not named or issecret(category) then
+            uncertain = true
+            if p then
+                if not named then
+                    p.unamed = p.unamed + 1
+                    fuUn = true
+                else
+                    p.usecret = p.usecret + 1
+                    fuSe = true
+                end
+            end
+        elseif category ~= nil then
+            if category == 0 then
+                cat0Seen = true
+                if p then p.ucat0 = p.ucat0 + 1 fuC0 = true end
+            else
+                uncertain = true
+                if p then
+                    -- (T-465 P-B) a plain category: its value counted, plain numbers only as keys, at most 16 different ones
+                    p.uplain = p.uplain + 1
+                    fuPl = true
+                    if type(category) == "number" then
+                        local cc = p.ucat
+                        local n = cc[category]
+                        if n then cc[category] = n + 1 elseif p.ucatN < 16 then cc[category] = 1 p.ucatN = p.ucatN + 1 end
+                    end
+                end
+            end
+        end
     elseif event == "SPELL_UPDATE_CHARGES" then
         chargesSeen = true
     elseif event == "SPELL_UPDATE_ICON" or event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" then
@@ -718,15 +1047,12 @@ function C.OnEvent(_, event, spellID, baseSpellID, category)
         dirty = true
         stale = true
     end
-    if not armed then
-        armed = true
-        ev:SetScript("OnUpdate", FlushScript)
-    end
+    MarkFlush("cd")
 end
 ev:SetScript("OnEvent", function(...) C.OnEvent(...) end)
 
 -- the sweep: while a bar is on cooldown or swap-gated (or a follow-up waits), 0.5 s apart
-local sweepWake, safetyAt = nil, nil
+local sweepWake, safetyAt, refeedAt = nil, nil, nil
 local function Wake()
     if not sweepWake then
         sweepWake = NS.NewWake("cooldowns", function(now) C.Sweep(now) end)
@@ -744,27 +1070,60 @@ end
 
 -- the event burst's pass(es): one per frame, however many events came
 function C.Flush()
-    if dirty or idsDirty or uncertain or chargesSeen or overrideSeen then
+    if dirty or idsDirty or uncertain or cat0Seen or chargesSeen or overrideSeen then
+        passEv, passEvN = evLast, evN       -- (T-468) read by the pass below
         local all, charges, unc, ovr, ids = dirty, chargesSeen, uncertain, overrideSeen, idsDirty
-        dirty, chargesSeen, uncertain, overrideSeen, idsDirty = false, false, false, false, false
+        local c0 = cat0Seen         -- (T-490) a named category-0 event: no wider pass, but the follow-up
+        dirty, chargesSeen, uncertain, overrideSeen, idsDirty, cat0Seen = false, false, false, false, false, false
+        -- (T-445) a charges event: a spell's charges may have appeared or gone, so "no charges" is asked again
+        if charges then wipe(noChg) end
         if #C.bars > 0 then
             local K = C.causes
             C.event = charges and "SPELL_UPDATE_CHARGES" or nil
             if all then
                 K.forced = K.forced + 1
+                passWhy = "forced"
+                C.passStat.all = C.passStat.all + 1
                 C.UpdateAll("soft")
+                ClearMarked()
             else
                 if stale then Reindex() end
                 MarkIds(passIds)
-                selRunning, selCharges, selWide = ovr, unc or charges, unc or ovr
+                -- (T-509 A1) an event that names only plain spells (no uncertain, charges or override cause, and no bar
+                -- a Reindex marked that is not on the list) asks for exactly the marked bars: Wants() would pick
+                -- those and nothing else (an unanswered bar only counts for selWide, a running one for selRunning, a
+                -- charge bar for selCharges: all off here), so the short list is walked and the scan over every bar is
+                -- skipped. Everything else keeps the scan.
+                local fast = not (unc or charges or ovr or strayWant)
                 local want = false
-                for _, bar in ipairs(C.bars) do
-                    if Wants(bar) then want = true break end
+                if fast then
+                    want = #marked > 0
+                else
+                    selRunning, selCharges, selWide = ovr, unc or charges, unc or ovr
+                    for _, bar in ipairs(C.bars) do
+                        if Wants(bar) then want = true break end
+                    end
                 end
-                if want then C.UpdateAll("soft", true) end
+                local PS = C.passStat
+                if want then
+                    -- (T-465 P-B) what the pass is counted as: the most uncertain reason first
+                    passWhy = unc and "uncertain" or (charges and "charges") or (ovr and "override") or "ids"
+                    if fast then
+                        PS.narrow = PS.narrow + 1
+                        PS.narrowBars = PS.narrowBars + #marked
+                        C.UpdateAll("soft", true, marked)
+                    else
+                        PS.scan = PS.scan + 1
+                        C.UpdateAll("soft", true)
+                    end
+                else
+                    PS.none = PS.none + 1
+                end
+                ClearMarked()
                 selRunning, selCharges, selWide = false, false, false
                 if ids then K.ids = K.ids + 1 end
-                if unc then K.uncertain = K.uncertain + 1 followUp = true uncertainAt = GetTime() end
+                if unc then K.uncertain = K.uncertain + 1 followUp = true uncertainAt = GetTime()
+                elseif c0 then followUp = true uncertainAt = GetTime() end      -- (T-490) the follow-up stays as it was
                 if charges then K.charges = K.charges + 1 end
                 if ovr then K.override = K.override + 1 end
             end
@@ -772,6 +1131,7 @@ function C.Flush()
         end
         wipe(passIds)
     end
+    evLast, evN, passEv, passEvN = nil, 0, nil, 0
     -- an uncertain event left a follow-up: the sweep does it in about 0.5 s
     if followUp then ArmSweep() end
 end
@@ -786,8 +1146,16 @@ function C.Sweep(now)
         safetyAt = nil
         if #C.bars > 0 then
             C.causes.followup = C.causes.followup + 1
-            C.UpdateAll("follow")
+            passWhy = "follow"
+            -- (T-490 S0.5) the cause that scheduled it, for /mab perf (flags set only while a window is open)
+            passFuCause = fuUn and "unnamed" or fuSe and "secret" or fuPl and "plain" or fuC0 and "cat0" or "unknown"
+            forceRun = true          -- (T-544) an event that named no spell may have changed a rate: running bars get a fresh object
+            -- (T-563) cleared on every path: a failing pass (Reindex) must not leave every later pass forcing feeds
+            local okF, errF = pcall(C.UpdateAll, "follow")
+            forceRun = false
+            if not okF then NS.Error("cooldown follow-up", errF) end
         end
+        fuUn, fuSe, fuPl, fuC0 = false, false, false, false
         Wake():At(now + 0.5)
         return
     end
@@ -802,7 +1170,16 @@ function C.Sweep(now)
     end
     if not any then
         safetyAt = nil      -- nothing recovering: no sweep until a pass leaves a bar on cooldown again
+        refeedAt = nil
         return
+    end
+    -- (T-544) every REFEED seconds the running bars not fed in that time get a fresh duration object (see REFEED)
+    refeedAt = refeedAt or (now + REFEED)
+    if now >= refeedAt then
+        refeedAt = now + REFEED
+        C.causes.refeed = (C.causes.refeed or 0) + 1
+        passWhy = "refeed"
+        C.UpdateAll("refeed")
     end
     -- every SAFETY seconds a soft look at every bar (and the overrides asked again) while one is
     -- recovering: the net for a change no event named. It was 2 s when every pass read every bar;
@@ -814,11 +1191,15 @@ function C.Sweep(now)
         safetyAt = now + SAFETY
         stale = true
         C.causes.safety = C.causes.safety + 1
+        passWhy = "safety"
         C.UpdateAll("soft")
     elseif due then
         C.causes.sweep = C.causes.sweep + 1
+        passWhy = "sweep"
         C.UpdateAll("sweep")
     end
     -- a bar is still recovering (or swap-gated): look again in 0.5 s
     Wake():At(now + 0.5)
 end
+
+-- (T-534) the cooldown answers lines of /mab debug (T-447) moved to the diagnostics part (Debug/Report.lua)

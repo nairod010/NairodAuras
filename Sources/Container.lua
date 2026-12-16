@@ -24,6 +24,32 @@ K.parts = setmetatable({}, { __mode = "k" })   -- aura button -> our widgets
 K.cfgOf = {}                               -- aura group key -> the bar config it shows
 K.pending = false
 
+-- (T-490 S0.3) What the template's containers cost to make and fill, for /mab perf load: per kind of container
+-- ("player", "target" bar boxes, "clone" measuring boxes, "overlay" boxes, "gate" swap-gate boxes) and phase
+-- ("create" the container, "add" an AddAuraGroup / AddAuraSlot of a new group, "set" the Set* calls that point an
+-- existing group at a bar again): count, ms (debugprofilestop), KB of the Lua heap (collectgarbage("count"), all
+-- addons: a rough figure, a GC step inside shows as a smaller number), and the worst single ms. The table is made
+-- once and only added to when a container is built or configured (out of combat, never per frame): plain numbers.
+-- "cold" is the first build after login or /reload ("create" and "add"), "warm" is "set" and later ones.
+K.cold = {}
+for _, kind in ipairs({ "player", "target", "clone", "overlay", "gate" }) do
+    K.cold[kind] = {
+        create = { n = 0, ms = 0, kb = 0, max = 0 }, add = { n = 0, ms = 0, kb = 0, max = 0 },
+        set = { n = 0, ms = 0, kb = 0, max = 0 },
+    }
+end
+local dps, heapKB = debugprofilestop, collectgarbage
+local function ColdNote(kind, phase, t0, kb0)
+    local r = K.cold[kind]
+    r = r and r[phase]
+    if not r then return end
+    local ms = dps() - t0
+    r.n = r.n + 1
+    r.ms = r.ms + ms
+    r.kb = r.kb + (heapKB("count") - kb0)
+    if ms > r.max then r.max = ms end
+end
+
 -- One shared row (T-98): an icon group's own icons, buffs and debuffs stand in
 -- ONE row. See "One shared row" below.
 K.rows = {}         -- gid -> plan of a group laid out as one row (absent: one row per kind)
@@ -135,6 +161,46 @@ local function EachBox()
     return list
 end
 
+-- (T-452) A container that holds nothing (no enabled aura group or slot: a group switched off, deleted, in
+-- another spec or hidden by its load rule; a measuring container of a group with no centred plan; an
+-- overlay or gate container with no slot in use) is hidden, not just made transparent: a hidden container
+-- unregisters every event the template listens to (container.template-cost). It is shown again, before
+-- its groups are set up, when it is wanted. Show / Hide only here, only on our own container frames,
+-- only out of combat (every caller is out-of-combat code: K.Apply, K.ApplyOverlays; the check is kept
+-- anyway), and never after the test switch (K.perfOff hid them for good). In combat a container that is
+-- shown stays shown and only alpha moves, as before: a container with anything in it is never hidden,
+-- so a group that can appear mid-fight (its own visibility rule, a proc) is registered all the time.
+-- holder.off is our own plain flag: true while we have it hidden.
+local function SetBoxShown(holder, want)
+    if K.perfOff or InCombatLockdown() then return end
+    local off = not want
+    if (holder.off == true) == off then return end
+    local f = holder.frame
+    local wasOff = holder.off == true
+    if pcall(want and f.Show or f.Hide, f) then
+        holder.off = off or nil
+        -- a container that slept had no events: it may hold stale auras, so the setup that follows ends
+        -- with a full refetch (Refetch)
+        if want and wasOff then holder.refetch = true end
+    end
+end
+
+-- the end of a container's setup (out of combat): one full refetch after it came back from hidden
+local function Refetch(holder)
+    if not holder.refetch then return end
+    holder.refetch = nil
+    local f = holder.frame
+    local ok, err = pcall(f.UpdateAllAuras, f)
+    if not ok then NS.Error("container refetch", err) end
+end
+
+-- how many slots / groups of a container are enabled now (our own bookkeeping, plain numbers)
+local function SlotsIn(box)
+    local n = 0
+    for _, list in pairs(box.entries) do n = n + #list end
+    return n
+end
+
 -- Whether the game's custom aura container can be used at all: tested by
 -- making the first one, not by looking for globals (those may live in
 -- Blizzard's secure environment only).
@@ -146,13 +212,12 @@ function K.Ready()
         K.ok, K.why = false, "flow layout or timer direction enums missing"
         return false
     end
+    -- (T-525) No test container any more. It made the FIRST group's target container whether or not that group had a
+    -- target entry: an empty unit container (46 KB of heap and its frames) for the whole session in a setup whose
+    -- first group only has player bars. The game's template is tested by the first container something needs
+    -- instead: K.Box sets K.ok = false when CreateFrame or AddAuraGroup is refused, and K.Apply, which makes its boxes
+    -- before anything is routed to them, then returns false so the bars fall back to direct lookups, as before.
     K.ok = true
-    -- a first container as a test (none to make while the spec has no group)
-    local first = NS.FirstGroup()
-    if first and not K.Box(first, "target") then
-        K.ok = false
-        return false
-    end
     return true
 end
 
@@ -160,8 +225,10 @@ function K.Box(gid, unit)
     K.boxes[gid] = K.boxes[gid] or {}
     local box = K.boxes[gid][unit]
     if box then return box end
+    local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
     local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Auras",
         NS.Display.Group(gid).anchor, "CustomAuraContainerTemplate")
+    ColdNote(unit, "create", t0, kb0)
     if not ok or not f or type(f.AddAuraGroup) ~= "function" then
         K.ok = false
         K.why = ok and "container has no AddAuraGroup" or tostring(f)
@@ -1042,6 +1109,55 @@ end
 -- (T-154: only an aura group has the room: NS.StackRoom of its gid)
 local function GapV(s, gid) return NS.IconGap(s) + NS.StackRoom(s, nil, gid) end
 
+-- (T-503) WHICH BUTTONS OF A GROUP CAN EVER CARRY AN AURA. AddAuraGroup makes a batch of 10 buttons up front
+-- (Blizzard_CustomAuraContainer.lua:294-302, FrameCreationBatchSize = 10 at Blizzard_AuraContainerShared.lua:105) and
+-- calls initializeFrame for each in creation order (Blizzard_AuraContainerFrameProviders.lua:77-81, 99-103). A
+-- group hands a button out in AcquireFrame, which pops the LAST of availableFrames (FrameProviders.lua:115-125:
+-- table.remove without an index) and ReleaseFrame pushes it back on top (:127-140): a stack. A refresh releases the
+-- stale frames before it acquires, and never holds more than maxFrameCount frames (Blizzard_AuraContainerGroups.lua
+-- :239, :247-250, :273-287, :315-324). So at any time at most maxFrameCount buttons are out, they are always the top
+-- of the stack, and the top maxFrameCount buttons of the first batch are the LAST ones created. Only when all 10 are
+-- out does the provider make another batch (FrameProviders.lua:116-118), whose buttons are made with the same
+-- initializeFrame and go on top. Therefore: the last maxFrameCount + 1 buttons of the first batch (one spare) and every
+-- button of a later batch get the full Build; the others are bare (nothing is made for them and nothing of ours
+-- is ever shown there). maxFrameCount of a group is fixed at AddAuraGroup (no SetAuraGroupMaxFrameCount call in
+-- this file). Safety net: if a bare button is ever shown, K.StyleAll builds it out of combat (LateBuildBare).
+K.btn = { full = 0, bare = 0, late = 0 }         -- counters for /mab debug and /mab perf load
+K.bare = setmetatable({}, { __mode = "k" })      -- bare button -> { key, gid }
+local btnMade = {}                               -- group key -> buttons created so far (initializeFrame calls)
+
+local function InitGroupButton(button, key, gid, count)
+    local n = (btnMade[key] or 0) + 1
+    btnMade[key] = n
+    local batch = (CustomAuraContainerConstants and CustomAuraContainerConstants.FrameCreationBatchSize) or 10
+    if n > batch or n > batch - (count + 1) then
+        K.btn.full = K.btn.full + 1
+        Build(button, key, gid)
+        return
+    end
+    K.btn.bare = K.btn.bare + 1
+    K.bare[button] = { key = key, gid = gid }
+    pcall(button.EnableMouse, button, false)
+end
+
+-- the safety net: a bare button that turns out to be shown gets the full Build, out of combat (K.StyleAll
+-- only runs then). Returns its parts, or nil.
+local function LateBuildBare(button)
+    local b = K.bare[button]
+    if not b then return nil end
+    local okS, on = pcall(button.IsShown, button)
+    if not okS or (issecretvalue and issecretvalue(on)) or on ~= true then return nil end
+    K.bare[button] = nil
+    K.btn.late = K.btn.late + 1
+    local ok, err = pcall(Build, button, b.key, b.gid)
+    if not ok then
+        NS.Error("late button build", err)
+        K.pending = K.pending or true
+        return nil
+    end
+    return K.parts[button]
+end
+
 local function GroupOptions(gid, unit, i, cfg)
     local s = NS.StyleOf(gid)
     local ids = {}
@@ -1128,7 +1244,7 @@ local function GroupOptions(gid, unit, i, cfg)
     return {
         maxFrameCount = count,
         candidateFilters = filters,
-        initializeFrame = function(button) Build(button, key, gid) end,
+        initializeFrame = function(button) InitGroupButton(button, key, gid, count) end,
         layout = layout,
     }
 end
@@ -1196,27 +1312,47 @@ local function Filter(unit, cfg)
     return f
 end
 
+-- (T-493 L3) The group adds of a rebuild, queued and run in slices (defined after ConfigureClone, below).
+-- QueueAdd(holder, isClone, i, cfg) returns true when the add was queued (out of combat, not the first frame of the load),
+-- false when the caller must add the group now. holder.pend counts the holder's queued adds.
+local QueueAdd, StageCancel
+
+-- (T-511) K.Apply configures every container (ApplyFlow: the container's own flow settings) and then ends with
+-- K.StyleAll, which used to set the same flow again. applyN numbers the Apply; a holder that got its flow in this
+-- Apply says so (holder.flowAt); the StyleAll at the end of that very Apply (flowFreshN) skips the repeat: same
+-- style, same plan, same call, nothing in between. Every other StyleAll sets the flow as before.
+local applyN, flowFreshN = 0, 0
+
 -- Point every aura group of one container at the bars that want it.
 local function Configure(box, list)
     local f, gid, unit = box.frame, box.gid, box.unit
+    if #list > 0 then SetBoxShown(box, true) end        -- (T-452) shown before its groups are set up
     ApplyFlow(f, NS.StyleOf(gid), gid, unit)
+    box.flowAt = applyN
     box.lsig = box.lsig or {}
     for i, cfg in ipairs(list) do
         local key = Key(gid, unit, i)
         K.cfgOf[key] = cfg
         local opts = GroupOptions(gid, unit, i, cfg)
         box.lsig[key] = nil
+        local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
         if i > box.made then
-            f:AddAuraGroup(key, Filter(unit, cfg), opts)
-            box.made = i
+            -- (T-493) a new group: queued for a later frame (its Set* and layout signature come with the add)
+            if not QueueAdd(box, false, i, cfg) then
+                f:AddAuraGroup(key, Filter(unit, cfg), opts)
+                box.made = i
+                ColdNote(unit, "add", t0, kb0)
+                box.lsig[key] = LayoutSig(gid, i)
+            end
         else
             f:SetAuraGroupFilterString(key, Filter(unit, cfg))
             f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
             f:SetAuraGroupLayout(key, opts.layout)
             f:SetAuraGroupEnabled(key, true)
+            ColdNote(unit, "set", t0, kb0)
+            -- the layout just given: K.StyleAll need not set it again
+            box.lsig[key] = LayoutSig(gid, i)
         end
-        -- the layout just given: K.StyleAll need not set it again
-        box.lsig[key] = LayoutSig(gid, i)
     end
     -- groups are never removed (Blizzard keeps their frames); spare ones sleep
     for i = #list + 1, box.made do
@@ -1225,6 +1361,10 @@ local function Configure(box, list)
         f:SetAuraGroupEnabled(key, false)
     end
     box.used = #list
+    if #list == 0 then SetBoxShown(box, false) end      -- (T-452) nothing in it: hidden, its events off
+    -- (T-452) back from hidden: its auras are fetched again once its groups are set. (T-493) With adds still queued
+    -- the refetch waits for the last of them (the stage runner does it)
+    if (box.pend or 0) == 0 then Refetch(box) end
     return true
 end
 
@@ -1359,8 +1499,10 @@ local function EnsureRowFrames(gid, plan)
     end
     for _, unit in ipairs(K.UNITS) do
         if plan.n[unit] > 0 and not fr.clone[unit] then
+            local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
             local ok, c = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Measure",
                 anchor, "CustomAuraContainerTemplate")
+            ColdNote("clone", "create", t0, kb0)
             if not ok or not c or type(c.AddAuraGroup) ~= "function" then
                 return false, "measuring container: " .. tostring(c)
             end
@@ -1378,31 +1520,441 @@ local function BareButton(button)
     pcall(button.EnableMouse, button, false)
 end
 
+-- (T-472) A clone button only has to take a frame and count for the layout: its display work (ApplyAuraInstance's
+-- steps and one C call per update) finds nothing to do. SuspendAuraDisplay() is the template button's public switch
+-- for it: assignment, show / hide and layout still run, so the measured width does not change. It must come
+-- AFTER AddAuraGroup (the frame provider resumes each new button after initializeFrame, so BareButton cannot do
+-- it), out of combat, under pcall. Only clone buttons are ever passed in; ResumeAuraDisplay is never called.
+-- cl.susp remembers the buttons done (weak keys); cl.nBtn / cl.nSusp are the counts /mab debug shows. A button
+-- made later in combat (a second batch of 10, not expected) does today's work.
+local function SuspendCloneButtons(cl)
+    if InCombatLockdown() then return end
+    local f = cl.frame
+    local susp = cl.susp
+    if not susp then
+        susp = setmetatable({}, { __mode = "k" })
+        cl.susp = susp
+    end
+    local total, done = 0, 0
+    for i = 1, cl.made do
+        local key = "mab_measure_" .. i
+        local okC, count = pcall(f.GetAuraGroupFrameCount, f, key)
+        if okC and type(count) == "number" then
+            for n = 1, count do
+                local okB, button = pcall(f.GetAuraGroupFrame, f, key, n)
+                if okB and button then
+                    total = total + 1
+                    if susp[button] then
+                        done = done + 1
+                    elseif type(button.SuspendAuraDisplay) == "function" then
+                        local okS, errS = pcall(button.SuspendAuraDisplay, button)
+                        if okS then
+                            susp[button] = true
+                            done = done + 1
+                        else
+                            NS.Error("clone suspend", errS)
+                        end
+                    end
+                end
+            end
+        elseif not okC then
+            NS.Error("clone suspend count", count)
+        end
+    end
+    cl.nBtn, cl.nSusp = total, done
+end
+
 -- A measuring container holds the same aura groups as the real one (one per
 -- entry, one frame at most, the same filters and cells): whatever the game
 -- matches, it sizes both alike. Their keys are their own.
 local function ConfigureClone(cl, list)
     local f, gid, unit = cl.frame, cl.gid, cl.unit
+    if #list > 0 then SetBoxShown(cl, true) end         -- (T-452)
     ApplyFlow(f, NS.StyleOf(gid), gid, unit)
+    cl.flowAt = applyN                                  -- (T-511)
     cl.lsig = cl.lsig or {}
     for i, cfg in ipairs(list) do
         local key = "mab_measure_" .. i
         local opts = GroupOptions(gid, unit, i, cfg)
         opts.initializeFrame = BareButton
         cl.lsig[i] = nil
+        local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
         if i > cl.made then
-            f:AddAuraGroup(key, Filter(unit, cfg), opts)
-            cl.made = i
+            -- (T-493) queued for a later frame; the add, its layout signature, the suspend and the refetch follow it
+            if not QueueAdd(cl, true, i, cfg) then
+                f:AddAuraGroup(key, Filter(unit, cfg), opts)
+                cl.made = i
+                ColdNote("clone", "add", t0, kb0)
+                cl.lsig[i] = LayoutSig(gid, i)
+            end
         else
             f:SetAuraGroupFilterString(key, Filter(unit, cfg))
             f:SetAuraGroupCandidateFilters(key, opts.candidateFilters)
             f:SetAuraGroupLayout(key, opts.layout)
             f:SetAuraGroupEnabled(key, true)
+            ColdNote("clone", "set", t0, kb0)
+            cl.lsig[i] = LayoutSig(gid, i)
         end
-        cl.lsig[i] = LayoutSig(gid, i)
     end
     for i = #list + 1, cl.made do f:SetAuraGroupEnabled("mab_measure_" .. i, false) end
     cl.used = #list
+    if #list == 0 then SetBoxShown(cl, false) end       -- (T-452) a clone of a group with no centred plan sleeps hidden
+    SuspendCloneButtons(cl)                             -- (T-472) after AddAuraGroup, before the refetch fills them
+    if (cl.pend or 0) == 0 then Refetch(cl) end         -- (T-493) with adds queued: after the last of them
+end
+
+----------------------------------------------------------------------------
+-- (T-493 L3) STAGED GROUP ADDS. Each AddAuraGroup makes 10 buttons and costs 3-15 ms; a rebuild used to do all of
+-- them (about 230 ms on a full build) in one frame. Out of combat they are queued (one job per group, in the order
+-- the loops above meet them, which is the order of the groups in each container) and a one-frame OnUpdate runs jobs
+-- until about STAGE_MS have passed (at least one per frame). A job is one group, atomic: AddAuraGroup with the
+-- options the group has NOW, its layout signature, for a clone the suspend, and when it was the holder's last queued
+-- job, the refetch the holder was waiting for. Nothing else reads a group that is not added: StyleAll, the
+-- measuring loop and /mab debug stop at holder.made, which only grows when an add really happened. A slice ends with
+-- one K.StyleAll, so the new buttons are styled in the frame they appear.
+--   * combat: the queue is added at once, never deferred: QueueAdd refuses while InCombatLockdown (and runs what is
+--     queued first), the runner adds the rest in one go if combat is on when it runs, and PLAYER_REGEN_DISABLED
+--     does the same (K.OnEvent). A failed add (the game refused) is logged and K.pending asks for a full Apply.
+--   * a new K.Apply cancels the queue first (StageCancel), so a group is never added twice and a stale job never
+--     runs; the rebuild queues what is still missing.
+--   * the build inside ADDON_LOADED (NS.inAddonLoaded, set by Core) adds at once: it is not counted in the peak
+--     time and nothing is on screen yet. Every other out-of-combat build stages: the login build at
+--     PLAYER_TALENT_UPDATE / PEW (T-497, its jobs start at the first OnUpdate), a spec swap, a zone rebuild.
+--   * (T-497) a slice stops before a job whose expected cost (running estimate per kind) would pass STAGE_MS, once
+--     one job has run; one add alone may exceed the budget, nothing splits it.
+-- Plain numbers in K.stage, set up once; no OnUpdate runs while no job waits.
+----------------------------------------------------------------------------
+-- (T-511 P5) 5 ms (was 12): a slice runs jobs until the next one's expected cost (addEst) would pass it; one job
+-- always runs (the first of a slice is never refused, so a single add dearer than the budget still goes, one per
+-- frame). At load the containers' groups appear over more frames (about 50-100 ms more); combat is untouched
+-- (everything runs at once there).
+local STAGE_MS = 5
+K.applyT = { n = 0, boxes = 0, plan = 0, cfg = 0, clones = 0, style = 0, worst = 0, flowSkipped = 0 }
+K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
+    cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0, touched = {}, fresh = false, freshSkips = 0,
+    slotQueued = 0, slotRun = 0, ovlRan = false }          -- (T-506) overlay slot jobs queued / added by a job
+local stageFrame = CreateFrame("Frame")
+local stageOn = false
+
+local function StageCanDefer()
+    if InCombatLockdown() then return false end
+    -- (T-497) only the build inside ADDON_LOADED (not counted in the peak, spec final on /reload) adds at once; the
+    -- login build at PLAYER_TALENT_UPDATE / PEW, before the first OnUpdate, is staged too
+    return NS.inAddonLoaded ~= true
+end
+
+-- (T-497) running cost estimate per kind (player / target / clone), ms per add, from the real adds: the slice stops
+-- before an add that would push it past STAGE_MS. Starts at the cold-cost figures seen in build J.
+local addEst = { player = 8, target = 12, focus = 8, clone = 4, overlay = 2 }
+local function AddKind(h, isClone) return isClone and "clone" or h.unit end
+
+-- One job: the group's add and what follows it (see above). Returns true when a group was added.
+local function RunJob(job)
+    if job.slot then return K.RunSlotJob(job) end       -- (T-506) an overlay slot add (defined with the overlays)
+    local h, isClone, i, cfg = job.h, job.clone, job.i, job.cfg
+    local pend = (h.pend or 1) - 1
+    h.pend = pend > 0 and pend or 0
+    if i ~= h.made + 1 then
+        -- already added, or an earlier add of the container failed (a gap): nothing to add; a gap asks for a new Apply
+        if i > h.made + 1 then K.pending = K.lastLists or true end
+        return false
+    end
+    local f, gid, unit = h.frame, h.gid, h.unit
+    local key = isClone and ("mab_measure_" .. i) or Key(gid, unit, i)
+    local opts = GroupOptions(gid, unit, i, cfg)
+    local t0, kb0 = dps(), heapKB("count")
+    if isClone then opts.initializeFrame = BareButton else K.cfgOf[key] = cfg end
+    f:AddAuraGroup(key, Filter(unit, cfg), opts)
+    h.made = i
+    if i == 1 then K.stage.placeDue = true end          -- (T-496) its first group: the container can be anchored now
+    ColdNote(isClone and "clone" or unit, "add", t0, kb0)
+    local kind = AddKind(h, isClone)
+    addEst[kind] = (addEst[kind] or 8) * 0.6 + (dps() - t0) * 0.4   -- (T-497) the running estimate
+    h.lsig = h.lsig or {}
+    if isClone then
+        h.lsig[i] = LayoutSig(gid, i)
+        SuspendCloneButtons(h)                          -- (T-472) right after the add, before the refetch
+    else
+        h.lsig[key] = LayoutSig(gid, i)
+    end
+    if h.pend == 0 then Refetch(h) end
+    return true
+end
+
+local function SafeRun(job)
+    local ok, res = pcall(RunJob, job)
+    if ok then return end
+    local S = K.stage
+    S.failed = S.failed + 1
+    NS.Error("staged container add", res)
+    -- the game refused this add: a full Apply asks again (after combat when it is on; a few tries out of combat)
+    K.pending = K.lastLists or true
+    if not InCombatLockdown() and S.retries < 3 then
+        S.retries = S.retries + 1
+        C_Timer.After(1, function() K.RunPending() end)
+    end
+end
+
+-- Runs queued jobs: all of them (all = true: combat, REGEN_DISABLED, an order that needs the earlier adds), or until
+-- STAGE_MS have passed with at least one. Returns how many ran.
+local function StageRun(all)
+    local S = K.stage
+    local t0 = dps()
+    local did = 0
+    while S.head <= S.n do
+        local job = S.jobs[S.head]
+        if not all and did > 0 then
+            -- (T-497) not an add that is expected to push the slice past the budget (one alone may exceed it)
+            local est = addEst[job.slot and "overlay" or AddKind(job.h, job.clone)] or 8
+            if dps() - t0 + est > STAGE_MS then S.deferredAdds = S.deferredAdds + 1 break end
+        end
+        S.jobs[S.head] = nil
+        S.head = S.head + 1
+        SafeRun(job)
+        S.touched[job.h] = true                         -- (T-499) the slice styles only the holders it added to
+        did = did + 1
+        if not all and dps() - t0 >= STAGE_MS then break end
+    end
+    if S.head > S.n then
+        S.n, S.head = 0, 1
+        if stageOn then
+            stageOn = false
+            stageFrame:SetScript("OnUpdate", nil)
+        end
+    end
+    if did > 0 then
+        local ms = dps() - t0
+        S.run = S.run + did
+        if all then
+            S.sync = S.sync + did
+            if ms > S.syncWorst then S.syncWorst = ms end
+        else
+            S.slices = S.slices + 1
+            S.sliceMs = S.sliceMs + ms
+            if ms > S.worst then S.worst = ms end
+        end
+    end
+    return did
+end
+
+-- (T-496) a container or clone got its first group: the rows that waited for it are placed now. Only where
+-- placing is allowed (out of combat, or inside PLAYER_REGEN_DISABLED where the lockdown is not on yet).
+local function PlaceDue()
+    local S = K.stage
+    if not S.placeDue then return end
+    S.placeDue = false
+    local okL, errL = pcall(NS.Display.Layout)
+    if not okL then NS.Error("staged placement", errL) end
+end
+
+-- (T-501) a catch-up frame (elapsed over STAGE_SKIP_EL s: the first frames after a /reload's loading, where
+-- GetTime jumps and every timer due by then fires in the same tick) runs no slice; at most STAGE_SKIP_MAX such
+-- frames in a row, so a slow machine still adds its groups. Combat is handled first, as before.
+local STAGE_SKIP_EL, STAGE_SKIP_MAX = 0.2, 2
+
+-- (T-506) overlay slots were added: the fresh tint slots start empty, the resource bars feed them again at once
+-- (what ApplyOverlays does at its end when the slots exist then)
+local function OverlaysAdded()
+    local S = K.stage
+    if not S.ovlRan then return end
+    S.ovlRan = false
+    if #K.tints > 0 and K.onTintsApplied then pcall(K.onTintsApplied) end
+end
+
+local function StageStep(_, elapsed)
+    local S0 = K.stage
+    if S0.fresh and not InCombatLockdown() then
+        -- (T-503) the first OnUpdate after jobs were queued runs no slice: it can be the very frame (the same profiler
+        -- tick) of the build that queued them (a reload's build and its first slice were 34 ms together). The next
+        -- OnUpdate is a later frame.
+        S0.fresh = false
+        S0.freshSkips = (S0.freshSkips or 0) + 1
+        return
+    end
+    if not InCombatLockdown() and type(elapsed) == "number" and elapsed > STAGE_SKIP_EL
+        and (S0.skipRun or 0) < STAGE_SKIP_MAX then
+        S0.skipRun = (S0.skipRun or 0) + 1
+        S0.skipped = (S0.skipped or 0) + 1
+        return
+    end
+    S0.skipRun = 0
+    if InCombatLockdown() then
+        -- (T-496) lockdown is on: nothing is added or anchored now. The queue is dropped and a full Apply + Layout
+        -- runs at PLAYER_REGEN_ENABLED (K.pending). Normally K.StageFlush already emptied the queue at
+        -- REGEN_DISABLED, before the lockdown; this is the net for a queue that outlived it.
+        StageCancel(true)
+        K.stage.placeDue = false
+        K.pending = K.lastLists or true
+        if K.ovlLast then K.ovlPending = K.ovlLast end  -- (T-506) the overlay slots that did not get added: at combat end
+    elseif StageRun(false) > 0 then
+        -- (T-499) diagnostics: ms and heap KB of the slice's StyleAll and placement (plain numbers, /mab perf load)
+        local S, t0, h0 = K.stage, dps(), heapKB("count")
+        -- the buttons the slice made: (T-499) only the containers / clones it added to (nothing else changed since
+        -- the last style; a full StyleAll per slice re-serialized every group's style into its signatures)
+        K.StyleAll(S.touched)
+        wipe(S.touched)
+        local t1, h1 = dps(), heapKB("count")
+        PlaceDue()
+        OverlaysAdded()
+        S.styleMs, S.styleKB =(S.styleMs or 0) + (t1 - t0), (S.styleKB or 0) + (h1 - h0)
+        S.placeMs, S.placeKB = (S.placeMs or 0) + (dps() - t1), (S.placeKB or 0) + (heapKB("count") - h1)
+        if t1 - t0 > (S.styleWorst or 0) then S.styleWorst = t1 - t0 end
+    end
+end
+
+local function PushJob(job)
+    local S = K.stage
+    S.n = S.n + 1
+    S.jobs[S.n] = job
+    job.h.pend = (job.h.pend or 0) + 1
+    S.fresh = true                                      -- (T-503) the next OnUpdate runs no slice (see StageStep)
+    if not stageOn then
+        stageOn = true
+        stageFrame:SetScript("OnUpdate", StageStep)
+    end
+end
+
+function QueueAdd(h, isClone, i, cfg)
+    local S = K.stage
+    if not StageCanDefer() then
+        if S.n >= S.head then StageRun(true) end        -- the container's earlier groups first: the order is kept
+        return false
+    end
+    S.queued = S.queued + 1
+    PushJob({ h = h, clone = isClone, i = i, cfg = cfg })
+    return true
+end
+
+-- (T-506) An overlay slot add (kind, i of an overlay box), queued like a group add. Same rules: not in combat, not in
+-- ADDON_LOADED; the earlier queued jobs run first (their order is kept). The slot's entry is read when the job runs
+-- (box.entries), so a newer ApplyOverlays is followed and a slot nobody wants any more is not added. One job per slot.
+function K.QueueSlot(box, kind, i)
+    local S = K.stage
+    if not StageCanDefer() then
+        if S.n >= S.head then StageRun(true) end
+        return false
+    end
+    local q = box.slotQ
+    if not q then q = {}; box.slotQ = q end
+    local qk = kind .. "#" .. i
+    if q[qk] then return true end                       -- already waiting
+    q[qk] = true
+    S.slotQueued = S.slotQueued + 1
+    PushJob({ h = box, slot = true, kind = kind, i = i })
+    return true
+end
+
+-- a new Apply: whatever waits is dropped (the rebuild queues what is still missing). (T-506) Overlay slot jobs stay
+-- (K.ApplyOverlays is not run again by a containers-only Apply and their entry is read when they run), unless
+-- dropAll (lockdown: nothing may be added; the caller leaves K.ovlPending for combat end).
+function StageCancel(dropAll)
+    local S = K.stage
+    local keep = 0
+    for j = S.head, S.n do
+        local job = S.jobs[j]
+        S.jobs[j] = nil
+        if job then
+            if job.slot and not dropAll then
+                keep = keep + 1
+                S.jobs[S.head + keep - 1] = job        -- packed to the front (S.head is the first free place)
+            else
+                if job.slot then
+                    local h = job.h
+                    h.pend = math.max(0, (h.pend or 1) - 1)
+                    if h.slotQ then h.slotQ[job.kind .. "#" .. job.i] = nil end
+                else
+                    job.h.pend = 0
+                end
+                S.cancelled = S.cancelled + 1
+            end
+        end
+    end
+    if keep > 0 then
+        -- the kept jobs are packed from S.head: move them to 1..keep
+        local first = S.head
+        local moved = {}
+        for j = first, first + keep - 1 do moved[#moved + 1] = S.jobs[j]; S.jobs[j] = nil end
+        for j = 1, keep do S.jobs[j] = moved[j] end
+        S.n, S.head = keep, 1
+        return
+    end
+    S.n, S.head = 0, 1
+    if stageOn then
+        stageOn = false
+        stageFrame:SetScript("OnUpdate", nil)
+    end
+end
+
+----------------------------------------------------------------------------
+-- (T-506) NS.LoadLater(fn): the cast bar and resource layouts of the login (Features/Castbars.lua,
+-- Features/Resources.lua) took 6.5 ms in the build's tick. In the first frames of a session, out of combat, outside
+-- ADDON_LOADED, fn is queued and runs at the first OnUpdate that is a LATER frame than the call (the first OnUpdate
+-- after the call is skipped: events come before the frame's OnUpdate, so it can be the same profiler tick, and a
+-- C_Timer.After(0) fires in it too). One shared frame, one wake, no timer per call; the same fn queued twice runs
+-- once. Returns true when queued; false means the caller does the work now (combat, ADDON_LOADED, later in the
+-- session: a zone-in or a settings change lays out at once as before). Nothing is shown unplaced meanwhile: at a login
+-- these frames are made by their first layout, so until it ran there is nothing to see. PLAYER_REGEN_DISABLED runs
+-- what waits (K.StageFlush), so a fight starts with everything laid out.
+----------------------------------------------------------------------------
+local laterFns, laterN, laterSkip = {}, 0, false
+local laterFrame = CreateFrame("Frame")
+K.stage.laterQueued, K.stage.laterRun, K.stage.laterFlushed = 0, 0, 0
+
+local function LaterRun()
+    local S = K.stage
+    local list, n = laterFns, laterN
+    laterFns, laterN = {}, 0
+    for k = 1, n do
+        local ok, err = pcall(list[k])
+        if not ok then NS.Error("deferred login layout", err) end
+        S.laterRun = S.laterRun + 1
+    end
+end
+
+local function LaterStep()
+    if laterSkip then laterSkip = false return end
+    laterFrame:SetScript("OnUpdate", nil)
+    LaterRun()
+end
+
+function NS.LoadLater(fn)
+    if InCombatLockdown() or NS.inAddonLoaded == true then return false end
+    local lf = NS.LoadFrameNo
+    if not (lf and lf() <= 2) then return false end
+    for k = 1, laterN do
+        if laterFns[k] == fn then return true end
+    end
+    laterN = laterN + 1
+    laterFns[laterN] = fn
+    laterSkip = true
+    K.stage.laterQueued = K.stage.laterQueued + 1
+    laterFrame:SetScript("OnUpdate", LaterStep)
+    return true
+end
+
+local function LaterFlush()
+    if laterN == 0 then return end
+    laterFrame:SetScript("OnUpdate", nil)
+    laterSkip = false
+    K.stage.laterFlushed = K.stage.laterFlushed + laterN
+    LaterRun()
+end
+
+-- PLAYER_REGEN_DISABLED: combat starts, so nothing may stay queued. InCombatLockdown() is still false in this
+-- event, so the adds, the styling and the placement of the rows that waited for a group (T-496) all happen
+-- here, in the same handler; the rows stand for the whole fight.
+function K.StageFlush()
+    local S = K.stage
+    LaterFlush()                                        -- (T-506) the login layouts that wait for the next frame
+    if S.n >= S.head and StageRun(true) > 0 then
+        K.pending = K.pending or true
+        if not InCombatLockdown() then
+            local okS, errS = pcall(K.StyleAll)
+            if not okS then NS.Error("staged flush style", errS) end
+            PlaceDue()
+            OverlaysAdded()
+        end
+    end
 end
 
 -- Configure every measuring container (spare ones sleep). Returns the groups
@@ -1486,6 +2038,18 @@ local function PlaceRow(gid, slot, shown, plan, s)
         end
     end
     if #chain == 0 then return end
+    -- (T-496) A container gets its forbidden aspect (UntrustedLayoutScriptExecution) when its first aura group is added
+    -- (Blizzard_CustomAuraContainer.lua:325), and a frame may only be anchored to a frame with that aspect if it has
+    -- it too ("Anchoring disallowed as dependent object would inherit forbidden aspects"). Staged adds (T-493) can leave
+    -- a container, or its measuring clone, without a group when this runs: such a row is not anchored yet. The stage
+    -- runner lays out again once a first group has been added (placeDue); nothing is refused, nothing is anchored wrong.
+    for _, box in ipairs(chain) do
+        local cl = fr and fr.clone[box.unit]
+        if (box.made or 0) < 1 or (plan.mode == "center" and cl and (cl.made or 0) < 1) then
+            K.stage.late = K.stage.late + 1
+            return
+        end
+    end
     local start, startPoint, x0 = anchor, v .. "LEFT", ownW
     if plan.mode == "center" then
         -- the measuring containers, from the centre leftwards (alpha 0, no widget)
@@ -1527,21 +2091,6 @@ local function PlaceRow(gid, slot, shown, plan, s)
     end
 end
 
-function K.DescribeRows()
-    local out, ids = {}, {}
-    for gid in pairs(K.rowInfo) do ids[#ids + 1] = gid end
-    table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
-    for _, gid in ipairs(ids) do
-        local frames = 0
-        local fr = K.rowFrames[gid]
-        if fr and K.rows[gid] then
-            for _, cl in pairs(fr.clone) do frames = frames + cl.made * 10 end
-        end
-        out[#out + 1] = "  icon row " .. K.rowInfo[gid] .. (frames > 0 and (", " .. frames .. " measuring frames") or "")
-    end
-    return out
-end
-
 -- lists: { [gid] = { player = {cfg...}, target = {cfg...} } }. False when
 -- the container can't be used (the caller falls back to direct lookups).
 function K.Apply(lists)
@@ -1551,8 +2100,12 @@ function K.Apply(lists)
         return true
     end
     K.pending = false
+    StageCancel()       -- (T-493) adds still queued by an earlier rebuild: this one queues what is missing
     lists = WithKindGroups(lists)
     K.lastLists = lists
+    applyN = applyN + 1
+    local AT = K.applyT
+    local tA = dps()                                    -- (T-511) where the Apply's time goes (plain ms, /mab perf load)
     -- make the containers that are newly wanted
     for gid, units in pairs(lists) do
         if NS.IsLiveGroup(gid) then
@@ -1561,6 +2114,7 @@ function K.Apply(lists)
             end
         end
     end
+    local tB = dps()
     -- which icon groups stand in one shared row (and the frames that takes)
     wipe(K.rows)
     wipe(K.rowInfo)
@@ -1582,6 +2136,7 @@ function K.Apply(lists)
             end
         end
     end
+    local tC = dps()
     -- configure every container, emptying those nothing wants any more
     BeginPass()
     for _, box in ipairs(EachBox()) do
@@ -1597,6 +2152,7 @@ function K.Apply(lists)
         end
     end
     EndPass()
+    local tD = dps()
     -- the measuring containers; one that can't be set up drops its group back to
     -- one row per kind, and everything is configured again without the plan
     local bad = ConfigureRows(lists)
@@ -1604,19 +2160,37 @@ function K.Apply(lists)
         for _, gid in ipairs(bad) do K.rows[gid] = nil end
         return K.Apply(lists)
     end
+    local tE = dps()
+    flowFreshN = applyN         -- (T-511) the flow settings were just set by this Apply: StyleAll does not repeat them
     K.StyleAll()
+    flowFreshN = 0
+    local tF = dps()
+    -- (T-511) the split of the Apply: containers made / row plans + helpers / containers configured / measuring
+    -- containers configured / the final style. cumulative, and the first Apply of the session on its own
+    AT.n = AT.n + 1
+    AT.boxes, AT.plan, AT.cfg, AT.clones, AT.style = AT.boxes + (tB - tA), AT.plan + (tC - tB), AT.cfg + (tD - tC),
+        AT.clones + (tE - tD), AT.style + (tF - tE)
+    if tF - tA > AT.worst then AT.worst = tF - tA end
+    if not AT.first then
+        AT.first = { boxes = tB - tA, plan = tC - tB, cfg = tD - tC, clones = tE - tD, style = tF - tE, total = tF - tA }
+    end
     return true
 end
 
 -- Restyle every button the containers made (out of combat only).
-function K.StyleAll()
+-- only: (T-499) a set of holders (boxes / measuring clones) to style, the rest is left as it is; nil = all.
+-- Only the staged slices pass it (their adds change nothing else); the shared-row replan check is theirs to skip.
+function K.StyleAll(only)
+    -- (T-511) one-shot: read and cleared before anything can return or raise, so no path leaves it set for a later pass
+    local flowFresh = (not only and flowFreshN ~= 0) and flowFreshN or -1
+    flowFreshN = 0
     if K.Locked() then
         K.pending = K.pending or true
         return
     end
     -- a style change that decides what a shared row is (display, growth,
     -- perRow, columns): plan again, K.Apply ends with this function
-    if K.lastLists and not K.replanning then
+    if K.lastLists and not K.replanning and not only then
         for gid in pairs(K.lastLists) do
             if K.planKey[gid] and NS.IsLiveGroup(gid) and K.planKey[gid] ~= PlanKey(NS.StyleOf(gid)) then
                 K.replanning = true
@@ -1627,18 +2201,23 @@ function K.StyleAll()
             end
         end
     end
+    -- (T-511) flowFresh (above): the Apply that is ending set the flow of its holders (only a full pass, never a slice's)
     BeginPass()
     local ok, err = pcall(function()
         -- the measuring containers follow the style too (cells, line size)
         for gid, fr in pairs(K.rowFrames) do
             if K.rows[gid] and NS.IsLiveGroup(gid) then
                 for unit, cl in pairs(fr.clone) do
-                    if cl.used > 0 then
-                        local okF, errF = pcall(ApplyFlow, cl.frame, NS.StyleOf(gid), gid, unit)
-                        if not okF then geterrorhandler()(errF) end
+                    if cl.used > 0 and (not only or only[cl]) then
+                        if cl.flowAt == flowFresh then
+                            K.applyT.flowSkipped = K.applyT.flowSkipped + 1       -- (T-511) set a moment ago by this Apply
+                        else
+                            local okF, errF = pcall(ApplyFlow, cl.frame, NS.StyleOf(gid), gid, unit)
+                            if not okF then geterrorhandler()(errF) end
+                        end
                         cl.lsig = cl.lsig or {}
                         local list = K.lastLists and K.lastLists[gid] and K.lastLists[gid][unit] or {}
-                        for i = 1, cl.used do
+                        for i = 1, math.min(cl.used, cl.made) do      -- (T-493) only groups that are added
                             local lsig = LayoutSig(gid, i)
                             if list[i] and not (lsig and cl.lsig[i] == lsig) then
                                 local opts = GroupOptions(gid, unit, i, list[i])
@@ -1651,11 +2230,15 @@ function K.StyleAll()
             end
         end
         for _, box in ipairs(EachBox()) do
-            if NS.IsLiveGroup(box.gid) then
-                local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid), box.gid, box.unit)
-                if not okFlow then geterrorhandler()(errFlow) end
+            if NS.IsLiveGroup(box.gid) and (not only or only[box]) then
+                if box.flowAt == flowFresh then
+                    K.applyT.flowSkipped = K.applyT.flowSkipped + 1
+                else
+                    local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid), box.gid, box.unit)
+                    if not okFlow then geterrorhandler()(errFlow) end
+                end
                 box.lsig = box.lsig or {}
-                for i = 1, box.used do
+                for i = 1, math.min(box.used, box.made) do    -- (T-493) only groups that are added
                     local key = Key(box.gid, box.unit, i)
                     local cfg = K.cfgOf[key]
                     if cfg then
@@ -1670,7 +2253,7 @@ function K.StyleAll()
                         local sig = ButtonSig(box.gid, cfg)
                         for n = 1, box.frame:GetAuraGroupFrameCount(key) do
                             local button = box.frame:GetAuraGroupFrame(key, n)
-                            local p = button and K.parts[button]
+                            local p = button and (K.parts[button] or LateBuildBare(button))
                             if p then K.StyleButton(button, p, nil, sig) end
                         end
                     end
@@ -1737,8 +2320,10 @@ function K.Place(gid, slot, shown)
             pcall(f.SetAlpha, f, shown and box.used > 0 and 1 or 0)
             -- direct pcalls: no closure per container (T-390)
             local ok = pcall(f.ClearAllPoints, f)
+            -- (T-496) only a container that has a group (the forbidden aspect, see PlaceRow) is anchored to another
+            local ready = (box.made or 0) > 0
             if ok then
-                if prev then
+                if prev and ready then
                     ok = pcall(f.SetPoint, f, corner, prev, far, fx, fy)
                 else
                     ok = pcall(f.SetPoint, f, corner, anchor, corner, dx, dy)
@@ -1749,7 +2334,7 @@ function K.Place(gid, slot, shown)
                 pcall(f.ClearAllPoints, f)
                 pcall(f.SetPoint, f, corner, anchor, corner, dx, dy)
             end
-            if box.used > 0 then prev = f end
+            if box.used > 0 and ready then prev = f end
         end
     end
 end
@@ -1865,6 +2450,7 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("PLAYER_TARGET_CHANGED")
 ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+ev:RegisterEvent("PLAYER_REGEN_DISABLED")       -- (T-493) combat starts: staged group adds are added at once
 if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid("ADDON_RESTRICTION_STATE_CHANGED") then
     ev:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
 end
@@ -1879,6 +2465,8 @@ function K.OnEvent(_, event, isLogin, isReload)
         end
     elseif event == "PLAYER_TARGET_CHANGED" then
         K.Refresh("target")
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        K.StageFlush()
     elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
         C_Timer.After(0.5, RunPending)
     else
@@ -1893,110 +2481,8 @@ C_Timer.NewTicker(10, function()
     if (K.pending == true or K.ovlStyle or K.relayoutLate) and not InCombatLockdown() then RunPending() end
 end)
 
--- /mab debug lines
-function K.Describe()
-    local out = { ("aura container: %s%s"):format(tostring(K.ok), K.why and (" (" .. K.why .. ")") or "") }
-    out[#out + 1] = ("  name pass: scheduled=%s, ran=%d, retries=%d, late=%s"):format(
-        tostring(K.relayoutScheduled == true), K.relayoutRan or 0, K.relayoutRetries or 0, tostring(K.relayoutLate == true))
-    for _, line in ipairs(K.DescribeRows()) do out[#out + 1] = line end
-    -- "Debuffs on me": the kinds each group asks for, and which chosen debuffs the game shows in combat
-    for gid in pairs(NS.db and NS.db.groups or {}) do
-        local t = K.GetSelfDebuffs(gid)
-        if t then
-            out[#out + 1] = ("  debuffs on me by kind, %s: boss %s, dispellable %s, mine %s, up to %d"):format(
-                GroupName(gid), tostring(t.boss), tostring(t.dispel), tostring(t.mine), t.max)
-        end
-    end
-    for _, cfg in ipairs(NS.BarList and NS.BarList() or {}) do
-        if cfg.source == "selfdebuff" then
-            local ids = cfg.spellIDs or { cfg.spellID }
-            local parts = {}
-            for _, id in ipairs(ids) do
-                local v = NS.Auras and NS.Auras.VisibleInCombat(id)
-                parts[#parts + 1] = tostring(id) .. (v == true and " in combat" or (v == false and " out of combat only" or " ?"))
-            end
-            out[#out + 1] = ("  debuff on me %s: %s"):format(tostring(cfg.name), table.concat(parts, ", "))
-        end
-    end
-    -- buff colours of the resource bars: one tint slot per entry, and whether its bars exist yet
-    do
-        local per = {}
-        for _, e in ipairs(K.tints or {}) do
-            local t = per[e.key] or { n = 0, ok = 0 }
-            per[e.key] = t
-            t.n = t.n + 1
-            if e.tint then t.ok = t.ok + 1 end
-        end
-        for key, t in pairs(per) do
-            out[#out + 1] = ("  buff colours, %s bar: %d tint slot(s), %d configured"):format(tostring(key), t.n, t.ok)
-        end
-    end
-    -- gold swipe icons: which unit's aura lights them, whether the base icon stays grey, who made it
-    for _, cfg in ipairs(NS.BarList and NS.BarList() or {}) do
-        local bs = cfg.buffSwipe
-        if type(bs) == "table" then
-            local ids = type(bs.ids) == "table" and table.concat(bs.ids, ",") or "?"
-            out[#out + 1] = ("  gold swipe %s: unit %s, grey base %s, %s, ids %s"):format(tostring(cfg.name),
-                tostring(bs.unit or "player"), tostring(bs.grey == true), bs.auto and "made by import" or "set by hand", ids)
-        end
-    end
-    for _, box in ipairs(EachBox()) do
-        local shown = 0
-        local live, idle = {}, {}      -- name lines of bars showing now / of the rest
-        local function Plain(v)
-            if issecretvalue and issecretvalue(v) then return "secret" end
-            return tostring(v)
-        end
-        for i = 1, box.used do
-            local key = Key(box.gid, box.unit, i)
-            -- the game picks which of a group's buttons carries the aura: look at
-            -- the one showing, else at the first
-            local pick, pickShown
-            for n = 1, box.frame:GetAuraGroupFrameCount(key) do
-                local b = box.frame:GetAuraGroupFrame(key, n)
-                -- a button's shown state is secret in combat
-                local okS, on = pcall(function() return b and b:IsShown() end)
-                local isOn = okS and not (issecretvalue and issecretvalue(on)) and on == true
-                if isOn then shown = shown + 1 end
-                if b and K.parts[b] and (isOn and not pickShown or not pick) then
-                    pick, pickShown = b, isOn
-                end
-            end
-            local p = pick and K.parts[pick]
-            if p then
-                -- name state of that button: our text is a plain saved setting, so
-                -- it may be compared once it is known not to be secret
-                local okN, text, nShown, nVisible, nAlpha, strW, boxW, font = pcall(function()
-                    local t = p.name:GetText()
-                    local state = "ok"
-                    if issecretvalue and issecretvalue(t) then
-                        state = "secret"
-                    elseif t == nil or t == "" then
-                        state = "empty"
-                    elseif p.ownName and t ~= p.ownName then
-                        state = "other"
-                    end
-                    return state, p.name:IsShown(), p.name:IsVisible(), p.name:GetAlpha(),
-                        p.name:GetStringWidth(), p.name:GetWidth(), (p.name:GetFont())
-                end)
-                local line = ("    name %s: %s, own=%s, bound=%s, text=%s, shown=%s, visible=%s, alpha=%s, strW=%s, w=%s, font=%s"):format(
-                    key, tostring(p.cfg and p.cfg.name or "?"), tostring(p.ownName ~= nil), tostring(p.nameBound == true),
-                    okN and text or "?", okN and Plain(nShown) or "?", okN and Plain(nVisible) or "?",
-                    okN and Plain(nAlpha) or "?", okN and Plain(strW) or "?", okN and Plain(boxW) or "?",
-                    okN and Plain(font) or "?")
-                local list = pickShown and live or idle
-                list[#list + 1] = line
-            end
-        end
-        local g = NS.Group(box.gid)
-        out[#out + 1] = ("  %s / %s: %d bars configured, %d showing now"):format(g and g.name or "(deleted)",
-            box.unit, box.used, shown)
-        -- bars showing first; the rest only when none shows (and a few at most)
-        local list = #live > 0 and live or idle
-        for i = 1, math.min(#list, 6) do out[#out + 1] = list[i] end
-    end
-    return out
-end
+-- (T-534) the helpers the /mab debug printer (Debug/Report.lua, diagnostics part) needs; the printer only reads
+K.dbg = { Key = Key, EachBox = EachBox, GroupName = GroupName }
 
 ----------------------------------------------------------------------------
 -- Overlays: an aura shown on top of one of our own bars or icons, through an
@@ -2021,8 +2507,10 @@ K.BUFF_BORDER_COLOR = { 1, 0.95, 0.57, 1 }
 local function OverlayBox(unit)
     local box = K.ovl[unit]
     if box then return box end
+    local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
     local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_Overlay_" .. unit, UIParent,
         "CustomAuraContainerTemplate")
+    ColdNote("overlay", "create", t0, kb0)
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
     if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422)
@@ -2060,7 +2548,14 @@ local function FirstStyle(kind, button, box, key, e)
     local p = box.parts[key]
     if p and e then
         local ok, err = pcall(STYLE[kind], button, p, e, true)
-        if not ok then geterrorhandler()(err) end
+        if not ok then
+            -- (T-494) a first style that did not finish leaves the slot with the template's own size and layout until
+            -- the next restyle. Whatever the reason (a refusal while the buttons are locked, in or out of combat), the
+            -- overlay restyle is asked for: RunPending (combat end, the restriction events, the 10 s ticker) runs
+            -- K.StyleOverlays, which sets the slot up again. Only a refusal stays quiet.
+            K.ovlStyle = true
+            if not K.Refused(err) then geterrorhandler()(err) end
+        end
     end
 end
 local INIT = {}
@@ -2540,11 +3035,17 @@ function STYLE.pip(button, p, e)
     end
 end
 
--- One slot of a box: made the first time, filter and look set again after.
-local function ApplySlot(box, kind, i, e)
+-- One slot of a box: made the first time, filter and look set again after. (T-506) The first time (a cold
+-- AddAuraSlot, 1.5 ms or more inside Blizzard) is queued with the group adds (K.QueueSlot) unless `now`: ADDON_LOADED,
+-- combat, a gate. Nothing reads a slot that is not there yet: StyleOverlays, Describe and the tint feed skip a missing
+-- button / part (e.tint stays nil), and the add styles the slot itself (STYLE below / FirstStyle).
+local function ApplySlot(box, kind, i, e, now)
+    if not now and i > box.made[kind] and not box.gate and K.QueueSlot(box, kind, i) then return end
     local f = box.frame
     local key = OverlayKey(kind, box.unit, i)
     local ok, err = pcall(function()
+        local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
+        local ck = box.gate and "gate" or "overlay"
         if i > box.made[kind] then
             if kind == "full" then K.cfgOf[key] = e.cfg end
             box.frames[kind][i] = f:AddAuraSlot(key, FilterString(e), {
@@ -2552,10 +3053,12 @@ local function ApplySlot(box, kind, i, e)
                 initializeFrame = function(button) INIT[kind](button, box, key, e) end,
             })
             box.made[kind] = i
+            ColdNote(ck, "add", t0, kb0)
         else
             f:SetAuraSlotFilterString(key, FilterString(e))
             f:SetAuraSlotCandidateFilters(key, Filters(e))
             f:SetAuraSlotEnabled(key, true)
+            ColdNote(ck, "set", t0, kb0)
         end
         local button, p = box.frames[kind][i], box.parts[key]
         if button and p then
@@ -2565,6 +3068,38 @@ local function ApplySlot(box, kind, i, e)
     if not ok then
         if K.Refused(err) then K.ovlStyle = true else geterrorhandler()(err) end
     end
+end
+
+-- (T-506) a queued slot add, run by the stage runner out of combat (or in PLAYER_REGEN_DISABLED, before the
+-- lockdown). Reads the entry as it is NOW; a slot no list wants any more is not added (a later list queues it again).
+local slotRetry = false
+function K.RunSlotJob(job)
+    local box, kind, i = job.h, job.kind, job.i
+    box.pend = math.max(0, (box.pend or 1) - 1)
+    if box.slotQ then box.slotQ[kind .. "#" .. i] = nil end
+    local list = box.entries[kind]
+    local e = list and list[i]
+    local ran = false
+    if e then
+        local made = box.made[kind]
+        if i == made + 1 then
+            ApplySlot(box, kind, i, e, true)
+            ran = box.made[kind] >= i
+            if ran then
+                K.stage.slotRun = K.stage.slotRun + 1
+                K.stage.ovlRan = true
+            end
+        elseif i > made + 1 and not slotRetry then
+            -- an earlier add of this kind failed: ask for the overlays again in a moment
+            slotRetry = true
+            C_Timer.After(1, function()
+                slotRetry = false
+                if K.ovlLast and not InCombatLockdown() then K.ApplyOverlays(K.ovlLast) end
+            end)
+        end
+    end
+    if box.pend == 0 then Refetch(box) end
+    return ran
 end
 
 -- Slots from `from` on are not used now (they can't be removed: disabled).
@@ -2615,7 +3150,9 @@ local function GateBox(unit, i)
         g:SetAlpha(0)
         gateFrames[name] = g
     end
+    local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
     local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_SwapGateBox_" .. name, g, "CustomAuraContainerTemplate")
+    ColdNote("gate", "create", t0, kb0)
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
     if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422)
@@ -2668,11 +3205,13 @@ local function ApplyGates(gated)
         for i, e in ipairs(list) do
             local box = GateBox(unit, i)
             if box then
+                SetBoxShown(box, true)      -- (T-452) a gate with a bar is shown before its slot is set up
                 box.index = i
                 box.bar = e.bar
                 e.bar.swapGate = box
                 ApplySlot(box, "glow", 1, e)
                 box.entries.glow = { e }
+                Refetch(box)        -- (T-452)
                 assigned = true
             end
         end
@@ -2681,6 +3220,7 @@ local function ApplyGates(gated)
             local box = K.gates[unit][i]
             box.entries.glow = {}
             DisableSlots(box, "glow", 1)
+            SetBoxShown(box, false)         -- (T-452) a spare gate holds nothing: hidden, its events off
         end
     end
     return assigned
@@ -2739,12 +3279,15 @@ function K.ApplyOverlays(entries)
         for _, l in pairs(kinds) do if #l > 0 then any = true end end
         local box = (any or K.ovl[unit]) and OverlayBox(unit)
         if box then
+            if any then SetBoxShown(box, true) end      -- (T-452) shown before its slots are set up
             for _, kind in ipairs(K.KINDS) do
                 local list = kinds[kind]
                 for i, e in ipairs(list) do ApplySlot(box, kind, i, e) end
                 DisableSlots(box, kind, #list + 1)
                 box.entries[kind] = list
             end
+            if not any then SetBoxShown(box, false) end -- nothing in it: hidden, its events off
+            if (box.pend or 0) == 0 then Refetch(box) end   -- (T-506) with slot adds queued: after the last of them
         end
     end
     -- the gates last; the bars' own state is read again at once (a reused bar
@@ -2792,10 +3335,13 @@ ovlEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
 function K.OnOverlayEvent(_, event)
     if K.perfOff then return end    -- (T-422)
     if event == "PLAYER_TARGET_CHANGED" then
+        -- (T-452) a full template rebuild per container: only one that has something to show. The overlay
+        -- box needs an enabled slot (SlotsIn, our own lists); a gate needs the bar it serves (box.bar).
+        -- A box that gets its first slot / bar is configured then, which rebuilds it by itself.
         local box = K.ovl.target
-        if box then pcall(box.frame.UpdateAllAuras, box.frame) end
+        if box and SlotsIn(box) > 0 then pcall(box.frame.UpdateAllAuras, box.frame) end
         for _, gbox in ipairs(K.gates.target) do
-            pcall(gbox.frame.UpdateAllAuras, gbox.frame)
+            if gbox.bar then pcall(gbox.frame.UpdateAllAuras, gbox.frame) end
         end
     elseif K.ovlPending then
         K.ApplyOverlays(K.ovlPending)
@@ -2804,82 +3350,147 @@ end
 ovlEvents:SetScript("OnEvent", function(...) K.OnOverlayEvent(...) end)
 
 ----------------------------------------------------------------------------
+-- (T-515) PRE-CREATED CONTAINERS. A cold container costs 0.2-1.0 ms to create (player 0.5, target 0.85-1.0,
+-- measuring clone 0.55, overlay 0.2-0.3), about 1.0 ms of the 2.3-2.7 ms the login build spends in K.Apply, in the
+-- tick the game counts. K.PreCreate makes the ones the saved setup of the spec the game reports now will need, in
+-- ADDON_LOADED (out of combat; the game does not count that time), through the same K.Box / EnsureRowFrames /
+-- OverlayBox the build uses: they are simply already there when K.Apply asks. Only the frames are made:
+--   * no aura group is added and nothing is anchored to a container (a container gets its forbidden aspect at its first
+--     AddAuraGroup, Blizzard_CustomAuraContainer.lua:325; the made < 1 rule of T-496 stays; the row frames' own helper
+--     is a plain frame with DisableUntrustedLayoutScriptsTemplate, not anchored to anything here);
+--   * every one is Hidden (holder.off) with no groups and no points of ours: K.Apply's Configure shows the ones it
+--     fills (SetBoxShown, which also asks for the refetch) and hides the rest, as it does for any empty container.
+-- The prediction reads the saved data only (rawget, never NS.SpecData, nothing created in it) and is a guess: a bar the
+-- talents unload, a spec that turns out another one, or a group made later leaves a spare hidden container (about
+-- 46 KB each) or one that K.Apply still has to create, exactly as before. In combat (an in-combat reload) nothing is
+-- made here.
+----------------------------------------------------------------------------
+K.pre = { box = 0, clone = 0, ovl = 0, ms = 0, kb = 0 }
+function K.PreCreate()
+    local P = K.pre
+    if InCombatLockdown() or NS.inAddonLoaded ~= true or K.perfOff then return 0 end
+    local D = NS.Display
+    local db = NS.db
+    local specs = type(db) == "table" and rawget(db, "specs")
+    local groups = type(db) == "table" and rawget(db, "groups")
+    if type(specs) ~= "table" or type(groups) ~= "table" or not D or type(D.groups) ~= "table" then return 0 end
+    -- (T-517) the spec D.PreMake chose (D.premadeSpec): the game's while its spec data is initialized, else the key the last
+    -- build of this character ran with (NS.LastSpec). The game's own key at ADDON_LOADED of a fresh login is another
+    -- spec's (91 for 93), so NS.SpecKey is never used here. Made only when that key is sure enough: the game's data is
+    -- initialized, or it is the saved prediction; a first login (no saved spec) or a stale guess makes nothing and the
+    -- build creates the containers as before.
+    local key = D.premadeSpec
+    P.spec = key
+    if type(key) ~= "string" then P.skip = "no spec chosen by the pre-make" return 0 end
+    if not NS.SpecInitialized() and key ~= (NS.LastSpec and NS.LastSpec()) then
+        P.skip = "spec data not initialized and no saved last spec for this character"
+        return 0
+    end
+    P.skip = nil
+    local sd = rawget(specs, key)
+    if type(sd) ~= "table" then P.skip = "no saved setup for spec " .. key return 0 end
+    local order, bars = rawget(sd, "groupOrder"), rawget(sd, "bars")
+    if type(order) ~= "table" or type(bars) ~= "table" then return 0 end
+    if not K.Ready() then return 0 end
+    local t0, kb0 = dps(), heapKB("count")
+    -- what each premade group of the spec is expected to hold
+    local want = {}
+    for _, gid in ipairs(order) do
+        local g = type(gid) == "string" and D.groups[gid] and rawget(groups, gid)
+        if type(g) == "table" and not rawget(g, "disabled") and type(g.style) == "table" then
+            want[gid] = { player = 0, target = 0, own = 0, s = g.style, g = g }
+        end
+    end
+    local ovl = { player = false, target = false }
+    local function Unit(u) return u == "target" and "target" or "player" end
+    for _, cfg in ipairs(bars) do
+        local gid = type(cfg) == "table" and rawget(cfg, "group")
+        local w = gid and want[gid]
+        if w and cfg.enabled then
+            local src = cfg.source
+            if w.s.display == "resources" then
+                -- pip overlays (a charge spell's bar is fed by Cooldowns instead)
+                if not (cfg.charges == true and src == "cooldown") then ovl[Unit(src)] = true end
+            else
+                if src == "player" or src == "target" then
+                    if cfg.showMissing == true then ovl[src] = true else w[src] = w[src] + 1 end
+                elseif src == "selfdebuff" then
+                    w.player = w.player + 1
+                elseif src == "cooldown" or src == "item" or src == "totem" then
+                    w.own = w.own + 1
+                end
+                local sa = cfg.stackAura
+                if type(sa) == "table" and type(sa.ids) == "table" and #sa.ids > 0 then ovl[Unit(sa.unit)] = true end
+                local bs = cfg.buffSwipe
+                if src == "cooldown" and type(bs) == "table" and type(bs.ids) == "table" and #bs.ids > 0 then
+                    ovl[Unit(bs.unit)] = true
+                end
+                local ga = cfg.glowAura
+                if type(ga) == "table" and type(ga.ids) == "table" and #ga.ids > 0 then ovl[Unit(ga.unit)] = true end
+            end
+        end
+    end
+    -- debuffs on me by kind: a player-container group per live group that asks for kinds
+    for gid, w in pairs(want) do
+        local t = w.g.selfDebuffs
+        if type(t) == "table" and (t.boss == true or t.dispel == true or t.mine == true) and w.s.display ~= "resources" then
+            w.player = w.player + 1
+            w.kind = true
+        end
+    end
+    local made = 0
+    local function Count(kind, before)
+        if before then return end
+        P[kind] = P[kind] + 1
+        made = made + 1
+    end
+    for gid, w in pairs(want) do
+        for _, unit in ipairs(K.UNITS) do
+            if w[unit] > 0 then
+                local before = K.boxes[gid] and K.boxes[gid][unit]
+                local box = K.Box(gid, unit)
+                if box then
+                    Count("box", before)
+                    SetBoxShown(box, false)
+                end
+            end
+        end
+        -- a centred one-row group: the helper frame and a measuring container per unit that has entries (MakePlan)
+        local s = w.s
+        local per = math.max(1, s.perRow or 8)
+        if s.display == "icons" and not NS.IconColumns(s) and s.growH == "CENTER" and not w.kind
+            and w.own <= per and ((w.own > 0 and w.player + w.target > 0) or (w.player > 0 and w.target > 0)) then
+            local fr0 = K.rowFrames[gid]
+            local had = { player = fr0 and fr0.clone.player, target = fr0 and fr0.clone.target }
+            if EnsureRowFrames(gid, { mode = "center", n = { player = w.player, target = w.target } }) then
+                local fr = K.rowFrames[gid]
+                for _, unit in ipairs(K.UNITS) do
+                    local cl = fr and fr.clone[unit]
+                    if cl then
+                        Count("clone", had[unit])
+                        SetBoxShown(cl, false)
+                    end
+                end
+            end
+        end
+    end
+    for _, unit in ipairs(K.UNITS) do
+        if ovl[unit] then
+            local before = K.ovl[unit]
+            local box = OverlayBox(unit)
+            if box then
+                Count("ovl", before)
+                SetBoxShown(box, false)
+            end
+        end
+    end
+    P.ms, P.kb = P.ms + (dps() - t0), P.kb + (heapKB("count") - kb0)
+    return made
+end
+
+----------------------------------------------------------------------------
 -- Measuring the containers' cost (T-422; /mab perf, Debug/Probe.lua)
 ----------------------------------------------------------------------------
 
--- A registered container: shown (its parent too), whatever its alpha. Our own frame's plain boolean.
-local function Registered(f)
-    if not f then return false end
-    local v = f:IsVisible()
-    return not K.IsSecret(v) and v == true
-end
-
-local perfCounts = {}      -- one table, refilled on each call
-
--- How many containers the template code runs on, from our own bookkeeping. Plain numbers only.
---   cp / gp   player containers that have at least one enabled group or slot and are registered
---             (shown, alpha 0 counts), and their enabled groups plus slots; ct / gt the same for the
---             target. They cover the bar containers (groups), the overlay container (slots) and the
---             swap-gate containers (their slot).
---   clones    registered measuring containers of a centred shared row; cloneGroups their groups
---   ovl       enabled overlay slots; gates: swap-gate containers with a bar; buttons: our styled buttons
-function K.PerfCounts()
-    local c = perfCounts
-    c.cp, c.gp, c.ct, c.gt = 0, 0, 0, 0
-    c.clones, c.cloneGroups, c.ovl, c.gates, c.buttons = 0, 0, 0, 0, 0
-    local function Add(unit, n)
-        if n <= 0 then return end
-        if unit == "player" then c.cp, c.gp = c.cp + 1, c.gp + n
-        elseif unit == "target" then c.ct, c.gt = c.ct + 1, c.gt + n end
-    end
-    for _, units in pairs(K.boxes) do
-        for unit, box in pairs(units) do
-            if box.used > 0 and Registered(box.frame) then Add(unit, box.used) end
-        end
-    end
-    for _, fr in pairs(K.rowFrames) do
-        for _, cl in pairs(fr.clone) do
-            if cl.used > 0 and Registered(cl.frame) then
-                c.clones, c.cloneGroups = c.clones + 1, c.cloneGroups + cl.used
-            end
-        end
-    end
-    for unit, box in pairs(K.ovl) do
-        local n = 0
-        for _, list in pairs(box.entries) do n = n + #list end
-        c.ovl = c.ovl + n
-        if Registered(box.frame) then Add(unit, n) end
-    end
-    for unit, list in pairs(K.gates) do
-        for _, box in ipairs(list) do
-            local n = box.bar and #box.entries.glow or 0
-            if n > 0 and Registered(box.frame) then
-                c.gates = c.gates + 1
-                Add(unit, n)
-            end
-        end
-    end
-    for _ in pairs(K.parts) do c.buttons = c.buttons + 1 end
-    return c
-end
-
--- For a test run only: hides every container frame we made (bar containers, measuring containers,
--- the overlay containers, the swap-gate containers). Hide unregisters their events, so the
--- template code stops running on them. One way: /reload brings them back. Container-fed bars and
--- overlays stop updating. Not in combat (no Show / Hide there): returns false and does nothing.
--- K.perfOff keeps our own code from placing, refreshing or showing them again.
-function K.PerfDisable()
-    if InCombatLockdown() then return false end
-    K.perfOff = true
-    for _, units in pairs(K.boxes) do
-        for _, box in pairs(units) do pcall(box.frame.Hide, box.frame) end
-    end
-    for _, fr in pairs(K.rowFrames) do
-        for _, cl in pairs(fr.clone) do pcall(cl.frame.Hide, cl.frame) end
-    end
-    for _, box in pairs(K.ovl) do pcall(box.frame.Hide, box.frame) end
-    for _, list in pairs(K.gates) do
-        for _, box in ipairs(list) do pcall(box.frame.Hide, box.frame) end
-    end
-    return true
-end
+-- (T-534) PerfCounts / PerfDisable moved to the diagnostics part (Debug/Report.lua): they read K.boxes, K.rowFrames,
+-- K.ovl, K.gates and K.parts, all public fields.

@@ -12,6 +12,7 @@
 --   NS.Scale.PathGet / PathSet(t, "power.height")  read and write through a dotted path
 --   NS.Scale.mainSizes         set by UI/Looks.lua: a function returning the look's main icon sizes (UnbuffSize)
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Settings.lua") end    -- (T-505) per-file load mark
 
 local S = {}
 NS.Scale = S

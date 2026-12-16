@@ -185,7 +185,7 @@ local function AskName(mode, from, prompt)
             name = (name or ""):match("^%s*(.-)%s*$")
             if name == "" then return false, "Type a name." end
             if mode == "rename" and name == from then return false, "That is already its name." end
-            if NS.acct.profiles[name] then return false, "That name is already taken." end
+            if NS.ProfileExists(name) then return false, "That name is already taken." end
             local ok
             if mode == "rename" then
                 ok = NS.RenameProfile(from, name)
@@ -2523,6 +2523,23 @@ local function BuildDisplayPage(kind)
         f:Row("Time on the icon", Toggle(StyleGet("iconTimeText"), StyleSet("iconTimeText")))
     end
     f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
+    -- (T-481) a profile-wide option: the cooldown time follows the cooldown rate (haste and similar)
+    local rateTip = "When something makes your cooldowns recover faster (a cooldown rate below 1, such as 0.95), "
+        .. "real seconds show a few percent LESS than an action button does. On: the time is the real time left "
+        .. "divided by the cooldown rate, the number the action buttons show (both reach 0 together). Off: real seconds. "
+        .. "The fill and the swipe always run on real time."
+    local rateToggle = f:Row("Cooldown time follows the cooldown rate (like action buttons)", Toggle(
+        function() return NS.db.cdRateText ~= false end,
+        function(v) NS.Set(NS.db, "cdRateText", v, "cdrate") end))
+    if rateToggle and rateToggle.HookScript then
+        rateToggle:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine("Cooldown time follows the cooldown rate")
+            GameTooltip:AddLine(rateTip, 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end)
+        rateToggle:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    end
     f:Section("Stacks")
     -- (an icon group's stack count above the icon: its size and whether it shows change the room)
     local function RoomSet(k) return StyleSet(k, RoomHint(kind, "stacks")) end
@@ -4843,7 +4860,7 @@ local function BuildProfilesPage()
         elseif share.what == "class" then payload = P.BuildClass(share.looks)
         elseif share.what == "style" then
             payload, perr = P.BuildStyle(share.style ~= "current" and share.style or nil)
-        else payload = P.BuildProfile() end
+        else payload, perr = P.BuildProfile() end     -- (T-542) nil, why when a packed list can't be read
         local text, err
         if payload then text, err = P.Encode(payload) else err = perr end
         if not text then

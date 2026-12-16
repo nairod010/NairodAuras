@@ -36,6 +36,9 @@
 -- application bar, so it also works while the aura is secret), ticked by default for MAGE:1.
 -- Maximum: only C_Spell.GetSpellMaxCumulativeAuraApplications (through
 -- NS.MaxStacks), never GetSpellMaxApplications (it ignores talents).
+-- (T-507) In the setup part (#@module Setup: My_Aura_Bars_Setup, LoadOnDemand): the guide, the options' resource
+-- list and the quiet build ask Choices only after NS.EnsureSetup. The hand-set maxima the bars use at any time are
+-- the core's (Core/Data.lua NS.HAND_RULES / NS.HandMax).
 local ADDON, NS = ...
 
 local R = NS.Resources
@@ -82,10 +85,13 @@ local DRUID_MAIN = { PT.LunarPower, PT.Energy, PT.Rage, PT.Mana }
 --           `hand` to apply; always: the spec always has the buff; only: all the
 --           row's IDs find the Manager entry, but the bar counts the first one
 --           alone (the other IDs are other auras, whose stacks would be counted too)
+-- (T-507) hand / handIf come from the core's NS.HAND_RULES (Core/Data.lua: the bars ask NS.HandMax at any
+-- time, this file is in the setup part), by the row's first ID: one table for both
 local function A(key, ids, kind, o)
     o = o or {}
-    return { key = key, ids = ids, kind = kind, core = o.core == true, source = o.source, hand = o.hand,
-        handIf = o.handIf, always = o.always == true, only = o.only == true }
+    local h = NS.HAND_RULES and NS.HAND_RULES[ids[1]]
+    return { key = key, ids = ids, kind = kind, core = o.core == true, source = o.source, hand = h and h.hand,
+        handIf = h and h.handIf, always = o.always == true, only = o.only == true }
 end
 local AURAS = {
     ["DEATHKNIGHT:1"] = { A("boneShield", { 195181 }, "stacks", { core = true }), A("bloodPlague", { 55078 }, "time", { source = "target" }) },
@@ -93,10 +99,10 @@ local AURAS = {
     ["DEATHKNIGHT:3"] = { A("lesserGhoul", { 1254252 }, "stacks") },
     ["DEMONHUNTER:1"] = { A("initiative", { 391215 }, "time") },
     -- ticked by default: seen working in combat in game (12.2, the aura stays readable); the aura allows 20, a bar holds 6
-    ["DEMONHUNTER:2"] = { A("soulFragments", { 203981 }, "stacks", { core = true, hand = 6 }) },
+    ["DEMONHUNTER:2"] = { A("soulFragments", { 203981 }, "stacks", { core = true }) },        -- (hand 6: NS.HAND_RULES)
     ["DRUID:1"] = { A("solar", { 48517 }, "time"), A("lunar", { 48518 }, "time") },
     ["DRUID:2"] = { A("clearcasting", { 135700 }, "time") },
-    ["DRUID:3"] = { A("ironfur", { 192081 }, "stacks", { core = true, hand = 8 }) },
+    ["DRUID:3"] = { A("ironfur", { 192081 }, "stacks", { core = true }) },        -- (hand 8: NS.HAND_RULES)
     ["EVOKER:1"] = { A("essenceBurst", { 359618 }, "stacks", { core = true }), A("dragonrage", { 375087 }, "time") },
     ["EVOKER:2"] = { A("essenceBurst", { 369299 }, "stacks") },
     ["EVOKER:3"] = { A("ebonMight", { 395296 }, "time", { core = true, always = true }), A("essenceBurst", { 392268 }, "stacks") },
@@ -107,7 +113,7 @@ local AURAS = {
     ["MAGE:3"] = { A("icicles", { 205473 }, "stacks", { core = true }), A("fingersOfFrost", { 44544 }, "stacks"), A("brainFreeze", { 190446 }, "time") },
     ["MONK:2"] = { A("teachings", { 202090 }, "stacks") },
     ["MONK:3"] = { A("teachings", { 202090 }, "stacks") },
-    ["PALADIN:1"] = { A("infusionOfLight", { 54149 }, "stacks", { hand = 2, handIf = 392907 }) },
+    ["PALADIN:1"] = { A("infusionOfLight", { 54149 }, "stacks") },        -- (hand 2 with 392907: NS.HAND_RULES)
     ["PALADIN:2"] = { A("shiningLight", { 327510, 182104 }, "stacks", { only = true }), A("sotr", { 132403 }, "time") },
     ["PALADIN:3"] = { A("empyreanPower", { 326733 }, "time"), A("artOfWar", { 406086 }, "time") },
     ["PRIEST:3"] = { A("voidform", { 194249 }, "time") },
@@ -172,16 +178,7 @@ local function SpecInfo()
     return class, spec, class .. ":" .. spec
 end
 
--- Is this talent taken? Asks NS.Talents.Has (Sources/Talents.lua): it reads the
--- active loadout's tree (C_ClassTalents / C_Traits), which also answers for passive
--- talents flagged "not in spellbook" that C_SpellBook.IsSpellKnown can miss, and
--- falls back to the spellbook only for a spell outside the tree. Out of combat
--- only; an unreadable or failed answer is "not taken".
-local function Known(id)
-    if not (id and NS.Talents and NS.Talents.Has) or InCombatLockdown() then return false end
-    local ok, k = pcall(NS.Talents.Has, id)
-    return ok and Plain(k) and k == true
-end
+-- (T-507: the talent test of the hand-set maxima moved with them to Core/Data.lua, HandKnown)
 
 local function NameOf(id)
     local ok, n = pcall(C_Spell.GetSpellName, id)
@@ -441,30 +438,9 @@ end
 -- Turning a choice into a bar (all out of combat only: nil + "in combat")
 ----------------------------------------------------------------------------
 
--- The hand-set maximum rules, by the aura's own (first) ID.
-local HAND = {}
-for _, rows in pairs(AURAS) do
-    for _, row in ipairs(rows) do
-        if row.hand then HAND[row.ids[1]] = row end
-    end
-end
-local handLast = {}   -- aura ID -> the last answer given out of combat (false = none)
-
--- The maximum the list sets for an aura where the game's answer is wrong
--- (Soul Fragments 6, Ironfur 8, Infusion of Light 2 with its talent 392907), or
--- nil: no rule, or the rule's talent is not taken now (then the game's answer
--- counts). Asked by NS.MaxStacks for a bar with cfg.maxRule. Out of combat it is
--- worked out each time (so a talent change is followed); in combat the last
--- answer given out of combat is returned and nothing is read.
-function R.HandMax(auraID)
-    local row = auraID and HAND[auraID]
-    if not row then return nil end
-    if InCombatLockdown() then return handLast[auraID] or nil end
-    local n = row.hand
-    if row.handIf and not Known(row.handIf) then n = nil end
-    handLast[auraID] = n or false
-    return n
-end
+-- The maximum the list sets for an aura where the game's answer is wrong: (T-507) the core's NS.HandMax
+-- (Core/Data.lua, with the rules and the last combat answer), under its old name for this part's callers.
+R.HandMax = NS.HandMax
 
 -- the bar of this aura in the group, or nil: no Manager id, no item or slot,
 -- the same own aura ID first and the same source (a bare-spell bar of the same

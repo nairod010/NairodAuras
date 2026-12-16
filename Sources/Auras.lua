@@ -10,6 +10,7 @@
 -- secret (C_Secrets.ShouldSpellAuraBeSecret); then the lookup can fail and the
 -- bar keeps its last known state until the next readable update.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Mirror.lua") end    -- (T-505) per-file load mark
 
 local A = {}
 NS.Auras = A
@@ -21,10 +22,12 @@ A.UNITS = { target = true, player = true }
 A.bars = { target = {}, player = {} }
 A.state = {}   -- bar -> last result: "up" | "down" | "blocked"
 
+local SyncEvents     -- (T-452) defined with the event frame below
 function A.Clear()
     wipe(A.bars.target)
     wipe(A.bars.player)
     wipe(A.state)
+    SyncEvents()
 end
 
 -- Whether the Blizzard aura container can show this spell's debuff on you in
@@ -43,6 +46,7 @@ function A.Add(bar)
     if source == "selfdebuff" then source = "player" end
     local list = A.bars[source]
     if list then list[#list + 1] = bar end
+    SyncEvents()
 end
 
 -- Whether a readable aura belongs to the side and caster this bar wants.
@@ -185,6 +189,28 @@ local function ScanLists(cfg)
     return want, names
 end
 
+-- (T-516) Inside one A.Update (one unit, one moment: nothing between two bars can change an aura)
+-- every bar that misses its ID lookup walks the same list of the unit's auras, and each
+-- GetAuraDataByIndex call hands out a new table. The walk is kept per filter while the Update runs:
+-- scanMemo[filter] = the aura tables read so far (1..n, each plain and not nil) and `stop`, how
+-- the walk ended past n (STOP_NIL: a failed or secret answer, ScanOwn's nil; STOP_FALSE: the end of
+-- the list, its false). A bar goes through what is kept, then asks the game from n + 1 on and keeps
+-- what it reads, so no bar asks more than it did before and the answers are the same tables in the
+-- same order. Only the fixed filter strings are keys; scanOn / scanUnit say the memo may be used
+-- (set by A.Update only). Emptied at the end of each Update, also after an error (A.Update).
+local STOP_NIL, STOP_FALSE = 1, 2
+local scanOn, scanUnit = false, nil
+local scanMemo = {
+    ["HARMFUL|PLAYER"] = { n = 0 }, ["HARMFUL"] = { n = 0 },
+    ["HELPFUL|PLAYER"] = { n = 0 }, ["HELPFUL"] = { n = 0 },
+}
+local function ScanWipe()
+    for _, m in pairs(scanMemo) do
+        for i = 1, m.n do m[i] = nil end
+        m.n, m.stop = 0, nil
+    end
+end
+
 -- Your own auras on the unit, matched by readable spell ID or name. Returns
 -- the aura, false when it's not there, nil when the game won't say.
 function A.ScanOwn(unit, cfg)
@@ -197,10 +223,27 @@ function A.ScanOwn(unit, cfg)
     local filter
     if harmful then filter = mine and "HARMFUL|PLAYER" or "HARMFUL"
     else filter = mine and "HELPFUL|PLAYER" or "HELPFUL" end
+    local m = scanOn and unit == scanUnit and scanMemo[filter] or nil
     for i = 1, 255 do
-        local ok, aura = pcall(byIndex, unit, i, filter)
-        if not ok or issecret(aura) then return nil end
-        if aura == nil then return false end
+        local aura
+        if m and i <= m.n then
+            aura = m[i]                     -- (T-516) read by an earlier bar of this Update
+        elseif m and m.stop then
+            if m.stop == STOP_FALSE then return false end
+            return nil
+        else
+            local ok
+            ok, aura = pcall(byIndex, unit, i, filter)
+            if not ok or issecret(aura) then
+                if m then m.stop = STOP_NIL end
+                return nil
+            end
+            if aura == nil then
+                if m then m.stop = STOP_FALSE end
+                return false
+            end
+            if m then m[i], m.n = aura, i end
+        end
         local sid, name = aura.spellId, aura.name
         if issecret(sid) then return nil end
         if want[sid] then return aura end
@@ -289,10 +332,22 @@ function A.UpdateBar(bar, unit)
     A.ApplyAura(bar, unit, aura)
 end
 
+local function UpdateList(list, unit)
+    for _, bar in ipairs(list) do A.UpdateBar(bar, unit) end
+end
+
+-- (T-516) the walk of the unit's auras is shared by the bars of this one Update (scanMemo above). The memo
+-- is on only inside it and emptied on every way out: an error is raised again after the wipe (as
+-- D.Layout does), so it still reaches the error handler and never leaves game tables or the flag behind.
 function A.Update(unit)
     local list = A.bars[unit]
     if not list then return end
-    for _, bar in ipairs(list) do A.UpdateBar(bar, unit) end
+    if scanOn then ScanWipe() end           -- (only if an earlier Update could not finish)
+    scanOn, scanUnit = true, unit
+    local ok, err = pcall(UpdateList, list, unit)
+    scanOn, scanUnit = false, nil
+    ScanWipe()
+    if not ok then error(err, 0) end
 end
 
 function A.UpdateAll()
@@ -319,8 +374,23 @@ local function Recheck(unit)
 end
 
 local ev = CreateFrame("Frame")
-ev:RegisterUnitEvent("UNIT_AURA", "target", "player")
-ev:RegisterEvent("PLAYER_TARGET_CHANGED")
+-- (T-452) UNIT_AURA and PLAYER_TARGET_CHANGED are registered only while there are bars that read auras
+-- (A.bars): with none, every UNIT_AURA (target and player, several a second) only ran the handler's empty
+-- test. A.Add / A.Clear call SyncEvents in the rebuild's own frame, and the rebuild runs A.UpdateAll for
+-- the new bars, so nothing is missed.
+local registered = false
+function SyncEvents()
+    local want = #A.bars.target > 0 or #A.bars.player > 0
+    if want == registered then return end
+    registered = want
+    if want then
+        ev:RegisterUnitEvent("UNIT_AURA", "target", "player")
+        ev:RegisterEvent("PLAYER_TARGET_CHANGED")
+    else
+        ev:UnregisterEvent("UNIT_AURA")
+        ev:UnregisterEvent("PLAYER_TARGET_CHANGED")
+    end
+end
 -- (T-409) the handler is A.OnEvent, looked up at each event, so /mab perf start can time it (Debug/Probe.lua)
 function A.OnEvent(_, event, unit)
     if event == "PLAYER_TARGET_CHANGED" then

@@ -79,6 +79,7 @@
 -- data version does not change. Group data gets one optional field, g.styleSlot (the id of the
 -- extra slot an empty extra group was made for), so a second build does not make it again.
 local ADDON, NS = ...
+if NS.LoadMark then NS.LoadMark("loaded: Looks.lua") end    -- (T-505) per-file load mark
 
 local S = {}
 NS.Styles = S
@@ -187,14 +188,27 @@ local function PresetFrom(lookId, name, tweak)
     }
 end
 
-S.PRESETS = {
-    clean = PresetFrom("clean", "Clean"),
+-- (T-512) Each preset is built on its first read (S.PRESETS[id]), not when the file loads: building one reads
+-- the look values of Looks.lua and copies four slots, and the login build does not need them (only a hand-made
+-- group starting from a saved DEFAULT style does, and then just that one). Any other key (a saved style's name,
+-- nil) answers nil without building. The result is cached with rawset, so every reader gets the same table
+-- as before; PRESETS only holds what was asked for (nothing iterates it: all readers index by id).
+local PRESET_MAKE = {
+    clean = function() return PresetFrom("clean", "Clean") end,
     -- Compact: the look's small sizes, and the gaps closed (Looks.lua Compact has 1)
-    compact = PresetFrom("compact", "Compact", function(icons, bars)
-        icons.iconSpacing = 0
-        bars.spacing = 0
-    end),
+    compact = function()
+        return PresetFrom("compact", "Compact", function(icons, bars)
+            icons.iconSpacing = 0
+            bars.spacing = 0
+        end)
+    end,
 }
+S.PRESETS = setmetatable({}, { __index = function(t, id)
+    local make = PRESET_MAKE[id]
+    local p = make and make()
+    if p then rawset(t, id, p) end
+    return p
+end })
 
 function S.Preset(id)
     local p = S.PRESETS[id]
@@ -747,6 +761,9 @@ end
 local function Ready()
     if InCombatLockdown() then return false, "in combat" end
     if not (NS.db and NS.db.resources and NS.db.castbars) then return false, "not ready" end
+    -- (T-507) Apply and Undo call the setup's build half (UI/LayoutsBuild.lua: SizeExtras, Refit, Separate,
+    -- SetCast and their Undo), in the setup part: loaded here first (out of combat, as tested above)
+    if not NS.EnsureSetup() then return false, "the setup part could not be loaded" end
     return true
 end
 
