@@ -572,7 +572,9 @@ local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMed
     -- T-505: true = the next load runs with the diagnostics part's load attribution (/mab perf load trace), one load only
     loadTrace = true,
     -- T-514: { ["Name - Realm"] = spec key } the spec each character's last build ran for (NS.LastSpec)
-    lastSpec = true }
+    lastSpec = true,
+    -- T-522: { ["Name - Realm"] = { ui = UIParent effective scale, k = pixel factor } } of each character's last build (NS.LastScale)
+    lastScale = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
@@ -698,6 +700,13 @@ local function LoadStore()
     if type(root.lastSpec) ~= "table" then root.lastSpec = {} end
     for ch, k in pairs(root.lastSpec) do
         if type(ch) ~= "string" or type(k) ~= "string" then root.lastSpec[ch] = nil end
+    end
+    -- T-522: the last screen scale per character (a guess for the next login's pre-style), account level like
+    -- lastSpec: a new key, nothing to migrate (an old save has none: the first login pre-styles with the game's
+    -- scale of that moment, as before); an entry that is not { ui = n, k = n } is dropped (NS.LastScale checks the numbers).
+    if type(root.lastScale) ~= "table" then root.lastScale = {} end
+    for ch, e in pairs(root.lastScale) do
+        if type(ch) ~= "string" or type(e) ~= "table" then root.lastScale[ch] = nil end
     end
     -- every saved profile, not only this character's: they are not prepared
     -- until a character uses them
