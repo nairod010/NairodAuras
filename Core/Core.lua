@@ -101,6 +101,14 @@ ltFrame:SetScript("OnUpdate", function(self, elapsed)
         -- (T-499) no addon memory read here: UpdateAddOnMemoryUsage walks every addon and its time was counted in
         -- this tick (build K reload: the 40.2 ms peak tick held only this mark). /mab perf load reads it on demand.
         LoadMarkAt("settled (PEW + 3 s)", wall, now, collectgarbage("count"))
+        -- (T-564) the screen scale the game ended up with, for the next login's pre-style guess. A build can run
+        -- before another addon sets UIParent's scale (seen: 0.5333 = the engine's own 768/height, then 0.64 set
+        -- later), so the scale a build saved (Render/Bars.lua) may not be the final one; 3 s after the login /
+        -- reload PEW it is. Plain numbers, out of combat only (NS.SaveLastScale checks both).
+        if NS.SaveLastScale then
+            local okS, errS = pcall(NS.SaveLastScale)
+            if not okS and NS.Error then NS.Error("save last scale", errS) end
+        end
         LT.over50, LT.over100 = LoadMetric("CountTimeOver50Ms"), LoadMetric("CountTimeOver100Ms")
         LT.open = false
     end
