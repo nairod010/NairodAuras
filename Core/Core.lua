@@ -2112,6 +2112,10 @@ SlashCmdList.MYAURABARS = function(msg)
         -- (T-505) the container cost lines are in the diagnostics part: loaded first, out of combat only
         if not InCombatLockdown() then NS.EnsureDiag() end
         NS.Debug()
+    elseif msg == "debug cd" then
+        -- (T-553) the short cooldown text readout (Debug/Report.lua, Rep.RunCd)
+        if not InCombatLockdown() then NS.EnsureDiag() end
+        NS.DebugCd()
     elseif msg == "probe" then
         NS.RunProbe("probe")
     elseif msg == "perf" then
@@ -2207,4 +2211,15 @@ function NS.Debug()
         return
     end
     NS.Print(("errors recorded: %d. The debug report loads out of combat only: open /mab debug out of combat for details."):format(#NS.errors))
+end
+
+-- /mab debug cd (T-553): the short cooldown text readout; the diagnostics part prints it (one line when it is not loaded)
+function NS.DebugCd()
+    local rep = NS.ProbeTool and NS.ProbeTool.Report
+    if rep and rep.RunCd then
+        local ok, err = pcall(rep.RunCd)
+        if not ok then NS.Error("debug cd", err) end
+        return
+    end
+    NS.Print("/mab debug cd loads the diagnostics part out of combat only: type it out of combat once, then it also works in combat.")
 end

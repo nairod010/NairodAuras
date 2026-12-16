@@ -808,3 +808,104 @@ function Rep.Run()
     end
     Rep.DebugBlocks()
 end
+
+----------------------------------------------------------------------------
+-- /mab debug cd (T-553): a short readout of the running cooldown bars, small enough to paste
+----------------------------------------------------------------------------
+
+-- two probe Cooldown widgets per bar, made once (kept: a diagnostics part has no reason to free them): one with our
+-- NS.TimeFormatter, one with none (the game's own countdown, as an action button draws it). Hidden: alpha 0, no swipe.
+local cdProbes = {}
+local function MakeProbe()
+    local w = CreateFrame("Cooldown", nil, UIParent, "CooldownFrameTemplate")
+    w:SetSize(40, 40)
+    w:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+    w:SetAlpha(0)
+    w:SetDrawSwipe(false)
+    w:SetDrawEdge(false)
+    w:SetDrawBling(false)
+    w:SetHideCountdownNumbers(false)
+    pcall(w.SetMinimumCountdownDuration, w, 0)
+    return w
+end
+-- a FontString's text, "secret" when it is, "-" when none
+local function TextOfFs(fs)
+    if not fs then return "-" end
+    local ok, t = pcall(fs.GetText, fs)
+    if not ok then return "error" end
+    if issecret(t) then return "secret" end
+    return t == nil and "-" or tostring(t)
+end
+local function Num2(v)
+    if issecret(v) or type(v) ~= "number" then return "-" end
+    return string.format("%.2f", v)
+end
+
+function Rep.RunCd()
+    local D = NS.Display
+    local P = NS.Print
+    if not D or not D.objs then return end
+    local combat = InCombatLockdown()
+    local list = {}
+    for _, o in ipairs(D.objs) do
+        local c = o.clock
+        if o.cfg and o.cfg.source == "cooldown" and c and c.cdFeed and #list < 6 then list[#list + 1] = o end
+    end
+    if #list == 0 then P("cooldown text (T-553): no running cooldown bar") return end
+    local S = C_Spell
+    local pending = {}
+    P(("cooldown text (T-553): %d running bar(s), rate option %s%s"):format(#list, tostring(D.RateOn()),
+        combat and "; in combat: paths only, values hidden in combat" or ""))
+    for i, o in ipairs(list) do
+        local c = o.clock
+        local name = type(o.cfg.name) == "string" and o.cfg.name or "?"
+        local path = o.textWidget and "widget" or (o.textBound and "bind") or ("lua/" .. tostring(o.textPath or "-"))
+        if combat then
+            P(("  %s [%s] values hidden in combat; mode %s"):format(name, path, tostring(o.textMode or "-")))
+        else
+            local id = o.cdSpell or (o.cdList and o.cdList[1]) or NS.Cooldowns.SpellOf(o.cfg)
+            local fn = o.cdCharges and S.GetSpellChargeDuration or S.GetSpellCooldownDuration
+            local ok, dur = pcall(fn, id, true)
+            local real, mod, div = "-", "-", "-"
+            local probe
+            if ok and dur ~= nil and not issecret(dur) then
+                local M = Enum.DurationTimeModifier
+                local okL, rl = pcall(dur.GetRemainingDuration, dur, M.RealTime)
+                local okM, mr = pcall(dur.GetModRate, dur)
+                if okL then real = Num2(rl) end
+                if okM then mod = Num2(mr) end
+                if okL and okM and not issecret(rl) and not issecret(mr) and type(rl) == "number" and type(mr) == "number"
+                    and mr > 0 then
+                    div = string.format("%.2f", rl / mr)
+                end
+                local pr = cdProbes[i]
+                if not pr then
+                    pr = { MakeProbe(), MakeProbe() }
+                    cdProbes[i] = pr
+                end
+                local f = NS.TimeFormatter(o.tFmt)
+                pcall(pr[1].SetCountdownFormatter, pr[1], f)
+                pcall(pr[2].SetCountdownFormatter, pr[2], nil)
+                pcall(pr[1].SetCooldownFromDurationObject, pr[1], dur)
+                pcall(pr[2].SetCooldownFromDurationObject, pr[2], dur)
+                probe = pr
+            end
+            local shownFs = (o.textWidget and o.cdT) and o.cdT:GetCountdownFontString() or o.time
+            pending[#pending + 1] = { name = name, path = path, shown = TextOfFs(shownFs), real = real, div = div, mod = mod,
+                mode = tostring(o.textMode or "-"), fmt = tostring(o.tFmt), probe = probe, id = id }
+        end
+    end
+    if #pending == 0 then return end
+    -- the widgets fill their text on the next frames: read after a moment
+    C_Timer.After(0.4, function()
+        for _, r in ipairs(pending) do
+            local a, b = "-", "-"
+            if r.probe then
+                a, b = TextOfFs(r.probe[1]:GetCountdownFontString()), TextOfFs(r.probe[2]:GetCountdownFontString())
+            end
+            P(("  %s (%s) [%s] shown=%s | real=%s real/mod=%s (mod %s) | widget ours=%s"):format(r.name, tostring(r.id),
+                r.path, r.shown, r.real, r.div, r.mod, a))
+            P(("    game default widget=%s | fmt %s, mode %s"):format(b, r.fmt, r.mode))
+        end
+    end)
+end
