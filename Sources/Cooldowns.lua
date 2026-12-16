@@ -43,6 +43,9 @@ function C.Clear()
     SyncEvents()
 end
 function C.Add(bar)
+    -- (T-563) a pooled bar rebound to another spell starts the fight recorder's counts again: the next Rec takes a fresh
+    -- baseline (the render counters are read as differences)
+    if bar.rc then bar.rc.fight = nil end
     C.bars[#C.bars + 1] = bar
     stale = true
     SyncEvents()
@@ -615,7 +618,7 @@ function C.UpdateBar(bar)
     end
     if not answered then return nil end
     bar.cdSpell = nil
-    bar.cdFeedAt = nil      -- (T-563) not running: the refeed's "fed lately" stamp ends with the cooldown
+    bar.cdFeedAt, bar.cdFeedWhy = nil, nil      -- (T-563) not running: the refeed's "fed lately" stamp and its pass end with the cooldown
     -- ready again after ready (a global cooldown came and went): nothing to feed
     if not (soft and bar.cdSigState == "ready" and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == swapKey) then
         local p = prof
@@ -893,12 +896,15 @@ function SyncEvents()
     local want = #C.bars > 0
     if want == registered then return end
     registered = want
-    -- (T-563, T-548 nit) the fight recorder follows the registration: with no bar the edges below are not heard, so a
-    -- fight that ends meanwhile would leave F.on true; bars made in the middle of a fight start recording at once
-    if want and InCombatLockdown() then
-        F.n, F.on, F.start, F.stop = F.n + 1, true, GetTime(), nil
-    elseif not want then
-        F.on = false
+    -- (T-563, T-548 nit) the fight recorder is settled when the events are registered again: with no bar the edges are
+    -- not heard, so a fight that ended meanwhile is closed here, and bars made in the middle of a fight start one. An
+    -- unregister leaves F alone (nothing to count), so a Clear then Add rebuild in combat keeps the same fight.
+    if want then
+        if InCombatLockdown() then
+            if not F.on then F.n, F.on, F.start, F.stop = F.n + 1, true, GetTime(), nil end
+        elseif F.on then
+            F.on, F.stop = false, GetTime()      -- the fight ended while we were not listening
+        end
     end
     if want then NS.CdEvent.On("cd", C, "OnEvent") else NS.CdEvent.Off("cd") end
     for _, e in ipairs(EVENTS) do
