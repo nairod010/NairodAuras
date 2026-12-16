@@ -1429,6 +1429,7 @@ local function MemBreakdown(print)
         -- (T-540) the packed slots are small tables (counted above, the packed profiles under "account", the spec
         -- slots under their profile); their strings are in "strings up to" (SavedStrings walks every table of acct)
         local okK, line = pcall(PackedLine, acct, profiles)
+        if not okK then NS.Error("perf mem packed", line) end      -- (T-541) the error is logged, not dropped
         print(okK and line or "  packed: (could not be read)")
         if keep[6] then
             local r = (h6 - h5) / CALIB_32
