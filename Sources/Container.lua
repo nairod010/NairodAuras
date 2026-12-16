@@ -1673,19 +1673,27 @@ local function StageRun(all)
     return did
 end
 
+-- (T-496) a container or clone got its first group: the rows that waited for it are placed now. Only where
+-- placing is allowed (out of combat, or inside PLAYER_REGEN_DISABLED where the lockdown is not on yet).
+local function PlaceDue()
+    local S = K.stage
+    if not S.placeDue then return end
+    S.placeDue = false
+    local okL, errL = pcall(NS.Display.Layout)
+    if not okL then NS.Error("staged placement", errL) end
+end
+
 local function StageStep()
     if InCombatLockdown() then
-        -- (never deferred in combat) the rest at once; the new buttons are styled when combat is over
-        if StageRun(true) > 0 then K.pending = K.pending or true end
+        -- (T-496) lockdown is on: nothing is added or anchored now. The queue is dropped and a full Apply + Layout
+        -- runs at PLAYER_REGEN_ENABLED (K.pending). Normally K.StageFlush already emptied the queue at
+        -- REGEN_DISABLED, before the lockdown; this is the net for a queue that outlived it.
+        StageCancel()
+        K.stage.placeDue = false
+        K.pending = K.lastLists or true
     elseif StageRun(false) > 0 then
         K.StyleAll()                                    -- the buttons the slice made
-        local S = K.stage
-        if S.placeDue then
-            -- (T-496) a container or clone got its first group: the rows that waited for it are placed now
-            S.placeDue = false
-            local okL, errL = pcall(NS.Display.Layout)
-            if not okL then NS.Error("staged placement", errL) end
-        end
+        PlaceDue()
     end
 end
 
@@ -1724,10 +1732,19 @@ function StageCancel()
     end
 end
 
--- PLAYER_REGEN_DISABLED: combat starts, so nothing may stay queued
+-- PLAYER_REGEN_DISABLED: combat starts, so nothing may stay queued. InCombatLockdown() is still false in this
+-- event, so the adds, the styling and the placement of the rows that waited for a group (T-496) all happen
+-- here, in the same handler; the rows stand for the whole fight.
 function K.StageFlush()
     local S = K.stage
-    if S.n >= S.head and StageRun(true) > 0 then K.pending = K.pending or true end
+    if S.n >= S.head and StageRun(true) > 0 then
+        K.pending = K.pending or true
+        if not InCombatLockdown() then
+            local okS, errS = pcall(K.StyleAll)
+            if not okS then NS.Error("staged flush style", errS) end
+            PlaceDue()
+        end
+    end
 end
 
 -- Configure every measuring container (spare ones sleep). Returns the groups
