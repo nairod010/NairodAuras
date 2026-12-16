@@ -289,6 +289,11 @@ function NS.SpecHasBars(key)
     return type(n) == "number" and n > 0
 end
 
+-- (T-537) for Core/Core.lua's store: Prepare unpacks every active slot of a profile before a version step, and the
+-- logout sweep asks whether a slot failed to read ("bad") or a bars list stands in for one ("standIn")
+NS.UnpackSpecIn = UnpackSpec
+function NS.PackSpecState(x) return x ~= nil and packState[x] or nil end
+
 function NS.SpecData(tag)
     local d = db()
     local k = Key(tag)
