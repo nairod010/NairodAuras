@@ -37,6 +37,18 @@ function NS.SpecReady()
     return type(tag) == "number" and tag % 10 ~= 0
 end
 
+-- (T-492) Is the game's spec data initialized? Blizzard's own spec frame reads nothing before it
+-- (Blizzard_ClassSpecializationsFrame.lua, UpdateSpecFrame / UpdateSpecContents: C_SpecializationInfo.IsInitialized).
+-- At a login's ADDON_LOADED it is not yet, and GetSpecialization may then answer a spec index that is not the
+-- character's (a non-zero one, so SpecReady passes). A client without the function counts as initialized.
+function NS.SpecInitialized()
+    local SI = C_SpecializationInfo
+    if not (SI and SI.IsInitialized) then return true end
+    local ok, v = pcall(SI.IsInitialized)
+    if not ok or (issecretvalue and issecretvalue(v)) then return true end
+    return v ~= false
+end
+
 local function Key(tag)
     if tag == nil then tag = NS.SpecTag() end
     return tostring(tag)

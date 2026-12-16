@@ -1770,7 +1770,9 @@ function NS.PerfLoad()
     else
         print("peak: the profiler gave no PeakTime.")
     end
-    -- the slowest ticks the frame script saw (LastTime of the tick before each OnUpdate) and the marks in them
+    -- the slowest ticks the frame script saw and the marks in them. (T-492) LastTime read in an OnUpdate covers
+    -- that frame's events before the script (build I login: the PEW marks share the first OnUpdate's GetTime and
+    -- its LastTime held the PEW rebuild), so a tick's marks are the ones with that OnUpdate's GetTime
     local idx = {}
     for k = 1, LT.fn do
         if LT.fLast[k] then idx[#idx + 1] = k end
@@ -1779,19 +1781,12 @@ function NS.PerfLoad()
     if #idx > 0 then print(string.format("slowest ticks (of %d seen during the load):", LT.fn)) end
     for j = 1, math.min(3, #idx) do
         local k = idx[j]
-        local tickT
-        if k > 1 then
-            tickT = LT.fT[k - 1]
-        else
-            for i = 1, LT.n do
-                if LT.t[i] < LT.fT[1] and (not tickT or LT.t[i] > tickT) then tickT = LT.t[i] end
-            end
-        end
+        local tickT = LT.fT[k]
         local names = {}
         for i = 1, LT.n do
-            if tickT and LT.t[i] == tickT then names[#names + 1] = tostring(LT.name[i]) end
+            if LT.t[i] == tickT then names[#names + 1] = tostring(LT.name[i]) end
         end
-        print(string.format("  %.1f ms, the tick before frame %d: %s", LT.fLast[k], k,
+        print(string.format("  %.1f ms, the tick of frame %d: %s", LT.fLast[k], k,
             #names > 0 and table.concat(names, ", ") or "no mark in it (other code of ours: events, other modules' handlers)"))
     end
     if LT.over50 or LT.over100 then
