@@ -7,14 +7,14 @@
 ## AllowAddOnTableAccess: 1
 ## X-Module-Options: My_Aura_Bars_Options, LoadOnDemand
 ## X-Module-Diag: My_Aura_Bars_Diag, LoadOnDemand
+## X-Module-Setup: My_Aura_Bars_Setup, LoadOnDemand, CoreOwned
 
 # Core
 Core\Core.lua
 Core\Data.lua
 Core\Settings.lua
 Core\Scale.lua
-Core\Transfer.lua
-Core\Setup.lua
+Core\SetupWatch.lua
 Core\Position.lua
 # Media
 Media\Files.lua
@@ -35,7 +35,6 @@ Render\Bars.lua
 Features\Resources.lua
 Features\DoomWinds.lua
 Features\Dominion.lua
-Features\ResourceChoices.lua
 Features\Castbars.lua
 # Data the options and the core share (no frames)
 UI\Looks.lua
@@ -43,6 +42,15 @@ UI\Styles.lua
 UI\Layouts.lua
 # Settings page, compartment, minimap button
 UI\Launcher.lua
+# The setup's build steps, export / import and the resource list (the guide, a style's apply, a quiet build of
+# a new spec, the options): its own addon in a build (LoadOnDemand), loaded before the options part
+#@module Setup
+Core\SetupBridge.lua
+Core\Transfer.lua
+Features\ResourceChoices.lua
+Core\Setup.lua
+UI\LayoutsBuild.lua
+#@end
 # Diagnostics (/mab perf, debug, probe, docs): its own addon in a build (LoadOnDemand)
 #@module Diag
 Debug\Probe.lua

@@ -26,8 +26,10 @@
 --
 -- (T-339) Split from UI/Profiles.lua: this file fills NS.Profiles; UI/Profiles.lua adds P.Toggle.
 -- An import tells the options window through NS.Fire("profileChanged").
+-- (T-507) In the setup part (#@module Setup: My_Aura_Bars_Setup, LoadOnDemand): only the options window exports
+-- and imports, and NS.EnsureOptions loads this part first. UI/Styles.lua reads P.LOOK_KEYS with its own copy as
+-- the fallback.
 local ADDON, NS = ...
-if NS.LoadMark then NS.LoadMark("loaded: Scale.lua") end    -- (T-505) per-file load mark
 
 local P = {}
 NS.Profiles = P
