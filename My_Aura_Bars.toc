@@ -71,6 +71,8 @@ UI\Unlock.lua
 UI\Preview.lua
 UI\StyleDesigner.lua
 UI\LookPicker.lua
+UI\Options\Base.lua
+UI\Options\GeneralPage.lua
 UI\Options.lua
 UI\Welcome.lua
 UI\Profiles.lua
