@@ -1267,6 +1267,84 @@ function NS.PerfStart(mode)
     end
 end
 
+-- (T-523) /mab perf mem's breakdown: counts of what stays live, so a build can confirm where its size goes.
+-- Saved data is an estimate on 64-bit sizes (a table ~56 B, a key/value slot ~40 B, a string 24 B + its length;
+-- strings shared between tables are counted each time, so it is an upper figure). Plain saved values only.
+local function SavedKB(t, seen)
+    if type(t) ~= "table" or seen[t] then return 0 end
+    seen[t] = true
+    local b = 56
+    for k, v in pairs(t) do
+        b = b + 40
+        if type(k) == "string" then b = b + 24 + #k end
+        if type(v) == "string" then b = b + 24 + #v
+        elseif type(v) == "table" then b = b + SavedKB(v, seen) * 1024 end
+    end
+    return b / 1024
+end
+
+local function Count(t)
+    local n = 0
+    if type(t) == "table" then for _ in pairs(t) do n = n + 1 end end
+    return n
+end
+
+local function MemBreakdown(print)
+    local D, K = NS.Display, NS.Containers
+    if D then
+        local inUse, pooled, keyed, cfgs, keyB, made = #D.objs, #D.pool, 0, 0, 0, 0
+        local keys = {}
+        for _, list in ipairs({ D.objs, D.pool }) do
+            for _, o in ipairs(list) do
+                made = made + 1
+                if o.preCfg then cfgs = cfgs + 1 end
+                if type(o.preKey) == "string" then
+                    keyed = keyed + 1
+                    if not keys[o.preKey] then keys[o.preKey] = true; keyB = keyB + #o.preKey end
+                end
+            end
+        end
+        print(string.format("  bars: %d made, %d in use, %d pooled; %d group frames; %d bars still hold a pre-style key (%d distinct, %.1f KB), %d a preCfg",
+            made, inUse, pooled, Count(D.groups), keyed, Count(keys), keyB / 1024, cfgs))
+    end
+    if K and K.boxes then
+        local used, empty, clones, cloneEmpty, ovl, gates = 0, 0, 0, 0, 0, 0
+        for _, units in pairs(K.boxes) do
+            for _, box in pairs(units) do
+                if (box.used or 0) > 0 then used = used + 1 else empty = empty + 1 end
+            end
+        end
+        for _, fr in pairs(K.rowFrames or {}) do
+            for _, cl in pairs(fr.clone or {}) do
+                if (cl.used or 0) > 0 then clones = clones + 1 else cloneEmpty = cloneEmpty + 1 end
+            end
+        end
+        ovl = Count(K.ovl)
+        for _, list in pairs(K.gates or {}) do gates = gates + #list end
+        print(string.format("  containers: unit %d used + %d empty, measuring %d used + %d empty, overlay %d, gate %d; buttons styled %d",
+            used, empty, clones, cloneEmpty, ovl, gates, Count(K.parts)))
+    end
+    local acct, db = NS.acct, NS.db
+    if type(acct) == "table" and type(db) == "table" then
+        local tag = NS.SpecTag and NS.SpecTag()
+        local specs = type(db.specs) == "table" and db.specs or {}
+        local seen = {}
+        local here = SavedKB(specs[tag], seen)
+        local otherSpecs, nOther = 0, 0
+        for k, s in pairs(specs) do
+            if k ~= tag then otherSpecs = otherSpecs + SavedKB(s, seen); nOther = nOther + 1 end
+        end
+        local active = SavedKB(db, seen) + here + otherSpecs
+        local others, nProf = 0, 0
+        for _, p in pairs(type(acct.profiles) == "table" and acct.profiles or {}) do
+            if p ~= db then others = others + SavedKB(p, seen); nProf = nProf + 1 end
+        end
+        local total = SavedKB(acct, seen) + active + others
+        print(string.format("  saved data ~%.0f KB: this profile %.0f (this spec %.0f, %d other specs %.0f), %d other profiles %.0f",
+            total, active, here, nOther, otherSpecs, nProf, others))
+    end
+end
+
 -- (T-444) /mab perf mem: the addon's live memory, out of combat only. A full garbage collection first (the
 -- whole Lua heap, every addon), then the game's per-addon count: what is left is the real footprint.
 function NS.PerfMem()
@@ -1295,6 +1373,9 @@ function NS.PerfMem()
     end
     print(string.format("  Lua heap, all addons: %.1f MB -> %.1f MB; the collect took %s ms", heap0 / 1024, heap1 / 1024,
         ms and string.format("%.1f", ms) or "?"))
+    -- (T-523) what the live size is made of: counts only (our own plain fields), read after the collect
+    local okB, errB = pcall(MemBreakdown, print)
+    if not okB then print("  breakdown: error " .. tostring(errB)) end
     print("  note: the game charges the collect to this addon: it raises the session peak and AddonPulse's peak. Run it after a measurement, not before.")
     if T.on then print("  a perf window is open: this collect shows in its peak frame and worst frames.") end
 end
