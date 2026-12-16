@@ -76,10 +76,12 @@ UI\Options\Tree.lua
 UI\Options\AuraPage.lua
 UI\Options\AddPage.lua
 UI\Options\GroupPages.lua
+UI\Options\ResourceSample.lua
+UI\Options\PowerPage.lua
 UI\Options\CastbarsPage.lua
 UI\Options\ProfilesPage.lua
 UI\Options\GeneralPage.lua
-UI\Options.lua
+UI\Options\Window.lua
 UI\Welcome.lua
 UI\Profiles.lua
 #@end

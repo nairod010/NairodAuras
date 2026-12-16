@@ -26,7 +26,7 @@
 -- * Combat: the write always happens (saved data is plain Lua, nothing protected; the options
 --   window's own OnHide at the start of combat puts dragged values back through here). The refresh
 --   never runs in combat: it waits and runs once after PLAYER_REGEN_ENABLED. InCombatLockdown() can
---   still be false inside PLAYER_REGEN_DISABLED handlers (Options.lua hides its window there), so
+--   still be false inside PLAYER_REGEN_DISABLED handlers (Options/Window.lua hides its window there), so
 --   this file keeps its own flag from that event as well.
 --
 -- hint: what has to be redrawn, a name below or a list of names; nil or "none" = nothing.

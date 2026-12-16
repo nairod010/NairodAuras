@@ -1,5 +1,5 @@
 -- Welcome: the setup guide, one window of two screens: builds a new player's bars and icons, or adds a spec's missing auras.
--- Owner: Stylist (UI). Load: part Options, after UI\Options.lua.
+-- Owner: Stylist (UI). Load: part Options, after UI\Options\Window.lua.
 -- Must not: write MyAuraBarsDB directly (builds go through NS.Layouts / NS.Styles), build in combat, or turn the Cooldown Manager off by itself.
 -- (T-307) Three steps, shown in a step bar in the header: 1 Style (the style cards of UI/LookPicker.lua:
 -- Clean, Compact, your saved styles and, for a profile that has auras, "Keep my own look"; a tick makes the

@@ -273,7 +273,7 @@ function NS.Fire(event, ...)
 end
 
 -- Flags the part keeps up to date (plain booleans; nothing secret):
---   NS.optionsShown   the options window is shown (UI/Options.lua OnShow / OnHide)
+--   NS.optionsShown   the options window is shown (UI/Options/Window.lua OnShow / OnHide)
 --   NS.previewWanted  the welcome window's last screen wants the sample timers (UI/Welcome.lua)
 --   NS.guideState.shown / .offerShown  the welcome window / the "Set up?" offer is on screen
 NS.optionsShown = false

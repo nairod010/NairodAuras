@@ -1088,7 +1088,7 @@ end
 
 -- The options switch the cast bar on, or put it back to its automatic place, and ask the
 -- cast bars to lay out: a cast bar there with extra resources under it is looked at
--- again soon (a hook, so Castbars.lua and Options.lua stay as they are)
+-- again soon (a hook, so Castbars.lua and Options/Window.lua stay as they are)
 if NS.Castbars and type(NS.Castbars.Layout) == "function" then
     -- (not for the layout StaleCheck makes itself)
     hooksecurefunc(NS.Castbars, "Layout", function()

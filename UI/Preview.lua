@@ -45,7 +45,7 @@ function PV.New(parent)
     -- T-224: the interactive layer. The group's edge sits under every item (a few pixels wider);
     -- the hover mark is one frame moved to the piece under the mouse; the pieces of each item
     -- (PV:MakeHits) are mouse frames above it. onPick(piece, cfg, index) is set by the owner of the
-    -- panel (Options.lua): the panel knows no page.
+    -- panel (Options/Window.lua): the panel knows no page.
     self.edge = CreateFrame("Frame", nil, self.content)
     self.edge:SetFrameLevel(self.content:GetFrameLevel())
     self.edge:SetPoint("TOPLEFT", self.content, "TOPLEFT", -6, 6)

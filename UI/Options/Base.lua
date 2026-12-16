@@ -2,7 +2,7 @@
 -- Owner: Stylist (UI). Load: part Options, after UI\LookPicker.lua.
 -- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 1). It creates O (NS.Options, assigned only here) and the window's private table
--- S = O.Shared, read only by UI/Options.lua and UI/Options/*.lua: the constants, helpers and registries (pages, tabSets, builders,
+-- S = O.Shared, read only by UI/Options/*.lua: the constants, helpers and registries (pages, tabSets, builders,
 -- header, pageBuilders) listed at the end of this file, and the three frames S.win / S.body / S.treeChild that Build sets.
 -- A file aliases the S names it uses at its top; a name that a later file defines is called through S at run time.
 local ADDON, NS = ...

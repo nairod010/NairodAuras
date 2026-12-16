@@ -9,7 +9,7 @@
 --   NS.Resources:  NewSample, StyleSample, PaintSample, SampleText, ClassSample, and the T-250 names
 --                  NewExtraSample / StyleExtraSample / PaintExtraSample
 --   NS.Castbars:   NewCastSample, StyleCastSample, PaintCastSample, NewGCDSample, StyleGCDSample, PaintGCDSample
--- Callers: UI/Preview.lua and UI/Options.lua. The functions are set on the core's tables, so every caller
+-- Callers: UI/Preview.lua and UI/Options/ResourceSample.lua, CastbarsPage.lua. The functions are set on the core's tables, so every caller
 -- keeps its name; they exist once the Options part is loaded (NS.EnsureOptions).
 local ADDON, NS = ...
 

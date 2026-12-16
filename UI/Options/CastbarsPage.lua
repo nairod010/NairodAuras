@@ -1,5 +1,5 @@
 -- Options/CastbarsPage: the Cast bars page of the /mab window (the player cast bar and the GCD bar, a live preview and one tab each).
--- Owner: Stylist (UI). Load: part Options, after UI\Options\GroupPages.lua.
+-- Owner: Stylist (UI). Load: part Options, after UI\Options\PowerPage.lua.
 -- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 3). It registers its builder in S.pageBuilders.castbars; Build copies it into the window's builders.
 local ADDON, NS = ...
