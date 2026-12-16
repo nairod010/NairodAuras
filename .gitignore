@@ -1,7 +1,9 @@
 # Editor and tool settings
 .vscode/
 .idea/
-.claude/
+# (T-557) everything under .claude stays local except the project skills, which every worktree needs
+.claude/*
+!.claude/skills/
 *.code-workspace
 
 # Separate working copies, one per fix (git worktrees)
