@@ -100,15 +100,12 @@ ltFrame:SetScript("OnUpdate", function(self, elapsed)
         if NS.LoadAttribStop then pcall(NS.LoadAttribStop) end
         -- (T-499) no addon memory read here: UpdateAddOnMemoryUsage walks every addon and its time was counted in
         -- this tick (build K reload: the 40.2 ms peak tick held only this mark). /mab perf load reads it on demand.
-        LoadMarkAt("settled (PEW + 3 s)", wall, now, collectgarbage("count"))
-        -- (T-564) the screen scale the game ended up with, for the next login's pre-style guess. A build can run
-        -- before another addon sets UIParent's scale (seen: 0.5333 = the engine's own 768/height, then 0.64 set
-        -- later), so the scale a build saved (Render/Bars.lua) may not be the final one; 3 s after the login /
-        -- reload PEW it is. Plain numbers, out of combat only (NS.SaveLastScale checks both).
-        if NS.SaveLastScale then
-            local okS, errS = pcall(NS.SaveLastScale)
-            if not okS and NS.Error then NS.Error("save last scale", errS) end
-        end
+        -- (T-566) the scale is only shown here, no longer saved: the T-564 save at this mark stored the session's
+        -- later scale (0.5333, set by another addon after the build without a scale event) while the load build
+        -- saw 0.64, so every load predicted wrong. The load build saves it (Render/Bars.lua, NS.SaveLastScale).
+        local sc = UIParent:GetEffectiveScale()
+        local scTxt = (type(sc) == "number" and not (issecretvalue and issecretvalue(sc))) and ("%.4f"):format(sc) or "?"
+        LoadMarkAt("settled (PEW + 3 s), scale " .. scTxt, wall, now, collectgarbage("count"))
         LT.over50, LT.over100 = LoadMetric("CountTimeOver50Ms"), LoadMetric("CountTimeOver100Ms")
         LT.open = false
     end
