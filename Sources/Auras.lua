@@ -1,6 +1,6 @@
 -- Auras: the "target" and "player" aura sources read directly with C_UnitAuras, with no Cooldown Manager involved.
 -- Owner: Tracker (Sources/). Load: core, after Sources\Mirror.lua.
--- Must not: compare, index or format a secret aura value (issecretvalue first), write saved settings, call protected API.
+-- Must not: read auras in combat (out of combat only; combat auras go through Sources/Container.lua), compare or index a secret value.
 --   "target": your debuff on your target
 --   "player": your buff on yourself
 -- Looked up by spell ID with C_UnitAuras.GetUnitAuraBySpellID on UNIT_AURA and
