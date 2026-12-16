@@ -1318,11 +1318,18 @@ end
 -- false when the caller must add the group now. holder.pend counts the holder's queued adds.
 local QueueAdd, StageCancel
 
+-- (T-511) K.Apply configures every container (ApplyFlow: the container's own flow settings) and then ends with
+-- K.StyleAll, which used to set the same flow again. applyN numbers the Apply; a holder that got its flow in this
+-- Apply says so (holder.flowAt); the StyleAll at the end of that very Apply (flowFreshN) skips the repeat: same
+-- style, same plan, same call, nothing in between. Every other StyleAll sets the flow as before.
+local applyN, flowFreshN = 0, 0
+
 -- Point every aura group of one container at the bars that want it.
 local function Configure(box, list)
     local f, gid, unit = box.frame, box.gid, box.unit
     if #list > 0 then SetBoxShown(box, true) end        -- (T-452) shown before its groups are set up
     ApplyFlow(f, NS.StyleOf(gid), gid, unit)
+    box.flowAt = applyN
     box.lsig = box.lsig or {}
     for i, cfg in ipairs(list) do
         local key = Key(gid, unit, i)
@@ -1565,6 +1572,7 @@ local function ConfigureClone(cl, list)
     local f, gid, unit = cl.frame, cl.gid, cl.unit
     if #list > 0 then SetBoxShown(cl, true) end         -- (T-452)
     ApplyFlow(f, NS.StyleOf(gid), gid, unit)
+    cl.flowAt = applyN                                  -- (T-511)
     cl.lsig = cl.lsig or {}
     for i, cfg in ipairs(list) do
         local key = "mab_measure_" .. i
@@ -1617,7 +1625,12 @@ end
 --     one job has run; one add alone may exceed the budget, nothing splits it.
 -- Plain numbers in K.stage, set up once; no OnUpdate runs while no job waits.
 ----------------------------------------------------------------------------
-local STAGE_MS = 12
+-- (T-511 P5) 5 ms (was 12): a slice runs jobs until the next one's expected cost (addEst) would pass it; one job
+-- always runs (the first of a slice is never refused, so a single add dearer than the budget still goes, one per
+-- frame). At load the containers' groups appear over more frames (about 50-100 ms more); combat is untouched
+-- (everything runs at once there).
+local STAGE_MS = 5
+K.applyT = { n = 0, boxes = 0, plan = 0, cfg = 0, clones = 0, style = 0, worst = 0, flowSkipped = 0 }
 K.stage = { n = 0, head = 1, jobs = {}, queued = 0, run = 0, slices = 0, sliceMs = 0, worst = 0, sync = 0, syncWorst = 0,
     cancelled = 0, failed = 0, retries = 0, late = 0, placeDue = false, deferredAdds = 0, touched = {}, fresh = false, freshSkips = 0,
     slotQueued = 0, slotRun = 0, ovlRan = false }          -- (T-506) overlay slot jobs queued / added by a job
@@ -2109,6 +2122,9 @@ function K.Apply(lists)
     StageCancel()       -- (T-493) adds still queued by an earlier rebuild: this one queues what is missing
     lists = WithKindGroups(lists)
     K.lastLists = lists
+    applyN = applyN + 1
+    local AT = K.applyT
+    local tA = dps()                                    -- (T-511) where the Apply's time goes (plain ms, /mab perf load)
     -- make the containers that are newly wanted
     for gid, units in pairs(lists) do
         if NS.IsLiveGroup(gid) then
@@ -2117,6 +2133,7 @@ function K.Apply(lists)
             end
         end
     end
+    local tB = dps()
     -- which icon groups stand in one shared row (and the frames that takes)
     wipe(K.rows)
     wipe(K.rowInfo)
@@ -2138,6 +2155,7 @@ function K.Apply(lists)
             end
         end
     end
+    local tC = dps()
     -- configure every container, emptying those nothing wants any more
     BeginPass()
     for _, box in ipairs(EachBox()) do
@@ -2153,6 +2171,7 @@ function K.Apply(lists)
         end
     end
     EndPass()
+    local tD = dps()
     -- the measuring containers; one that can't be set up drops its group back to
     -- one row per kind, and everything is configured again without the plan
     local bad = ConfigureRows(lists)
@@ -2160,7 +2179,20 @@ function K.Apply(lists)
         for _, gid in ipairs(bad) do K.rows[gid] = nil end
         return K.Apply(lists)
     end
+    local tE = dps()
+    flowFreshN = applyN         -- (T-511) the flow settings were just set by this Apply: StyleAll does not repeat them
     K.StyleAll()
+    flowFreshN = 0
+    local tF = dps()
+    -- (T-511) the split of the Apply: containers made / row plans + helpers / containers configured / measuring
+    -- containers configured / the final style. cumulative, and the first Apply of the session on its own
+    AT.n = AT.n + 1
+    AT.boxes, AT.plan, AT.cfg, AT.clones, AT.style = AT.boxes + (tB - tA), AT.plan + (tC - tB), AT.cfg + (tD - tC),
+        AT.clones + (tE - tD), AT.style + (tF - tE)
+    if tF - tA > AT.worst then AT.worst = tF - tA end
+    if not AT.first then
+        AT.first = { boxes = tB - tA, plan = tC - tB, cfg = tD - tC, clones = tE - tD, style = tF - tE, total = tF - tA }
+    end
     return true
 end
 
@@ -2168,6 +2200,9 @@ end
 -- only: (T-499) a set of holders (boxes / measuring clones) to style, the rest is left as it is; nil = all.
 -- Only the staged slices pass it (their adds change nothing else); the shared-row replan check is theirs to skip.
 function K.StyleAll(only)
+    -- (T-511) one-shot: read and cleared before anything can return or raise, so no path leaves it set for a later pass
+    local flowFresh = (not only and flowFreshN ~= 0) and flowFreshN or -1
+    flowFreshN = 0
     if K.Locked() then
         K.pending = K.pending or true
         return
@@ -2185,6 +2220,7 @@ function K.StyleAll(only)
             end
         end
     end
+    -- (T-511) flowFresh (above): the Apply that is ending set the flow of its holders (only a full pass, never a slice's)
     BeginPass()
     local ok, err = pcall(function()
         -- the measuring containers follow the style too (cells, line size)
@@ -2192,8 +2228,12 @@ function K.StyleAll(only)
             if K.rows[gid] and NS.IsLiveGroup(gid) then
                 for unit, cl in pairs(fr.clone) do
                     if cl.used > 0 and (not only or only[cl]) then
-                        local okF, errF = pcall(ApplyFlow, cl.frame, NS.StyleOf(gid), gid, unit)
-                        if not okF then geterrorhandler()(errF) end
+                        if cl.flowAt == flowFresh then
+                            K.applyT.flowSkipped = K.applyT.flowSkipped + 1       -- (T-511) set a moment ago by this Apply
+                        else
+                            local okF, errF = pcall(ApplyFlow, cl.frame, NS.StyleOf(gid), gid, unit)
+                            if not okF then geterrorhandler()(errF) end
+                        end
                         cl.lsig = cl.lsig or {}
                         local list = K.lastLists and K.lastLists[gid] and K.lastLists[gid][unit] or {}
                         for i = 1, math.min(cl.used, cl.made) do      -- (T-493) only groups that are added
@@ -2210,8 +2250,12 @@ function K.StyleAll(only)
         end
         for _, box in ipairs(EachBox()) do
             if NS.IsLiveGroup(box.gid) and (not only or only[box]) then
-                local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid), box.gid, box.unit)
-                if not okFlow then geterrorhandler()(errFlow) end
+                if box.flowAt == flowFresh then
+                    K.applyT.flowSkipped = K.applyT.flowSkipped + 1
+                else
+                    local okFlow, errFlow = pcall(ApplyFlow, box.frame, NS.StyleOf(box.gid), box.gid, box.unit)
+                    if not okFlow then geterrorhandler()(errFlow) end
+                end
                 box.lsig = box.lsig or {}
                 for i = 1, math.min(box.used, box.made) do    -- (T-493) only groups that are added
                     local key = Key(box.gid, box.unit, i)

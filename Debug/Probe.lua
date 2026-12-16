@@ -118,6 +118,19 @@ function P.ColdLines(print)
         print(string.format("  cooldown passes by event: %d narrowed to the named spell's bars (%.1f bars each), %d looked at every bar (uncertain / charges / override), %d for all bars, %d events no bar follows (no pass)",
             n, n > 0 and (PS.narrowBars or 0) / n or 0, PS.scan or 0, PS.all or 0, PS.none or 0))
     end
+    -- (T-511) where K.Apply's time goes (the "Containers.Apply" of the rebuild): containers made, row plans and
+    -- helpers, containers configured, measuring containers configured, the final style (its flow settings are not
+    -- set twice any more: "flow repeats skipped"); the first Apply of the session is the login build's
+    local AT = K.applyT
+    if type(AT) == "table" and (AT.n or 0) > 0 then
+        local F = AT.first
+        if type(F) == "table" then
+            print(string.format("  container setup, the first Apply: %.2f ms = containers made %.2f, row plans %.2f, configure %.2f, measuring containers %.2f, final style %.2f",
+                F.total or 0, F.boxes or 0, F.plan or 0, F.cfg or 0, F.clones or 0, F.style or 0))
+        end
+        print(string.format("  container setup, all %d Applies: containers made %.2f ms, row plans %.2f, configure %.2f, measuring containers %.2f, final style %.2f in total (worst Apply %.2f ms); %d flow repeats skipped",
+            AT.n, AT.boxes or 0, AT.plan or 0, AT.cfg or 0, AT.clones or 0, AT.style or 0, AT.worst or 0, AT.flowSkipped or 0))
+    end
 end
 
 function P.Docs()
