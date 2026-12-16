@@ -1,3 +1,6 @@
+-- DoomWinds: the Doom Winds tracker (Enhancement shaman), counting only, no frames.
+-- Owner: Tracker (Features/). Load: core, after Features\Resources.lua.
+-- Must not: use a secret value unchecked (issecretvalue first), call protected API, hook anything.
 -- Doom Winds tracker (Enhancement shaman with the Ascendance talent): counts
 -- the Maelstrom Weapon stacks spent and the Doom Winds procs, and keeps the
 -- numbers for the Doom Winds bar (Resources.lua). Counting only, no frames.

@@ -1,9 +1,9 @@
 -- Probe (development tool): /mab probe
--- 1. Saves Blizzard's own API documentation for the aura-related systems
---    (loaded from the client's Blizzard_APIDocumentationGenerated addon).
--- 2. For 15 seconds, records what each UNIT_AURA on the target carries and
---    which instance-ID based calls answer, then saves it all to
---    MyAuraBarsDB.probe. /reload afterwards writes it to disk.
+-- Owner: Tracker (Debug/). Load: part Diag, first file of the part, after UI\LayoutsBuild.lua.
+-- Must not: load in combat (NS.EnsureDiag, out of combat only), use pairs / next / rawget / rawset on NS, compare a secret value.
+-- 1. Saves Blizzard's own API documentation for the aura-related systems (from the client's Blizzard_APIDocumentationGenerated).
+-- 2. For 15 seconds, records what each UNIT_AURA on the target carries and which instance-ID based calls answer, then saves it
+--    all to MyAuraBarsDB.probe (db.probe, through NS.Set only). /reload afterwards writes it to disk.
 -- (T-505) This file is the diagnostics part (the .toc's #@module Diag: My_Aura_Bars_Diag, LoadOnDemand): the core
 -- loads it on demand (Core.lua NS.EnsureDiag: /mab perf, debug, probe, docs; out of combat only). Like
 -- UI/OptionsBridge.lua, its own `...` table is new and empty in a build: every NS read and write here goes to the

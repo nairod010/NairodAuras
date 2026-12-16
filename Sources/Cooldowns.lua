@@ -1,3 +1,6 @@
+-- Cooldowns: the "cooldown" source, spell cooldowns and charges fed to the bars (usable in combat on 12.2).
+-- Owner: Tracker (Sources/). Load: core, after Sources\Container.lua.
+-- Must not: compare, do arithmetic on or join a secret start / length / rate (issecretvalue first), write saved settings.
 -- Cooldowns: the "cooldown" source. A bar empties when the spell is used and
 -- fills up as the cooldown recovers; while the spell is ready it stays full
 -- and reads "Ready". A charge spell shows the recharge of its next charge and

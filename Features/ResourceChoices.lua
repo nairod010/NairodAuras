@@ -1,4 +1,6 @@
--- What a spec can show as a resource: NS.Resources.Choices().
+-- ResourceChoices: what a spec can show as a resource, NS.Resources.Choices().
+-- Owner: Tracker (Features/). Load: part Setup, after Core\Transfer.lua.
+-- Must not: run in combat (it answers nil, "in combat"), store its list, read a value that can be secret.
 --
 -- A list for the guide / window, worked out out of combat each time it is
 -- asked for and never stored. Nothing here reads a value that can be secret:

@@ -1,3 +1,6 @@
+-- Res_DoomBar: the Doom Winds bar's drawing code (Enhancement shaman).
+-- Owner: Tracker (Features/). Load: core, after Features\Res_Souls.lua.
+-- Must not: load for another class (the gate at the top), write saved settings.
 -- The Doom Winds bar's drawing code (Enhancement shaman), moved out of Features/Resources.lua (T-536). The tracker
 -- itself is Features/DoomWinds.lua (gated the same way). Only a shaman loads this file; any other class stops at the
 -- gate (a nil class loads it as before). It registers in Resources' R.CLASSRES.doomwinds: Build (the bar's own parts),

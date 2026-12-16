@@ -1,6 +1,6 @@
--- Container: the "target" and "player" sources on Blizzard's own aura
--- container (Blizzard_AuraContainer, CustomAuraContainerTemplate).
---
+-- Container: the "target" and "player" sources on Blizzard's aura container (Blizzard_AuraContainer, CustomAuraContainerTemplate).
+-- Owner: Tracker (Sources/). Load: core, after Render\Ants.xml.
+-- Must not: set up or restyle a group in combat (it waits for the end), read an aura button's values while auras are secret.
 -- 12.2 hides auras from addon code in combat, but the game's aura container
 -- may match them by spell ID itself (your debuffs on an enemy, buffs on a
 -- friend) and drive the display widgets an addon hands it. So:

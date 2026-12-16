@@ -1,3 +1,6 @@
+-- Dominion: the Dominion of Argus tracker (Demonology warlock), counting only, no frames.
+-- Owner: Tracker (Features/). Load: core, after Features\DoomWinds.lua.
+-- Must not: read the portal buff or the demons (secret), call protected API, hook anything, poll.
 -- Dominion of Argus tracker (Demonology warlock): counts the demons that come
 -- through the Tyrant's portal, from the player's own casts and our own clock, and
 -- keeps the numbers for the Dominion of Argus bar (Resources.lua). Counting only,

@@ -1,3 +1,6 @@
+-- Talents: a bar's load condition "only while this talent is taken", from the active talent loadout.
+-- Owner: Tracker (Sources/). Load: core, after Sources\Items.lua.
+-- Must not: scan the talent tree in combat, keep a secret value, write saved settings.
 -- Talents: a bar's load condition "only while this talent is taken".
 -- Reads the active talent loadout (C_ClassTalents / C_Traits): every node of
 -- the spec's tree, which entry is chosen, and the hero tree in use. Talents

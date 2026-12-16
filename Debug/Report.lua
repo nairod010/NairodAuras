@@ -1,4 +1,6 @@
--- /mab debug and the /mab perf container counts: the report printers (T-534).
+-- Report: /mab debug and the /mab perf container counts, the report printers (T-534).
+-- Owner: Tracker (Debug/). Load: part Diag, after Debug\Probe.lua.
+-- Must not: change any state (read only), compare, index or join a secret value, load in combat.
 -- They used to sit in the core files next to the code they describe (Container, Cooldowns, Catalog, Items, Resources,
 -- DoomWinds, Dominion, Bars, Core). They only read: every counter and state they print stays in the core module and is
 -- handed out read-only (K.dbg, R.DebugView, DW.DebugView, D.DebugView, the public fields of the modules). This file is

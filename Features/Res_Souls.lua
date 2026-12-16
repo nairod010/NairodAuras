@@ -1,3 +1,6 @@
+-- Res_Souls: the Soul Fragments bar (Devourer Demon Hunter).
+-- Owner: Tracker (Features/). Load: core, after Features\Dominion.lua.
+-- Must not: load for another class (the gate below), compare a secret value (issecretvalue first), write saved settings.
 -- The Soul Fragments bar (Devourer Demon Hunter), moved out of Features/Resources.lua (T-536).
 -- Only a Demon Hunter loads this file: any other class stops at the gate below and the chunk is garbage (a nil class,
 -- if UnitClass ever gave none in a main chunk, loads it as before). The block registers itself in Resources'

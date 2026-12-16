@@ -1,3 +1,6 @@
+-- Catalog: the list of what the player can add, read from the Cooldown Manager's Tracked Bars and Tracked Buffs.
+-- Owner: Tracker (Sources/). Load: core, after Media\Media.lua.
+-- Must not: read the Cooldown Manager in combat (it answers empty or from its cache), keep a secret value, write saved settings.
 -- Catalog: what the player can add. Reads the Cooldown Manager's Tracked Bars
 -- and Tracked Buffs entries (Blizzard's C_CooldownViewer API and the live
 -- viewer frames) into plain tables: name, icon and every spell ID the entry
