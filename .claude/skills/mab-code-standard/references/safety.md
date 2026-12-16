@@ -23,10 +23,19 @@ on a game-driven region can return a secret boolean, so guard it with issecret b
 - Check: review: every `IsShown()` and boolean read of game data in a changed line; every `~= nil` / `== nil` on it.
 - Baseline: not counted (review rule).
 
-**K3 Secret values go only into setters that take them**, inside pcall, with a plain fallback: SetTimerDuration,
-SetCooldownFromDurationObject, StatusBar SetValue / SetMinMaxValues, FontString SetText (Render/Bars.lua Feed*;
-render.bars-layout-rebuild). If the setter refuses, fall back to plain start/length, then to text only.
-- Check: review: a new feed path has the pcall and the fallback.
+**K3 Secret values go only into setters whose docs accept them**, inside pcall, with a plain fallback. The doc is
+the setter's `SecretArguments` field in the read-only export (_xptr_\BlizzardInterfaceCode\Interface\AddOns\
+Blizzard_APIDocumentationGenerated); addon code is tainted, so `AllowedWhenUntainted` means "never a secret from us":
+- FontString SetText / SetFormattedText: `AllowedWhenTainted` (SimpleFontStringAPIDocumentation.lua:664-667, 539-542).
+- StatusBar SetValue / SetMinMaxValues: `AllowedWhenTaintedIfTagged`, only a secret carrying the required tag
+  (`SecretArgumentsRequiredTags = { Enum.SecretTag.Quantity }`, the call adds `Enum.SecretAspect.BarValue`):
+  SimpleStatusBarAPIDocumentation.lua:360-362 (SetValue) and 232-234 (SetMinMaxValues). An untagged secret is refused.
+- StatusBar SetTimerDuration and Cooldown SetCooldownFromDurationObject take the game's LuaDurationObject (from the
+  duration APIs), never a secret number: their secret arguments are `AllowedWhenUntainted`
+  (SimpleStatusBarAPIDocumentation.lua:337-345, FrameAPICooldownDocumentation.lua:308-316).
+Our feeds: Render/Bars.lua Feed* (render.bars-layout-rebuild). If the setter refuses, fall back to plain start/length,
+then to text only.
+- Check: review: a new feed path names the setter's SecretArguments line, has the pcall and the fallback.
 - Baseline: the Bar Feed* methods (Render/Bars.lua). The "SinkOK" gate named in older rules is this pattern; no
   function of that name exists in the code.
 
