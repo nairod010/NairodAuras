@@ -212,13 +212,12 @@ function K.Ready()
         K.ok, K.why = false, "flow layout or timer direction enums missing"
         return false
     end
+    -- (T-525) No test container any more. It made the FIRST group's target container whether or not that group had a
+    -- target entry: an empty unit container (46 KB of heap and its frames) for the whole session in a setup whose
+    -- first group only has player bars. The game's template is tested by the first container something needs
+    -- instead: K.Box sets K.ok = false when CreateFrame or AddAuraGroup is refused, and K.Apply, which makes its boxes
+    -- before anything is routed to them, then returns false so the bars fall back to direct lookups, as before.
     K.ok = true
-    -- a first container as a test (none to make while the spec has no group)
-    local first = NS.FirstGroup()
-    if first and not K.Box(first, "target") then
-        K.ok = false
-        return false
-    end
     return true
 end
 
@@ -3614,12 +3613,6 @@ function K.PreCreate()
                 Count("ovl", before)
                 SetBoxShown(box, false)
             end
-        end
-    end
-    -- the test container K.Ready may have made, if none was wanted
-    for _, units in pairs(K.boxes) do
-        for _, box in pairs(units) do
-            if box.used == 0 and box.made == 0 then SetBoxShown(box, false) end
         end
     end
     P.ms, P.kb = P.ms + (dps() - t0), P.kb + (heapKB("count") - kb0)
