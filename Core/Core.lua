@@ -1341,6 +1341,10 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
             if not okP then NS.Error("pre-make bars", made) end
             NS.LoadMark("bar frames made: " .. (okP and tostring(made) or "error")
                 .. ", group frames made: " .. (okP and tostring(madeG) or "error"))
+            -- (T-515) the aura containers the spec's saved setup will need, hidden, empty, unanchored (K.PreCreate)
+            local okC, madeC = pcall(NS.Containers.PreCreate)
+            if not okC then NS.Error("pre-create containers", madeC) end
+            NS.LoadMark("aura containers made: " .. (okC and tostring(madeC) or "error"))
             NS.Display.Init()
             NS.LoadMark("Display.Init done")
         end

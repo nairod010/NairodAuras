@@ -121,6 +121,13 @@ function P.ColdLines(print)
     -- (T-511) where K.Apply's time goes (the "Containers.Apply" of the rebuild): containers made, row plans and
     -- helpers, containers configured, measuring containers configured, the final style (its flow settings are not
     -- set twice any more: "flow repeats skipped"); the first Apply of the session is the login build's
+    -- (T-515) the containers made in ADDON_LOADED (hidden, empty): their cost is outside the build's tick. What the
+    -- guess missed shows as "containers made" in the lines below (made by the build itself).
+    local PC = K.pre
+    if type(PC) == "table" and ((PC.box or 0) + (PC.clone or 0) + (PC.ovl or 0)) > 0 then
+        print(string.format("  containers pre-created at ADDON_LOADED: %d unit containers, %d measuring containers, %d overlay containers in %.2f ms (%+.0f KB heap, all addons)",
+            PC.box or 0, PC.clone or 0, PC.ovl or 0, PC.ms or 0, PC.kb or 0))
+    end
     local AT = K.applyT
     if type(AT) == "table" and (AT.n or 0) > 0 then
         local F = AT.first
