@@ -392,12 +392,31 @@ end
 
 -- Puts a time on a FontString: plain numbers in Lua, secret ones through the
 -- game's formatter (which takes them), else whole seconds.
+-- (T-518) A plain time is written with SetFormattedText: the FontString formats it, so no Lua string is
+-- made per write. The branches, formats and arguments are NS.TimeString's, one for one (same text):
+--   dec1, or mmss1 under 10 s      "%.1f", v
+--   dec0 / any other format, or mmss / mmss1 under 60 s      "%.0f", math.ceil(v)
+--   mmss / mmss1 from 1 hour       "%d:%02d:%02d", hours, minutes, seconds of math.floor(v)
+--   mmss / mmss1 from 1 minute     "%d:%02d", minutes, seconds of math.floor(v)
+-- NS.TimeString stays for the callers that need the string itself (the preview).
 local issecretTF = issecretvalue or function() return false end
+local mfloor, mceil = math.floor, math.ceil
 function NS.SetTimeText(fs, fmt, v)
     if not issecretTF(v) then
         if type(v) ~= "number" then fs:SetText("") return end
         if v < 0 then v = 0 end
-        fs:SetText(NS.TimeString(fmt, v))
+        if fmt == "dec1" or (fmt == "mmss1" and v < 10) then
+            fs:SetFormattedText("%.1f", v)
+        elseif fmt ~= "mmss" and fmt ~= "mmss1" or v < 60 then
+            fs:SetFormattedText("%.0f", mceil(v))
+        else
+            local t = mfloor(v)
+            if t >= 3600 then
+                fs:SetFormattedText("%d:%02d:%02d", mfloor(t / 3600), mfloor(t / 60) % 60, t % 60)
+            else
+                fs:SetFormattedText("%d:%02d", mfloor(t / 60), t % 60)
+            end
+        end
         return
     end
     -- (T-436) dec1 is the single breakpoint { threshold 0, format "%.1f" } of NS.TimeFormatter, no step: the
