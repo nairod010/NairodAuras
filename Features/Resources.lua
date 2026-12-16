@@ -109,6 +109,21 @@ function R.HasDoomWinds(forSpec)
     return DW ~= nil and DW.Available() == true
 end
 
+-- (T-530) DoomWinds.lua / Dominion.lua load only for their class; for the others a bar that is built anyway (a group
+-- anchored to it, a sample) uses these numbers, the same as the files' CFG (keep them equal).
+local OFF_DOOM = { deck = { size = 600, procs = 3 }, since = { full = 100, marks = { 20, 60 }, due = 60 } }
+local function DoomCFG()
+    local DW = NS.DoomWinds
+    return DW and DW.CFG or OFF_DOOM
+end
+local function DoomMode()
+    local DW = NS.DoomWinds
+    if DW then return DW.Get().mode end
+    local _, _, _, t = GetBuildInfo()
+    return (type(t) == "number" and t >= 120200) and "since" or "deck"
+end
+R.DoomMode = DoomMode      -- the game version's rule, also when DoomWinds.lua is not loaded (Preview, Welcome)
+
 -- Demonology warlock with one of the Dominion of Argus talents (Dominion.lua): the
 -- Dominion of Argus bar. forSpec as for HasDoomWinds.
 function R.HasDominion(forSpec)
@@ -332,7 +347,7 @@ local function BuildDoom(F)
         return fs
     end
     F.left, F.right = Text(), Text()
-    local C = NS.DoomWinds.CFG
+    local C = DoomCFG()
     F.marks, F.lines = {}, {}
     for i = 1, C.deck.procs do
         local t = sb:CreateTexture(nil, "OVERLAY")
@@ -788,7 +803,7 @@ end
 -- 2 border + 2 px); the width is the same. Anything else is "demons", as above.
 function R.DominionRow(f, W, H, gap, timerH, border, display)
     local px, Wp, rowH, segs, segH, top, shared =
-        NS.SegmentRow(f, W, H, NS.Dominion.CFG.max, gap, border)
+        NS.SegmentRow(f, W, H, NS.Dominion and NS.Dominion.CFG.max or 5, gap, border)
     local b = math.max(0, math.floor(border + 0.5))
     if display == "timer" then
         local hp = math.max(2 * b + 2, math.floor(H / px + 0.5)) * px
@@ -843,7 +858,7 @@ local function BuildDominionOn(F, real)
     -- shown by R.Layout only when on: a frame built because a group is anchored to
     -- it (unlock Resolve) must stay hidden
     if real then F.anchor:Hide() end
-    for i = 1, NS.Dominion.CFG.max do F.segs[i] = Bordered(F.anchor) end
+    for i = 1, NS.Dominion and NS.Dominion.CFG.max or 5 do F.segs[i] = Bordered(F.anchor) end
     F.strip = Bordered(F.anchor)
     F.portal = F.strip.sb
     F.portal:SetMinMaxValues(0, 1)
@@ -1585,7 +1600,7 @@ end
 
 function R.UpdateDoomWinds()
     local F = R.frames.doomwinds
-    if not (F and F.bar and F.left and F.anchor:IsShown()) then return end
+    if not (F and F.bar and F.left and F.anchor:IsShown()) or not NS.DoomWinds then return end
     local v = NS.DoomWinds.Get()
     PaintDoom(F, DB().doomwinds, v, DB().smooth)
 end
@@ -1593,7 +1608,7 @@ end
 -- the marks and lines of the Doom Winds bar, on whole pixels: W, H the bar's size,
 -- b the border, px one screen pixel
 local function LayoutDoom(E, c, W, H, b, px)
-    local C = NS.DoomWinds.CFG
+    local C = DoomCFG()
     local sb = E.bar.sb
     local innerW, innerH = math.max(px, W - 2 * b), math.max(px, H - 2 * b)
     SetFont(E.left, DB(), DB().fontSize)
@@ -2011,6 +2026,7 @@ local function StopDominionTick(F)
 end
 
 local function DominionSeconds(F)
+    if not NS.Dominion then return false end
     local v = NS.Dominion.Get()
     if not v.portalStart then
         F.timeText:SetText("")
@@ -2048,6 +2064,7 @@ function R.UpdateDominion()
         StopDominionTick(F)
         return
     end
+    if not NS.Dominion then return end
     local cfg = DB().dominion
     local v = NS.Dominion.Get()
     local timerOnly = cfg.display == "timer"
@@ -2675,9 +2692,9 @@ local function PaintExtraSample(o, key, frac)
             sb:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
             SetStaggerText(o.text, cfg, st)
         elseif key == "doomwinds" then
-            local CFGD = NS.DoomWinds and NS.DoomWinds.CFG
+            local CFGD = DoomCFG()
             if not (CFGD and o.left) then return end
-            local deck = NS.DoomWinds.Get().mode == "deck"
+            local deck = DoomMode() == "deck"
             local v
             if deck then
                 v = { mode = "deck", size = CFGD.deck.size, count = math.floor(frac * CFGD.deck.size + 0.5),

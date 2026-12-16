@@ -2567,6 +2567,7 @@ local function DoomMode(e)
     local D = NS.DoomWinds
     local ok, g = pcall(function() return D and D.Get and D.Get() end)
     if ok and type(g) == "table" and g.mode == "since" then return "since" end
+    if not D and NS.Resources and NS.Resources.DoomMode then return NS.Resources.DoomMode() end   -- (T-530) file not loaded
     return "deck"
 end
 
