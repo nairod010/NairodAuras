@@ -2200,6 +2200,9 @@ end
 -- only: (T-499) a set of holders (boxes / measuring clones) to style, the rest is left as it is; nil = all.
 -- Only the staged slices pass it (their adds change nothing else); the shared-row replan check is theirs to skip.
 function K.StyleAll(only)
+    -- (T-511) one-shot: read and cleared before anything can return or raise, so no path leaves it set for a later pass
+    local flowFresh = (not only and flowFreshN ~= 0) and flowFreshN or -1
+    flowFreshN = 0
     if K.Locked() then
         K.pending = K.pending or true
         return
@@ -2217,8 +2220,7 @@ function K.StyleAll(only)
             end
         end
     end
-    -- (T-511) the Apply that is ending: its flow settings are what this pass would set (only a full pass, never a slice's)
-    local flowFresh = (not only and flowFreshN ~= 0) and flowFreshN or -1
+    -- (T-511) flowFresh (above): the Apply that is ending set the flow of its holders (only a full pass, never a slice's)
     BeginPass()
     local ok, err = pcall(function()
         -- the measuring containers follow the style too (cells, line size)
