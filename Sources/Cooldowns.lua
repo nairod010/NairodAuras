@@ -31,6 +31,9 @@ C.bars = {}
 local index = {}            -- [spellID] = { bar, ... } (the lists are kept and refilled)
 local stale = true          -- the index is not what the bars are now
 local gen = 0               -- one number per Reindex: a bar's cdGen says which index it is in
+-- (T-509 A1) a Reindex marked a bar (cdWant) that no pass has read yet: it is not in the short list of an ids pass,
+-- so the passes that walk every bar run until one has read it
+local strayWant = false
 
 local SyncEvents     -- (T-452) defined with the event frame below
 function C.Clear()
@@ -249,7 +252,7 @@ local function Reindex()
     for _, l in pairs(index) do wipe(l) end
     for _, bar in ipairs(C.bars) do
         if bar.cfg then
-            if RefreshBar(bar) then bar.cdWant = true end
+            if RefreshBar(bar) then bar.cdWant = true strayWant = true end
             for _, id in ipairs(bar.cdList) do
                 local l = index[id]
                 if not l then l = {} index[id] = l end
@@ -686,13 +689,30 @@ local function FollowWants(bar, now)
     return true
 end
 
--- the bars the spells in `ids` (a set { [spellID] = true }) stand for, marked for the next pass
+-- the bars the spells in `ids` (a set { [spellID] = true }) stand for, marked for the next pass.
+-- (T-509 A1) They are also listed once each in `marked` (bar.cdMk says it is there), so an event that names only
+-- spells (an ids pass) walks this short list instead of every bar twice (Flush's look for work, UpdateAll's loop).
+local marked = {}
 local function MarkIds(ids)
     for id in pairs(ids) do
         local l = index[id]
         if l then
-            for i = 1, #l do l[i].cdWant = true end
+            for i = 1, #l do
+                local bar = l[i]
+                bar.cdWant = true
+                if not bar.cdMk then
+                    bar.cdMk = true
+                    marked[#marked + 1] = bar
+                end
+            end
         end
+    end
+end
+-- (T-509 A1) the list is emptied after the pass; the flag goes with it
+local function ClearMarked()
+    for i = 1, #marked do
+        marked[i].cdMk = nil
+        marked[i] = nil
     end
 end
 
@@ -718,7 +738,7 @@ local ArmSweep
 --   UpdateAll("follow")  (T-431) the follow-up after an uncertain event: FollowWants picks the bars, soft
 -- C.updates counts every pass that ran. The index is made again first when it is stale (and for
 -- the forced pass: the callers that rebuild bars).
-function C.UpdateAll(mode, selective)
+function C.UpdateAll(mode, selective, list)
     C.updates = C.updates + 1
     local p = prof
     local tStart = p and dps()
@@ -752,7 +772,8 @@ function C.UpdateAll(mode, selective)
     if mode == "sweep" then kind = 1
     elseif mode == "follow" then kind = 2
     elseif selective then kind = 3 end
-    local bars = C.bars
+    -- (T-509 A1) `list`: the bars an ids event marked (kind 3 only); every one of them is read, nothing else is looked at
+    local bars = list or C.bars
     for i = 1, #bars do
         local bar = bars[i]
         if not bar then break end
@@ -793,6 +814,8 @@ function C.UpdateAll(mode, selective)
     wipe(cdMemo)
     wipe(chMemo)
     soft = false
+    -- (T-509 A1) a pass that looked at every bar and honours the marks has read what a Reindex marked
+    if not list and kind ~= 1 then strayWant = false end
     local why, evName, evCount = passWhy, passEv, passEvN
     passWhy = "forced"      -- (T-465) the next pass says again what it is for
     passEv, passEvN = nil, 0
@@ -915,6 +938,10 @@ local cat0Seen = false
 -- (and cleared) when the follow-up runs; passFuCause tells UpdateAll which one this follow-up is
 local fuUn, fuSe, fuPl, fuC0 = false, false, false, false
 local passIds = {}
+-- (T-509 A1) passes made by event flushes, plain counters for /mab perf: narrow = the marked bars only (narrowBars
+-- = how many were read in them), scan = every bar looked at (uncertain, charges, override, a Reindex mark), all = a
+-- forced / "all bars" request, none = an event whose spells no bar follows (no pass)
+C.passStat = { narrow = 0, narrowBars = 0, scan = 0, all = 0, none = 0 }
 C.causes = { forced = 0, ids = 0, uncertain = 0, charges = 0, override = 0, followup = 0, safety = 0, sweep = 0 }
 local SAFETY = 4            -- seconds between the soft looks at every bar while one is recovering
 
@@ -1023,20 +1050,43 @@ function C.Flush()
             if all then
                 K.forced = K.forced + 1
                 passWhy = "forced"
+                C.passStat.all = C.passStat.all + 1
                 C.UpdateAll("soft")
+                ClearMarked()
             else
                 if stale then Reindex() end
                 MarkIds(passIds)
-                selRunning, selCharges, selWide = ovr, unc or charges, unc or ovr
+                -- (T-509 A1) an event that names only plain spells (no uncertain, charges or override cause, and no bar
+                -- a Reindex marked that is not on the list) asks for exactly the marked bars: Wants() would pick
+                -- those and nothing else (an unanswered bar only counts for selWide, a running one for selRunning, a
+                -- charge bar for selCharges: all off here), so the short list is walked and the scan over every bar is
+                -- skipped. Everything else keeps the scan.
+                local fast = not (unc or charges or ovr or strayWant)
                 local want = false
-                for _, bar in ipairs(C.bars) do
-                    if Wants(bar) then want = true break end
+                if fast then
+                    want = #marked > 0
+                else
+                    selRunning, selCharges, selWide = ovr, unc or charges, unc or ovr
+                    for _, bar in ipairs(C.bars) do
+                        if Wants(bar) then want = true break end
+                    end
                 end
+                local PS = C.passStat
                 if want then
                     -- (T-465 P-B) what the pass is counted as: the most uncertain reason first
                     passWhy = unc and "uncertain" or (charges and "charges") or (ovr and "override") or "ids"
-                    C.UpdateAll("soft", true)
+                    if fast then
+                        PS.narrow = PS.narrow + 1
+                        PS.narrowBars = PS.narrowBars + #marked
+                        C.UpdateAll("soft", true, marked)
+                    else
+                        PS.scan = PS.scan + 1
+                        C.UpdateAll("soft", true)
+                    end
+                else
+                    PS.none = PS.none + 1
                 end
+                ClearMarked()
                 selRunning, selCharges, selWide = false, false, false
                 if ids then K.ids = K.ids + 1 end
                 if unc then K.uncertain = K.uncertain + 1 followUp = true uncertainAt = GetTime()

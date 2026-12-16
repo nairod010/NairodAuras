@@ -104,6 +104,19 @@ function P.ColdLines(print)
         end
         -- (T-501) frames with a long elapsed (a reload's catch-up frame) that ran no slice
         if (S.skipped or 0) > 0 then print(string.format("  catch-up frames that ran no slice: %d", S.skipped)) end
+        -- (T-506) overlay slot adds queued with the group adds, and the login layouts that waited one frame
+        -- (NS.LoadLater: cast bar and resources); the cast bars' own layout counters
+        local CBr = NS.Castbars
+        print(string.format("  login staging: overlay slots %d queued, %d added by a job; deferred layouts %d queued, %d ran next frame, %d run at once by combat start; Castbars layouts %d (%d skipped as redundant, waiting: %s)",
+            S.slotQueued or 0, S.slotRun or 0, S.laterQueued or 0, S.laterRun or 0, S.laterFlushed or 0,
+            CBr and CBr.layouts or 0, CBr and CBr.layoutSkips or 0, tostring(CBr and CBr.layoutLater or false)))
+    end
+    -- (T-509 A1) cooldown passes made by event flushes: the marked bars only, every bar looked at, forced / all, none
+    local PS = NS.Cooldowns and NS.Cooldowns.passStat
+    if type(PS) == "table" then
+        local n = PS.narrow or 0
+        print(string.format("  cooldown passes by event: %d narrowed to the named spell's bars (%.1f bars each), %d looked at every bar (uncertain / charges / override), %d for all bars, %d events no bar follows (no pass)",
+            n, n > 0 and (PS.narrowBars or 0) / n or 0, PS.scan or 0, PS.all or 0, PS.none or 0))
     end
 end
 
