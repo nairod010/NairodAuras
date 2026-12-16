@@ -161,8 +161,7 @@ local function Walk(now)
     end
     if driverNext == HUGE then driverNext = m end    -- (0 if a bar was fed or styled meanwhile: walk again)
     -- nothing due for a while: sleep (HUGE: nothing at all until a feed or restyle wakes the driver)
-    -- (T-475) NS.perfNoSleep (/mab perf nosleep, a session-only plain flag): never sleep, as SLEEP_MIN = math.huge
-    if nRun > 0 and driverNext > now + SLEEP_MIN and not NS.perfNoSleep then
+    if nRun > 0 and driverNext > now + SLEEP_MIN then
         driverOn = false
         driver:SetScript("OnUpdate", nil)
         if driverNext < HUGE then
@@ -767,7 +766,7 @@ function Bar:FeedCooldown(dur, start, length, rate)
     -- object", plain times = "plain times" with the game filling it), so cdPath, timerOn, fillGame, the clock
     -- and the text are as before. The feed is kept (references only, never read) in fillStale, and
     -- Bar:TickCache feeds it again once a restyle draws the fill.
-    local drawn = fill:IsShown() or NS.perfDrawFill == true    -- (T-475) /mab perf drawfill: a hidden fill takes build D's path
+    local drawn = fill:IsShown()
     local have = issecret(dur) or dur ~= nil
     local ok
     if drawn then
@@ -868,7 +867,7 @@ end
 function Bar:FeedReady()
     self:StopClock()
     self.timerOn, self.fillGame = false, false
-    if self.fill:IsShown() or NS.perfDrawFill == true then    -- (T-475: drawfill, as in FeedCooldown)
+    if self.fill:IsShown() then
         self.fillStale = nil
         ClearTimer(self.fill)
         self.fill:SetMinMaxValues(0, 1)
@@ -1897,7 +1896,6 @@ end
 -- (T-475) /mab debug: one line per running cooldown or item bar, from our own plain fields only (the clock
 -- kind, the paths, the flags, and for a clock with plain times the remaining time they give). Nothing is
 -- read from a duration object.
-function D.WakeDriver() WakeDriver() end         -- (T-475: /mab perf nosleep wakes the driver at once)
 
 -- (T-481) the option "cooldown time follows the rate" changed (Settings step "cdrate", out of combat): the
 -- cooldown and item bars are fed again so each one picks up the new text mode

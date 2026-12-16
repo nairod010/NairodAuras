@@ -43,6 +43,9 @@ function C.Clear()
     SyncEvents()
 end
 function C.Add(bar)
+    -- (T-563) a pooled bar rebound to another spell starts the fight recorder's counts again: the next Rec takes a fresh
+    -- baseline (the render counters are read as differences)
+    if bar.rc then bar.rc.fight = nil end
     C.bars[#C.bars + 1] = bar
     stale = true
     SyncEvents()
@@ -615,6 +618,7 @@ function C.UpdateBar(bar)
     end
     if not answered then return nil end
     bar.cdSpell = nil
+    bar.cdFeedAt, bar.cdFeedWhy = nil, nil      -- (T-563) not running: the refeed's "fed lately" stamp and its pass end with the cooldown
     -- ready again after ready (a global cooldown came and went): nothing to feed
     if not (soft and bar.cdSigState == "ready" and bar.cdSigCfg == bar.cfg and bar.cdSigSwap == swapKey) then
         local p = prof
@@ -892,6 +896,16 @@ function SyncEvents()
     local want = #C.bars > 0
     if want == registered then return end
     registered = want
+    -- (T-563, T-548 nit) the fight recorder is settled when the events are registered again: with no bar the edges are
+    -- not heard, so a fight that ended meanwhile is closed here, and bars made in the middle of a fight start one. An
+    -- unregister leaves F alone (nothing to count), so a Clear then Add rebuild in combat keeps the same fight.
+    if want then
+        if InCombatLockdown() then
+            if not F.on then F.n, F.on, F.start, F.stop = F.n + 1, true, GetTime(), nil end
+        elseif F.on then
+            F.on, F.stop = false, GetTime()      -- the fight ended while we were not listening
+        end
+    end
     if want then NS.CdEvent.On("cd", C, "OnEvent") else NS.CdEvent.Off("cd") end
     for _, e in ipairs(EVENTS) do
         if not want then
@@ -1136,8 +1150,10 @@ function C.Sweep(now)
             -- (T-490 S0.5) the cause that scheduled it, for /mab perf (flags set only while a window is open)
             passFuCause = fuUn and "unnamed" or fuSe and "secret" or fuPl and "plain" or fuC0 and "cat0" or "unknown"
             forceRun = true          -- (T-544) an event that named no spell may have changed a rate: running bars get a fresh object
-            C.UpdateAll("follow")
+            -- (T-563) cleared on every path: a failing pass (Reindex) must not leave every later pass forcing feeds
+            local okF, errF = pcall(C.UpdateAll, "follow")
             forceRun = false
+            if not okF then NS.Error("cooldown follow-up", errF) end
         end
         fuUn, fuSe, fuPl, fuC0 = false, false, false, false
         Wake():At(now + 0.5)
