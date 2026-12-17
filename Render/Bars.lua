@@ -245,6 +245,7 @@ function Bar:ShowCountdown(obj)
     if w == nil then
         w = false
         local ok, made = pcall(CreateFrame, "Cooldown", nil, self.text, "CooldownFrameTemplate")
+        if not ok then NS.Error("bars countdown frame", made) end
         if ok and made then
             w = made
             w:SetAllPoints(self.text)
@@ -264,7 +265,13 @@ function Bar:ShowCountdown(obj)
         if not f or not pcall(w.SetCountdownFormatter, w, f) then return false end
         self.cdTFmt = fmt
     end
-    if self.cdTDirty ~= false and not pcall(SyncCountdown, self, w) then return false end
+    if self.cdTDirty ~= false then
+        local okS, errS = pcall(SyncCountdown, self, w)
+        if not okS then
+            NS.Error("bars countdown sync", errS)
+            return false
+        end
+    end
     if not pcall(w.SetCooldownFromDurationObject, w, obj) then return false end
     self.time:SetText("")                        -- the widget's number is the time; ours stays empty
     if not self.textBound then
@@ -1001,6 +1008,7 @@ local function CreateBar(plain)
     local f
     if not plain then
         local ok, made = pcall(CreateFrame, "Frame", nil, UIParent, "DisableUntrustedLayoutScriptsTemplate")
+        if not ok then NS.Error("bars create frame", made) end
         if ok and made then f = made end
     end
     f = f or CreateFrame("Frame", nil, UIParent)
@@ -1149,7 +1157,10 @@ function Bar:ResourceSample()
         for i = 1, n do self.pips[i]:SetAlpha(1) end
         self.border:SetAlpha(1)
         self.stk:SetShown(s.resShowCount ~= false)
-        if NS.Cooldowns and NS.Cooldowns.UpdateBar then pcall(NS.Cooldowns.UpdateBar, self) end
+        if NS.Cooldowns and NS.Cooldowns.UpdateBar then
+            local okU, errU = pcall(NS.Cooldowns.UpdateBar, self)
+            if not okU then NS.Error("bars resource sample cooldown", errU) end
+        end
         return
     end
     if self.chargesDrawn then

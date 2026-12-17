@@ -550,8 +550,14 @@ end
 -- (T-481) the option "cooldown time follows the rate" changed (Settings step "cdrate", out of combat): the
 -- cooldown and item bars are fed again so each one picks up the new text mode
 function D.RefreshCdRate()
-    if NS.Cooldowns and NS.Cooldowns.UpdateAll then pcall(NS.Cooldowns.UpdateAll) end
-    if NS.Items and NS.Items.UpdateAll then pcall(NS.Items.UpdateAll) end
+    if NS.Cooldowns and NS.Cooldowns.UpdateAll then
+        local ok, err = pcall(NS.Cooldowns.UpdateAll)
+        if not ok then NS.Error("bars cdrate cooldowns", err) end
+    end
+    if NS.Items and NS.Items.UpdateAll then
+        local ok, err = pcall(NS.Items.UpdateAll)
+        if not ok then NS.Error("bars cdrate items", err) end
+    end
 end
 
 -- (T-534) the bar clock lines of /ncdm debug (T-475) moved to the diagnostics part (Debug/Report.lua); they read D.objs,
@@ -1559,11 +1565,13 @@ end
 local iconEvents = CreateFrame("Frame")
 for _, ev in ipairs({ "SPELL_UPDATE_ICON", "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED", "SPELLS_CHANGED",
     "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED" }) do
-    pcall(iconEvents.RegisterEvent, iconEvents, ev)   -- an event this client lacks is skipped
+    local ok, err = pcall(iconEvents.RegisterEvent, iconEvents, ev)   -- an event this client lacks is skipped
+    if not ok then NS.Error("bars icon event", err) end
 end
 -- only the player's own: other units' pets and specs (raids) don't change our icons
 for _, ev in ipairs({ "PLAYER_SPECIALIZATION_CHANGED", "UNIT_PET" }) do
-    pcall(iconEvents.RegisterUnitEvent, iconEvents, ev, "player")
+    local ok, err = pcall(iconEvents.RegisterUnitEvent, iconEvents, ev, "player")
+    if not ok then NS.Error("bars icon unit event", err) end
 end
 function D.OnIconEvent(_, ev, unit)              -- (T-428: through the table, so /ncdm perf can time it)
     if ev == "UNIT_PET" and unit ~= "player" then return end
@@ -1620,6 +1628,7 @@ function D.PreMake()
     local classID = select(3, UnitClass("player"))
     if type(specs) ~= "table" or type(classID) ~= "number" then return 0 end
     local okK, key = pcall(NS.SpecKey)
+    if not okK then NS.Error("bars premake speckey", key) end
     -- (T-514) while the game's spec data is not initialized its spec index may be another spec's (a login:
     -- the T-492 wrong guess): the key the last build of THIS character ran with is the better guess; none
     -- saved (a first login), or not this class's: the game's, as before
