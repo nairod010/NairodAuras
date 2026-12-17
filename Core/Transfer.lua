@@ -21,12 +21,11 @@
 --            it is kept as a saved style (NS.Styles.Save) and may become the default for new groups.
 -- Spec and class exports may carry the shared looks too (looks = {...}).
 -- Encoding: Blizzard's own (CBOR, deflated, Base64 via C_EncodingUtil),
--- behind a "!NCDM:1!" prefix (T-632; "!MAB:1!" before the rename, still read).
+-- behind a "!NCDM:1!" prefix (T-632). (T-656) Only that prefix and the NairodCDM tag are read: strings made
+-- before the 2.0.0 rename no longer import (user choice).
 -- Version 2 added looks and whole profiles; version 3 added styles.
--- spec / class / profile strings are still written as version 2 (their shape didn't change), so
--- older addon versions read them; only a style string is version 3 (an older version says it
--- was made by a newer one). Version 1, 2 and 3 strings all import. (T-632) Versions before 2.0.0 know only the old
--- prefix, so they no longer read strings made now.
+-- spec / class / profile strings are still written as version 2 (their shape didn't change); only a style string
+-- is version 3 (an older version says it was made by a newer one). Version 1, 2 and 3 strings all import.
 --
 -- (T-339) Split from UI/Profiles.lua: this file fills NS.Profiles; UI/Profiles.lua adds P.Toggle.
 -- An import tells the options window through NS.Fire("profileChanged").
@@ -39,9 +38,7 @@ local P = {}
 NS.Profiles = P
 
 P.PREFIX = "!NCDM:1!"
-P.OLD_PREFIX = "!MAB:1!"   -- (T-632) strings made before the rename: still read, never written
 local ADDON_TAG = "NairodCDM"
-local ADDON_TAGS = { NairodCDM = true, MyAuraBars = true }   -- read: the tag now and the one before the rename
 local VERSION = 3          -- the newest version read
 local DATA_V = 2           -- what spec / class / profile exports are written as
 local STYLE_V = 3          -- what a style export is written as
@@ -297,22 +294,17 @@ end
 function P.Decode(text)
     text = (text or ""):gsub("%s", "")
     if text == "" then return nil, "empty" end
-    -- (T-632) the prefix written now, or the one of strings made before the rename
-    local prefix = text:sub(1, #P.PREFIX) == P.PREFIX and P.PREFIX
-        or text:sub(1, #P.OLD_PREFIX) == P.OLD_PREFIX and P.OLD_PREFIX or nil
-    if not prefix then return nil, "This isn't a NairodCDM export string." end
+    local prefix = P.PREFIX
+    if text:sub(1, #prefix) ~= prefix then return nil, "This isn't a NairodCDM export string." end
     local U = C_EncodingUtil
     local method = Enum.CompressionMethod and Enum.CompressionMethod.Deflate
     local ok, t = pcall(function()
         return U.DeserializeCBOR(U.DecompressString(U.DecodeBase64(text:sub(#prefix + 1)), method))
     end)
     if not ok or type(t) ~= "table" then return nil, "The string is damaged or incomplete: copy it again, all of it." end
-    if not ADDON_TAGS[t.addon] or type(t.v) ~= "number" or t.v > VERSION then
+    if t.addon ~= ADDON_TAG or type(t.v) ~= "number" or t.v > VERSION then
         return nil, "It was made by a newer version of NairodCDM: update the addon."
     end
-    -- (T-632) a string made before the rename may hold "MAB <x>" media and "MyAuraBars<x>" frame names: the same
-    -- rename as the saved data's version 13 step (Core.lua NS.RenameOldNames; plain decoded strings only)
-    NS.RenameOldNames(t)
     if t.kind == "style" then
         -- (version 3 and up only; no class: a style works on every class)
         if t.v < 3 then return nil, "Unknown kind of export." end

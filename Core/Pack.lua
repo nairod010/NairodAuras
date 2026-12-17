@@ -9,8 +9,10 @@
 --   NS.PackVerified(t)     -> string | nil, why      Pack, Unpack, deep-equal: the string is only handed out when
 --                                                    it gives back exactly t (the caller drops t only then)
 --   NS.PackEqual(a, b)     -> true | false, path     the raw deep compare PackVerified uses
+--   NS.PackRetag(s)        -> string, changed        (T-656) a string with an older tag ("<CAPS>P1:") gets "NCDMP1:";
+--                                                    the checksum covers the body only, so it still reads the same
 --
--- Format v1:  "MABP1:" <body length> ":" <adler32 of the body> ":" <body>, the body being one value:
+-- Format v1:  "NCDMP1:" <body length> ":" <adler32 of the body> ":" <body>, the body being one value:
 --   T<na>;  ...  }    a table: na array items (1..na), then key/value pairs until "}"
 --   S<len>:<bytes>    a new string (binary safe; it also takes the next dictionary index)
 --   R<idx>;           a string seen before in this string (dictionary back-reference)
@@ -32,7 +34,7 @@ local fmt, byte, sub, find, match = string.format, string.byte, string.sub, stri
 local concat, sort = table.concat, table.sort
 local issecret = issecretvalue or function() return false end
 
-local PREFIX = "MABP1:"
+local PREFIX = "NCDMP1:"                -- (T-656; the version 14 step retags older strings: NS.PackRetag)
 local MAX_DEPTH = 40
 local INT_LIMIT = 2147483648          -- 2^31: the I token only below it (a C long on Windows)
 
@@ -127,6 +129,15 @@ function NS.Pack(value)
     if not ok then return nil, tostring(err) end
     local body = concat(out)
     return PREFIX .. #body .. ":" .. Sum(body) .. ":" .. body
+end
+
+-- (T-656) the tag of a string packed before T-656 (format v1 under the old name) swapped for PREFIX: matched by
+-- shape ("<capitals>P1:" at the start), so no old name is spelled here. Anything else comes back as it is.
+function NS.PackRetag(s)
+    if type(s) ~= "string" or sub(s, 1, #PREFIX) == PREFIX then return s, false end
+    local tag = match(s, "^(%u+P1):")
+    if not tag then return s, false end
+    return PREFIX .. sub(s, #tag + 2), true
 end
 
 function NS.Unpack(whole)

@@ -206,7 +206,7 @@ end
 -- (T-535, design T-528 rev. 3 §1 rows 13-15 / 21, §2.1, §4.2, §4.5) Packed spec bar lists.
 -- A spec not played may keep its bars as one string (Core/Pack.lua) in its profile:
 --   p.specs[key]       = { groupOrder = {...} }            the stub: everything but the bars stays live
---   p.packedSpecs[key] = { s = "MABP1:...", n = #bars, v = profile version[, staged = true] }
+--   p.packedSpecs[key] = { s = "NCDMP1:...", n = #bars, v = profile version[, staged = true] }
 -- An ACTIVE slot (no staged) holds the bars; a STAGED slot is only a write-ahead copy of a still-live list
 -- (the one migration session, step 3) and every reader here ignores it. Readers get the bars through:
 --   UnpackSpec(p, k)   the active slot's string back into p.specs[k].bars (the slot is cleared on success)
@@ -262,10 +262,6 @@ local function UnpackSpec(p, k)
         NS.Error("unpack", "spec " .. k .. ": " .. tostring(why or "the packer is not loaded") .. " (the packed list is kept)")
         return false
     end
-    -- (T-632) a list packed before the rename (its profile's version then, slot.v, is below 13) takes the new
-    -- media and frame names as it is read, whenever that is (Core.lua NS.RenameOldNames; plain saved strings only)
-    local v = rawget(slot, "v")
-    if not (type(v) == "number" and v >= NS.NAMES_VERSION) and NS.RenameOldNames then NS.RenameOldNames(bars) end
     if type(spec) ~= "table" then
         spec = {}
         specs[k] = spec
