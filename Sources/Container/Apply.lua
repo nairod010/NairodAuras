@@ -10,7 +10,7 @@ local K = NS.Containers
 local S = K.Shared
 
 local dps = S.dps
-local WithKindGroups, Key, EachBox = S.WithKindGroups, S.Key, S.EachBox
+local WithKindGroups, BoxKey, EachBox = S.WithKindGroups, S.BoxKey, S.EachBox
 local LateBuildBare, ButtonSig, LayoutSig, GroupOptions = S.LateBuildBare, S.ButtonSig, S.LayoutSig, S.GroupOptions
 local ApplyFlow, Corner, GapV = S.ApplyFlow, S.Corner, S.GapV
 local BeginPass, EndPass, Configure = S.BeginPass, S.EndPass, S.Configure
@@ -173,6 +173,17 @@ function K.Apply(lists)
     S.applyN = S.applyN + 1
     local AT = K.applyT
     local tA = dps()                                    -- (T-511) where the Apply's time goes (plain ms, /ncdm perf load)
+    -- (T-648) containers nothing wants any more (another spec's groups, a group switched off, a unit with no entry)
+    -- are emptied (every group disabled, the frame hidden) and handed to the free list first, so a group that wants
+    -- one takes it instead of a new frame being made. Out of combat (checked above). A failure here is left to the
+    -- configure loop below, which reports it as before.
+    BeginPass()
+    for _, box in ipairs(EachBox()) do
+        local units = NS.IsLiveGroup(box.gid) and lists[box.gid]
+        local list = units and units[box.unit] or {}
+        if #list == 0 and pcall(Configure, box, list) then K.ReleaseBox(box) end
+    end
+    EndPass()
     -- make the containers that are newly wanted
     for gid, units in pairs(lists) do
         if NS.IsLiveGroup(gid) then
@@ -306,14 +317,14 @@ function K.StyleAll(only)
                 end
                 box.lsig = box.lsig or {}
                 for i = 1, math.min(box.used, box.made) do    -- (T-493) only groups that are added
-                    local key = Key(box.gid, box.unit, i)
+                    local key = BoxKey(box, i)      -- (T-648) the creation group id
                     local cfg = K.cfgOf[key]
                     if cfg then
                         -- the group's layout only depends on its style: set again
                         -- only when that changed (or the last setting failed)
                         local lsig = LayoutSig(box.gid, i)
                         if not (lsig and box.lsig[key] == lsig) then
-                            local okL = pcall(box.frame.SetAuraGroupLayout, box.frame, key, GroupOptions(box.gid, box.unit, i, cfg).layout)
+                            local okL = pcall(box.frame.SetAuraGroupLayout, box.frame, key, GroupOptions(box.gid, box.unit, i, cfg, box.kgid).layout)
                             box.lsig[key] = okL and lsig or nil
                         end
                         -- one signature per aura group, shared by its buttons
@@ -549,4 +560,4 @@ C_Timer.NewTicker(10, function()
 end)
 
 -- (T-534) the helpers the /ncdm debug printer (Debug/Report.lua, diagnostics part) needs; the printer only reads
-K.dbg = { Key = Key, EachBox = EachBox, GroupName = GroupName }
+K.dbg = { Key = BoxKey, EachBox = EachBox, GroupName = GroupName }

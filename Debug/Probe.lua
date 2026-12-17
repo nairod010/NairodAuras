@@ -1421,8 +1421,10 @@ local function MemBreakdown(print)
         end
         ovl = Count(K.ovl)
         for _, list in pairs(K.gates or {}) do gates = gates + #list end
-        print(string.format("  containers: unit %d used + %d empty, measuring %d used + %d empty, overlay %d, gate %d; buttons styled %d",
-            used, empty, clones, cloneEmpty, ovl, gates, Count(K.parts)))
+        local free = 0      -- (T-648) released unit containers waiting for the next group that wants one
+        for _, list in pairs(K.freeBoxes or {}) do free = free + #list end
+        print(string.format("  containers: unit %d used + %d empty + %d free, measuring %d used + %d empty, overlay %d, gate %d; buttons styled %d",
+            used, empty, free, clones, cloneEmpty, ovl, gates, Count(K.parts)))
     end
     local acct, db = NS.acct, NS.db
     if type(acct) == "table" and type(db) == "table" then

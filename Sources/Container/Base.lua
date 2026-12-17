@@ -217,23 +217,114 @@ function K.Ready()
     return true
 end
 
+-- (T-648) Empty unit containers are kept for the next group that wants one, not left under their group id for good:
+-- K.freeBoxes[unit] is a list of boxes with no aura group in use (every group disabled, the frame hidden). A box
+-- keeps the group id it was made for (box.kgid): the aura-group keys, the K.parts keys and K.cfgOf are built from
+-- it (BoxKey), so the game never sees one key twice; box.gid is the group it serves now (styles, anchors).
+K.freeBoxes = {}
+
+-- the aura-group key of a unit box's i-th group (always the creation group id)
+local function BoxKey(box, i) return Key(box.kgid or box.gid, box.unit, i) end
+
+-- Out of combat only, only a box nothing wants (no group in use, no add queued): out of K.boxes into the free list.
+-- Its groups were set to disabled by Configure; nothing is read from the game.
+function K.ReleaseBox(box)
+    if InCombatLockdown() or K.perfOff then return false end
+    if box.used ~= 0 or (box.pend or 0) ~= 0 then return false end
+    local units = K.boxes[box.gid]
+    if not units or units[box.unit] ~= box then return false end
+    units[box.unit] = nil
+    for i = 1, box.made or 0 do K.keyGid[BoxKey(box, i)] = nil end      -- no owner until the next Configure
+    local free = K.freeBoxes[box.unit]
+    if not free then free = {}; K.freeBoxes[box.unit] = free end
+    free[#free + 1] = box
+    return true
+end
+
+-- A released box for a group that now wants one: new owner, new parent, no anchors (a fresh container has none
+-- either; K.Place sets them), and what was cached for the old owner forgotten. The buttons it already made follow
+-- the new group (their style reads p.gid). Out of combat only (the caller checks).
+-- Returns false when the game refuses the move (the box then stays free, under its old parent, and the caller makes
+-- a new frame); a refusal that K.Refused recognises is not reported, anything else is.
+local function AdoptBox(box, gid)
+    local f = box.frame
+    local okA, errA = pcall(f.ClearAllPoints, f)
+    local okP, errP = false, nil
+    if okA then okP, errP = pcall(f.SetParent, f, NS.Display.Group(gid).anchor) end
+    if not (okA and okP) then
+        local err = okA and errP or errA
+        if not K.Refused(err) then NS.Error("container adopt", err) end
+        return false
+    end
+    box.gid = gid
+    box.lsig, box.flowAt = nil, nil
+    for i = 1, box.made or 0 do
+        local key = BoxKey(box, i)
+        local okC, count = pcall(f.GetAuraGroupFrameCount, f, key)
+        if okC and type(count) == "number" then
+            for n = 1, count do
+                local okB, button = pcall(f.GetAuraGroupFrame, f, key, n)
+                if okB and button then
+                    local p = K.parts[button]
+                    if p then p.gid = gid end
+                    local bare = K.bare and K.bare[button]
+                    if bare then bare.gid = gid end
+                end
+            end
+        end
+    end
+    return true
+end
+
+-- Each container has its own key id (kgid), never shared by two boxes of a unit: it is the group id the box was made
+-- for when that id is free, else that id plus "r" and a number. K.kgidTaken[unit][kgid] = true for every box made.
+K.kgidTaken = {}
+local kgidN = 0
+local function NewKgid(gid, unit)
+    local taken = K.kgidTaken[unit]
+    if not taken then taken = {}; K.kgidTaken[unit] = taken end
+    local kgid = gid
+    while taken[kgid] do
+        kgidN = kgidN + 1
+        kgid = gid .. "r" .. kgidN
+    end
+    taken[kgid] = true
+    return kgid
+end
+
 function K.Box(gid, unit)
     K.boxes[gid] = K.boxes[gid] or {}
     local box = K.boxes[gid][unit]
     if box then return box end
+    local free = K.freeBoxes[unit]
+    if free and #free > 0 and not InCombatLockdown() and not K.perfOff then
+        -- the box this group had before first (its keys already carry the group's own id), else the last one freed
+        local at = #free
+        for i = #free, 1, -1 do
+            if free[i].kgid == gid then at = i; break end
+        end
+        box = table.remove(free, at)
+        if AdoptBox(box, gid) then
+            K.boxes[gid][unit] = box
+            return box
+        end
+        free[#free + 1] = box       -- refused: it stays free, a new frame is made
+    end
+    local kgid = NewKgid(gid, unit)
     local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
-    local ok, f = pcall(CreateFrame, "AuraContainer", "NairodCDM_" .. gid .. "_" .. unit .. "_Auras",
+    local ok, f = pcall(CreateFrame, "AuraContainer", "NairodCDM_" .. kgid .. "_" .. unit .. "_Auras",
         NS.Display.Group(gid).anchor, "CustomAuraContainerTemplate")
     ColdNote(unit, "create", t0, kb0)
     if not ok or not f or type(f.AddAuraGroup) ~= "function" then
         if not ok and not K.Refused(f) then NS.Error("container create", f) end    -- (T-638) once: K.ok = false stops Apply
         K.ok = false
         K.why = ok and "container has no AddAuraGroup" or tostring(f)
+        K.kgidTaken[unit][kgid] = nil
         return nil
     end
     f:SetUnit(unit)
     if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422) made after the test switch: hidden too
-    box = { frame = f, gid = gid, unit = unit, made = 0, used = 0 }
+    box = { frame = f, gid = gid, kgid = kgid, unit = unit, made = 0, used = 0 }
     K.boxes[gid][unit] = box
     return box
 end
@@ -242,3 +333,4 @@ end
 S.ColdNote, S.dps, S.heapKB = ColdNote, dps, heapKB
 S.DISPEL, S.WithKindGroups = DISPEL, WithKindGroups
 S.Key, S.EachBox, S.SetBoxShown, S.Refetch, S.SlotsIn = Key, EachBox, SetBoxShown, Refetch, SlotsIn
+S.BoxKey = BoxKey

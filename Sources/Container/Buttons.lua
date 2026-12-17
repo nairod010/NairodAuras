@@ -397,6 +397,7 @@ local function GapV(s, gid) return NS.IconGap(s) + NS.StackRoom(s, nil, gid) end
 -- this file). Safety net: if a bare button is ever shown, K.StyleAll builds it out of combat (LateBuildBare).
 K.btn = { full = 0, bare = 0, late = 0 }         -- counters for /ncdm debug and /ncdm perf load
 K.bare = setmetatable({}, { __mode = "k" })      -- bare button -> { key, gid }
+K.keyGid = {}                                    -- (T-648) unit box aura-group key -> the bar group it serves now
 local btnMade = {}                               -- group key -> buttons created so far (initializeFrame calls)
 
 local function InitGroupButton(button, key, gid, count)
@@ -431,11 +432,13 @@ local function LateBuildBare(button)
     return K.parts[button]
 end
 
-local function GroupOptions(gid, unit, i, cfg)
+-- kgid: the group id the container was made for (T-648: a reused unit box keeps it in every aura-group key); nil
+-- (measuring clones) = gid. gid is the group the container serves now: styles read it.
+local function GroupOptions(gid, unit, i, cfg, kgid)
     local s = NS.StyleOf(gid)
     local ids = {}
     for _, id in ipairs(cfg.spellIDs or { cfg.spellID }) do ids[id] = true end
-    local key = Key(gid, unit, i)
+    local key = Key(kgid or gid, unit, i)
     local filters = { includeSpellIDs = ids }
     local count = 1
     if cfg.kindGroup then
@@ -517,7 +520,8 @@ local function GroupOptions(gid, unit, i, cfg)
     return {
         maxFrameCount = count,
         candidateFilters = filters,
-        initializeFrame = function(button) InitGroupButton(button, key, gid, count) end,
+        -- (T-648) the group this key serves NOW (a reused box changes group; K.keyGid is set by Configure)
+        initializeFrame = function(button) InitGroupButton(button, key, K.keyGid[key] or gid, count) end,
         layout = layout,
     }
 end
@@ -599,14 +603,16 @@ S.applyN = 0
 -- Point every aura group of one container at the bars that want it.
 local function Configure(box, list)
     local f, gid, unit = box.frame, box.gid, box.unit
+    local kgid = box.kgid or gid        -- (T-648) the keys keep the group id the box was made for
     if #list > 0 then SetBoxShown(box, true) end        -- (T-452) shown before its groups are set up
     ApplyFlow(f, NS.StyleOf(gid), gid, unit)
     box.flowAt = S.applyN
     box.lsig = box.lsig or {}
     for i, cfg in ipairs(list) do
-        local key = Key(gid, unit, i)
+        local key = Key(kgid, unit, i)
         K.cfgOf[key] = cfg
-        local opts = GroupOptions(gid, unit, i, cfg)
+        K.keyGid[key] = gid
+        local opts = GroupOptions(gid, unit, i, cfg, kgid)
         box.lsig[key] = nil
         local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
         if i > box.made then
@@ -629,7 +635,7 @@ local function Configure(box, list)
     end
     -- groups are never removed (Blizzard keeps their frames); spare ones sleep
     for i = #list + 1, box.made do
-        local key = Key(gid, unit, i)
+        local key = Key(kgid, unit, i)
         K.cfgOf[key] = nil
         f:SetAuraGroupEnabled(key, false)
     end
