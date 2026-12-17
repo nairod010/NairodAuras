@@ -57,8 +57,8 @@ comments (no "as asked", no names, no dates except in a decision record).
 
 **C8 No reused names in a long function** (lessons.lead.review-shadowed-locals). Before a new local in a function
 over ~100 lines, grep the function for the name.
-- Check: review; luacheck's shadowing warning once it runs (checks.md, X2).
-- Baseline: not measured today (needs luacheck).
+- Check: review; luacheck's shadowing warnings W421, W423, W431, W433 (checks.md, X2).
+- Baseline: 48 shadowing warnings (W431 40, W421 6, W423 1, W433 1; luacheck 1.2.0, T-624).
 
 **C9 Small diffs.** A change touches only what its task needs: no reformat, no renames on the side, no moved blocks
 without a reason in the commit.
