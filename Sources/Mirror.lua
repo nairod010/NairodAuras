@@ -35,6 +35,7 @@ function Mx.WantHidden()
     if not NS.db or not NS.db.hideBlizzard then return false end
     if not NS.SpecReady() then return true end
     local ok, ids = pcall(NS.GroupIDs)
+    if not ok then NS.Error("hide blizzard group ids", ids) end    -- (T-638)
     if not ok or type(ids) ~= "table" then return true end
     return #ids > 0
 end
@@ -165,6 +166,7 @@ function Mx.OpenCooldownManagerSetting()
     if not (S and S.OpenToCategory and S.ADVANCED_OPTIONS_CATEGORY_ID) then return false end
     -- the checkbox's label is its name in the list: the panel scrolls to it
     local label = type(ENABLE_COOLDOWN_VIEWER) == "string" and ENABLE_COOLDOWN_VIEWER or nil
-    local ok = pcall(S.OpenToCategory, S.ADVANCED_OPTIONS_CATEGORY_ID, label)
+    local ok, err = pcall(S.OpenToCategory, S.ADVANCED_OPTIONS_CATEGORY_ID, label)
+    if not ok then NS.Error("open cooldown manager setting", err) end    -- (T-638) a click, not a hot path
     return ok
 end

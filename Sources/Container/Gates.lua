@@ -32,6 +32,7 @@ local function GateBox(unit, i)
     local g = gateFrames[name]
     if not g then
         local okG, frame = pcall(CreateFrame, "Frame", "NairodCDM_SwapGate_" .. name, UIParent)
+        if not okG and not K.Refused(frame) then NS.Error("gate frame", frame) end    -- (T-638)
         if not okG or not frame then return nil end
         g = frame
         g:SetSize(1, 1)
@@ -42,6 +43,7 @@ local function GateBox(unit, i)
     local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
     local ok, f = pcall(CreateFrame, "AuraContainer", "NairodCDM_SwapGateBox_" .. name, g, "CustomAuraContainerTemplate")
     ColdNote("gate", "create", t0, kb0)
+    if not ok and not K.Refused(f) then NS.Error("gate container", f) end    -- (T-638)
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
     if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422)
@@ -186,7 +188,10 @@ function K.ApplyOverlays(entries)
     end
     -- fresh tint slots start empty: the resource bars feed them again at once (a pass that
     -- waited for the end of combat would otherwise leave them at 0 until the next power event)
-    if #K.tints > 0 and K.onTintsApplied then pcall(K.onTintsApplied) end
+    if #K.tints > 0 and K.onTintsApplied then
+        local okT, errT = pcall(K.onTintsApplied)       -- (T-638) the resource bars' callback: a failure is counted
+        if not okT then NS.Error("tints applied", errT) end
+    end
 end
 
 -- every overlay container: the unit ones and the gated glows' own

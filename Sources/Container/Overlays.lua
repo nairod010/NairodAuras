@@ -54,6 +54,7 @@ local function OverlayBox(unit)
     local ok, f = pcall(CreateFrame, "AuraContainer", "NairodCDM_Overlay_" .. unit, UIParent,
         "CustomAuraContainerTemplate")
     ColdNote("overlay", "create", t0, kb0)
+    if not ok and not K.Refused(f) then NS.Error("overlay container", f) end    -- (T-638)
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
     if K.perfOff and not InCombatLockdown() then f:Hide() end   -- (T-422)
@@ -157,8 +158,8 @@ function K.MirrorIcon(src, dst)
     K.mirrorOf[dst] = src
     K.iconMirror[src] = dst
     if iconHooked[src] then return end
-    local ok = pcall(hooksecurefunc, src, "SetTexture", function(self, tex) K.OnIconTexture(self, tex) end)
-    if ok then iconHooked[src] = true end
+    local ok, err = pcall(hooksecurefunc, src, "SetTexture", function(self, tex) K.OnIconTexture(self, tex) end)
+    if ok then iconHooked[src] = true else NS.Error("icon mirror hook", err) end    -- (T-638)
 end
 -- the SetTexture hook's body (T-409: a table entry, so the Probe can time it); tex is only handed on
 function K.OnIconTexture(self, tex)

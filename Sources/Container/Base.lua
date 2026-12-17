@@ -200,7 +200,10 @@ end
 function K.Ready()
     if K.ok ~= nil then return K.ok end
     local load = C_AddOns and C_AddOns.LoadAddOn
-    if load then pcall(load, "Blizzard_AuraContainer") end
+    if load then
+        local okL, errL = pcall(load, "Blizzard_AuraContainer")     -- (T-638) once: K.ok is set below
+        if not okL then NS.Error("container load", errL) end
+    end
     if not (AnchorUtil and AnchorUtil.FlowDirection and Enum.StatusBarTimerDirection) then
         K.ok, K.why = false, "flow layout or timer direction enums missing"
         return false
@@ -223,6 +226,7 @@ function K.Box(gid, unit)
         NS.Display.Group(gid).anchor, "CustomAuraContainerTemplate")
     ColdNote(unit, "create", t0, kb0)
     if not ok or not f or type(f.AddAuraGroup) ~= "function" then
+        if not ok and not K.Refused(f) then NS.Error("container create", f) end    -- (T-638) once: K.ok = false stops Apply
         K.ok = false
         K.why = ok and "container has no AddAuraGroup" or tostring(f)
         return nil

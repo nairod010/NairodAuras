@@ -312,6 +312,7 @@ local function LayoutSig(gid, i)
         local plan = K.rows[gid]
         return GroupSig(gid) .. "|" .. i .. "|" .. (plan and K.RowSig(gid, plan) or "")
     end)
+    if not ok then NS.Error("container layout signature", s) end    -- (T-638) a nil still means: restyle every time
     return ok and s or nil
 end
 
