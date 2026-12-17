@@ -648,7 +648,12 @@ local function CountIn(gid, tag)
             local pass = true
             if played and NS.Talents and NS.Talents.Pass then
                 local ok, p = pcall(NS.Talents.Pass, b)
-                if ok then pass = p ~= nil and p ~= false else pass = true end
+                if ok then
+                    pass = p ~= nil and p ~= false
+                else
+                    pass = true
+                    NS.Error("layouts count talents", p)
+                end
             end
             if pass then n = n + 1 end
         end
@@ -1019,6 +1024,7 @@ function L.Build(keys, tag, opts)
                         res.joined[#res.joined + 1] = { key = d.key, name = d.name, gid = gid, added = added }
                         res.entries = res.entries + added
                     else
+                        NS.Error("layouts build join", added)
                         geterrorhandler()(added)
                         res.skipped[#res.skipped + 1] = { key = d.key, name = d.name, reason = "error", why = tostring(added) }
                     end

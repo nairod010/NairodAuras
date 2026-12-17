@@ -57,7 +57,10 @@ local function Share()
     shared = true
     for kind, list in pairs(M.OWN) do
         local lk = (kind == "font") and lib.MediaType.FONT or lib.MediaType.STATUSBAR
-        for _, e in ipairs(list) do pcall(lib.Register, lib, lk, e[1], e[2]) end
+        for _, e in ipairs(list) do
+            local ok, err = pcall(lib.Register, lib, lk, e[1], e[2])
+            if not ok then NS.Error("media share register", err) end
+        end
     end
 end
 Share()
@@ -124,7 +127,10 @@ local function Extra(kind)
             end
             local custom = NS.acct and NS.acct.customMedia and NS.acct.customMedia[k]
             for _, e in ipairs(custom or {}) do Add(e[1], e[2]) end
-            for _, P in ipairs(M.PROVIDERS) do pcall(P, k, Add) end
+            for _, P in ipairs(M.PROVIDERS) do
+                local ok, err = pcall(P, k, Add)
+                if not ok then NS.Error("media provider", err) end
+            end
             extra[k] = list
         end
     end

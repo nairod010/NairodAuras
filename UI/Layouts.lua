@@ -99,12 +99,14 @@ local function EdgesOf(id)
     local U = NS.Unlock
     if not (U and U.PlacedOffset and id) then return nil end
     local ok, l, r, b, t = pcall(function()
+        -- (U.PlacedOffset hands back nil for a secret edge itself, so a throw here is a real error)
         local lx = U.PlacedOffset(id, "LEFT")
         local rx = U.PlacedOffset(id, "RIGHT")
         local _, by = U.PlacedOffset(id, "BOTTOM")
         local _, ty = U.PlacedOffset(id, "TOP")
         return lx, rx, by, ty
     end)
+    if not ok then NS.Error("layouts edges", l) end
     if ok and Plain(l) and Plain(r) and Plain(b) and Plain(t) then return { l = l, r = r, b = b, t = t } end
     return nil
 end
@@ -677,6 +679,10 @@ local function CastOffset(want)
     local rel = U.Resolve(p.relTo, p, a)
     local rx, ry = U.ScreenOffset(rel, p.relPoint or p.point or "CENTER")
     local ok, w, h = pcall(function() return a:GetWidth(), a:GetHeight() end)
+    -- (a secret or forbidden size is a refusal like Position.lua's PointXY / RectUI: nil, silent; any other error is reported)
+    if not ok and not (type(w) == "string" and (w:find("secret", 1, true) or w:find("forbidden", 1, true))) then
+        NS.Error("layouts cast size", w)
+    end
     if not (rx and ok and Plain(w) and Plain(h) and Plain(p.x or 0) and Plain(p.y or 0)) then return nil end
     local point = p.point or "CENTER"
     local ox = point:find("LEFT", 1, true) and -w / 2 or (point:find("RIGHT", 1, true) and w / 2 or 0)
@@ -944,8 +950,14 @@ StaleCheck = function()
     end
     if did then
         castFixing = true
-        if NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
-        if NS.Castbars and NS.Castbars.Layout then pcall(NS.Castbars.Layout) end
+        if NS.Resources and NS.Resources.Layout then
+            local okR, errR = pcall(NS.Resources.Layout)
+            if not okR then NS.Error("layouts stale resources", errR) end
+        end
+        if NS.Castbars and NS.Castbars.Layout then
+            local okC, errC = pcall(NS.Castbars.Layout)
+            if not okC then NS.Error("layouts stale castbars", errC) end
+        end
         castFixing = false
     end
     return did
