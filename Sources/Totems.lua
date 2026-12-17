@@ -65,7 +65,7 @@ local slotInfo = {}
 local EMPTY_INFO = {}
 local function SlotInfo(slot)
     local ok, have, _, start, length, _, _, spellID = pcall(GetTotemInfo, slot)
-    if not ok then return nil end
+    if not ok then NS.Miss("totem slot") return nil end
     local r = slotInfo
     r.have, r.start, r.length, r.spellID = nil, nil, nil, nil
     if Readable(have) then r.have = have end
@@ -81,6 +81,7 @@ local function Feed(bar, slot, castTime)
     local start = info.start or castTime
     local length = info.length or bar.cfg.totemDur
     local okD, dur = pcall(GetTotemDuration, slot)
+    if not okD then NS.Miss("totem duration") end
     bar:FeedTotem(okD and dur or nil, start, length)
 end
 

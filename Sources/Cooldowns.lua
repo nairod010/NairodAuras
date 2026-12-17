@@ -152,10 +152,12 @@ local function Call(fn, ...)
         p.reads = p.reads + (dps() - t0)
         p.nreads = p.nreads + 1
         if ok then return a end
+        NS.Miss("cd read")
         return nil
     end
     local ok, a = pcall(fn, ...)
     if ok then return a end
+    NS.Miss("cd read")
     return nil
 end
 
@@ -200,7 +202,7 @@ local function ChargesOf(id)
         p.reads = p.reads + (dps() - t0)
         p.nreads = p.nreads + 1
     end
-    if not ok then return nil end
+    if not ok then NS.Miss("cd charges") return nil end
     if not issecret(c) then
         local none = c == nil
         if not none and type(c) == "table" then
