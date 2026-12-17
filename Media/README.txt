@@ -15,4 +15,4 @@ Pathway Gothic One, Play, Poppins, PT Sans Narrow, Rajdhani, Righteous, Ropa San
 Russo One, Saira Condensed, Sarpanch, Share Tech Mono, Titillium Web
 (unmodified, from the Google Fonts repository).
 
-The "MAB" bar textures were made for NairodCDM.
+The "NCDM" bar textures were made for NairodCDM.
