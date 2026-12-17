@@ -9,7 +9,7 @@ local ADDON, NS = ...
 local K = NS.Containers
 local S = K.Shared
 
-local dps = S.dps
+local dps, MeasureKey = S.dps, S.MeasureKey
 local WithKindGroups, BoxKey, EachBox = S.WithKindGroups, S.BoxKey, S.EachBox
 local LateBuildBare, ButtonSig, LayoutSig, GroupOptions = S.LateBuildBare, S.ButtonSig, S.LayoutSig, S.GroupOptions
 local ApplyFlow, Corner, GapV = S.ApplyFlow, S.Corner, S.GapV
@@ -299,7 +299,7 @@ function K.StyleAll(only)
                             local lsig = LayoutSig(gid, i)
                             if list[i] and not (lsig and cl.lsig[i] == lsig) then
                                 local opts = GroupOptions(gid, unit, i, list[i])
-                                local okL = pcall(cl.frame.SetAuraGroupLayout, cl.frame, "mab_measure_" .. i, opts.layout)
+                                local okL = pcall(cl.frame.SetAuraGroupLayout, cl.frame, MeasureKey(i), opts.layout)
                                 cl.lsig[i] = okL and lsig or nil
                             end
                         end

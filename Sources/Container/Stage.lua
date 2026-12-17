@@ -11,7 +11,7 @@ local K = NS.Containers
 local Sh = K.Shared
 
 local ColdNote, dps, heapKB = Sh.ColdNote, Sh.dps, Sh.heapKB
-local Key, Refetch = Sh.Key, Sh.Refetch
+local Key, Refetch, MeasureKey = Sh.Key, Sh.Refetch, Sh.MeasureKey
 local GroupOptions, Filter, LayoutSig = Sh.GroupOptions, Sh.Filter, Sh.LayoutSig
 local BareButton, SuspendCloneButtons = Sh.BareButton, Sh.SuspendCloneButtons
 
@@ -74,7 +74,7 @@ local function RunJob(job)
         return false
     end
     local f, gid, unit = h.frame, h.gid, h.unit
-    local key = isClone and ("mab_measure_" .. i) or Key(h.kgid or gid, unit, i)      -- (T-648) creation group id
+    local key = isClone and MeasureKey(i) or Key(h.kgid or gid, unit, i)      -- (T-648) creation group id
     local opts = GroupOptions(gid, unit, i, cfg, h.kgid)
     local t0, kb0 = dps(), heapKB("count")
     if isClone then opts.initializeFrame = BareButton else K.cfgOf[key] = cfg end

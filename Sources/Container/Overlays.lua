@@ -68,7 +68,7 @@ local function OverlayBox(unit)
     return box
 end
 
-local function OverlayKey(kind, unit, i) return "mab_ovl_" .. kind .. "_" .. unit .. "_" .. i end
+local function OverlayKey(kind, unit, i) return "ncdm_ovl_" .. kind .. "_" .. unit .. "_" .. i end
 
 local function Filters(e)
     local ids = {}
