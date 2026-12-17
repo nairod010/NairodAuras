@@ -119,7 +119,10 @@ local function ApplyDomDisplay(afterLook)
                 d.display = old
                 local okU, errU = pcall(NS.Layouts.UndoStackChange, rec)
                 if not okU then NS.Error("welcome", errU) end
-                if not rec and NS.Resources and NS.Resources.Layout then pcall(NS.Resources.Layout) end
+                if not rec and NS.Resources and NS.Resources.Layout then
+                    local okL, errL = pcall(NS.Resources.Layout)
+                    if not okL then NS.Error("welcome undo resources layout", errL) end
+                end
             end)
         end
     end

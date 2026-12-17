@@ -973,7 +973,10 @@ end
 -- snapshot someone else's. (The pause and the return of the movers: UI/Unlock.lua.)
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
-pcall(ev.RegisterUnitEvent, ev, "PLAYER_SPECIALIZATION_CHANGED", "player")
+do
+    local ok, err = pcall(ev.RegisterUnitEvent, ev, "PLAYER_SPECIALIZATION_CHANGED", "player")
+    if not ok then NS.Error("position spec event", err) end
+end
 ev:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_SPECIALIZATION_CHANGED" then
         if U.active then
