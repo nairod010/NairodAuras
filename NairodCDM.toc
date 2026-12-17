@@ -56,6 +56,9 @@ Features\Castbars.lua
 UI\Looks.lua
 UI\Styles.lua
 UI\Layouts.lua
+# The few look helpers core frames need (NS.Kit), and the "Set up this spec?" prompt and toast built from them
+UI\KitCore.lua
+UI\SetupPrompt.lua
 # Settings page, compartment, minimap button
 UI\Launcher.lua
 # The setup's build steps, export / import and the resource list (the guide, a style's apply, a quiet build of

@@ -5,12 +5,11 @@
 -- CooldownWindowShown, HasAuras), and the "Set up this spec?" watch (T-75, T-163) with its event frame.
 -- The build steps themselves (the lists, the resource rows, the cast bar, the quiet build of a new spec, T-308) are Core/Setup.lua, in the
 -- setup part (the .toc's #@module Setup: NairodCDM_Setup, LoadOnDemand), loaded out of combat only by
--- NS.EnsureSetup (Core.lua) before the first one runs. UI/Welcome.lua (the window, the steps, the prompt and the
--- toast frames) keeps using the same tables: NS.Setup.state, the same functions under the same names.
+-- NS.EnsureSetup (Core.lua) before the first one runs. UI/Welcome.lua (the window and the steps; the prompt and the
+-- toast frames are UI/SetupPrompt.lua) keeps using the same tables: NS.Setup.state, the same functions under the same names.
 --
 -- (T-341) Split from UI/Welcome.lua. The core never calls NS.Welcome from here: the prompt and
--- the toast are asked for by events the window part listens to (it is loaded first, out of
--- combat only, NS.EnsureOptions, which loads the setup part first):
+-- the toast are asked for by events UI/SetupPrompt.lua (core, T-646) listens to; no part is loaded for them:
 --   NS.Fire("setupPrompt", key)       show the "Set up this spec?" prompt for spec `key`
 --   NS.Fire("setupToast", rec)        show the message after a quiet build (rec: QuietBuild's record)
 --   NS.Fire("setupHidePrompt")        hide the prompt (the core resets its own state)
@@ -232,13 +231,13 @@ local function PromptCheck()
     return "show"
 end
 
--- the prompt and the toast are frames of the options part: it is loaded first (out of combat
--- only), then asked by an event
+-- (T-646) the prompt and the toast are core frames (UI/SetupPrompt.lua): asked by an event, no part is
+-- loaded first. Out of combat only, as before (EnsureOptions used to refuse in a fight).
 local function ShowPrompt(key)
-    if NS.EnsureOptions() then NS.Fire("setupPrompt", key) end
+    if not InCombatLockdown() then NS.Fire("setupPrompt", key) end
 end
 local function ShowToast(rec)
-    if NS.EnsureOptions() then NS.Fire("setupToast", rec) end
+    if not InCombatLockdown() then NS.Fire("setupToast", rec) end
 end
 
 -- (T-507) the quiet build is in the setup part: loaded here first (PromptCheck said "show", so out of
