@@ -24,7 +24,7 @@
         "Render/Bars.lua|redundant-parameter": 4,
         "Render/Bars.lua|undefined-field": 1,
         "Sources/Catalog.lua|undefined-field": 10,
-        "Sources/Container.lua|cast-local-type": 3,
+        "Sources/Container/Effects.lua|cast-local-type": 3,
         "Sources/Cooldowns.lua|cast-local-type": 1,
         "Sources/Cooldowns.lua|need-check-nil": 8,
         "Sources/Items.lua|cast-local-type": 3,
