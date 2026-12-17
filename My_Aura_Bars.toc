@@ -78,6 +78,7 @@ UI\Samples.lua
 UI\UIKit.lua
 UI\Unlock.lua
 UI\Preview.lua
+UI\PreviewLayout.lua
 UI\StyleDesigner.lua
 UI\StyleDesignerControls.lua
 UI\LookPicker.lua
