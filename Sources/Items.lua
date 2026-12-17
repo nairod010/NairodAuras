@@ -258,7 +258,7 @@ end
 -- (T-427) No always-on OnUpdate: an event arms a one-frame OnUpdate (FlushScript: it removes itself
 -- first, then runs I.Flush, still after the frame's events and before the draw). The 0.5 s sweep is a
 -- NS.NewWake, armed only while an item is on cooldown. The scripts call I.OnEvent / I.Flush / I.Sweep
--- through the table so /mab perf can time them (Debug/Probe.lua).
+-- through the table so /ncdm perf can time them (Debug/Probe.lua).
 local dirty = false
 -- (T-471) the one-frame flush is Core's shared one (NS.CdFlush), which runs Cooldowns' Flush, then this one
 local MarkFlush = NS.CdFlush.Mark
@@ -345,4 +345,4 @@ function I.Sweep(now)
     if any then Wake():At(now + 0.5) end
 end
 
--- (T-534) the item cooldown rate lines of /mab debug (T-480) moved to the diagnostics part (Debug/Report.lua)
+-- (T-534) the item cooldown rate lines of /ncdm debug (T-480) moved to the diagnostics part (Debug/Report.lua)

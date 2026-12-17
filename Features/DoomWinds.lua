@@ -490,7 +490,7 @@ end
 function DW.IsActive() return active end
 
 ----------------------------------------------------------------------------
--- /mab debug
+-- /ncdm debug
 ----------------------------------------------------------------------------
 
 -- (T-534) the lines themselves are in Debug/Report.lua (diagnostics part); this gives them the numbers, read only

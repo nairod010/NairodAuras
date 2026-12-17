@@ -392,7 +392,7 @@ local function GapV(s, gid) return NS.IconGap(s) + NS.StackRoom(s, nil, gid) end
 -- button of a later batch get the full Build; the others are bare (nothing is made for them and nothing of ours
 -- is ever shown there). maxFrameCount of a group is fixed at AddAuraGroup (no SetAuraGroupMaxFrameCount call in
 -- this file). Safety net: if a bare button is ever shown, K.StyleAll builds it out of combat (LateBuildBare).
-K.btn = { full = 0, bare = 0, late = 0 }         -- counters for /mab debug and /mab perf load
+K.btn = { full = 0, bare = 0, late = 0 }         -- counters for /ncdm debug and /ncdm perf load
 K.bare = setmetatable({}, { __mode = "k" })      -- bare button -> { key, gid }
 local btnMade = {}                               -- group key -> buttons created so far (initializeFrame calls)
 

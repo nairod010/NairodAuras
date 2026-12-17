@@ -150,7 +150,7 @@ function K.PreCreate()
 end
 
 ----------------------------------------------------------------------------
--- Measuring the containers' cost (T-422; /mab perf, Debug/Probe.lua)
+-- Measuring the containers' cost (T-422; /ncdm perf, Debug/Probe.lua)
 ----------------------------------------------------------------------------
 
 -- (T-534) PerfCounts / PerfDisable moved to the diagnostics part (Debug/Report.lua): they read K.boxes, K.rowFrames,

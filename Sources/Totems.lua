@@ -225,7 +225,7 @@ function T.Flush()
     end
 end
 
--- (T-429) the handler is T.OnEvent, looked up at each event, so /mab perf can time it (Debug/Probe.lua)
+-- (T-429) the handler is T.OnEvent, looked up at each event, so /ncdm perf can time it (Debug/Probe.lua)
 function T.OnEvent(_, event, a1, _, a3)
     if #T.bars == 0 then return end
     if event == "PLAYER_TOTEM_UPDATE" then

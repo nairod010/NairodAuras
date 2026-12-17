@@ -31,7 +31,7 @@ local issecret = issecretvalue or function() return false end
 -- numbers here are the fallback: the addon also runs on 12.1.x).
 -- Nothing secret is ever compared or shown: every aura answer and number is asked
 -- issecretvalue first. A counter that is secret or can't be read leaves the last
--- known value on the bar, in grey with "?", and says so in /mab debug.
+-- known value on the bar, in grey with "?", and says so in /ncdm debug.
 ----------------------------------------------------------------------------
 local UPS = Constants and Constants.UnitPowerSpellIDs or {}
 local SOUL_META = UPS.VOID_METAMORPHOSIS_SPELL_ID or 1217607
@@ -56,7 +56,7 @@ function R.SoulsText(cfg, value, max, sure)
     return sure and s or (s .. "?")
 end
 
--- what was read last (one table, reused) and what /mab debug shows
+-- what was read last (one table, reused) and what /ncdm debug shows
 local soulsState = {
     meta = false, sure = true,
     value = { [false] = 0, [true] = 0 },   -- the last known value, by "in Void Metamorphosis"
@@ -222,7 +222,7 @@ function R.UpdateSouls()
 end
 
 -- UNIT_AURA of the player, only while the bar is on. (T-426) The handler is R.OnSoulsEvent, looked up
--- at each event, so /mab perf can time it (Debug/Probe.lua). A change that concerns the bar arms the
+-- at each event, so /ncdm perf can time it (Debug/Probe.lua). A change that concerns the bar arms the
 -- one-frame redraw above.
 function R.OnSoulsEvent(_, _, _, info)
     local ok, yes = pcall(SoulsConcerns, info)
@@ -253,9 +253,9 @@ function R.SoulsActive(on)
     end
 end
 
--- the registration: what Resources calls (R.CLASSRES.souls) and what /mab debug reads (Debug/Report.lua)
+-- the registration: what Resources calls (R.CLASSRES.souls) and what /ncdm debug reads (Debug/Report.lua)
 R.CLASSRES.souls = {
-    -- (closures: R.UpdateSouls / R.SoulsActive are looked up at each call, as before, so /mab perf can wrap them)
+    -- (closures: R.UpdateSouls / R.SoulsActive are looked up at each call, as before, so /ncdm perf can wrap them)
     Update = function() R.UpdateSouls() end, Active = function(on) R.SoulsActive(on) end,
     Paint = PaintSouls, Text = R.SoulsText, SOUL_MAX = SOUL_MAX,
     DebugView = function()

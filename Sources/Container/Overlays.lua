@@ -51,7 +51,7 @@ local function OverlayBox(unit)
     local box = K.ovl[unit]
     if box then return box end
     local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
-    local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_Overlay_" .. unit, UIParent,
+    local ok, f = pcall(CreateFrame, "AuraContainer", "NairodCDM_Overlay_" .. unit, UIParent,
         "CustomAuraContainerTemplate")
     ColdNote("overlay", "create", t0, kb0)
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end

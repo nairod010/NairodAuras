@@ -303,10 +303,10 @@ end
 local function SetFont(fs, s, size) NS.Media.SetFont(fs, s.font, size, s.outline) end
 
 local FRAME_NAMES = {
-    power = "MyAuraBars_PowerBar", class = "MyAuraBars_ClassResource",
-    mana = "MyAuraBars_ExtraManaBar", stagger = "MyAuraBars_StaggerBar",
-    doomwinds = "MyAuraBars_DoomWindsBar", dominion = "MyAuraBars_DominionBar",
-    souls = "MyAuraBars_SoulsBar", salvo = "MyAuraBars_SalvoBar",
+    power = "NairodCDM_PowerBar", class = "NairodCDM_ClassResource",
+    mana = "NairodCDM_ExtraManaBar", stagger = "NairodCDM_StaggerBar",
+    doomwinds = "NairodCDM_DoomWindsBar", dominion = "NairodCDM_DominionBar",
+    souls = "NairodCDM_SoulsBar", salvo = "NairodCDM_SalvoBar",
 }
 
 -- the resources with an automatic place and nothing built while off
@@ -327,7 +327,7 @@ end
 local function Anchor(key)
     local F = R.frames[key]
     if F then return F end
-    F = MakeAnchor(key, UIParent, FRAME_NAMES[key] or "MyAuraBars_ClassResource", true)
+    F = MakeAnchor(key, UIParent, FRAME_NAMES[key] or "NairodCDM_ClassResource", true)
     R.frames[key] = F
     return F
 end
@@ -965,7 +965,7 @@ function R.UpdateCharged()
     if F then ApplyCharged(F) end
 end
 
--- (T-534) /mab debug's class points lines (T-210) moved to Debug/Report.lua; they read R.DebugView() (end of this file)
+-- (T-534) /ncdm debug's class points lines (T-210) moved to Debug/Report.lua; they read R.DebugView() (end of this file)
 
 -- buff rules: one tint slot per rule (entries kept while their rule stays: see BuildTints)
 local function BuildPointTints(F, buffed, n, m, shown)
@@ -1963,7 +1963,7 @@ local CLASS_TOKEN = { SoulShards = "SOUL_SHARDS", ComboPoints = "COMBO_POINTS", 
     Chi = "CHI", ArcaneCharges = "ARCANE_CHARGES", Essence = "ESSENCE", Runes = "RUNES" }
 local tokenPt, tokenOfPt = nil, nil     -- the class pt the cached token belongs to
 
--- (T-426) the handler is R.OnEvent, looked up at each event, so /mab perf can time it (Debug/Probe.lua)
+-- (T-426) the handler is R.OnEvent, looked up at each event, so /ncdm perf can time it (Debug/Probe.lua)
 function R.OnEvent(_, event, unit, powerToken)
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
         -- T-404: the class points are whole numbers that change only with this event, so they
@@ -2016,7 +2016,7 @@ ev:SetScript("OnEvent", function(...) R.OnEvent(...) end)
 -- secret: nothing is compared here (the throttle is GetTime, a plain number).
 -- The class points are fed by their power event (above); only the essence
 -- regen fill is read here, it moves between events.
--- (T-401) the body is R.Poll, looked up each frame, so /mab perf start can time it (Debug/Probe.lua)
+-- (T-401) the body is R.Poll, looked up each frame, so /ncdm perf start can time it (Debug/Probe.lua)
 -- (T-426) a C_Timer ticker (1/30 s) that runs only while a bar it fills is shown, not an OnUpdate on
 -- every frame. The Soul Fragments redraw is not here: its aura handler arms a one-frame OnUpdate on the
 -- poll frame (SoulsFlush). Every tick fills; the text part is due about every TEXT_EVERY seconds (T-397).
@@ -2170,8 +2170,8 @@ function R.Init()
     QueueLayout()
 end
 
--- (T-534) read-only view for the /mab debug printers in the diagnostics part (Debug/Report.lua): class points, Soul
--- Fragments and Arcane Salvo. Called only when /mab debug is typed; the tables are the live ones, the printers only
+-- (T-534) read-only view for the /ncdm debug printers in the diagnostics part (Debug/Report.lua): class points, Soul
+-- Fragments and Arcane Salvo. Called only when /ncdm debug is typed; the tables are the live ones, the printers only
 -- read them. A secret in them is printed as a word there (their issecretvalue tests moved with them).
 -- (T-536) souls / salvo come from the class files' DebugView; a class without the block gets { on = false } / nil
 -- (the printers skip a bar the class does not have)
