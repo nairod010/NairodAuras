@@ -1,5 +1,5 @@
 -- Cooldowns: the "cooldown" source, spell cooldowns and charges fed to the bars (usable in combat on 12.2).
--- Owner: Tracker (Sources/). Load: core, after Sources\Container.lua.
+-- Owner: Tracker (Sources/). Load: core, after Sources\Container\PreCreate.lua.
 -- Must not: compare, do arithmetic on or join a secret start / length / rate (issecretvalue first), write saved settings.
 -- Cooldowns: the "cooldown" source. A bar empties when the spell is used and
 -- fills up as the cooldown recovers; while the spell is ready it stays full
@@ -602,7 +602,7 @@ function C.UpdateBar(bar)
     if not okS then NS.Error("cooldown swap " .. tostring(base), sw) end
     -- (T-459) SwapKey once for this read: the soft memory and the ready test compare it
     local swapKey = (bar.swapped and 2 or 0) + (bar.replaced and 1 or 0)
-    -- the gate of a swap-only glow (Container.lua) follows at once
+    -- the gate of a swap-only glow (Container/Gates.lua) follows at once
     if bar.swapGate and NS.Containers and NS.Containers.GateBar then
         local p = prof
         local t0 = p and dps()

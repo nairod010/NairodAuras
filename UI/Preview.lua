@@ -884,7 +884,7 @@ local function Effects(o)
 end
 
 -- T-261: the gold swipe's sample on an icon (cfg.buffSwipe, icon groups only): a preview-only
--- overlay over the icon, made once per preview bar. It is what Container.lua's STYLE.buffswipe
+-- overlay over the icon, made once per preview bar. It is what Container/Overlays.lua's STYLE.buffswipe
 -- lays over the live icon: the icon in full colour, a pale gold swipe (not reversed) and, for a
 -- player buff, a 1px gold border. No mouse; only sample numbers; hidden by Panel:StepGold when
 -- the group is not icons or the entry has no gold swipe.

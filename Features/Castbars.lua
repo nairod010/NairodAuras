@@ -1412,7 +1412,7 @@ local function LayoutAndResume()
     if UnitCastingInfo("player") then CB.Start("cast")
     elseif UnitChannelInfo("player") then CB.Start("channel") end
 end
--- queued for the next frame by NS.LoadLater (Sources/Container.lua) at a login; CB.layoutLater says one waits
+-- queued for the next frame by NS.LoadLater (Sources/Container/Stage.lua) at a login; CB.layoutLater says one waits
 local function LayoutLater(fn)
     if not (NS.LoadLater and NS.LoadLater(fn)) then return false end
     CB.layoutLater = true

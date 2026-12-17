@@ -2,8 +2,8 @@
 -- Owner: Tracker (Sources). Load: core, after Sources\Container\Rows.lua.
 -- Must not: call protected API in combat (a queue in combat is run at once or dropped), compare or do arithmetic on a secret
 -- value, add a group while the lockdown is on.
--- Split from Sources/Container.lua (T-594 plan, step 2): sections G and H1. The shared table is named Sh here (as in
--- Container.lua) because many functions below have a local S = K.stage. stageFrame and laterFrame are made at load, as before.
+-- Split from Sources/Container.lua (T-594 plan, step 2): sections G and H1. The shared table is named Sh here
+-- because many functions below have a local S = K.stage. stageFrame and laterFrame are made at load, as before.
 -- QueueAdd and StageCancel are locals of this file, shared as Sh.QueueAdd / Sh.StageCancel (Buttons.lua's Configure and
 -- Rows.lua's ConfigureClone call them at run time); StageRun, PlaceDue and OverlaysAdded are shared for Apply.lua.
 local ADDON, NS = ...

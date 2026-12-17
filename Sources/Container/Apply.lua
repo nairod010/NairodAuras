@@ -3,7 +3,7 @@
 -- Must not: set up or restyle a group in combat (it waits for the end), call protected API in combat, compare or do
 -- arithmetic on a secret value.
 -- Split from Sources/Container.lua (T-594 plan, step 2): section H2. The event frame ev is made here, so it is created
--- before ovlEvents (Sources/Container.lua, loaded after this file). flowFreshN is a local of this file, with K.Apply and
+-- before ovlEvents (Sources/Container/Gates.lua, loaded after this file). flowFreshN is a local of this file, with K.Apply and
 -- K.StyleAll. Names from the files above are aliased at load; S.applyN is the one shared number (incremented in K.Apply).
 local ADDON, NS = ...
 local K = NS.Containers

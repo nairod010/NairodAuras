@@ -1,5 +1,5 @@
 <Ui xmlns="http://www.blizzard.com/wow/ui/">
-    <!-- Pixel glow strips (Container.lua, NewAnts). The scrolling is declared
+    <!-- Pixel glow strips (Container/Effects.lua, NewAnts). The scrolling is declared
          here because a TextureCoordTranslation made from Lua may lack
          SetOffset on some builds; Lua only sets textures, coordinates and
          durations. Same idea as Blizzard's MarchingAntsTemplate. -->

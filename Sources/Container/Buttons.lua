@@ -2,7 +2,7 @@
 -- Owner: Tracker (Sources). Load: core, after Sources\Container\Effects.lua.
 -- Must not: call protected API in combat, compare or do arithmetic on a secret value, configure a container in combat.
 -- Split from Sources/Container.lua (T-594 plan, step 1): sections D and E. Aliases of Base and Effects names are taken
--- at load; QueueAdd and applyN are reached through S at run time (Container.lua defines them, loaded after this file).
+-- at load; QueueAdd and applyN are reached through S at run time (Stage.lua defines them, loaded after this file).
 local ADDON, NS = ...
 local K = NS.Containers
 local S = K.Shared
@@ -582,10 +582,10 @@ local function Filter(unit, cfg)
     return f
 end
 
--- (T-493 L3) The group adds of a rebuild, queued and run in slices (defined after ConfigureClone, in Sources/Container.lua).
+-- (T-493 L3) The group adds of a rebuild, queued and run in slices (defined in Sources/Container/Stage.lua).
 -- S.QueueAdd(holder, isClone, i, cfg) returns true when the add was queued (out of combat, not the first frame of the load),
 -- false when the caller must add the group now. holder.pend counts the holder's queued adds. It is looked up at run time:
--- Container.lua loads after this file and sets it (S.QueueAdd).
+-- Stage.lua loads after this file and sets it (S.QueueAdd).
 
 -- (T-511) K.Apply configures every container (ApplyFlow: the container's own flow settings) and then ends with
 -- K.StyleAll, which used to set the same flow again. S.applyN numbers the Apply; a holder that got its flow in this

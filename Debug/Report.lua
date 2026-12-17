@@ -20,7 +20,7 @@ local Rep = {}
 P.Report = Rep
 
 ----------------------------------------------------------------------------
--- Containers (Sources/Container.lua): the /mab debug lines, the /mab perf counts
+-- Containers (Sources/Container/*.lua): the /mab debug lines, the /mab perf counts
 ----------------------------------------------------------------------------
 
 local function ContainerRows(K)

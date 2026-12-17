@@ -989,7 +989,7 @@ end
 -- plain: the options window's sample bars. The group's own bars carry the
 -- forbidden aspect for layout scripts from the start (it can only be given at
 -- creation): a centred shared row hangs them from a point the game's aura
--- containers work out (Container.lua, "One shared row"), and a frame anchored
+-- containers work out (Container/Rows.lua, "One shared row"), and a frame anchored
 -- to one must have it. It only stops layout scripts (OnSizeChanged), which no
 -- bar uses.
 local function CreateBar(plain)
@@ -1383,7 +1383,7 @@ function Bar:StyleIcon(s)
         if cfg and cfg.label and cfg.label ~= "" then
             self.name:SetText(cfg.label)
         elseif self.ownName then
-            self.name:SetText(self.ownName)   -- an aura button's name we write ourselves (Container.lua)
+            self.name:SetText(self.ownName)   -- an aura button's name we write ourselves (Container/Buttons.lua)
         end
     end
     if self.ready then
@@ -1399,7 +1399,7 @@ end
 ----------------------------------------------------------------------------
 -- Resource display: an aura's stacks as a row of segments. Our frame draws
 -- the empty segments (and fills them for the preview); the live fill comes
--- from the game's aura container, one slot per segment (Container.lua, "pip").
+-- from the game's aura container, one slot per segment (Container/Overlays.lua, "pip").
 ----------------------------------------------------------------------------
 
 -- a segment's colour: the aura's own colour, else the group's fill colour;
@@ -1534,7 +1534,7 @@ function Bar:StyleResource(s)
     self.border:SetVertexColor(unpack(s.borderColor))
     if self.div then self.div:Hide() end
     local b = shared and 0 or bpx
-    -- for the game's segment slots (Container.lua): how far the fill sits
+    -- for the game's segment slots (Container/Overlays.lua): how far the fill sits
     -- inside a segment, and how far a segment's own border reaches out
     self.pipInset, self.pipOutset = b, shared and bpx or 0
     local tex, bgTex = NS.Media.Fetch("statusbar", s.texture), NS.Media.Fetch("statusbar", s.bgTexture)
@@ -1718,7 +1718,7 @@ function Bar:StyleNow()
     if cfg.label and cfg.label ~= "" then
         self.name:SetText(cfg.label)
     elseif self.ownName then
-        self.name:SetText(self.ownName)       -- an aura button's name we write ourselves (Container.lua)
+        self.name:SetText(self.ownName)       -- an aura button's name we write ourselves (Container/Buttons.lua)
     end
     self:RecordPre(L)
     self:ApplyGrey()
@@ -2055,7 +2055,7 @@ local function LayoutBody(light)
             if icons then
                 local x, y, point = D.IconCell(s, slot, n, gid)
                 -- a centred shared row: the icons hang from the point the row
-                -- starts at (Container.lua); a refused anchor ends the shared
+                -- starts at (Container/Apply.lua); a refused anchor ends the shared
                 -- row of this group
                 -- (not in the preview: its stand-ins wrap at perRow around the
                 -- middle like the mover box, and the real auras must not move them)
@@ -2257,7 +2257,7 @@ function D.IconCell(s, slot, total, gid)
 end
 
 -- Styles a set of bar widgets that isn't one of our Bar objects (the bars
--- built inside the game's aura buttons, Container.lua). parts.gid names its group.
+-- built inside the game's aura buttons, Container/Buttons.lua). parts.gid names its group.
 function D.StyleParts(parts)
     -- they get the Bar methods (the icon display calls a few of them)
     if getmetatable(parts) ~= Bar then setmetatable(parts, Bar) end
@@ -2278,7 +2278,7 @@ end
 -- rebuilding (only RebuildBody says so): the bars were styled by Bind a moment
 -- ago and the overlays are restyled by ApplyOverlays right after, so those two
 -- are left out; any other caller restyles everything. The aura buttons skip
--- themselves while unchanged (Container.lua).
+-- themselves while unchanged (Container/Buttons.lua).
 function D.StyleAll(rebuilding)
     for gid, G in pairs(D.groups) do
         local g = Live(gid) and NS.Group(gid)
@@ -2608,7 +2608,7 @@ local function RebuildBody()
         -- Cooldowns.lua (the charges), not by the aura container
         o.charges = (o.resource and cfg.charges == true and cfg.source == "cooldown") or nil
         -- a buff / debuff shown greyed while missing: our own copy stays up,
-        -- the game's live aura is laid over it (Container.lua, "full" overlay)
+        -- the game's live aura is laid over it (Container/Overlays.lua, "full" overlay)
         o.alwaysShow = not o.resource and useContainer and cfg.showMissing == true
             and (cfg.source == "player" or cfg.source == "target") or nil
         -- a cooldown icon whose gold swipe watches my debuff on the target: grey base icon
@@ -2647,7 +2647,7 @@ local function RebuildBody()
                 o.viaContainer = true
                 local gid = NS.GroupOf(cfg)
                 lists[gid] = lists[gid] or { player = {}, target = {} }
-                -- a debuff on me goes in the player list (Container.lua tells it by cfg.source)
+                -- a debuff on me goes in the player list (Container/Buttons.lua tells it by cfg.source)
                 local list = lists[gid][cfg.source == "selfdebuff" and "player" or cfg.source]
                 list[#list + 1] = cfg
             else
