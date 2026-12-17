@@ -1427,7 +1427,7 @@ end
 -- guide's X, Skip, Finish and Open options while the profile is still empty:
 -- per profile, so the next new profile gets the guide again). How many profiles
 -- exist does not matter (T-162). By itself (T-163) it does not open the guide but
--- offers it: the small "Set up this spec?" prompt (UI/Welcome.lua W.OfferGuide;
+-- offers it: the small "Set up this spec?" prompt (UI/SetupPrompt.lua SP.Offer, through NS.OfferGuide;
 -- "Set it up" opens the guide, "Not now" hides the prompt for this session only,
 -- "Don't ask again" closes it for this profile for good). That happens at login,
 -- /reload and after a loading screen, once per session, and again after making or
@@ -1442,7 +1442,7 @@ end
 -- is due and has not been shown, NS.GuideWatch checks about once a second
 -- (a C_Timer chain, no OnUpdate) and NS.MaybeOpenWelcome opens it as soon as
 -- nothing is in the way. "Tried" is set only when the prompt (or a guide that was
--- asked for) was really shown (in W.OfferGuide / W.Open); a prompt that something
+-- asked for) was really shown (in SP.Offer / W.Open); a prompt that something
 -- hides unanswered (options, a game window, a fight, a loading screen) clears it
 -- again, so the watch offers it once more. A failed showing is recorded and
 -- tried again, at most 3 times. If the game (not the player's Esc) closes a guide
@@ -1529,10 +1529,14 @@ function NS.OpenWelcome(...)
     return W.Open(...)
 end
 
-function NS.OfferGuide(...)
-    local W = NS.EnsureOptions() and NS.Welcome
-    if not (W and W.OfferGuide) then return false end
-    return W.OfferGuide(...)
+-- (T-650) Never loads anything: the new-profile offer is the core's own prompt (UI/SetupPrompt.lua, T-646). Only its
+-- "Set it up" loads the Options part, through NS.OpenWelcome. Out of combat only, as before (EnsureOptions refused
+-- in combat); false when it is not shown (MaybeOpenWelcome counts that as a failed showing).
+function NS.OfferGuide()
+    if InCombatLockdown() then return false end
+    local SP = NS.SetupPrompt
+    if not (SP and SP.Offer) then return false end
+    return SP.Offer() == true
 end
 
 -- Never loads anything: is the guide open (or hidden for a while and coming back)?
@@ -1721,8 +1725,8 @@ function NS.MaybeOpenWelcome()
         if GameWindowOpen() then guide.blocked = "a game window is open" return end
     end
     NS.welcomeRequested = nil
-    -- By itself (T-163) it is the small "Set up this spec?" prompt (UI/Welcome.lua W.OfferGuide:
-    -- "Set it up" opens the guide); /ncdm welcome and the General page (asked) open the guide.
+    -- By itself (T-163) it is the small "Set up this spec?" prompt (UI/SetupPrompt.lua, a core
+    -- frame: nothing is loaded; its "Set it up" opens the guide through NS.OpenWelcome); /ncdm welcome and the General page (asked) open the guide.
     local offer = not asked
     local ok, err = pcall(offer and NS.OfferGuide or NS.OpenWelcome)
     if offer and ok and err == true then
