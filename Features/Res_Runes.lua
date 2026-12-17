@@ -101,7 +101,12 @@ local function Update(F)
     local busy = UpdateRunes(F)
     if busy and not runeTicker then
         runeTicker = C_Timer.NewTicker(0.05, function()
-            if not (F.anchor:IsShown() and UpdateRunes(F)) then
+            -- (T-639) a throwing body is counted once and stops the ticker (it would throw every 0.05 s otherwise);
+            -- the next rune event starts a new one through Update
+            local ok, again = true, false
+            if F.anchor:IsShown() then ok, again = pcall(UpdateRunes, F) end
+            if not ok then NS.Error("runes tick", again) end
+            if not (ok and again) then
                 runeTicker:Cancel()
                 runeTicker = nil
             end

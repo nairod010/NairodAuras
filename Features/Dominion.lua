@@ -118,6 +118,7 @@ function D.Available()
         if spec ~= CFG.spec then return false end
         return Rank(CFG.talent) > 0 or Rank(CFG.portalTalent) > 0 or Rank(CFG.demonTalent) > 0
     end)
+    if not ok then NS.Error("Dominion available", res) end    -- (T-639) still unavailable, but now with the reason
     return ok and res == true
 end
 
@@ -415,7 +416,8 @@ function D.SetExtras(on)
     for _, e in ipairs({ "SPELL_UPDATE_COOLDOWN", "PLAYER_TOTEM_UPDATE" }) do
         if on then
             if not (C_EventUtils and C_EventUtils.IsEventValid) or C_EventUtils.IsEventValid(e) then
-                pcall(ev.RegisterEvent, ev, e)
+                local okR, errR = pcall(ev.RegisterEvent, ev, e)
+                if not okR then NS.Error("Dominion extra event", errR) end    -- (T-639)
             end
         else
             ev:UnregisterEvent(e)
@@ -441,9 +443,11 @@ local function Register(on)
         if not on then
             ev:UnregisterEvent(e)
         elseif e == "UNIT_SPELLCAST_SUCCEEDED" or e == "PLAYER_SPECIALIZATION_CHANGED" then
-            pcall(ev.RegisterUnitEvent, ev, e, "player")
+            local okR, errR = pcall(ev.RegisterUnitEvent, ev, e, "player")
+            if not okR then NS.Error("Dominion register unit event", errR) end    -- (T-639)
         elseif not (C_EventUtils and C_EventUtils.IsEventValid) or C_EventUtils.IsEventValid(e) then
-            pcall(ev.RegisterEvent, ev, e)
+            local okR, errR = pcall(ev.RegisterEvent, ev, e)
+            if not okR then NS.Error("Dominion register event", errR) end    -- (T-639)
         end
     end
     if not on then

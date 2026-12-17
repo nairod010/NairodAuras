@@ -627,7 +627,7 @@ local function LayoutLines(F, parent, cfg, plainMax, mod, ox, span, yIn, px, pla
                 cv:AddPoint(L.x, CreateColor(b[1], b[2], b[3], b[4]))
                 return cv
             end)
-            if ok then o.curve = c end
+            if ok then o.curve = c else NS.Error("resource line colour curve", c) end    -- (T-639) cold, per layout
         end
     end
     for i = n + 1, #objs do
@@ -1000,6 +1000,7 @@ local function BuildPointTints(F, buffed, n, m, shown)
             local curves = {}
             for j, i in ipairs(points) do
                 local ok, c = pcall(BuffPointCurve, r, i, n, m, r.which == "newest" and "fill" or "bg")
+                if not ok then NS.Error("resource buff point tint curve", c) end    -- (T-639) cold, per layout
                 curves[j] = ok and c or nil
             end
             e.curves, e.csig = curves, csig
@@ -1083,11 +1084,14 @@ local function LayoutPoints(F, s, pt, n, mod, W, bpx, px)
             if rebuild then
                 local okF, cf = pcall(PointCurve, always, i, n, mod, "fill")
                 local okB, cb = pcall(PointCurve, always, i, n, mod, "bg")
+                if not okF then NS.Error("resource point fill curve", cf) end    -- (T-639) cold, per layout rebuild
+                if not okB then NS.Error("resource point background curve", cb) end
                 P.fillCurve, P.bgCurve = okF and cf or nil, okB and cb or nil
                 P.regenCurve = nil
                 if regen then
                     local c = ColorOf(regen.color, 1)
                     local ok, cv = pcall(BuffPointCurve, { color = c }, i, n, mod, "bg")
+                    if not ok then NS.Error("resource regen curve", cv) end
                     P.regenCurve = ok and cv or nil
                 end
             end
@@ -2112,14 +2116,17 @@ function R.Init()
     -- a talent change can make the Doom Winds bar appear or go (the layout is redone)
     for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "PLAYER_TALENT_UPDATE", "PLAYER_EQUIPMENT_CHANGED" }) do
         if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(e) then
-            pcall(ev.RegisterEvent, ev, e)
+            local okR, errR = pcall(ev.RegisterEvent, ev, e)
+            if not okR then NS.Error("resources register event", errR) end    -- (T-639) once, at R.Init
         end
     end
     ev:RegisterEvent("PLAYER_ENTERING_WORLD")
     ev:RegisterEvent("UI_SCALE_CHANGED")
     ev:RegisterEvent("DISPLAY_SIZE_CHANGED")
-    pcall(ev.RegisterUnitEvent, ev, "UNIT_ENTERED_VEHICLE", "player")
-    pcall(ev.RegisterUnitEvent, ev, "UNIT_EXITED_VEHICLE", "player")
+    local okV1, errV1 = pcall(ev.RegisterUnitEvent, ev, "UNIT_ENTERED_VEHICLE", "player")
+    if not okV1 then NS.Error("resources register vehicle enter", errV1) end
+    local okV2, errV2 = pcall(ev.RegisterUnitEvent, ev, "UNIT_EXITED_VEHICLE", "player")
+    if not okV2 then NS.Error("resources register vehicle exit", errV2) end
     local LABELS = { power = "Power bar", class = "Class resource", mana = "Extra mana bar", stagger = "Stagger bar",
         souls = "Soul Fragments bar", salvo = "Arcane Salvo bar", doomwinds = "Doom Winds bar", dominion = "Dominion of Argus bar" }
     for _, key in ipairs(ORDER) do
