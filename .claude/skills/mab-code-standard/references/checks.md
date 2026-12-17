@@ -72,20 +72,20 @@ e-mails or account folders (a WTF path without the account folder is fine).
 12. Commit: `(T-NNN)` (R1), right branch (R2), no version string (R3), nothing private (R4). Perf work also passes
     mab-perf-standard. A `.lint-baseline.json` change only lowers counts (X3).
 
-## Baseline (master 35f8ffa, 1.48.0, 2026-12-16, T-571; lint rows d5bb6c9, T-575)
+## Baseline (master 35f8ffa, 1.48.0, 2026-12-16, T-571; lint rows d5bb6c9, T-575; Z1, Z2, C4, C7, X3 rows db8799f, T-608)
 
 The standard is "no new violations; the baseline only goes down". Record a lower number here when a task cuts one.
 
 | Row | What is counted | Baseline |
 |---|---|---|
 | Z1 | .lua files over 2500 lines (2000–2500 band) | 3 (4): Preview 3379, Bars 3150, Resources 2509 (Welcome 2462, Core 2241, Probe 2184, StyleDesigner 2170) |
-| Z2 | functions at ≥ 180 luac slots | 1: SD.New 182 slots, 25 locals free |
-| C4 | .lua files without the `-- Owner:` header | 47 of 47 |
+| Z2 | functions at ≥ 180 luac slots | 0 (largest: SD.New 169 slots, 38 locals free) |
+| C4 | .lua files without the `-- Owner:` header | 0 of 66 |
 | C1 | tab-indented lines | 0 |
 | C2 | non-LF files in git / trailing-whitespace lines / no final newline / BOM | 0 / 0 / 0 / 0 |
 | C3 | file names off the rule | 0 |
 | C6 | commented-out code lines | 0 |
-| C7 | lines over 160 characters (over 120) | 68 (688) |
+| C7 | lines over 160 characters (over 120) | 68 (797; 93 of them in the C4 file headers) |
 | S4 | .lua files without `local ADDON, NS = ...` | 0 |
 | S5 | NS names assigned at file level in two places | 0 |
 | S6 | globals written besides the allowed ones (X4) / unprefixed frame names | 0 / 0 |
@@ -93,14 +93,14 @@ The standard is "no new violations; the baseline only goes down". Record a lower
 | S3 | raw NS access or login events in part files | 0 / 0 |
 | K5 | Blizzard tables or methods assigned | 0 |
 | K7 | closure pcalls without NS.Error in or right after the body | 21 of 40 (to review; pure reads allowed) |
-| X3 | LuaLS findings (.lint-baseline.json, may only shrink) / undefined-global | 134 in 46 file+code pairs / 0 |
+| X3 | LuaLS findings (.lint-baseline.json, may only shrink) / undefined-global | 130 in 45 file+code pairs / 0 |
 | X2 | luacheck findings | not measured (luacheck not installed on the build PC) |
 | R1 | last 200 master commits without `(T-NNN)` | 7 (none after the T-537 work) |
 | R3 | version strings in Lua | 0 |
 
 How the numbers were taken: the command in each row's "Check", plus a read-only Python count for Z2 (luac -l slots)
 and K7 (closure pcalls: NS.Error searched from the pcall to 4 lines after the closing `end)`). X3 and X4: the
-`build.ps1 -Check` output on master d5bb6c9.
+`build.ps1 -Check` output on master d5bb6c9 (X3 again on db8799f, T-608).
 
 ## Rule changes
 A rule changes only by the Lead's or the user's decision. Never loosen a rule just to let a change pass.

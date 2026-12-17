@@ -87,4 +87,4 @@ dummy-local binary search (add N `local _xN` lines until luac fails), not by `lu
 limit, move groups of locals into sub-tables or a new file; never cram.
 - Check: `luac -p -l <file> | grep -E '^[0-9]+\+? params?, [0-9]+ slots'`: any function at 180 slots or more needs
   the measured headroom written in the review.
-- Baseline: 1 function at ≥ 180 slots: SD.New (UI/StyleDesigner.lua:172), 182 slots, 25 locals free (T-382).
+- Baseline: 0 functions at ≥ 180 slots. The largest is SD.New (UI/StyleDesigner.lua:177), 169 slots, 38 locals free (T-607).
