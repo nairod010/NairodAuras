@@ -1348,8 +1348,49 @@ local function PackedLine(root, profiles)
         v == nil and "pack: not yet (migration session)" or ("pack v" .. tostring(v)))
 end
 
+-- (T-642) one line: the sizes of the runtime tables we keep (counts of our own tables only, no game value read). A
+-- table that is not there prints "-".
+local function TablesLine()
+    local function N(t) if type(t) ~= "table" then return "-" end return tostring(Count(t)) end
+    local errD, errT, miss = "-", "-", "-"
+    if type(NS.errors) == "table" then
+        local d = 0
+        for k in pairs(NS.errors) do
+            if type(k) == "string" then d = d + 1 end
+        end
+        errD = tostring(d)
+        errT = type(NS.errTotal) == "number" and tostring(NS.errTotal) or "-"
+    end
+    if type(NS.misses) == "table" then
+        local sum = 0
+        for _, n in pairs(NS.misses) do
+            if type(n) == "number" then sum = sum + n end
+        end
+        miss = tostring(sum)
+    end
+    local A, K, TT, D = NS.Auras, NS.Containers, NS.Totems, NS.Display
+    local boxes = "-"
+    if type(K) == "table" and type(K.boxes) == "table" then
+        local g, b = 0, 0
+        for _, units in pairs(K.boxes) do
+            g = g + 1
+            b = b + Count(units)
+        end
+        boxes = g .. "g/" .. b
+    end
+    local rlog, bars = "-", "-"
+    if type(D) == "table" then
+        if type(D.rlog) == "table" then rlog = tostring(#D.rlog) end
+        if type(D.pool) == "table" and type(D.objs) == "table" then bars = tostring(#D.pool + #D.objs) end
+    end
+    return string.format("  tables: errors %s distinct/%s total, misses %s, auras %s, parts %s, cfgOf %s, boxes %s, castAt %s, rlog %s, bars %s",
+        errD, errT, miss, N(type(A) == "table" and A.state), N(type(K) == "table" and K.parts),
+        N(type(K) == "table" and K.cfgOf), boxes, N(type(TT) == "table" and TT.castAt), rlog, bars)
+end
+
 local function MemBreakdown(print)
     local D, K = NS.Display, NS.Containers
+    print(TablesLine())
     if D then
         local inUse, pooled, keyed, cfgs, keyB, made = #D.objs, #D.pool, 0, 0, 0, 0
         local keys = {}

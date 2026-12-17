@@ -830,11 +830,37 @@ function Rep.Run()
     Rep.Debug()
     NS.Print(GuideDebugLine())
     if NS.SettingsDebugLine then NS.Print(NS.SettingsDebugLine()) end   -- (T-357) Core/Settings.lua: sets, flushes, ms
-    if #NS.errors == 0 then
+    -- (T-642) the totals first: calls, and the distinct messages kept (the string keys, the "(more distinct errors)"
+    -- entry included; the integer keys are the display list). Counted here, nothing is kept in the core for it.
+    local errs = type(NS.errors) == "table" and NS.errors or {}
+    local distinct = 0
+    for k in pairs(errs) do
+        if type(k) == "string" then distinct = distinct + 1 end
+    end
+    NS.Print(("errors: %d total, %d distinct"):format(tonumber(NS.errTotal) or 0, distinct))
+    if #errs == 0 then
         NS.Print("no errors recorded")
     else
         NS.Print("errors recorded (count, message):")
-        for _, msg in ipairs(NS.errors) do NS.Print(("  %dx %s"):format(NS.errors[msg].n, msg)) end
+        for _, msg in ipairs(errs) do NS.Print(("  %dx %s"):format(errs[msg].n, msg)) end
+    end
+    -- (T-642) NS.Miss: failures of hot game calls that fall back quietly, by site, most first
+    local sites = {}
+    if type(NS.misses) == "table" then
+        for site, n in pairs(NS.misses) do
+            if type(site) == "string" and type(n) == "number" then sites[#sites + 1] = site end
+        end
+    end
+    if #sites == 0 then
+        NS.Print("silent failures: none")
+    else
+        table.sort(sites, function(a, b)
+            local na, nb = NS.misses[a], NS.misses[b]
+            if na ~= nb then return na > nb end
+            return a < b
+        end)
+        NS.Print("silent failures:")
+        for _, site in ipairs(sites) do NS.Print(("  %dx %s"):format(NS.misses[site], site)) end
     end
     Rep.DebugBlocks()
 end
