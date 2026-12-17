@@ -24,6 +24,7 @@ local function ResClassKey()
     local R_ = NS.Resources
     if R_ and R_.ClassKey then
         local ok, k = pcall(R_.ClassKey)
+        if not ok then NS.Error("resourcesample class key", k) end
         if ok and type(k) == "string" then return k end
     end
     local pt = R_ and R_.ClassPower and R_.ClassPower()
@@ -472,6 +473,7 @@ local function BuildResourceSample(fr, W, edit)
                     local cn
                     if R_.ClassSample then
                         local ok, n = pcall(R_.ClassSample)
+                        if not ok then NS.Error("resourcesample class sample", n) end
                         if ok and n then cn = n end
                     end
                     if cn then sp = { key = "class", name = "Class resource", cfg = s.class, class = true } end

@@ -233,6 +233,7 @@ local function CooldownManagerState()
     local M = NS.Mirror
     if M and M.CooldownManagerState then
         local ok, s, why = pcall(M.CooldownManagerState)
+        if not ok then NS.Error("welcome cdm state", s) end
         if ok then return s, why end
     end
     return "unknown", nil
@@ -249,6 +250,7 @@ local function TurnOff()
     local M = NS.Mirror
     if M and M.TurnOffCooldownManager then
         local ok, off = pcall(M.TurnOffCooldownManager)
+        if not ok then NS.Error("welcome cdm turn off", off) end
         state.offFailed = not (ok and off == true)
     else
         state.offFailed = true
@@ -280,6 +282,7 @@ local function OpenAdvanced()
     F:Hide()
     hiding = false
     local ok, opened = pcall(M.OpenCooldownSettings, function() W.AfterCooldownSettings() end)
+    if not ok then NS.Error("welcome cdm settings", opened) end
     if not (ok and opened == true) then          -- it would not open: stay where we were
         resume = nil
         state.step, state.cdmFailed = from, true
@@ -551,6 +554,7 @@ local function AnyVisibleGroup()
             local pass = true
             if NS.Talents and NS.Talents.Pass then
                 local ok, p = pcall(NS.Talents.Pass, b)
+                if not ok then NS.Error("welcome talents pass", p) end
                 if ok then pass = p ~= nil and p ~= false end
             end
             if pass then return true end
@@ -766,6 +770,7 @@ local function SpecLine()
     local name
     if NS.SpecReady and NS.SpecReady() then
         local ok, n = pcall(NS.SpecName, NS.SpecKey())
+        if not ok then NS.Error("welcome spec line", n) end
         if ok and type(n) == "string" and not n:find("^spec ") then name = n end
     end
     local class = UnitClass("player")
@@ -968,6 +973,7 @@ end
 local function DoomWindsTip()
     local D = NS.DoomWinds
     local ok, g = pcall(function() return D and D.Get and D.Get() end)
+    if not ok then NS.Error("welcome doomwinds tip", g) end
     local mode = ok and type(g) == "table" and g.mode or nil
     if not D and NS.Resources and NS.Resources.DoomMode then mode = NS.Resources.DoomMode() end   -- (T-530) file not loaded
     local what
@@ -2420,6 +2426,7 @@ local function ShowToast(rec)
     T.rec, T.left = rec, 20
     T:SetScale(NS.acct and NS.acct.optScale or 1)
     local okN, spec = pcall(NS.SpecName, rec.tag)
+    if not okN then NS.Error("welcome toast spec name", spec) end
     local style = NS.Styles.PRESETS[rec.name] and (rec.name:sub(1, 1):upper() .. rec.name:sub(2)) or rec.name
     T:SetWidth(380)
     T.body:SetWidth(348)

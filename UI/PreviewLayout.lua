@@ -156,6 +156,7 @@ local function ClassSegments()
     local R = NS.Resources
     if not (R and R.ClassSample) then return nil end
     local ok, n, color = pcall(R.ClassSample)
+    if not ok then NS.Error("previewlayout class sample", n) end
     if ok and type(n) == "number" and type(color) == "table" then return { n = n, color = color } end
     return nil
 end
@@ -266,6 +267,7 @@ local function BarsOn(o)
     local function SpecOn(key)
         if not (db and R and R.SpecOn) then return true end
         local ok, on = pcall(R.SpecOn, key)
+        if not ok then NS.Error("previewlayout spec on", on) end
         return not ok or on ~= false
     end
     local on = {
@@ -862,6 +864,7 @@ local function ResSample(key, mode)
     local R_, amount = NS.Resources, RES_SAMPLE_AMOUNT[key]
     if amount and R_ and R_.SampleText then
         local ok, txt = pcall(R_.SampleText, key, amount[1], amount[2], { text = mode })
+        if not ok then NS.Error("previewlayout sample text", txt) end
         if ok and type(txt) == "string" and txt ~= "" then return txt end
     end
     if key == "power" then
@@ -994,6 +997,7 @@ local function DominionDraw(sf, geo, e, barW, res, px, nx, ny, noNum, count)
             cfg.display = "demons"                       -- (this sample is the demons display, whatever the setting)
             if count then cfg.count = count end          -- (T-298: the style's own)
             local ok, t = pcall(R_.DominionText, cfg, 2, 5, true)
+            if not ok then NS.Error("previewlayout dominion text", t) end
             if ok and type(t) == "string" then txt = t end
         end
         sf.dnum:SetText(txt)
@@ -1021,6 +1025,7 @@ local function DoomMode(e)
     if e and (e.mode == "since" or e.mode == "deck") then return e.mode end
     local D = NS.DoomWinds
     local ok, g = pcall(function() return D and D.Get and D.Get() end)
+    if not ok then NS.Error("previewlayout doom mode", g) end
     if ok and type(g) == "table" and g.mode == "since" then return "since" end
     if not D and NS.Resources and NS.Resources.DoomMode then return NS.Resources.DoomMode() end   -- (T-530) file not loaded
     return "deck"
@@ -1531,6 +1536,7 @@ function Lay:Set(o)
                 local R_ = NS.Resources
                 if R_ and R_.SoulsText then
                     local okT, t = pcall(R_.SoulsText, SoulsCfg(res), value, max, true)
+                    if not okT then NS.Error("previewlayout souls text", t) end
                     if okT and type(t) == "string" then text = t end
                 end
                 bf.num:SetText(text)
@@ -1542,6 +1548,7 @@ function Lay:Set(o)
                 local max = 30
                 if R_ and R_.SalvoMax then
                     local okM, m = pcall(R_.SalvoMax)
+                    if not okM then NS.Error("previewlayout salvo max", m) end
                     if okM and type(m) == "number" and m >= 1 then max = math.floor(m) end
                 end
                 local value = math.min(SALVO_VALUE, max)
@@ -1554,6 +1561,7 @@ function Lay:Set(o)
                 local text = value .. " / " .. max
                 if R_ and R_.SalvoText then
                     local okT, t = pcall(R_.SalvoText, SalvoCfg(res), value, max)
+                    if not okT then NS.Error("previewlayout salvo text", t) end
                     if okT and type(t) == "string" then text = t end
                 end
                 bf.num:SetText(text)

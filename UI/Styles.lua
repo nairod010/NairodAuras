@@ -376,6 +376,7 @@ function S.GroupStyle(display)
     if InCombatLockdown() or not Scale or not S.HasDefault() then return nil end
     display = display == "icons" and "icons" or "bars"
     local ok, style = pcall(S.Default)
+    if not ok then NS.Error("styles group style default", style) end
     if not ok or not Valid(style) then return nil end
     local slot = SlotFor(style, display)
     if not slot then return nil end
