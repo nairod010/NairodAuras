@@ -9,7 +9,7 @@ local K = NS.Containers
 local S = K.Shared
 
 local ColdNote, dps, heapKB = S.ColdNote, S.dps, S.heapKB
-local SetBoxShown, Refetch = S.SetBoxShown, S.Refetch
+local SetBoxShown, Refetch, MeasureKey = S.SetBoxShown, S.Refetch, S.MeasureKey
 local ApplyFlow, Filter, GroupOptions, LayoutSig = S.ApplyFlow, S.Filter, S.GroupOptions, S.LayoutSig
 
 ----------------------------------------------------------------------------
@@ -183,7 +183,7 @@ local function SuspendCloneButtons(cl)
     end
     local total, done = 0, 0
     for i = 1, cl.made do
-        local key = "mab_measure_" .. i
+        local key = MeasureKey(i)
         local okC, count = pcall(f.GetAuraGroupFrameCount, f, key)
         if okC and type(count) == "number" then
             for n = 1, count do
@@ -220,7 +220,7 @@ local function ConfigureClone(cl, list)
     cl.flowAt = S.applyN                                  -- (T-511)
     cl.lsig = cl.lsig or {}
     for i, cfg in ipairs(list) do
-        local key = "mab_measure_" .. i
+        local key = MeasureKey(i)
         local opts = GroupOptions(gid, unit, i, cfg)
         opts.initializeFrame = BareButton
         cl.lsig[i] = nil
@@ -242,7 +242,7 @@ local function ConfigureClone(cl, list)
             cl.lsig[i] = LayoutSig(gid, i)
         end
     end
-    for i = #list + 1, cl.made do f:SetAuraGroupEnabled("mab_measure_" .. i, false) end
+    for i = #list + 1, cl.made do f:SetAuraGroupEnabled(MeasureKey(i), false) end
     cl.used = #list
     if #list == 0 then SetBoxShown(cl, false) end       -- (T-452) a clone of a group with no centred plan sleeps hidden
     SuspendCloneButtons(cl)                             -- (T-472) after AddAuraGroup, before the refetch fills them

@@ -133,7 +133,9 @@ end
 
 -- "group" means two things here: our bar groups (gid) and the container's
 -- aura groups (one per bar, keyed by Key).
-local function Key(gid, unit, i) return "mab_" .. gid .. "_" .. unit .. "_" .. i end
+local function Key(gid, unit, i) return "ncdm_" .. gid .. "_" .. unit .. "_" .. i end
+-- (T-655) the one place for the measuring containers' aura-group key (Rows, Stage, Apply)
+local function MeasureKey(i) return "ncdm_measure_" .. i end
 
 local function EachBox()
     local list, seen = {}, {}
@@ -333,4 +335,4 @@ end
 S.ColdNote, S.dps, S.heapKB = ColdNote, dps, heapKB
 S.DISPEL, S.WithKindGroups = DISPEL, WithKindGroups
 S.Key, S.EachBox, S.SetBoxShown, S.Refetch, S.SlotsIn = Key, EachBox, SetBoxShown, Refetch, SlotsIn
-S.BoxKey = BoxKey
+S.BoxKey, S.MeasureKey = BoxKey, MeasureKey

@@ -1461,7 +1461,7 @@ local function MemBreakdown(print)
         keep[5] = CopyTables(acct, "profiles", 0)
         local h5 = c("count")
         -- the test chunk: compiled and kept, the parse's garbage freed, the growth is its code
-        keep[6] = loadstring and loadstring(src, "=mab perf mem test") or false
+        keep[6] = loadstring and loadstring(src, "=ncdm perf mem test") or false
         collectgarbage("collect")
         local h6 = c("count")
         local ms = t0 and (dps() - t0)
