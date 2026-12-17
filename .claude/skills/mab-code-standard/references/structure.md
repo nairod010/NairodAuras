@@ -76,10 +76,10 @@ into its locals.
 **Z1 File length ≤ 2500 lines** (user, T-573). From 2000 lines, plan the split before adding a feature. A file
 over 2500 never grows: new code goes into a new file (registered in the .toc in its order) or a split.
 - Check: `wc -l $(git ls-files '*.lua') | sort -n | tail` (line count of the stored file).
-- Baseline: 5 files over 2500: Sources/Container.lua 3496, UI/Preview.lua 3379, Render/Bars.lua 3150,
-  UI/StyleDesigner.lua 2576, Features/Resources.lua 2509. In the 2000–2500 band: UI/Welcome.lua 2462,
-  Core/Core.lua 2241, Debug/Probe.lua 2184. Total 49,088 lines in 57 files (UI/Options.lua split into
-  UI/Options/, 11 files, T-577).
+- Baseline: 4 files over 2500: UI/Preview.lua 3379, Render/Bars.lua 3150, UI/StyleDesigner.lua 2576,
+  Features/Resources.lua 2509. In the 2000–2500 band: UI/Welcome.lua 2462, Core/Core.lua 2241,
+  Debug/Probe.lua 2184. Total 49,235 lines in 65 files (UI/Options.lua split into UI/Options/, 11 files,
+  T-577; Sources/Container.lua split into Sources/Container/, 9 files, T-594).
 
 **Z2 Function locals headroom** (the 200-active-locals limit; lessons.lead.styledesigner-locals-limit, T-382).
 A function keeps at least 20 locals free. Screen with the stack slots luac reports; measure a flagged function by a

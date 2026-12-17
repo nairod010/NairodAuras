@@ -39,11 +39,11 @@ then to text only.
 - Baseline: the Bar Feed* methods (Render/Bars.lua). The "SinkOK" gate named in older rules is this pattern; no
   function of that name exists in the code.
 
-**K4 Combat auras go through Blizzard's CustomAuraContainer** (Sources/Container.lua), set up out of combat
+**K4 Combat auras go through Blizzard's CustomAuraContainer** (Sources/Container/), set up out of combat
 (groups added, options configured), refreshed with UpdateAllAuras on PLAYER_TARGET_CHANGED. Addon Lua never reads
 auras in combat; Sources/Auras.lua reads them out of combat only. Never cut aura tracking to save CPU.
 - Check: review: a new C_UnitAuras read is on an out-of-combat path; a new AddAuraGroup/configure call checks
-  InCombatLockdown() or runs in the staged path (Container.lua K.stage).
+   InCombatLockdown() or runs in the staged path (Sources/Container/Stage.lua K.stage).
 - Baseline: 169 InCombatLockdown() checks.
 
 **K5 Hooks: hooksecurefunc (or HookScript) only.** Never assign to a Blizzard table, method or global function,
@@ -79,4 +79,4 @@ the callee's top.
 slice or a narrower pass still runs on every path that needs it: combat start (PLAYER_REGEN_DISABLED flush), a
 cancel by a newer rebuild, a skipped event.
 - Check: review question: "which path skips this, and who does the work then?"
-- Baseline: the staged adds and NS.LoadLater flush at PLAYER_REGEN_DISABLED (Container.lua K.StageFlush).
+- Baseline: the staged adds and NS.LoadLater flush at PLAYER_REGEN_DISABLED (Sources/Container/Stage.lua K.StageFlush).
