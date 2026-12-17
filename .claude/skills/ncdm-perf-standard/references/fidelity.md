@@ -16,7 +16,7 @@ memory or CPU but breaks one of these rules is rejected, whatever the numbers.
 
 ## Hard rules (no exceptions)
 - **Secret values:** never compare, do arithmetic on, concatenate or index a secret value, and never cache one.
-  Check with issecretvalue (keys too); secrets go only into setters whose docs accept them (mab-code-standard K3,
+  Check with issecretvalue (keys too); secrets go only into setters whose docs accept them (ncdm-code-standard K3,
   references/safety.md). A throttle uses GetTime or plain flags only.
 - **Combat auras:** in combat, addon Lua cannot read auras. Combat auras go through CustomAuraContainer, configured
   out of combat.

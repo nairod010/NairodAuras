@@ -1,11 +1,11 @@
 ---
-name: mab-code-standard
+name: ncdm-code-standard
 description: How NairodCDM (formerly My Aura Bars) code is written and structured, with the checks and the baseline every change must keep. Load it whenever you write, move, split, review or merge NairodCDM Lua/XML code or its .toc; add a file, module, saved setting, hook or pcall; touch secret values or combat code; write a commit; or review a change as Warden.
 ---
 
 # NairodCDM code standard
 
-The user set this on 2026-12-16 (T-571), next to the performance standard (mab-perf-standard). Each rule is a row
+The user set this on 2026-12-16 (T-571), next to the performance standard (ncdm-perf-standard). Each rule is a row
 with an id, a check (a grep, a `build.ps1 -Check` line or a review question) and a baseline.
 
 **The rule of the baseline:** a change adds no new violation of any row, and the baseline numbers only go down.

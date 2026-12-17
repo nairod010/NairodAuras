@@ -1,5 +1,5 @@
 ---
-name: mab-perf-standard
+name: ncdm-perf-standard
 description: The NairodCDM (formerly My Aura Bars) performance standard and the benchmark every build must pass before it is deployed. Load it whenever you build, package, install, stage or deploy a NairodCDM build; plan, make or review a performance change (memory, CPU, garbage, load time); run or read perf tests (/ncdm perf, /ncdm perf mem, /ncdm perf load, AddonPulse, Addon Profiler); or compare with Ellesmere / EllesmereUI Cooldown Manager.
 ---
 

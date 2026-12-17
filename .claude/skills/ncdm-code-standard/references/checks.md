@@ -9,10 +9,10 @@ then `powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Check`. Del
 - `luac -p` on all 47 files when a Lua 5.1 luac is on PATH;
 - **X4 globals written** (`luac -l` SETGLOBAL): any global set besides NairodCDMDB, SLASH_NAIRODCDM1/2 fails,
   file:line each (S6). The same allow-list, plus the Blizzard API we read, is in `.luarc.json` and `.luacheckrc`;
-- **X2 luacheck** (`.luacheckrc`, std lua51; found via NCDM_LUACHECK, then MAB_LUACHECK, then PATH): syntax errors (E*) and globals
+- **X2 luacheck** (`.luacheckrc`, std lua51; found via NCDM_LUACHECK, then PATH): syntax errors (E*) and globals
   (W111, W112, W113, W121, W122) fail; every other code is a warning (shadowing W42x/W43x, C8). On the build PC:
   luacheck 1.2.0 in C:\Tools\luacheck, found via NCDM_LUACHECK (T-624). Missing: skipped with a warning;
-- **X3 LuaLS headless** (`.luarc.json` with Ketho's WoW API annotations; found via NCDM_LUALS, then MAB_LUALS, then PATH, then the
+- **X3 LuaLS headless** (`.luarc.json` with Ketho's WoW API annotations; found via NCDM_LUALS, then PATH, then the
   newest VS Code sumneko.lua-*; about 20 s): undefined-global and lowercase-global fail; every other code is counted
   per file|code against `.lint-baseline.json`. A count above its baseline fails and lists that pair's findings; a
   count below it warns to shrink the baseline. Not found: skipped with a warning;
@@ -70,7 +70,7 @@ e-mails or account folders (a WTF path without the account folder is fine).
 10. Errors: every new pcall around our code reports with NS.Error (K7)? Flags restored on every path (K8)?
 11. Lessons: the lessons.md rules of the touched area hold?
 12. Commit: `(T-NNN)` (R1), right branch (R2), no version string (R3), nothing private (R4). Perf work also passes
-    mab-perf-standard. A `.lint-baseline.json` change only lowers counts (X3).
+    ncdm-perf-standard. A `.lint-baseline.json` change only lowers counts (X3).
 
 ## Baseline (master 35f8ffa, 1.48.0, 2026-12-16, T-571; lint rows d5bb6c9, T-575; Z2, X3 rows db8799f, T-608; C7 row fa93451, T-619; Z1, C4 rows 6a4c4c6, T-623; X2 row 52dcc02, T-624; X2, X3, S6, S7 rows after the NairodCDM rename 6b31834, 2.0.0, T-627)
 
