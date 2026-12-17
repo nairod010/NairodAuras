@@ -41,7 +41,6 @@
         "UI/StyleDesigner.lua|need-check-nil": 9,
         "UI/StyleDesignerControls.lua|need-check-nil": 1,
         "UI/Styles.lua|need-check-nil": 3,
-        "UI/UIKit.lua|redundant-parameter": 1,
         "UI/Unlock.lua|need-check-nil": 6,
         "UI/Welcome.lua|redundant-parameter": 1,
         "UI/Welcome.lua|undefined-field": 2
