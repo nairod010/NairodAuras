@@ -75,10 +75,13 @@ local function PlainFill(self, remaining, start, length)
         d = DU.CreateDuration()
         self.plainDur = d
     end
-    if type(d.SetTimeFromStart) ~= "function" or not pcall(d.SetTimeFromStart, d, start, length) then return false end
+    if type(d.SetTimeFromStart) ~= "function" or not pcall(d.SetTimeFromStart, d, start, length) then
+        NS.Miss("bar timer")
+        return false
+    end
     local I, T = Enum.StatusBarInterpolation, Enum.StatusBarTimerDirection
     local ok = pcall(fill.SetTimerDuration, fill, d, I and I.Immediate, T and (remaining and T.RemainingTime or T.ElapsedTime))
-    if ok then self.timerOn = true end
+    if ok then self.timerOn = true else NS.Miss("bar timer") end
     return ok
 end
 
@@ -572,6 +575,7 @@ function Bar:Tick()
             SetPath(self, "duration object")
             local okT = pcall(NS.SetTimeText, self.time, self.tFmt, lv or left)
             if okT then return end
+            NS.Miss("bar text")
             SetPath(self, "duration object (text refused)")
         end
         -- the object won't say (a secret one, to addon code): plain times
@@ -608,11 +612,15 @@ function Bar:Swipe(dur, start, length, rate)
     end
     self.swStale = nil
     if self.hideOwnCooldown then pcall(cd.Clear, cd) return end
-    if (issecret(dur) or dur ~= nil) and pcall(cd.SetCooldownFromDurationObject, cd, dur) then return end
+    if issecret(dur) or dur ~= nil then
+        if pcall(cd.SetCooldownFromDurationObject, cd, dur) then return end
+        NS.Miss("bar swipe")
+    end
     if Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0 then
         -- (T-481) the rate rides along as Blizzard does, only when it is a plain number
         local r = (not issecret(rate) and type(rate) == "number" and rate > 0) and rate or nil
         if pcall(cd.SetCooldown, cd, start, length, r) then return end
+        NS.Miss("bar swipe")
     end
     pcall(cd.Clear, cd)
 end
@@ -692,7 +700,10 @@ function Bar:FeedRange(lo, hi)
     ClearTimer(self.fill)
     self.timerOn, self.fillGame = false, false
     self.refused = not pcall(self.fill.SetMinMaxValues, self.fill, lo, hi)
-    if self.refused then ShowFull(self.fill) end
+    if self.refused then
+        NS.Miss("bar range")
+        ShowFull(self.fill)
+    end
     self:SetActive(true)
 end
 
@@ -707,6 +718,7 @@ function Bar:FeedValue(v)
     end
     if not self.refused and not pcall(self.fill.SetValue, self.fill, v) then
         self.refused = true
+        NS.Miss("bar fill")
         ShowFull(self.fill)
     end
     local s = S(self)
@@ -735,7 +747,12 @@ function Bar:FeedDuration(dur, interpolation, direction)
         ok = pcall(fill.SetTimerDuration, fill, dur, interpolation, direction)
         if not ok then ok = pcall(fill.SetTimerDuration, fill, dur) end
     end
-    if not ok then ShowFull(fill) else self.timerOn = true end
+    if not ok then
+        NS.Miss("bar timer")
+        ShowFull(fill)
+    else
+        self.timerOn = true
+    end
     self.fillGame = false
     self.refused = nil
     self:Swipe(dur)
@@ -782,8 +799,10 @@ function Bar:FeedCooldown(dur, start, length, rate)
     local ok
     if drawn then
         self.fillStale = nil
-        ok = have and type(fill.SetTimerDuration) == "function"
-            and pcall(fill.SetTimerDuration, fill, dur, I and I.Immediate, T and T.ElapsedTime)
+        if have and type(fill.SetTimerDuration) == "function" then
+            ok = pcall(fill.SetTimerDuration, fill, dur, I and I.Immediate, T and T.ElapsedTime)
+            if not ok then NS.Miss("bar timer") end
+        end
     else
         ok = have
         self.fillStale = "cd"
@@ -843,8 +862,11 @@ function Bar:FeedTotem(dur, start, length)
     self.fillStale = nil
     local fill = self.fill
     local T, I = Enum.StatusBarTimerDirection, Enum.StatusBarInterpolation
-    local ok = (issecret(dur) or dur ~= nil) and type(fill.SetTimerDuration) == "function"
-        and pcall(fill.SetTimerDuration, fill, dur, I and I.Immediate, T and T.RemainingTime)
+    local ok = false
+    if (issecret(dur) or dur ~= nil) and type(fill.SetTimerDuration) == "function" then
+        ok = pcall(fill.SetTimerDuration, fill, dur, I and I.Immediate, T and T.RemainingTime)
+        if not ok then NS.Miss("bar timer") end
+    end
     local plain = Readable(start) and Readable(length) and type(start) == "number" and type(length) == "number" and length > 0
     self.refused = nil
     if ok then
@@ -954,7 +976,7 @@ function Bar:FeedText(kind, formatted, ...)
         self.stkEmpty = false                    -- (T-436) the count may now show: FeedIdle clears it (nothing is compared)
     end
     if formatted then
-        pcall(fs.SetFormattedText, fs, ...)
+        if not pcall(fs.SetFormattedText, fs, ...) then NS.Miss("bar text") end
     else
         fs:SetText((...))
     end
@@ -1219,6 +1241,7 @@ function Bar:FeedCharges(n, full, dur, cur)
             if pcall(sb.SetTimerDuration, sb, dur, I and I.Immediate, T and T.ElapsedTime) then
                 pip.timed = true
             else
+                NS.Miss("bar timer")
                 sb:SetValue(0)
             end
         else
