@@ -39,8 +39,7 @@
   first match wins:
     1. -GameRoot "C:\Program Files (x86)\World of Warcraft"
     2. the environment variable NCDM_GAME_ROOT (set it once for a repo kept
-       outside the game, e.g. setx NCDM_GAME_ROOT "C:\Program Files (x86)\World of Warcraft");
-       the old name MAB_GAME_ROOT is still read when NCDM_GAME_ROOT is not set (T-627)
+       outside the game, e.g. setx NCDM_GAME_ROOT "C:\Program Files (x86)\World of Warcraft")
     3. this folder itself sitting in <game>\_name_\Interface\AddOns\ (the old way)
   None of them: -Install stops (exit 1) and copies nothing. There is no guessed
   default, so a worktree or a test run never writes into a live game by itself.
@@ -69,8 +68,7 @@
   (luac -l, only NairodCDMDB and SLASH_NAIRODCDM1/2 may be set), luacheck
   (.luacheckrc) and LuaLS (.luarc.json, findings counted against
   .lint-baseline.json). Each tool that isn't found is skipped with a warning.
-  Where they are found, first match wins (the old MAB_* names are read when
-  the NCDM_* one is not set, T-627):
+  Where they are found, first match wins:
     luacheck: NCDM_LUACHECK (the full path of luacheck.exe), then PATH
     LuaLS:    NCDM_LUALS (the full path of lua-language-server.exe), then PATH,
               then the newest VS Code extension sumneko.lua-*
@@ -172,10 +170,10 @@ function Remove-TreeSafe([string]$path) {
 
 # the real path behind junctions / symlinks (GetFinalPathNameByHandle), for
 # paths that don't exist yet: the real path of the nearest existing parent
-if (-not ('MabBuildPath' -as [type])) {
+if (-not ('NcdmBuildPath' -as [type])) {
     Add-Type -TypeDefinition @'
 using System; using System.Text; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
-public static class MabBuildPath {
+public static class NcdmBuildPath {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -204,7 +202,7 @@ function Resolve-RealPath([string]$path) {
         $cur = Split-Path $cur -Parent
         if (-not $cur) { return $full }
     }
-    $real = [MabBuildPath]::Final($cur)
+    $real = [NcdmBuildPath]::Final($cur)
     if (-not $real) { $real = $cur }
     foreach ($r in $rest) { $real = Join-Path $real $r }
     return $real.TrimEnd('\')
@@ -364,9 +362,9 @@ if ($luac) {
 # (the same globals in both); the code standard skill, rows K1-K9.
 #   globals written: luac -l lists every SETGLOBAL; only the names in
 #     $allowedSet may be set (an error, file:line each). Runs whenever luac does.
-#   luacheck (NCDM_LUACHECK or the old MAB_LUACHECK, then PATH): syntax errors and globals (E*, W111,
+#   luacheck (NCDM_LUACHECK, then PATH): syntax errors and globals (E*, W111,
 #     W112, W113, W121, W122) fail; any other code is a warning.
-#   LuaLS (NCDM_LUALS or the old MAB_LUALS, then PATH, then the newest VS Code sumneko.lua-*
+#   LuaLS (NCDM_LUALS, then PATH, then the newest VS Code sumneko.lua-*
 #     extension) with Ketho's WoW API annotations: undefined-global and
 #     lowercase-global fail; every other code is counted per file and code
 #     against .lint-baseline.json. A count above its baseline fails; a count
@@ -386,12 +384,11 @@ function Get-NewestExt([string]$pattern) {
     return @(Get-ChildItem -LiteralPath $root -Directory -Filter $pattern -ErrorAction SilentlyContinue |
         Sort-Object { Get-DirVersion $_.Name } -Descending)
 }
-# (T-627) a tool path from the environment: NCDM_<suffix>, else the old MAB_<suffix>; returns (name, value) or ($null, $null)
+# a tool path from the environment variable NCDM_<suffix>; returns (name, value) or ($null, $null)
 function Get-ToolEnv([string]$suffix) {
-    foreach ($envName in @("NCDM_$suffix", "MAB_$suffix")) {
-        $envValue = [Environment]::GetEnvironmentVariable($envName)
-        if ($envValue) { return @($envName, $envValue) }
-    }
+    $envName = "NCDM_$suffix"
+    $envValue = [Environment]::GetEnvironmentVariable($envName)
+    if ($envValue) { return @($envName, $envValue) }
     return @($null, $null)
 }
 
@@ -494,7 +491,7 @@ if (-not $SkipLint) {
         $warnings.Add('LuaLS skipped: no WoW API annotations found (install the VS Code extension ketho.wow-api); the baseline counts assume them')
     } else {
         $cfg.'workspace.library' = $libs
-        $tmp = Join-Path $env:TEMP ('mab-lint-' + [guid]::NewGuid().ToString('N'))
+        $tmp = Join-Path $env:TEMP ('ncdm-lint-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tmp | Out-Null
         $cfgPath = Join-Path $tmp 'luarc.json'
         [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
@@ -909,8 +906,8 @@ Write-Host "Made $zipPath  ($($zipFiles.Count) files, $size KB)" -ForegroundColo
 
 if ($Install.Count -gt 0) {
     $srcReal  = Resolve-RealPath $src
-    # the game folder (holds _retail_, _xptr_, ...): -GameRoot, then NCDM_GAME_ROOT (or the old
-    # MAB_GAME_ROOT), then the folder this repo sits in (<game>\_name_\Interface\AddOns\<repo>);
+    # the game folder (holds _retail_, _xptr_, ...): -GameRoot, then NCDM_GAME_ROOT, then the
+    # folder this repo sits in (<game>\_name_\Interface\AddOns\<repo>);
     # nothing else is guessed.
     # (PowerShell names ignore case: $root, never $gameRoot, or the -GameRoot value is lost)
     $root, $from = $null, $null
