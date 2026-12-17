@@ -26,6 +26,9 @@ Sources\Catalog.lua
 Sources\Mirror.lua
 Sources\Auras.lua
 Render\Ants.xml
+Sources\Container\Base.lua
+Sources\Container\Effects.lua
+Sources\Container\Buttons.lua
 Sources\Container.lua
 Sources\Cooldowns.lua
 Sources\Totems.lua
