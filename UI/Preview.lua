@@ -430,6 +430,8 @@ function Panel:SyncHits(o, s)
     if not H then return end
     s = s or self.style or NS.StyleOf(self.gid)
     local function Set(h, on)
+        -- (T-654) the frame that holds a running text drag stays up: a hidden frame gets no OnMouseUp
+        if not on and self.drag and self.drag.hit == h then return end
         if h.on ~= on then
             h.on = on
             h:SetShown(on)
@@ -641,9 +643,12 @@ function Panel:DragTick()
         if not self.drag then self:Unwatch() end
         return
     end
-    if not IsMouseButtonDown("LeftButton") then       -- the release went to nobody: cancel
+    if not IsMouseButtonDown("LeftButton") then       -- the release went to nobody
         self.press = nil
-        if self.drag then self:EndDrag(false) else self:Unwatch() end
+        -- (T-654) a text drag restyles the preview on every move, which can hide the text's hit frame (its
+        -- text is empty for a tick): that frame then never gets its OnMouseUp. The button is up, so the text
+        -- is dropped where it is (only Esc cancels a text drag). Any other drag is cancelled, as before.
+        if self.drag then self:EndDrag(self.drag.text == true) else self:Unwatch() end
         return
     end
     local x, y = GetCursorPosition()
