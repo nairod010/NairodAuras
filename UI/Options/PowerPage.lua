@@ -1,6 +1,6 @@
--- Options/PowerPage: the Resources page of the /mab window (power bar, class resource, the extra bars, colours by amount, buff colours, lines).
+-- Options/PowerPage: the Resources page of the /ncdm window (power bar, class resource, the extra bars, colours by amount, buff colours, lines).
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\ResourceSample.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 4). It registers its builder in S.pageBuilders.power; Build copies it into the window's builders.
 local ADDON, NS = ...
 
@@ -172,7 +172,7 @@ local function BuildPowerPage()
         return { { "Always", "always" }, { "In combat", "combat" }, { "In combat or with an enemy targeted", "combatOrTarget" } }
     end, GetA("visibility"), SetA("visibility"), 260))
     f:Note(function()
-        return "While this window is open or the groups are unlocked, both bars stay visible so you can place them. Move them in unlock mode; groups can anchor to them there. Frame names for other addons: MyAuraBars_PowerBar, MyAuraBars_ClassResource."
+        return "While this window is open or the groups are unlocked, both bars stay visible so you can place them. Move them in unlock mode; groups can anchor to them there. Frame names for other addons: NairodCDM_PowerBar, NairodCDM_ClassResource."
     end, 30)
     f:Buttons({
         { "Unlock to move them", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 170 },

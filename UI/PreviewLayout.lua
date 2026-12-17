@@ -1,6 +1,6 @@
 -- PreviewLayout: the big layout (welcome window, Style designer): the standard layout in a look, from sample numbers.
 -- Owner: Stylist (UI). Load: part Options, after UI\Preview.lua (takes the look card's drawing parts when it loads).
--- Must not: write MyAuraBarsDB, read auras, cooldowns or unit values (made-up sample numbers only), or run protected calls.
+-- Must not: write NairodCDMDB, read auras, cooldowns or unit values (made-up sample numbers only), or run protected calls.
 -- (T-616) Moved out of UI/Preview.lua unchanged; it adds NS.Preview.NewLayout / LayoutSize / TextBox / SpotCentre.
 local ADDON, NS = ...
 

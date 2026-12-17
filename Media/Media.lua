@@ -1,6 +1,6 @@
 -- Media: the fonts and bar textures the options and the bars pick from (NS.Media).
 -- Owner: Stylist (Media). Load: core, after Media\Files.lua.
--- Must not: write MyAuraBarsDB, read auras or call protected API (it only lists files and registers them with LibSharedMedia).
+-- Must not: write NairodCDMDB, read auras or call protected API (it only lists files and registers them with LibSharedMedia).
 -- Three sources, one list per kind:
 --   the game's own files, the addon's Media folder (listed in Media\Files.lua),
 --   and anything other addons register with LibSharedMedia.
@@ -173,6 +173,12 @@ end
 function M.Fetch(kind, name)
     local own = Find(M.OWN[kind], name) or Find(M.BUILTIN[kind], name) or Find(Extra(kind), name)
     if own then return own end
+    -- (T-627) a 1.x name ("MAB Smooth": an imported string, a saved value the migration missed) is the same file
+    -- under its new "NCDM ..." name; a string check only on a miss, never per frame for a name that is found
+    if type(name) == "string" and name:sub(1, 4) == "MAB " then
+        own = Find(M.OWN[kind], "NCDM " .. name:sub(5))
+        if own then return own end
+    end
     local lib = LSM()
     if lib and name and lib:IsValid(kind, name) then return lib:Fetch(kind, name) end
     return M.BUILTIN[kind][1][2]

@@ -1,10 +1,10 @@
 -- Files: the lists of the fonts and bar textures that come with the addon (NairodCDM shared media).
 -- Owner: Stylist (Media). Load: core, after Core\Position.lua.
--- Must not: write MyAuraBarsDB, read auras or call game API (a plain list of names and file names; only a load mark).
+-- Must not: write NairodCDMDB, read auras or call game API (a plain list of names and file names; only a load mark).
 -- Fonts and bar textures that come with the addon. To add your own:
 --   1. Copy the file into Media\Fonts (.ttf / .otf) or Media\Textures (.tga / .blp / .png).
 --   2. Add a line to the matching list below: { "The name shown in menus", "file name" }.
---   3. Restart the game (a /reload doesn't see new files), then pick it in /mab.
+--   3. Restart the game (a /reload doesn't see new files), then pick it in /ncdm.
 --
 -- Textures are tinted by the bar colour, so draw them in white / grey:
 -- white = the full bar colour, darker = a darker shade. 256x32 works well.
@@ -45,27 +45,27 @@ NS.MEDIA_FILES = {
         -- { "My font", "MyFont.ttf" },
     },
     statusbar = {
-        { "MAB Smooth", "Smooth.tga" },
-        { "MAB Gloss", "Gloss.tga" },
-        { "MAB Glass", "Glass.tga" },
-        { "MAB Cylinder", "Cylinder.tga" },
-        { "MAB Bevel", "Bevel.tga" },
-        { "MAB Minimal", "Minimal.tga" },
-        { "MAB Matte", "Matte.tga" },
-        { "MAB Split", "Split.tga" },
-        { "MAB Fade", "Fade.tga" },
-        { "MAB Backdrop", "Backdrop.tga" },
-        { "MAB Satin", "Satin.tga" },
-        { "MAB Halo", "Halo.tga" },
-        { "MAB Sheen", "Sheen.tga" },
-        { "MAB Chrome", "Chrome.tga" },
-        { "MAB Inset", "Inset.tga" },
-        { "MAB Edge", "Edge.tga" },
-        { "MAB Underline", "Underline.tga" },
-        { "MAB Pill", "Pill.tga" },
-        { "MAB Pinstripe", "Pinstripe.tga" },
-        { "MAB Grain", "Grain.tga" },
-        { "MAB Ramp", "Ramp.tga" },
+        { "NCDM Smooth", "Smooth.tga" },
+        { "NCDM Gloss", "Gloss.tga" },
+        { "NCDM Glass", "Glass.tga" },
+        { "NCDM Cylinder", "Cylinder.tga" },
+        { "NCDM Bevel", "Bevel.tga" },
+        { "NCDM Minimal", "Minimal.tga" },
+        { "NCDM Matte", "Matte.tga" },
+        { "NCDM Split", "Split.tga" },
+        { "NCDM Fade", "Fade.tga" },
+        { "NCDM Backdrop", "Backdrop.tga" },
+        { "NCDM Satin", "Satin.tga" },
+        { "NCDM Halo", "Halo.tga" },
+        { "NCDM Sheen", "Sheen.tga" },
+        { "NCDM Chrome", "Chrome.tga" },
+        { "NCDM Inset", "Inset.tga" },
+        { "NCDM Edge", "Edge.tga" },
+        { "NCDM Underline", "Underline.tga" },
+        { "NCDM Pill", "Pill.tga" },
+        { "NCDM Pinstripe", "Pinstripe.tga" },
+        { "NCDM Grain", "Grain.tga" },
+        { "NCDM Ramp", "Ramp.tga" },
         -- { "My texture", "MyTexture.tga" },
     },
 }

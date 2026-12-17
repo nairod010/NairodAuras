@@ -1,6 +1,6 @@
--- Options/GroupPages: the Bar groups, Icon groups and Resource groups pages of the /mab window (what to edit, Layout / Appearance / Text / Effects tabs).
+-- Options/GroupPages: the Bar groups, Icon groups and Resource groups pages of the /ncdm window (what to edit, Layout / Appearance / Text / Effects tabs).
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\AddPage.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 3).
 -- It registers its builders in S.pageBuilders.bars / icons / resources; Build copies them into the window's builders.
 local ADDON, NS = ...
@@ -309,7 +309,7 @@ local function GroupRows(f, kind)
         -- read-only: click, Ctrl+A, Ctrl+C
         return UI.Edit(cell, 190, function()
             local gid = CurrentGroup()
-            return gid and ("MyAuraBars_Group_" .. gid) or ""
+            return gid and ("NairodCDM_Group_" .. gid) or ""
         end, function() UI.RefreshAll() end)
     end, function() return OneGroup() and CurrentGroup() ~= nil end)
     f:Note(function()

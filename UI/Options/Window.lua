@@ -1,4 +1,4 @@
--- Options/Window: the /mab window itself (sidebar, header, footer, scale slider), its settings search, and open / close / refresh, built on UIKit's flat theme.
+-- Options/Window: the /ncdm window itself (sidebar, header, footer, scale slider), its settings search, and open / close / refresh, built on UIKit's flat theme.
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\GeneralPage.lua.
 -- Must not: write saved settings except through NS.Set / SetEach / Edit, or call protected API in combat (InCombatLockdown gates).
 -- The Options part (T-577 plan): UI/Options/Base.lua (O, O.Shared), Tree.lua (sidebar), AuraPage.lua, AddPage.lua, GroupPages.lua, ResourceSample.lua,
@@ -140,7 +140,7 @@ local function NavButton(parent, text, icon, onClick)
 end
 
 local function Build()
-    local win = CreateFrame("Frame", "MyAuraBarsOptions", UIParent)
+    local win = CreateFrame("Frame", "NairodCDMOptions", UIParent)
     S.win = win
     -- NS.optionsShown follows our own Show / Hide calls (the core reads it, never NS.Options).
     -- Not OnShow / OnHide: the game skips OnHide for a Hide() on a frame that is already
@@ -168,7 +168,7 @@ local function Build()
     win:EnableMouseWheel(true)
     win:SetScript("OnMouseWheel", function(_, d) if IsControlKeyDown() then O.WheelScale(d) end end)
     win:Hide()
-    tinsert(UISpecialFrames, "MyAuraBarsOptions")
+    tinsert(UISpecialFrames, "NairodCDMOptions")
     -- a soft shadow: rings of faint black growing out of the edge
     for i = 1, 8 do
         local sh = win:CreateTexture(nil, "BACKGROUND", nil, -8)

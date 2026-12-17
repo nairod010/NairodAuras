@@ -1,6 +1,6 @@
--- Options/Tree: the sidebar tree of the /mab window: a row per group, per type under it, per aura, with drag and fold.
+-- Options/Tree: the sidebar tree of the /ncdm window: a row per group, per type under it, per aura, with drag and fold.
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\Base.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 2). It exports S.RefreshTree and S.drag (the ghost and line Build creates);
 -- the tree's parent frame is S.treeChild, set in Build.
 local ADDON, NS = ...

@@ -1,6 +1,6 @@
 -- Welcome: the setup guide, one window of two screens: builds a new player's bars and icons, or adds a spec's missing auras.
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\Window.lua.
--- Must not: write MyAuraBarsDB directly (builds go through NS.Layouts / NS.Styles), build in combat, or turn the Cooldown Manager off by itself.
+-- Must not: write NairodCDMDB directly (builds go through NS.Layouts / NS.Styles), build in combat, or turn the Cooldown Manager off by itself.
 -- (T-307) Three steps, shown in a step bar in the header: 1 Style (the style cards of UI/LookPicker.lua:
 -- Clean, Compact, your saved styles and, for a profile that has auras, "Keep my own look"; a tick makes the
 -- style the default for new groups), 2 What to show (screen 1's lists and, in a second part, the
@@ -53,7 +53,7 @@
 -- profile has no aura at all and the player has not closed the guide for it;
 -- NS.MaybeOpenWelcome): the small "Set up this spec?" prompt comes first (W.OfferGuide,
 -- the end of the file), for every new empty profile too once the options window is
--- closed, and "Set it up" opens the guide. It opens directly from /mab welcome, the General page and the
+-- closed, and "Set it up" opens the guide. It opens directly from /ncdm welcome, the General page and the
 -- prompt "Set up this spec?" (end of the file) by hand. W.Open(which): a number
 -- (1, 2) or an id: "welcome", "choose", "look" = screen 1, "place", "done" =
 -- screen 2. The window can be dragged by its header (the place is not saved).
@@ -269,7 +269,7 @@ local function OpenAdvanced()
     end
     if not (M and M.OpenCooldownSettings) then
         state.cdmFailed = true
-        state.msg = "Blizzard's window couldn't be opened here. You can open it from the General page in /mab."
+        state.msg = "Blizzard's window couldn't be opened here. You can open it from the General page in /ncdm."
         W.Update()
         return
     end
@@ -283,7 +283,7 @@ local function OpenAdvanced()
     if not (ok and opened == true) then          -- it would not open: stay where we were
         resume = nil
         state.step, state.cdmFailed = from, true
-        state.msg = "Blizzard's window couldn't be opened here. You can open it from the General page in /mab."
+        state.msg = "Blizzard's window couldn't be opened here. You can open it from the General page in /ncdm."
         if active and not F:IsShown() then F:Show() end
         return
     end
@@ -984,11 +984,11 @@ end
 local RES_TIPS = {
     doomwinds = DoomWindsTip,
     souls = "Shows your Soul Fragments in one bar right above the Fury bar. It fills until Void Metamorphosis can be used; "
-        .. "during Metamorphosis it shows the souls towards Collapsing Star. All its options are in /mab > Resources.",
+        .. "during Metamorphosis it shows the souls towards Collapsing Star. All its options are in /ncdm > Resources.",
     dominion = "Shows the demons that come through the Dominion of Argus portal, one segment each, with the time they have left. "
         .. "A half filled segment means one more Hand of Gul'dan brings a demon. "
         .. "Once ticked, click the chip to switch between DEMONS (segments and the timer) and TIMER (one bar with the portal's seconds and the demons summoned). "
-        .. "All its options are in /mab > Resources.",
+        .. "All its options are in /ncdm > Resources.",
 }
 local function ResTip(id)
     local t = RES_TIPS[id]
@@ -1592,7 +1592,7 @@ local function UpdateScreen2()
         S.caption:SetText("DONE")
         S.head:SetText(groups and "Your icons are on the screen." or "Your resource bars are on the screen.")
         lines = {
-            "|cff4fc3f7/mab|r opens the options.",
+            "|cff4fc3f7/ncdm|r opens the options.",
             "Click an aura in the list to change it.",
             "Each spec has its own layout.",
         }
@@ -1602,7 +1602,7 @@ local function UpdateScreen2()
         S.caption:SetText("NOTHING YET")
         S.head:SetText("Nothing to show for this spec yet.")
         lines = {
-            "|cff4fc3f7/mab|r opens the options, where you can add auras yourself.",
+            "|cff4fc3f7/ncdm|r opens the options, where you can add auras yourself.",
             "Or try again later: your spells may not be loaded yet.",
         }
     end
@@ -1702,7 +1702,7 @@ function W.Update()
     F.s1:SetShown(state.step == 1)
     F.s2:SetShown(state.step == 2)
     F.skip:SetShown(state.step == 1)
-    F.version:SetText(("v%s  /mab opens the options"):format(Version()))
+    F.version:SetText(("v%s  /ncdm opens the options"):format(Version()))
     UpdateHeader()
     -- (T-307) the step bar: where we are; step 3 can be clicked once a build was made (or when it is open)
     local at = state.step == 2 and 3 or (state.page == 2 and 2 or 1)
@@ -1747,7 +1747,7 @@ end
 -- Closing
 ----------------------------------------------------------------------------
 
--- how it was last closed, in plain words, for /mab debug
+-- how it was last closed, in plain words, for /ncdm debug
 local function Closed(how)
     if NS.guideState then NS.guideState.closed = how end
     NS.guideAuto = nil
@@ -1824,7 +1824,7 @@ end
 function W.Skip()
     Finished("Skip by the player")
     Close()
-    NS.Print("welcome guide skipped. You can bring it back from the General page in /mab.")
+    NS.Print("welcome guide skipped. You can bring it back from the General page in /ncdm.")
 end
 
 function W.OpenOptions()
@@ -1856,7 +1856,7 @@ function W.IsShown() return F ~= nil and F:IsShown() end
 ----------------------------------------------------------------------------
 
 local function BuildWindow()
-    F = CreateFrame("Frame", "MyAuraBarsWelcome", UIParent)
+    F = CreateFrame("Frame", "NairodCDMWelcome", UIParent)
     F:SetSize(WIN_W, WIN_H)
     F:SetFrameStrata("DIALOG")
     F:SetToplevel(true)
@@ -1864,7 +1864,7 @@ local function BuildWindow()
     F:SetMovable(true)
     F:EnableMouse(true)
     F:Hide()
-    tinsert(UISpecialFrames, "MyAuraBarsWelcome")
+    tinsert(UISpecialFrames, "NairodCDMWelcome")
     for i = 1, 8 do
         local sh = F:CreateTexture(nil, "BACKGROUND", nil, -8)
         sh:SetColorTexture(0, 0, 0, 0.07 - i * 0.007)
@@ -2058,7 +2058,7 @@ local function WaitForSettings()
 end
 
 -- Unlock mode has ended (U.Exit calls this, however it ended: Lock & save,
--- Exit, Escape, /mab lock, right-click, combat, a profile change, a cog menu
+-- Exit, Escape, /ncdm lock, right-click, combat, a profile change, a cog menu
 -- entry). Back on the same screen, unless we are in combat (it comes back with
 -- PLAYER_REGEN_ENABLED) or the options took over (they close the guide as
 -- not finished). It waits one frame, as after Blizzard's settings: a cog
@@ -2235,7 +2235,7 @@ end
 local WindowInTheWay, SpecEntry = G.WindowInTheWay, G.SpecEntry
 
 local function BuildPrompt()
-    local P = CreateFrame("Frame", "MyAuraBarsSetupPrompt", UIParent)
+    local P = CreateFrame("Frame", "NairodCDMSetupPrompt", UIParent)
     P:SetFrameStrata("DIALOG")
     P:SetToplevel(true)
     P:SetClampedToScreen(true)
@@ -2369,7 +2369,7 @@ end
 
 local function ShowToast(rec)
     if not toast then
-        local T = CreateFrame("Frame", "MyAuraBarsSetupToast", UIParent)
+        local T = CreateFrame("Frame", "NairodCDMSetupToast", UIParent)
         T:SetFrameStrata("DIALOG")
         T:SetToplevel(true)
         T:SetClampedToScreen(true)
@@ -2449,7 +2449,7 @@ end)
 -- T-163: what comes by itself for a new or empty profile (NS.MaybeOpenWelcome, once
 -- everything is clear: combat, world, options, unlock mode, game windows): not the guide but
 -- the small "Set up this spec?" prompt, whose "Set it up" opens the guide at its first screen.
--- Returns true when the prompt is shown. /mab welcome and the General page still open the
+-- Returns true when the prompt is shown. /ncdm welcome and the General page still open the
 -- guide itself (NS.welcomeRequested).
 function W.OfferGuide()
     if profileOffer and prompt and prompt:IsShown() then return true end

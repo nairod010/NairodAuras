@@ -1,6 +1,6 @@
--- Options/CastbarsPage: the Cast bars page of the /mab window (the player cast bar and the GCD bar, a live preview and one tab each).
+-- Options/CastbarsPage: the Cast bars page of the /ncdm window (the player cast bar and the GCD bar, a live preview and one tab each).
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\PowerPage.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 3). It registers its builder in S.pageBuilders.castbars; Build copies it into the window's builders.
 local ADDON, NS = ...
 
@@ -514,7 +514,7 @@ local function BuildCastbarsPage()
         f:Row("Keep Blizzard's cast bar too", Toggle(G("keepBlizzard"), S("keepBlizzard")), On)
         f:Row("Keep it shown between casts", Toggle(G("alwaysShow"), S("alwaysShow")), On)
         f:Note(function()
-            return "While this cast bar is on, Blizzard's is hidden (no /reload needed either way). Frame name for other addons: MyAuraBars_CastBar."
+            return "While this cast bar is on, Blizzard's is hidden (no /reload needed either way). Frame name for other addons: NairodCDM_CastBar."
         end)
         f:Section("Size")
         SizeRows(f, "cast", "res:cast", G, S, On)
@@ -596,7 +596,7 @@ local function BuildCastbarsPage()
         f:Row("Keep it shown between GCDs", Toggle(G("alwaysShow"), S("alwaysShow")), On)
         f:Row("Only in instances", Toggle(G("instanceOnly"), S("instanceOnly")), On)
         f:Row("Only for instant spells (hide while casting)", Toggle(G("instantOnly"), S("instantOnly")), On)
-        f:Note(function() return "Frame name for other addons: MyAuraBars_GCDBar." end)
+        f:Note(function() return "Frame name for other addons: NairodCDM_GCDBar." end)
         f:Section("Size and direction")
         SizeRows(f, "gcd", "res:gcd", G, S, On)
         f:Row("Orientation", Drop(function()

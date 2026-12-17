@@ -3,7 +3,7 @@
 -- Must not: hold any logic, or let the part's files use pairs(NS), next(NS, rawget(NS or rawset(NS (they see the empty table).
 -- The part's own `...` table is a new, empty one. One folder (dev load): this file runs inside the core and NS already is it.
 local ADDON, NS = ...
-local CORE = "My_Aura_Bars"
+local CORE = "NairodCDM"
 if ADDON == CORE then return end
 local A = C_AddOns
 local ok, core = pcall(A and A.GetAddOnLocalTable, CORE)

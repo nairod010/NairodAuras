@@ -1,6 +1,6 @@
 -- Samples: the sample resource and cast / GCD bars of the options preview (T-244 / T-250 / T-370).
 -- Owner: Stylist (UI). Load: part Options, after UI\OptionsBridge.lua.
--- Must not: read live resource or cast values (plain sample numbers only), write MyAuraBarsDB, or copy the real bars' layout code.
+-- Must not: read live resource or cast values (plain sample numbers only), write NairodCDMDB, or copy the real bars' layout code.
 -- The resource bars (power, class, the extras) and the cast / GCD bars are drawn from plain sample numbers. They moved here from
 -- Features/Resources.lua and Features/Castbars.lua (T-529): only the options window and the preview (this
 -- part) call them, so the core does not carry them. Every layout and paint helper the real bars also use

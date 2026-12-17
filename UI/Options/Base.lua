@@ -1,6 +1,6 @@
--- Options/Base: the shared base of the /mab window: the O table, state helpers, navigation and the page and row helpers.
+-- Options/Base: the shared base of the /ncdm window: the O table, state helpers, navigation and the page and row helpers.
 -- Owner: Stylist (UI). Load: part Options, after UI\LookPicker.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 1). It creates O (NS.Options, assigned only here) and the window's private table
 -- S = O.Shared, read only by UI/Options/*.lua: the constants, helpers and registries (pages, tabSets, builders,
 -- header, pageBuilders) listed at the end of this file, and the three frames S.win / S.body / S.treeChild that Build sets.
@@ -227,7 +227,7 @@ local function ResolvePage(id)
 end
 O.ResolvePage = ResolvePage
 
--- Pages are built when first shown (the first /mab only builds the window and
+-- Pages are built when first shown (the first /ncdm only builds the window and
 -- the page it opens on). true when the page exists afterwards.
 local function EnsurePage(id)
     if pages[id] then return true end

@@ -1,6 +1,6 @@
 -- Styles ("My Style", T-267): a whole setup, kept account-wide, that a new build starts from.
 -- Owner: Stylist (UI). Load: core, after UI\Looks.lua.
--- Must not: write MyAuraBarsDB directly, change what is on screen when a style is saved or deleted, or write in combat.
+-- Must not: write NairodCDMDB directly, change what is on screen when a style is saved or deleted, or write in combat.
 -- A style is a plain table with NO spell ids: how the Cooldown Manager's lists (Essential, Utility,
 -- Buffs, Tracked bars) look and where they sit, plus the resource, cast and GCD bars and the
 -- text / glow / pandemic looks. It is a snapshot: saving, changing or deleting a style moves
@@ -55,7 +55,7 @@
 --   S.Default()            a copy of the default style: the saved one, else the Clean preset
 --   S.DefaultName()        the name of the default that was set (a preset's id or a saved name), or nil
 --                          when none is set
---   S.HasDefault()         true only once a default was set (/mab style default <name>). New groups
+--   S.HasDefault()         true only once a default was set (/ncdm style default <name>). New groups
 --                          (Layouts.Build / Make with no look, NS.AddGroup, GroupStyle) start from the
 --                          default style ONLY then; with none set they are built exactly as before
 --                          styles existed. Default() itself still answers Clean for Apply and the UI.
@@ -69,7 +69,7 @@
 --                          combat; true, or false and why. S.CanUndo() / S.Undo() take it back
 --                          (this session only). S.AttachUndo(fn): fn runs first in the next Undo
 --                          (what the welcome window did right after: resources, the cast bar's place)
---   S.Command(text)        the /mab style ... subcommand
+--   S.Command(text)        the /ncdm style ... subcommand
 --   -- for Layouts.lua / Data.lua:
 --   S.SlotsByRole(style)   { [role] = first slot of the role }
 --   S.WriteSlot(style, slot, k)  writes the slot's style onto a group style (sizes times k)
@@ -897,10 +897,10 @@ function S.Undo()
 end
 
 ----------------------------------------------------------------------------
--- /mab style ...  (for testing without a window)
+-- /ncdm style ...  (for testing without a window)
 ----------------------------------------------------------------------------
 
-local USAGE = "/mab style [list | save <name> | apply <name> | default <name | none> | delete <name> | undo]"
+local USAGE = "/ncdm style [list | save <name> | apply <name> | default <name | none> | delete <name> | undo]"
 
 function S.Command(text)
     text = text or ""
@@ -918,7 +918,7 @@ function S.Command(text)
         say(ok and ("saved the setup of this spec as the style \"" .. rest .. "\".") or ("not saved: " .. tostring(why)))
     elseif sub == "apply" then
         local ok, why = S.Apply(rest)
-        say(ok and ("applied \"" .. rest .. "\". /mab style undo takes it back.") or ("not applied: " .. tostring(why)))
+        say(ok and ("applied \"" .. rest .. "\". /ncdm style undo takes it back.") or ("not applied: " .. tostring(why)))
     elseif sub == "default" then
         local ok, why = S.SetDefault(rest)
         local set = S.DefaultName()

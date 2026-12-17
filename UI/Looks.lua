@@ -1,6 +1,6 @@
 -- Looks: the look data only - six ready-made looks (Clean, Crisp, Soft, Minimal, Big & clear, Compact), four hidden.
 -- Owner: Stylist (UI). Load: core, after Features\Castbars.lua.
--- Must not: write MyAuraBarsDB, change anything on screen or hold saved data (it is data that UI/Styles.lua and the cards read).
+-- Must not: write NairodCDMDB, change anything on screen or hold saved data (it is data that UI/Styles.lua and the cards read).
 -- Applying a setup is UI/Styles.lua; the size maths is Core/Scale.lua (NS.Looks.<name> is
 -- kept as an alias of each helper). A look is only a set of values copied onto the styles:
 -- no saved data holds a look's id, so removing one (Classic and Neon went) leaves
@@ -99,19 +99,19 @@ BuildData = function()
 local BLACK = { 0, 0, 0, 1 }
 local DATA = {
     clean = {
-        bars = { texture = "MAB Smooth", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.55 },
+        bars = { texture = "NCDM Smooth", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.55 },
             classColor = true, spark = true, border = true, borderSize = 1, borderColor = BLACK,
             font = "Fira Sans", outline = "OUTLINE", fontSize = 12, stackSize = 13,
             width = 220, height = 20, spacing = 2, iconZoom = 8 },
         icons = { border = true, borderSize = 1, borderColor = BLACK, font = "Fira Sans", outline = "OUTLINE",
             iconFontSize = 13, iconStackSize = 14, iconSize = 36, iconZoom = 8, iconSpacing = 1 },
-        res = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, border = true, borderSize = 1,
+        res = { texture = "NCDM Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, border = true, borderSize = 1,
             borderColor = BLACK, font = "Fira Sans", fontSize = 12, outline = "OUTLINE",
             ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 1 },
-        cast = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
+        cast = { texture = "NCDM Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
             color = { 0.90, 0.73, 0.27, 1 }, spark = true, border = true, borderSize = 1, borderColor = BLACK,
             font = "Fira Sans", outline = "OUTLINE", height = 20, nameSize = 11, timerSize = 11 },
-        gcd = { texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
+        gcd = { texture = "NCDM Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
             color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK, height = 6 },
     },
     -- Flat fills in the class colour, a 1 px black edge, no gradient and no spark:
@@ -134,71 +134,71 @@ local DATA = {
     },
     -- One quiet blue-grey instead of the class colour, on charcoal, with a soft
     -- grey edge (no pure black) and the gentlest texture there is that is not
-    -- Flat: MAB Matte (its brightness varies by only about 10 % top to bottom;
+    -- Flat: NCDM Matte (its brightness varies by only about 10 % top to bottom;
     -- Satin and Sheen have a visible highlight band, Smooth a clear gradient).
     -- The cast bar is warm sand so a cast stands apart from the auras.
     soft = {
-        bars = { texture = "MAB Matte", bgTexture = "Flat", fillColor = { 0.46, 0.61, 0.73, 1 }, bgColor = { 0.12, 0.13, 0.15, 0.85 },
+        bars = { texture = "NCDM Matte", bgTexture = "Flat", fillColor = { 0.46, 0.61, 0.73, 1 }, bgColor = { 0.12, 0.13, 0.15, 0.85 },
             classColor = false, spark = false, border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 },
             font = "Poppins", outline = "OUTLINE", fontSize = 11, stackSize = 12,
             width = 220, height = 20, spacing = 3, iconZoom = 8 },
         icons = { border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 }, font = "Poppins", outline = "OUTLINE",
             iconFontSize = 12, iconStackSize = 12, iconSize = 36, iconZoom = 8, iconSpacing = 2 },
-        res = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, border = true, borderSize = 1,
+        res = { texture = "NCDM Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, border = true, borderSize = 1,
             borderColor = { 0.23, 0.25, 0.28, 1 }, font = "Poppins", fontSize = 11, outline = "OUTLINE",
             ["power.height"] = 14, ["class.height"] = 10, ["class.gap"] = 1 },
-        cast = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, classColor = false,
+        cast = { texture = "NCDM Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, classColor = false,
             color = { 0.80, 0.69, 0.50, 1 }, spark = false, border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 },
             font = "Poppins", outline = "OUTLINE", height = 20, nameSize = 11, timerSize = 11 },
-        gcd = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, classColor = false,
+        gcd = { texture = "NCDM Matte", bgTexture = "Flat", bgColor = { 0.12, 0.13, 0.15, 0.85 }, classColor = false,
             color = { 0.46, 0.61, 0.73, 1 }, spark = false, border = true, borderSize = 1, borderColor = { 0.23, 0.25, 0.28, 1 }, height = 6 },
     },
     minimal = {
-        bars = { texture = "MAB Minimal", bgTexture = "Flat", fillColor = { 0.85, 0.88, 0.92, 1 }, bgColor = { 0, 0, 0, 0.25 },
+        bars = { texture = "NCDM Minimal", bgTexture = "Flat", fillColor = { 0.85, 0.88, 0.92, 1 }, bgColor = { 0, 0, 0, 0.25 },
             classColor = true, spark = false, border = false, borderSize = 1, borderColor = BLACK,
             font = "Barlow Condensed", outline = "", fontSize = 12, stackSize = 12,
             width = 200, height = 12, spacing = 3, iconZoom = 12 },
         icons = { border = false, borderSize = 1, borderColor = BLACK, font = "Barlow Condensed", outline = "",
             iconFontSize = 12, iconStackSize = 12, iconSize = 32, iconZoom = 12, iconSpacing = 2 },
-        res = { texture = "MAB Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, border = false, borderSize = 1,
+        res = { texture = "NCDM Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, border = false, borderSize = 1,
             borderColor = BLACK, font = "Barlow Condensed", fontSize = 11, outline = "",
             ["power.height"] = 8, ["class.height"] = 6, ["class.gap"] = 1 },
-        cast = { texture = "MAB Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, classColor = true,
+        cast = { texture = "NCDM Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, classColor = true,
             color = { 0.85, 0.88, 0.92, 1 }, spark = false, border = false, borderSize = 1, borderColor = BLACK,
             font = "Barlow Condensed", outline = "", height = 12, nameSize = 11, timerSize = 11 },
-        gcd = { texture = "MAB Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, classColor = true,
+        gcd = { texture = "NCDM Minimal", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.3 }, classColor = true,
             color = { 0.85, 0.88, 0.92, 1 }, spark = false, border = false, borderSize = 1, borderColor = BLACK, height = 3 },
     },
     big = {
-        bars = { texture = "MAB Matte", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.70 },
+        bars = { texture = "NCDM Matte", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.70 },
             classColor = true, spark = false, border = true, borderSize = 2, borderColor = BLACK,
             font = "Lato", outline = "THICKOUTLINE", fontSize = 16, stackSize = 16,
             width = 260, height = 30, spacing = 3, iconZoom = 6 },
         icons = { border = true, borderSize = 2, borderColor = BLACK, font = "Lato", outline = "THICKOUTLINE",
             iconFontSize = 20, iconStackSize = 20, iconSize = 46, iconZoom = 6, iconSpacing = 2 },
-        res = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, border = true, borderSize = 2,
+        res = { texture = "NCDM Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, border = true, borderSize = 2,
             borderColor = BLACK, font = "Lato", fontSize = 15, outline = "THICKOUTLINE",
             ["power.height"] = 20, ["class.height"] = 14, ["class.gap"] = 2 },
-        cast = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.75 }, classColor = true,
+        cast = { texture = "NCDM Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.75 }, classColor = true,
             color = { 0.95, 0.75, 0.20, 1 }, spark = false, border = true, borderSize = 2, borderColor = BLACK,
             font = "Lato", outline = "THICKOUTLINE", height = 28, nameSize = 15, timerSize = 15 },
-        gcd = { texture = "MAB Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.75 }, classColor = true,
+        gcd = { texture = "NCDM Matte", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.75 }, classColor = true,
             color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 2, borderColor = BLACK, height = 9 },
     },
     compact = {
-        bars = { texture = "MAB Satin", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.60 },
+        bars = { texture = "NCDM Satin", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.60 },
             classColor = true, spark = false, border = true, borderSize = 1, borderColor = BLACK,
             font = "PT Sans Narrow", outline = "OUTLINE", fontSize = 11, stackSize = 11,
             width = 170, height = 14, spacing = 1, iconZoom = 9 },
         icons = { border = true, borderSize = 1, borderColor = BLACK, font = "PT Sans Narrow", outline = "OUTLINE",
             iconFontSize = 11, iconStackSize = 11, iconSize = 28, iconZoom = 9, iconSpacing = 1 },
-        res = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, border = true, borderSize = 1,
+        res = { texture = "NCDM Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.6 }, border = true, borderSize = 1,
             borderColor = BLACK, font = "PT Sans Narrow", fontSize = 10, outline = "OUTLINE",
             ["power.height"] = 10, ["class.height"] = 8, ["class.gap"] = 1 },
-        cast = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
+        cast = { texture = "NCDM Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
             color = { 0.90, 0.73, 0.27, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK,
             font = "PT Sans Narrow", outline = "OUTLINE", height = 14, nameSize = 10, timerSize = 10 },
-        gcd = { texture = "MAB Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
+        gcd = { texture = "NCDM Satin", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 }, classColor = true,
             color = { 0.27, 0.73, 0.90, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK, height = 4 },
     },
 }

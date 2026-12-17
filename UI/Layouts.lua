@@ -1,6 +1,6 @@
 -- Layouts: the default layout built from the Cooldown Manager's lists, shared by the Add an aura page and the welcome window.
 -- Owner: Stylist (UI). Load: core, after UI\Styles.lua (the build half is UI\LayoutsBuild.lua, setup part).
--- Must not: write MyAuraBarsDB directly, run protected calls in combat, or know the options window (no selection,
+-- Must not: write NairodCDMDB directly, run protected calls in combat, or know the options window (no selection,
 -- no messages, no refresh: the caller does those with what these functions return).
 --   NS.Layouts.LISTS            { { key, name }, ... } in build order
 --   NS.Layouts.Entries(key)      the list the Manager has (and where it comes
@@ -1398,7 +1398,7 @@ end
 
 -- (T-507) Extra resources (L.SizeExtras, L.SetResources / UndoResources), the bars as wide as the icons (L.Fit,
 -- Refit, Separate and their Undo) and the build itself (L.Make, L.Build): UI/LayoutsBuild.lua, the setup part
--- (#@module Setup: My_Aura_Bars_Setup, LoadOnDemand), loaded out of combat only by NS.EnsureSetup before any of
+-- (#@module Setup: NairodCDM_Setup, LoadOnDemand), loaded out of combat only by NS.EnsureSetup before any of
 -- them is called. The locals of this file that half uses, for it only (read once when it loads; the
 -- forward-declared ones are all set by now). Not an API for anything else.
 L.K = {

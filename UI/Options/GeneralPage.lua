@@ -1,6 +1,6 @@
--- Options/GeneralPage: the General page and the Style designer page of the /mab window (and the "My style" section).
+-- Options/GeneralPage: the General page and the Style designer page of the /ncdm window (and the "My style" section).
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\ProfilesPage.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 1). It reads the window as S.win (set in Build) and registers its two builders
 -- in S.pageBuilders; BuildStyleSection has its own local S (NS.Styles), so it reaches the window as O.Shared.win.
 local ADDON, NS = ...
@@ -222,7 +222,7 @@ local function BuildGeneralPage()
     f:Section("Groups")
     f:Row("Unlock groups (drag to move)", Toggle(function() return not NS.db.locked end, function(v) NS.Display.SetLocked(not v) end))
     f:Row("Reset group positions", function(cell)
-        return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.MYAURABARS("reset") end)
+        return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.NAIRODCDM("reset") end)
     end)
     BuildStyleSection(f)
     f:Section("Blizzard")
@@ -330,7 +330,7 @@ local function BuildGeneralPage()
     end)
     f:Section("Commands")
     f:Note(function()
-        return "/mab  this window   ·   /mab unlock | lock   ·   /mab reset  group positions   ·   /mab debug  what each aura is doing"
+        return "/ncdm  this window   ·   /ncdm unlock | lock   ·   /ncdm reset  group positions   ·   /ncdm debug  what each aura is doing"
     end, 30)
     f:Finish()
 end
