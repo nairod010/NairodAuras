@@ -110,7 +110,7 @@ local function ContainerDescribe()
             return tostring(v)
         end
         for i = 1, math.min(box.used, box.made) do      -- (T-493) only groups that are added
-            local key = Key(box.gid, box.unit, i)
+            local key = Key(box, i)      -- (T-648) K.dbg.Key is BoxKey: the box's creation group id
             -- the game picks which of a group's buttons carries the aura: look at
             -- the one showing, else at the first
             local pick, pickShown

@@ -74,8 +74,8 @@ local function RunJob(job)
         return false
     end
     local f, gid, unit = h.frame, h.gid, h.unit
-    local key = isClone and ("mab_measure_" .. i) or Key(gid, unit, i)
-    local opts = GroupOptions(gid, unit, i, cfg)
+    local key = isClone and ("mab_measure_" .. i) or Key(h.kgid or gid, unit, i)      -- (T-648) creation group id
+    local opts = GroupOptions(gid, unit, i, cfg, h.kgid)
     local t0, kb0 = dps(), heapKB("count")
     if isClone then opts.initializeFrame = BareButton else K.cfgOf[key] = cfg end
     f:AddAuraGroup(key, Filter(unit, cfg), opts)
