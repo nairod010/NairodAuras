@@ -43,6 +43,7 @@ Sources\Talents.lua
 Render\Bars.lua
 # Standalone bars
 Features\Resources.lua
+Features\Res_DominionBar.lua
 Features\DoomWinds.lua
 Features\Dominion.lua
 Features\Res_Souls.lua
