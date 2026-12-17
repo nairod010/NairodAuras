@@ -524,18 +524,25 @@ function U.Reanchor(gid, relTo, point, relPoint)
     local g, G = Grp(gid), Frames(gid)
     if not (g and G) then return end
     -- our own group frames picked by name count as the group (so loops are caught)
+    -- (T-632) the frame names since the rename (NairodCDM...) and the ones before it (MyAuraBars...), as saved
+    -- (a picked name, a cold path: the two small tables are made here)
     if type(relTo) == "string" then
-        local other = relTo:match("^MyAuraBars_Group_(.+)$") or relTo:match("^MyAuraBarsAnchor_(.+)$")
-        if other and NS.Group(other) then relTo = "group:" .. other end
-        if relTo == "MyAuraBars_PowerBar" then relTo = "group:res:power" end
-        if relTo == "MyAuraBars_ClassResource" then relTo = "group:res:class" end
-        if relTo == "MyAuraBars_CastBar" then relTo = "group:res:cast" end
-        if relTo == "MyAuraBars_GCDBar" then relTo = "group:res:gcd" end
-        if relTo == "MyAuraBars_ExtraManaBar" then relTo = "group:res:mana" end
-        if relTo == "MyAuraBars_StaggerBar" then relTo = "group:res:stagger" end
-        if relTo == "MyAuraBars_DoomWindsBar" then relTo = "group:res:doomwinds" end
-        if relTo == "MyAuraBars_DominionBar" then relTo = "group:res:dominion" end
-        if relTo == "MyAuraBars_SoulsBar" then relTo = "group:res:souls" end
+        local FRAME_PREFIXES = { "NairodCDM", "MyAuraBars" }
+        local RES_FRAMES = { PowerBar = "power", ClassResource = "class", CastBar = "cast", GCDBar = "gcd",
+            ExtraManaBar = "mana", StaggerBar = "stagger", DoomWindsBar = "doomwinds", DominionBar = "dominion",
+            SoulsBar = "souls" }
+        for _, pre in ipairs(FRAME_PREFIXES) do
+            local other = relTo:match("^" .. pre .. "_Group_(.+)$") or relTo:match("^" .. pre .. "Anchor_(.+)$")
+            if other and NS.Group(other) then
+                relTo = "group:" .. other
+                break
+            end
+            local res = RES_FRAMES[relTo:match("^" .. pre .. "_(%w+)$") or ""]
+            if res then
+                relTo = "group:res:" .. res
+                break
+            end
+        end
     end
     if relTo == "group:" .. gid then
         NS.Print("that would anchor the group to itself")
@@ -804,7 +811,7 @@ end
 -- Set a group's width ("w") or height ("h") to a whole number, clamped to the
 -- slider's range; restyle it live (the calls the Options page makes), lay out
 -- the stack again (a taller bar or icon moves what hangs above and below it:
--- Layouts.StackChanged) and tell the /mab window. One undo entry (Track below).
+-- Layouts.StackChanged) and tell the /ncdm window. One undo entry (Track below).
 -- Returns the number that was set, or nil.
 function U.SetSize(gid, which, v)
     local info = U.SizeInfo(gid)
@@ -942,7 +949,7 @@ function U.SetHint(text)
 end
 
 -- Whoever needs to know when unlock mode ends (however it ends: Lock & save,
--- Exit, Escape, /mab lock, right-click, combat, a profile change, a cog menu
+-- Exit, Escape, /ncdm lock, right-click, combat, a profile change, a cog menu
 -- entry): U.OnExit(fn) adds fn(wasActive), called at the end of U.Exit.
 local exitHooks = {}
 function U.OnExit(fn) exitHooks[#exitHooks + 1] = fn end

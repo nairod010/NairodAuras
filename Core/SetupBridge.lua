@@ -4,11 +4,11 @@
 -- Must not: do anything but link NS to the core table; use pairs, next, rawget or rawset on NS.
 -- One folder (dev load): this file runs inside the core and NS already is the core table.
 -- Rule for the part's files: no pairs(NS), next(NS, rawget(NS or rawset(NS (they would see the empty table).
--- The part (#@module Setup: My_Aura_Bars_Setup, LoadOnDemand): this file, Core/Transfer.lua,
+-- The part (#@module Setup: NairodCDM_Setup, LoadOnDemand): this file, Core/Transfer.lua,
 -- Features/ResourceChoices.lua, Core/Setup.lua, UI/LayoutsBuild.lua. Loaded out of combat only by
 -- NS.EnsureSetup (Core.lua), before the options part and before a style's apply / undo or a quiet build.
 local ADDON, NS = ...
-local CORE = "My_Aura_Bars"
+local CORE = "NairodCDM"
 if ADDON == CORE then return end
 local A = C_AddOns
 local ok, core = pcall(A and A.GetAddOnLocalTable, CORE)

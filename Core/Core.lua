@@ -1,9 +1,9 @@
 -- Core: saved settings (NS.DEFAULTS and its migrations through DEFAULTS.version), per-spec bar lists, events and the slash command.
 -- Owner: Responsive Rita (Core). Load: core, the first file of the .toc.
--- Must not: hook Blizzard code or frames, read auras, load a LoD part in combat (LoadPart refuses), write a global besides MyAuraBarsDB and the slash names.
+-- Must not: hook Blizzard code or frames, read auras, load a LoD part in combat (LoadPart refuses), write a global besides NairodCDMDB and the slash names.
 local ADDON, NS = ...
 local LT0 = { debugprofilestop and debugprofilestop() or 0, GetTime(), collectgarbage("count") }   -- (T-488) the first core line
-NS.ADDON = ADDON                                -- (T-347) the core addon's name, always "My_Aura_Bars": the options part reads the version through it
+NS.ADDON = ADDON                                -- (T-347) the core addon's name, always "NairodCDM": the options part reads the version through it
 
 NS.TITLE = "|cff4fc3f7NairodCDM|r"
 
@@ -12,7 +12,7 @@ function NS.Print(...)
 end
 
 -- Errors from code that handles secret values: BugGrabber can't record them (the game refuses error reports whose
--- locals hold secrets), so the message text alone is kept here, counted, and shown by /mab debug.
+-- locals hold secrets), so the message text alone is kept here, counted, and shown by /ncdm debug.
 NS.errors = {}
 function NS.Error(where, err)
     local msg = where .. ": " .. ((issecretvalue and issecretvalue(err)) and "<secret>" or tostring(err))
@@ -25,17 +25,18 @@ function NS.Error(where, err)
     end
 end
 
--- (T-488) The load timeline for /mab perf load (printed by Debug/Probe.lua, NS.PerfLoad). Plain numbers in
+-- (T-488) The load timeline for /ncdm perf load (printed by Debug/Probe.lua, NS.PerfLoad). Plain numbers in
 -- tables made once here (MAX marks, FRAMES frame samples): each mark keeps its name, debugprofilestop, GetTime
 -- (the same within a frame), the frame number (OnUpdates seen so far), the Lua heap (collectgarbage("count"):
 -- inside one of our handlers the delta is ours), InCombatLockdown and the profiler's PeakTime for this addon
 -- (it covers finished ticks only: the mark after a peak frame shows it). A frame script counts the frames and
 -- keeps each one's LastTime (T-492: it covers that frame's events before the script) until 3 s after the login / reload PLAYER_ENTERING_WORLD,
 -- then removes itself: nothing runs after the load. (T-499) No addon memory read in any load tick
--- (UpdateAddOnMemoryUsage walks every addon and is counted against us): /mab perf load reads it when typed. Marks come from Core.lua, Bars.lua and (T-505) the top of every core file
+-- (UpdateAddOnMemoryUsage walks every addon and is counted against us): /ncdm perf load reads it when typed.
+-- Marks come from Core.lua, Bars.lua and (T-505) the top of every core file
 -- ("loaded: <the file before>": the heap delta on that line is that file's code, tables and frames, plus its parser garbage
 -- when no collection ran between). (T-505) The printing (NS.PerfLoad) and the per-frame attribution are the diagnostics
--- part (Debug/Probe.lua, loaded on demand); the attribution runs only on a load /mab perf load trace asked for.
+-- part (Debug/Probe.lua, loaded on demand); the attribution runs only on a load /ncdm perf load trace asked for.
 -- (T-501) per frame sample also: debugprofilestop (fWall), the OnUpdate's elapsed (fEl) and what of ours ran since
 -- the sample before (fTop, a short text from Debug/Probe.lua's load attribution). The window closes 3 s of REAL time
 -- (debugprofilestop) after that PLAYER_ENTERING_WORLD: on a /reload GetTime jumps by seconds between the first two
@@ -100,7 +101,7 @@ ltFrame:SetScript("OnUpdate", function(self, elapsed)
         self:SetScript("OnUpdate", nil)
         if NS.LoadAttribStop then pcall(NS.LoadAttribStop) end
         -- (T-499) no addon memory read here: UpdateAddOnMemoryUsage walks every addon and its time was counted in
-        -- this tick (build K reload: the 40.2 ms peak tick held only this mark). /mab perf load reads it on demand.
+        -- this tick (build K reload: the 40.2 ms peak tick held only this mark). /ncdm perf load reads it on demand.
         -- (T-566) the scale is only shown here, no longer saved: the T-564 save at this mark stored the session's
         -- later scale (0.5333, set by another addon after the build without a scale event) while the load build
         -- saw 0.64, so every load predicted wrong. The load build saves it (Render/Bars.lua, NS.SaveLastScale).
@@ -161,7 +162,7 @@ end
 -- (T-471) SPELL_UPDATE_COOLDOWN comes about 17 times a second in combat and Cooldowns, Items and Castbars all
 -- want it. One frame receives it here and hands it on, in a fixed order, to the modules that subscribed:
 --   NS.CdEvent.On(name, tbl, key)   name is "cd", "items" or "cast"; the handler is tbl[key], looked up at every
---                                   event (so /mab perf's wrappers time it) and called as tbl[key](frame, event,
+--                                   event (so /ncdm perf's wrappers time it) and called as tbl[key](frame, event,
 --                                   spellID, baseSpellID, category)
 --   NS.CdEvent.Off(name)            the module needs the event no more
 -- The event is registered only while at least one module is subscribed. The three arguments go through
@@ -282,7 +283,7 @@ NS.previewWanted = false
 -- Groups (each with its own position and look) are shared by every spec; the bar list is per spec, because the
 -- Tracked Bars (and their cooldown IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 12,
+    version = 13,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
@@ -375,7 +376,7 @@ NS.DEFAULTS = {
     resources = {
         visibility = "always",      -- "always" | "combat" | "combatOrTarget"
         smooth = true,
-        texture = "MAB Smooth",
+        texture = "NCDM Smooth",
         bgTexture = "Flat",
         bgColor = { 0, 0, 0, 0.6 },
         border = true,
@@ -463,7 +464,7 @@ NS.DEFAULTS = {
             -- default table, which would be merged into a position set by hand
             width = 240, height = 20,
             showIcon = true, iconRight = false, iconDivider = true, iconSize = 0, iconX = 0, iconY = 0,
-            texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 },
+            texture = "NCDM Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 },
             classColor = false, color = { 0.90, 0.73, 0.27, 1 }, fillAlpha = 1,
             gradient = false, gradientColor = { 0.20, 0.20, 0.80, 1 }, gradientDir = "HORIZONTAL",
             spark = true,
@@ -486,7 +487,7 @@ NS.DEFAULTS = {
             enabled = false, alwaysShow = false, instanceOnly = false, instantOnly = false,
             width = 240, height = 6, pos = { point = "CENTER", x = 0, y = -268 },
             orientation = "HORIZONTAL", deplete = false,
-            texture = "MAB Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 },
+            texture = "NCDM Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 },
             classColor = false, color = { 0.27, 0.73, 0.90, 1 }, fillAlpha = 1,
             gradient = false, gradientColor = { 0.20, 0.20, 0.80, 1 }, gradientDir = "HORIZONTAL",
             spark = false, border = true, borderSize = 1, borderColor = { 0, 0, 0, 1 }, strata = "MEDIUM",
@@ -555,7 +556,7 @@ end
 
 ----------------------------------------------------------------------------
 -- Profiles
---   MyAuraBarsDB = {
+--   NairodCDMDB = {
 --       profiles = { [name] = { every setting: groups, auras, looks... } },
 --       chars    = { ["Name - Realm"] = profile name },
 --       optScale, unlock      -- interface preferences, account-wide
@@ -574,7 +575,7 @@ local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMed
     styles = true, defaultStyle = true, styleVersion = true,
     -- T-308: false = a new spec is not set up by itself with the default style (absent = on, once a default is set)
     styleAutoBuild = true,
-    -- T-505: true = the next load runs with the diagnostics part's load attribution (/mab perf load trace), one load only
+    -- T-505: true = the next load runs with the diagnostics part's load attribution (/ncdm perf load trace), one load only
     loadTrace = true,
     -- T-514: { ["Name - Realm"] = spec key } the spec each character's last build ran for (NS.LastSpec)
     lastSpec = true,
@@ -583,7 +584,7 @@ local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMed
     -- T-537 (design T-528): 1 once the account's migration session ended; the profiles not in use, packed
     -- ({ [name] = { s, users, v[, staged] } }); packed strings set aside by the conflict rule ({ [name] = { s, at } })
     packVersion = true, packedProfiles = true, packedKept = true,
-    -- T-550: one plain line, what the last logout's spec sweep did (shown by /mab perf mem; nothing decides on it)
+    -- T-550: one plain line, what the last logout's spec sweep did (shown by /ncdm perf mem; nothing decides on it)
     packLastLogout = true }
 
 local function CharKey()
@@ -599,6 +600,48 @@ function NS.FixSummons(p)
     if p.summonsFixed83 or not (NS.RepairSummonBars and NS.Catalog) then return end
     p.summonsFixed83 = true
     NS.RepairSummonBars(p)
+end
+
+-- (T-632, the 2.0.0 rename) Saved names that carry the old addon name, in plain saved strings only (never a game
+-- value): a media name "MAB <x>" (keys texture, bgTexture, font) becomes "NCDM <x>" (Media/Files.lua's names), a
+-- frame name "MyAuraBars<x>" in a relTo becomes "NairodCDM<x>" (our frames' names). Walks the tables of t with pairs
+-- (raw fields: a shared bar's link holds only ref and group, its real bar is walked where it lives), each table once,
+-- leaving the tables of the keys in `skip` out. Idempotent: a new name never starts with an old prefix. Used by the
+-- version 13 step (Prepare), the unpack of a spec list packed before it (Data.lua), the account tables (LoadStore)
+-- and every import (Transfer.lua). Returns how many strings changed.
+NS.NAMES_VERSION = 13
+do
+    local MEDIA_KEYS = { texture = true, bgTexture = true, font = true }
+    local function Walk(t, seen, depth)
+        if seen[t] or depth > 40 then return 0 end
+        seen[t] = true
+        local n = 0
+        for k, v in pairs(t) do
+            if type(v) == "table" then
+                n = n + Walk(v, seen, depth + 1)
+            elseif type(v) == "string" then
+                if MEDIA_KEYS[k] and v:sub(1, 4) == "MAB " then
+                    t[k] = "NCDM " .. v:sub(5)
+                    n = n + 1
+                elseif k == "relTo" and v:sub(1, 10) == "MyAuraBars" then
+                    t[k] = "NairodCDM" .. v:sub(11)
+                    n = n + 1
+                end
+            end
+        end
+        return n
+    end
+    function NS.RenameOldNames(t, skip)
+        if type(t) ~= "table" then return 0 end
+        local seen = {}
+        if type(skip) == "table" then
+            for k in pairs(skip) do
+                local v = rawget(t, k)
+                if type(v) == "table" then seen[v] = true end
+            end
+        end
+        return Walk(t, seen, 0)
+    end
 end
 
 -- defaults and migrations for one profile
@@ -675,6 +718,14 @@ local function Prepare(p)
     if (p.version or 0) < 12 then
         p.version = 12
     end
+    -- T-632 (version 13): the rename to NairodCDM. The saved "MAB <x>" media names and "MyAuraBars<x>" frame names
+    -- of the whole profile (its groups, looks, resources, castbars and every spec's bars: the packed lists were read
+    -- back above, as for any step) take the new names (NS.RenameOldNames). A packed list that could not be read now
+    -- keeps its string; Data.lua's UnpackSpec renames it whenever it is read (its slot's v is below 13). Data only.
+    if (p.version or 0) < 13 then
+        NS.RenameOldNames(p)
+        p.version = 13
+    end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
     -- 1.5: the pandemic look was per group: keep the first group's
@@ -697,14 +748,14 @@ end
 ----------------------------------------------------------------------------
 -- (T-537) The packed store (design T-528 rev. 3 §2.1, §3, §4). Profiles not in use and the bar lists of specs not
 -- played are kept as one string each (Core/Pack.lua), so the save holds fewer live tables:
---   MyAuraBarsDB.packedProfiles[name] = { s, users, v[, staged] }    the profile itself is out of .profiles
+--   NairodCDMDB.packedProfiles[name] = { s, users, v[, staged] }    the profile itself is out of .profiles
 --   p.packedSpecs[key]                = { s, n, v[, staged] }        p.specs[key] keeps { groupOrder }
 -- An ACTIVE slot (no staged) is the data. A STAGED slot is a write-ahead copy of a table that is still live (the
 -- account's one migration session: §4.3); every reader ignores it, every pack writes it again from the live table,
 -- and a later session promotes it (a fresh verified pack, then the table is dropped). The save written at the end
 -- of the migration session holds both forms: that file is the backup; the next save (after promotion) replaces it.
 -- Rules: no table is dropped without a string that read back the same (NS.PackVerified); a string that can't be
--- read is never overwritten or removed; session state lives only in the locals below, never in MyAuraBarsDB.
+-- read is never overwritten or removed; session state lives only in the locals below, never in NairodCDMDB.
 ----------------------------------------------------------------------------
 
 local loadedName                                         -- the profile really in NS.db (set next to every NS.db write)
@@ -993,7 +1044,7 @@ local function SpecReport(p, doPack)
         #parts > 0 and ("; not packed: " .. table.concat(parts, ", ")) or "")
 end
 
--- /mab perf mem (Debug/Probe.lua): the last logout's spec sweep (saved, a diagnostic line only: nothing reads it to
+-- /ncdm perf mem (Debug/Probe.lua): the last logout's spec sweep (saved, a diagnostic line only: nothing reads it to
 -- decide) and what a logout now would do
 function NS.PackSpecLines()
     local root = NS.acct
@@ -1067,7 +1118,7 @@ local function NormaliseStore(root)
                 while kept[key] ~= nil do key = key .. " *" end
                 kept[key] = { s = slot.s, v = slot.v, at = "conflict" }
                 P[name] = nil
-                NS.Print("profile " .. name .. ": the one made by an older version is kept; the packed one before it is set aside (/mab debug).")
+                NS.Print("profile " .. name .. ": the one made by an older version is kept; the packed one before it is set aside (/ncdm debug).")
             end
         end
     end
@@ -1129,8 +1180,8 @@ end
 NS.PackSweep = Sweep
 
 local function LoadStore()
-    local root = MyAuraBarsDB or {}
-    MyAuraBarsDB = root
+    local root = NairodCDMDB or {}
+    NairodCDMDB = root
     if type(root.profiles) ~= "table" then
         -- 1.10: everything saved so far becomes the "Default" profile
         local old = {}
@@ -1151,6 +1202,10 @@ local function LoadStore()
     if type(root.styles) ~= "table" then root.styles = {} end
     if type(root.defaultStyle) ~= "string" then root.defaultStyle = nil end
     root.styleVersion = root.styleVersion or 1
+    -- T-632: the account's own tables (saved styles, unlock settings) take the new names too. Idempotent, so it runs
+    -- at every load with no flag; the profiles and packed strings are left out (each profile is renamed by its
+    -- version 13 step, Prepare).
+    NS.RenameOldNames(root, { profiles = true, packedProfiles = true, packedKept = true })
     -- T-308: only an explicit false means anything (a new key: nothing to migrate, an old save has none)
     if root.styleAutoBuild ~= false then root.styleAutoBuild = nil end
     -- T-505: only an explicit true means anything (a new key: nothing to migrate, an old save has none). Read and
@@ -1189,7 +1244,7 @@ local function LoadStore()
     local fellBack = false
     if not p and name ~= "Default" then
         fellBack = true
-        NS.Print("profile " .. tostring(name) .. " could not be read; Default is used this session and the saved one is kept (/mab debug).")
+        NS.Print("profile " .. tostring(name) .. " could not be read; Default is used this session and the saved one is kept (/ncdm debug).")
         name = "Default"
         p = NS.ProfileTable(name)
     end
@@ -1234,7 +1289,7 @@ end
 -- "Don't ask again" closes it for this profile for good). That happens at login,
 -- /reload and after a loading screen, once per session, and again after making or
 -- switching to a profile, resetting it or deleting a profile (NS.GuideMayBeDue),
--- once the options window is really closed. /mab welcome and the General page open
+-- once the options window is really closed. /ncdm welcome and the General page open
 -- the guide itself, by hand.
 --
 -- When it opens by itself (T-88): never before the world is really there
@@ -1257,9 +1312,9 @@ NS.guideState = guide                           -- blocked / closed / shown / of
 
 -- Loading the options part (T-327). One addon today (NS.Options is there from the
 -- start); later a LoadOnDemand addon. Returns true when the UI code is present.
--- Never loads in combat (returns false: the caller queues, as /mab does with
+-- Never loads in combat (returns false: the caller queues, as /ncdm does with
 -- NS.openAfterCombat). When the load fails, Blizzard's reason is printed.
-local OPTIONS_ADDON = "My_Aura_Bars_Options"
+local OPTIONS_ADDON = ADDON .. "_Options"           -- (T-632) the parts are named after the core folder
 -- (T-505) one loader for both parts: folder, what to call it in a message, and its NS table once it ran
 local function LoadPart(folder, what, present)
     if present() then return true end
@@ -1288,7 +1343,7 @@ local function OptionsPresent() return NS.Options ~= nil end
 -- setup's build steps, export / import, the resource list). Needed by the options part (its pages and the guide
 -- call them, UI/Profiles.lua adds to NS.Profiles as it loads), by a style's apply / undo (UI/Styles.lua) and by
 -- the quiet build of a new spec (Core/SetupWatch.lua). Same rules: never in combat; true when it is there.
-local SETUP_ADDON = "My_Aura_Bars_Setup"
+local SETUP_ADDON = ADDON .. "_Setup"
 local function SetupPresent()
     local L = NS.Layouts
     return L ~= nil and L.Build ~= nil
@@ -1301,9 +1356,9 @@ function NS.EnsureOptions()
     if not NS.EnsureSetup() then return false end     -- (T-507) first: the options use it as they load
     return LoadPart(OPTIONS_ADDON, "options", OptionsPresent)
 end
--- (T-505) the diagnostics part (Debug/Probe.lua: /mab perf, probe, docs, the container cost lines of /mab debug
--- and the load attribution of /mab perf load trace). Same rules: never in combat; true when Probe is there.
-local DIAG_ADDON = "My_Aura_Bars_Diag"
+-- (T-505) the diagnostics part (Debug/Probe.lua: /ncdm perf, probe, docs, the container cost lines of /ncdm debug
+-- and the load attribution of /ncdm perf load trace). Same rules: never in combat; true when Probe is there.
+local DIAG_ADDON = ADDON .. "_Diag"
 local function DiagPresent() return NS.ProbeTool ~= nil end
 function NS.EnsureDiag()
     return LoadPart(DIAG_ADDON, "diagnostics", DiagPresent)
@@ -1350,8 +1405,8 @@ function NS.GuideOpenFailed()
     if W and W.OpenFailed then W.OpenFailed() end
 end
 
--- /mab probe | perf | docs (Debug/Probe.lua). Loads the part only if the tool is not there.
--- (T-423) also perfnocontainers; arg goes to the tool ("dispatch" for /mab perf start dispatch)
+-- /ncdm probe | perf | docs (Debug/Probe.lua). Loads the part only if the tool is not there.
+-- (T-423) also perfnocontainers; arg goes to the tool ("dispatch" for /ncdm perf start dispatch)
 -- (T-505) the tool is the diagnostics part: loaded here, out of combat only (once loaded it also runs in combat)
 local function ProbeFn(cmd)
     return (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
@@ -1402,7 +1457,7 @@ function NS.ProfileIsEmpty(p)
 end
 
 -- Why the guide is not due, in plain words; nil when it is due. The one place
--- of the rule (NS.WelcomeDue and the /mab debug line use it).
+-- of the rule (NS.WelcomeDue and the /ncdm debug line use it).
 function NS.WelcomeWhyNot()
     local acct, db = NS.acct, NS.db
     if not (acct and db and type(acct.profiles) == "table") then return "the profiles are not loaded" end
@@ -1501,10 +1556,10 @@ end
 -- Opens the welcome window when it is due and nothing is in the way:
 -- UI/Welcome.lua defines NS.Welcome.Open (NS.OpenWelcome loads it when needed), the spec
 -- is known, the bars are built and the player is out of combat. By itself
--- (NS.WelcomeDue, once the world is ready); /mab welcome asks for it
+-- (NS.WelcomeDue, once the world is ready); /ncdm welcome asks for it
 -- (NS.welcomeRequested, set in combat) whatever the rule says. The automatic one
 -- is never over the options window, unlock mode or the guide itself; when
--- something is in the way it records what (for /mab debug) and the watch above
+-- something is in the way it records what (for /ncdm debug) and the watch above
 -- asks again.
 function NS.MaybeOpenWelcome()
     if NS.GuideActive() then
@@ -1524,7 +1579,7 @@ function NS.MaybeOpenWelcome()
     end
     NS.welcomeRequested = nil
     -- By itself (T-163) it is the small "Set up this spec?" prompt (UI/Welcome.lua W.OfferGuide:
-    -- "Set it up" opens the guide); /mab welcome and the General page (asked) open the guide.
+    -- "Set it up" opens the guide); /ncdm welcome and the General page (asked) open the guide.
     local offer = not asked
     local ok, err = pcall(offer and NS.OfferGuide or NS.OpenWelcome)
     if offer and ok and err == true then
@@ -1557,7 +1612,7 @@ function NS.GuideClosedByGame()
     NS.GuideWatch()
 end
 
--- (T-534) the guide's counters, for the /mab debug line (Debug/Report.lua prints it; read only)
+-- (T-534) the guide's counters, for the /ncdm debug line (Debug/Report.lua prints it; read only)
 function NS.GuideView() return guide end
 
 -- Making a profile, switching to one (SetProfile), resetting the profile or
@@ -1621,7 +1676,7 @@ end
 local function Reload()
     if NS.Unlock and NS.Unlock.active then NS.Unlock.Exit() end
     NS.Catalog.Dirty()
-    NS.Display.rebuildWhy = "profile"            -- (T-488) /mab perf load's rebuild log
+    NS.Display.rebuildWhy = "profile"            -- (T-488) /ncdm perf load's rebuild log
     NS.Display.Rebuild()
     NS.Mirror.ApplyHide()
     NS.Resources.QueueLayout()
@@ -1656,7 +1711,7 @@ function NS.SetProfile(name)
     local new, why = NS.ProfileTable(name)
     if not new then
         if why == "unreadable" then
-            NS.Print("profile " .. name .. " could not be read; it is kept as it is (/mab debug).")
+            NS.Print("profile " .. name .. " could not be read; it is kept as it is (/ncdm debug).")
             return false
         end
         new = {}
@@ -1691,7 +1746,7 @@ function NS.NewProfile(name, copyFrom)
     if copyFrom ~= nil and Exists(copyFrom) then
         src = ProfileCopy(copyFrom)
         if not src then
-            NS.Print("profile " .. tostring(copyFrom) .. " could not be read; nothing was made (/mab debug).")
+            NS.Print("profile " .. tostring(copyFrom) .. " could not be read; nothing was made (/ncdm debug).")
             return false
         end
     end
@@ -1706,7 +1761,7 @@ function NS.CopyProfileFrom(from)
     if not CanChange() then return false end
     local copy = ProfileCopy(from)
     if not copy then
-        NS.Print("profile " .. tostring(from) .. " could not be read; nothing was copied (/mab debug).")
+        NS.Print("profile " .. tostring(from) .. " could not be read; nothing was copied (/ncdm debug).")
         return false
     end
     local p = NS.db
@@ -1886,14 +1941,14 @@ end
 -- build could not find, so the media count must be the same). Nothing in the build reads the Cooldown Manager.
 -- The talent config must be known and the same, the build must have finished without an error, and no
 -- combat lockdown (a reload that turned into combat rebuilds as it always did).
--- Returns ok, reason (a plain string for /mab perf load).
+-- Returns ok, reason (a plain string for /ncdm perf load).
 local function LoadBuildValid()
     local D = NS.Display
     if not (D and D.built) then return false, "not built yet" end
     if D.builtOk ~= true or D.builtDone ~= true then return false, "the first build failed or did not finish" end
     if InCombatLockdown() then return false, "in combat" end
     if D.builtSpec ~= NS.SpecKey() then
-        -- (T-492) both keys and whether the game's spec data was initialized then and now, for /mab perf load
+        -- (T-492) both keys and whether the game's spec data was initialized then and now, for /ncdm perf load
         return false, string.format("the spec changed: %s at the %s build (spec data %s), %s now (%s)",
             tostring(D.builtSpec), tostring(D.builtWhy), D.builtSpecInit and "initialized" or "NOT initialized",
             tostring(NS.SpecKey()), NS.SpecInitialized() and "initialized" or "NOT initialized")
@@ -1917,7 +1972,7 @@ end
 -- OnUpdate runs during a loading screen, so this is still before the first frame the player sees. On a login that
 -- OnUpdate is a later profiler tick than the loading screen's events (build Z2: the 16.4 ms tick ended before it);
 -- on a /reload it may share their tick (no gain there, no loss). One frame, made once; the reason is kept for the
--- rebuild log (/mab perf load, "PEW skipped the rebuild", now at frame 1).
+-- rebuild log (/ncdm perf load, "PEW skipped the rebuild", now at frame 1).
 local keepFrame, keepWhyQ
 local function KeepWork()
     keepFrame:SetScript("OnUpdate", nil)
@@ -1996,8 +2051,8 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
         end
         self:RegisterEvent("PLAYER_REGEN_ENABLED")
         -- (T-501) the load window's attribution starts now (every file is loaded); it ends with the window.
-        -- (T-505) it is in the diagnostics part: loaded here only when /mab perf load trace asked for this one
-        -- load (never in combat). Without it, /mab perf load prints the plain timeline the core keeps.
+        -- (T-505) it is in the diagnostics part: loaded here only when /ncdm perf load trace asked for this one
+        -- load (never in combat). Without it, /ncdm perf load prints the plain timeline the core keeps.
         if NS.acct and NS.acct.loadTrace then
             NS.acct.loadTrace = nil
             if LT.open and not InCombatLockdown() then
@@ -2117,13 +2172,13 @@ end)
 
 -- slash
 
-SLASH_MYAURABARS1 = "/mab"
-SLASH_MYAURABARS2 = "/myaurabars"
-SlashCmdList.MYAURABARS = function(msg)
+SLASH_NAIRODCDM1 = "/ncdm"
+SLASH_NAIRODCDM2 = "/nairodcdm"
+SlashCmdList.NAIRODCDM = function(msg)
     local raw = msg or ""                        -- (a style's name keeps its capitals)
     msg = (msg or ""):lower():match("^%s*(.-)%s*$")
     if msg == "style" or msg:find("^style%s") then
-        -- T-267: /mab style [list | save | apply | default | delete | undo] <name> (UI/Styles.lua)
+        -- T-267: /ncdm style [list | save | apply | default | delete | undo] <name> (UI/Styles.lua)
         if NS.Styles and NS.Styles.Command then
             local ok, err = pcall(NS.Styles.Command, (raw:match("^%s*%S+%s*(.-)%s*$")))
             if not ok then NS.Error("styles", err) end
@@ -2169,7 +2224,7 @@ SlashCmdList.MYAURABARS = function(msg)
         -- (T-505) the next load (one only) also records what of ours ran per frame: it loads the diagnostics
         -- part at ADDON_LOADED. An account flag, cleared at that load.
         NS.acct.loadTrace = not NS.acct.loadTrace or nil
-        NS.Print(NS.acct.loadTrace and "perf load trace ON for the next load: /reload, then /mab perf load."
+        NS.Print(NS.acct.loadTrace and "perf load trace ON for the next load: /reload, then /ncdm perf load."
             or "perf load trace off.")
     elseif msg == "perf mem" then
         -- (T-444) live addon memory after a full collect, out of combat only (Debug/Probe.lua)
@@ -2218,7 +2273,7 @@ SlashCmdList.MYAURABARS = function(msg)
     end
 end
 
--- /mab debug. (T-534) The printers are in the diagnostics part (Debug/Report.lua, loaded by the slash command out of
+-- /ncdm debug. (T-534) The printers are in the diagnostics part (Debug/Report.lua, loaded by the slash command out of
 -- combat before this runs; once loaded it also runs in combat). Part not loaded (in combat, missing): one short line.
 function NS.Debug()
     local rep = NS.ProbeTool and NS.ProbeTool.Report
@@ -2226,10 +2281,10 @@ function NS.Debug()
         rep.Run()
         return
     end
-    NS.Print(("errors recorded: %d. The debug report loads out of combat only: open /mab debug out of combat for details."):format(#NS.errors))
+    NS.Print(("errors recorded: %d. The debug report loads out of combat only: open /ncdm debug out of combat for details."):format(#NS.errors))
 end
 
--- /mab debug cd (T-553): the short cooldown text readout; the diagnostics part prints it (one line when it is not loaded)
+-- /ncdm debug cd (T-553): the short cooldown text readout; the diagnostics part prints it (one line when it is not loaded)
 function NS.DebugCd()
     local rep = NS.ProbeTool and NS.ProbeTool.Report
     if rep and rep.RunCd then
@@ -2237,5 +2292,5 @@ function NS.DebugCd()
         if not ok then NS.Error("debug cd", err) end
         return
     end
-    NS.Print("/mab debug cd loads the diagnostics part out of combat only: type it out of combat once, then it also works in combat.")
+    NS.Print("/ncdm debug cd loads the diagnostics part out of combat only: type it out of combat once, then it also works in combat.")
 end
