@@ -206,6 +206,8 @@ end
 function K.Locked() return InCombatLockdown() end
 
 function K.Refused(err)
+    -- (T-635) a secret error is never string-searched: it counts as a refusal (retried later, as before)
+    if issecretvalue and issecretvalue(err) then return true end
     return type(err) == "string" and (err:find("forbidden", 1, true) or err:find("bad self", 1, true)) ~= nil
 end
 
