@@ -78,6 +78,7 @@ UI\UIKit.lua
 UI\Unlock.lua
 UI\Preview.lua
 UI\StyleDesigner.lua
+UI\StyleDesignerControls.lua
 UI\LookPicker.lua
 UI\Options\Base.lua
 UI\Options\Tree.lua
