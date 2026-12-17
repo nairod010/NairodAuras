@@ -393,7 +393,7 @@ function SyncEvents()
         ev:UnregisterEvent("PLAYER_TARGET_CHANGED")
     end
 end
--- (T-409) the handler is A.OnEvent, looked up at each event, so /mab perf start can time it (Debug/Probe.lua)
+-- (T-409) the handler is A.OnEvent, looked up at each event, so /ncdm perf start can time it (Debug/Probe.lua)
 function A.OnEvent(_, event, unit)
     if event == "PLAYER_TARGET_CHANGED" then
         A.Update("target")

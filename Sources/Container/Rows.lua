@@ -135,7 +135,7 @@ local function EnsureRowFrames(gid, plan)
     if plan.mode ~= "center" then return true end
     local anchor = NS.Display.Group(gid).anchor
     if not fr.helper then
-        local ok, f = pcall(CreateFrame, "Frame", "MyAuraBars_" .. gid .. "_RowStart", anchor,
+        local ok, f = pcall(CreateFrame, "Frame", "NairodCDM_" .. gid .. "_RowStart", anchor,
             "DisableUntrustedLayoutScriptsTemplate")
         if not ok or not f then return false, "row start frame: " .. tostring(f) end
         f:SetHeight(1)
@@ -144,7 +144,7 @@ local function EnsureRowFrames(gid, plan)
     for _, unit in ipairs(K.UNITS) do
         if plan.n[unit] > 0 and not fr.clone[unit] then
             local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
-            local ok, c = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Measure",
+            local ok, c = pcall(CreateFrame, "AuraContainer", "NairodCDM_" .. gid .. "_" .. unit .. "_Measure",
                 anchor, "CustomAuraContainerTemplate")
             ColdNote("clone", "create", t0, kb0)
             if not ok or not c or type(c.AddAuraGroup) ~= "function" then
@@ -169,7 +169,7 @@ end
 -- for it: assignment, show / hide and layout still run, so the measured width does not change. It must come
 -- AFTER AddAuraGroup (the frame provider resumes each new button after initializeFrame, so BareButton cannot do
 -- it), out of combat, under pcall. Only clone buttons are ever passed in; ResumeAuraDisplay is never called.
--- cl.susp remembers the buttons done (weak keys); cl.nBtn / cl.nSusp are the counts /mab debug shows. A button
+-- cl.susp remembers the buttons done (weak keys); cl.nBtn / cl.nSusp are the counts /ncdm debug shows. A button
 -- made later in combat (a second batch of 10, not expected) does today's work.
 local function SuspendCloneButtons(cl)
     if InCombatLockdown() then return end

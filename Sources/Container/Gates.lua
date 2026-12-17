@@ -31,7 +31,7 @@ local function GateBox(unit, i)
     local name = unit .. "_" .. i
     local g = gateFrames[name]
     if not g then
-        local okG, frame = pcall(CreateFrame, "Frame", "MyAuraBars_SwapGate_" .. name, UIParent)
+        local okG, frame = pcall(CreateFrame, "Frame", "NairodCDM_SwapGate_" .. name, UIParent)
         if not okG or not frame then return nil end
         g = frame
         g:SetSize(1, 1)
@@ -40,7 +40,7 @@ local function GateBox(unit, i)
         gateFrames[name] = g
     end
     local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
-    local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_SwapGateBox_" .. name, g, "CustomAuraContainerTemplate")
+    local ok, f = pcall(CreateFrame, "AuraContainer", "NairodCDM_SwapGateBox_" .. name, g, "CustomAuraContainerTemplate")
     ColdNote("gate", "create", t0, kb0)
     if not ok or not f or type(f.AddAuraSlot) ~= "function" then return nil end
     f:SetUnit(unit)
@@ -63,7 +63,7 @@ function K.GateBar(bar)
     if pcall(box.gate.SetAlpha, box.gate, want) then box.alpha = want end
 end
 
--- /mab debug: which gate a bar has and how open it is
+-- /ncdm debug: which gate a bar has and how open it is
 function K.DescribeGate(bar)
     local box = bar.swapGate
     if not box then return "none" end

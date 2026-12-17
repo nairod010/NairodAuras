@@ -24,7 +24,7 @@ local QueueAdd, StageCancel
 -- until about STAGE_MS have passed (at least one per frame). A job is one group, atomic: AddAuraGroup with the
 -- options the group has NOW, its layout signature, for a clone the suspend, and when it was the holder's last queued
 -- job, the refetch the holder was waiting for. Nothing else reads a group that is not added: StyleAll, the
--- measuring loop and /mab debug stop at holder.made, which only grows when an add really happened. A slice ends with
+-- measuring loop and /ncdm debug stop at holder.made, which only grows when an add really happened. A slice ends with
 -- one K.StyleAll, so the new buttons are styled in the frame they appear.
 --   * combat: the queue is added at once, never deferred: QueueAdd refuses while InCombatLockdown (and runs what is
 --     queued first), the runner adds the rest in one go if combat is on when it runs, and PLAYER_REGEN_DISABLED
@@ -201,7 +201,7 @@ local function StageStep(_, elapsed)
         K.pending = K.lastLists or true
         if K.ovlLast then K.ovlPending = K.ovlLast end  -- (T-506) the overlay slots that did not get added: at combat end
     elseif StageRun(false) > 0 then
-        -- (T-499) diagnostics: ms and heap KB of the slice's StyleAll and placement (plain numbers, /mab perf load)
+        -- (T-499) diagnostics: ms and heap KB of the slice's StyleAll and placement (plain numbers, /ncdm perf load)
         local S, t0, h0 = K.stage, dps(), heapKB("count")
         -- the buttons the slice made: (T-499) only the containers / clones it added to (nothing else changed since
         -- the last style; a full StyleAll per slice re-serialized every group's style into its signatures)

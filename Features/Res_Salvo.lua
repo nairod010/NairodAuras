@@ -3,7 +3,7 @@
 -- Must not: load for another class (the gate at the top), compare a secret value, write saved settings.
 -- The Arcane Salvo bar (Arcane Mage), moved out of Features/Resources.lua (T-536). Only a mage loads this file; any
 -- other class stops at the gate (a nil class loads it as before). It registers in Resources' R.CLASSRES.salvo:
--- Layout (the slot's entry, out of combat from R.Layout) and DebugView (what /mab debug prints). Resources calls
+-- Layout (the slot's entry, out of combat from R.Layout) and DebugView (what /ncdm debug prints). Resources calls
 -- through that table and treats a missing entry as "not this class". R.SalvoMax / R.SalvoText stay as public names
 -- (the options read them nil-safely).
 local ADDON, NS = ...

@@ -135,7 +135,7 @@ function C.Candidates(cfg)
     return out
 end
 
--- (T-413) while /mab perf is running (Debug/Probe.lua sets C.Profile), a pass adds up plain
+-- (T-413) while /ncdm perf is running (Debug/Probe.lua sets C.Profile), a pass adds up plain
 -- debugprofilestop numbers in `prof`: reindex, game reads (Call), bar feeds, bars read, total. Nil
 -- otherwise: each place costs one local test and nothing else.
 local dps = debugprofilestop
@@ -276,7 +276,7 @@ end
 -- The memory is in bar.cdSigState ("cd" | "ready"), cdSigId, cdSigStart, cdSigLen, cdSigCfg,
 -- cdSigSwap; bar.cdEnd is the plain end time of a running cooldown (the sweep's schedule).
 local soft = false
--- (T-465 P-B) why the pass that is running was made, for /mab perf's count of secret feeds by pass: "forced" (a
+-- (T-465 P-B) why the pass that is running was made, for /ncdm perf's count of secret feeds by pass: "forced" (a
 -- direct C.UpdateAll() or UpdateBar), "ids", "uncertain", "charges", "override", "follow", "sweep", "safety". Set by
 -- the caller before UpdateAll (C.Flush, C.Sweep), put back to "forced" when the pass ends. A plain string.
 local passWhy = "forced"
@@ -291,8 +291,8 @@ local passWhy = "forced"
 local REFEED = 2
 local forceRun = false
 -- (T-548) The fight recorder: while the player is in combat every cooldown feed adds to plain counters on the bar
--- (bar.rc, one small table per bar made once and reused), so /mab debug can say after a fight what each bar was fed
--- and by which pass, with no /mab debug typed mid-fight. Nothing here reads a game value: counts, our own pass
+-- (bar.rc, one small table per bar made once and reused), so /ncdm debug can say after a fight what each bar was fed
+-- and by which pass, with no /ncdm debug typed mid-fight. Nothing here reads a game value: counts, our own pass
 -- names, GetTime, the spell id from our own list (a plain number) and a flag "the duration object came back at all"
 -- (issecret first, as FeedCooldown tests it). F.n = the fight's number, F.start / F.stop = GetTime of
 -- PLAYER_REGEN_DISABLED / ENABLED (F.stop is nil while the fight runs).
@@ -321,7 +321,7 @@ local function Rec(bar, id, path, dur)
     if r.id ~= id then r.idChg, r.id = r.idChg + 1, id end
     r.path, r.at = path, GetTime()
 end
--- (T-468) the event that started the pass, for /mab perf's worst pass: evLast / evN are the last event name and the
+-- (T-468) the event that started the pass, for /ncdm perf's worst pass: evLast / evN are the last event name and the
 -- number of events since the last flush (set in C.OnEvent while prof is set); C.Flush hands them to the pass as
 -- passEv / passEvN, which UpdateAll reads and clears. Plain strings and numbers only.
 local evLast, evN = nil, 0
@@ -404,7 +404,7 @@ local function Check(bar, id, test, swapKey)
                 else
                     local dur = Call(S.GetSpellChargeDuration, id)
                     local t0 = p and dps()
-                    bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy       -- (T-544) when / why, for /mab debug and the refeed
+                    bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy       -- (T-544) when / why, for /ncdm debug and the refeed
                     bar:FeedCooldown(dur, cst, cln, crate)
                     if F.on then Rec(bar, id, "charge", dur) end            -- (T-548) the fight recorder
                     if p then
@@ -443,7 +443,7 @@ local function Check(bar, id, test, swapKey)
                 local dur = Call(S.GetSpellCooldownDuration, id, true)
                 local p = prof
                 local t0 = p and dps()
-                bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy           -- (T-544) when / why, for /mab debug and the refeed
+                bar.cdFeedAt, bar.cdFeedWhy = GetTime(), passWhy           -- (T-544) when / why, for /ncdm debug and the refeed
                 bar:FeedCooldown(dur, st, ln, rate)
                 if F.on then Rec(bar, id, plain and "plain" or "secret", dur) end    -- (T-548) the fight recorder
                 if p then
@@ -633,12 +633,12 @@ function C.UpdateBar(bar)
     return "ready"
 end
 
--- (T-534) /mab debug's DescribeSwap and the cooldown answers lines moved to the diagnostics part (Debug/Report.lua).
+-- (T-534) /ncdm debug's DescribeSwap and the cooldown answers lines moved to the diagnostics part (Debug/Report.lua).
 
 C.state = setmetatable({}, { __mode = "k" })
 local state = C.state       -- (T-459) the same table (made once, never replaced): one field lookup less per use
 
--- passes counted for /mab perf (Debug/Probe.lua): a plain counter, since login
+-- passes counted for /ncdm perf (Debug/Probe.lua): a plain counter, since login
 C.updates, C.updatesSince = 0, GetTime()
 
 -- T-407: a selective pass reads only the bars it asks for. Every bar the event names (the index
@@ -746,7 +746,7 @@ function C.UpdateAll(mode, selective, list)
     C.updates = C.updates + 1
     local p = prof
     local tStart = p and dps()
-    -- (T-468) the worst single pass of a /mab perf window: the counters at the start, so the end can say what this
+    -- (T-468) the worst single pass of a /ncdm perf window: the counters at the start, so the end can say what this
     -- pass alone spent (plain numbers), the longest single bar read, and the heap at the start
     local b0, r0, nr0, f0, sw0, nv0, fp0, fs0, kb0, rx0
     local longMs, longBar, longRes = 0, nil, nil
@@ -957,11 +957,11 @@ local idsDirty = false
 local uncertain, overrideSeen, followUp = false, false, false
 -- (T-490) a named SPELL_UPDATE_COOLDOWN with a plain category 0 was seen: an ids pass, but the follow-up stays
 local cat0Seen = false
--- (T-490 S0.5) what scheduled the follow-up, kept only while /mab perf runs: the flags are set in C.OnEvent and read
+-- (T-490 S0.5) what scheduled the follow-up, kept only while /ncdm perf runs: the flags are set in C.OnEvent and read
 -- (and cleared) when the follow-up runs; passFuCause tells UpdateAll which one this follow-up is
 local fuUn, fuSe, fuPl, fuC0 = false, false, false, false
 local passIds = {}
--- (T-509 A1) passes made by event flushes, plain counters for /mab perf: narrow = the marked bars only (narrowBars
+-- (T-509 A1) passes made by event flushes, plain counters for /ncdm perf: narrow = the marked bars only (narrowBars
 -- = how many were read in them), scan = every bar looked at (uncertain, charges, override, a Reindex mark), all = a
 -- forced / "all bars" request, none = an event whose spells no bar follows (no pass)
 C.passStat = { narrow = 0, narrowBars = 0, scan = 0, all = 0, none = 0 }
@@ -980,7 +980,7 @@ end
 -- (T-471: NS.CdFlush, Core.lua, which Items uses too): it runs after the frame's events and before the draw,
 -- as the old per-frame script did, and calls C.Flush. The 0.5 s sweep is a NS.NewWake, armed only while a bar
 -- is on cooldown or swap-gated, or a follow-up is waiting. The scripts call C.OnEvent / C.Flush / C.Sweep
--- through the table so /mab perf can time them (Debug/Probe.lua).
+-- through the table so /ncdm perf can time them (Debug/Probe.lua).
 local MarkFlush = NS.CdFlush.Mark
 
 function C.OnEvent(_, event, spellID, baseSpellID, category)
@@ -1150,7 +1150,7 @@ function C.Sweep(now)
         if #C.bars > 0 then
             C.causes.followup = C.causes.followup + 1
             passWhy = "follow"
-            -- (T-490 S0.5) the cause that scheduled it, for /mab perf (flags set only while a window is open)
+            -- (T-490 S0.5) the cause that scheduled it, for /ncdm perf (flags set only while a window is open)
             passFuCause = fuUn and "unnamed" or fuSe and "secret" or fuPl and "plain" or fuC0 and "cat0" or "unknown"
             forceRun = true          -- (T-544) an event that named no spell may have changed a rate: running bars get a fresh object
             -- (T-563) cleared on every path: a failing pass (Reindex) must not leave every later pass forcing feeds
@@ -1205,4 +1205,4 @@ function C.Sweep(now)
     Wake():At(now + 0.5)
 end
 
--- (T-534) the cooldown answers lines of /mab debug (T-447) moved to the diagnostics part (Debug/Report.lua)
+-- (T-534) the cooldown answers lines of /ncdm debug (T-447) moved to the diagnostics part (Debug/Report.lua)

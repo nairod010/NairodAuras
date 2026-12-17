@@ -47,7 +47,7 @@ local CFG = {
     pool = 16,                                      -- demons remembered at once
     edge = 0.3,                                     -- a cast this close to the portal's end is "not sure"
     worldWindow = 20,                               -- seconds a login / reload still counts as this bar's start
-    -- for /mab debug only: whether these are seen at all
+    -- for /ncdm debug only: whether these are seen at all
     summons = { [1276182] = true, [1276283] = true, [1282501] = true, [1282502] = true },
 }
 CFG.maxLife = CFG.portal + CFG.portalPerRank * CFG.portalMaxRanks + CFG.demon + CFG.demonBonus
@@ -477,7 +477,7 @@ end
 function D.IsActive() return active end
 
 ----------------------------------------------------------------------------
--- /mab debug
+-- /ncdm debug
 ----------------------------------------------------------------------------
 
 -- (T-534) the lines themselves are in Debug/Report.lua (diagnostics part); this gives them the numbers, read only

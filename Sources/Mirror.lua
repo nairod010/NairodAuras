@@ -63,7 +63,7 @@ function Mx.ApplyHide()
         local a = v:GetAlpha()
         Mx.ownAlpha = issecret(a) and 1 or a
         -- (T-409) the hooks call Mx.OnViewerAlpha / Mx.ApplyHide looked up at each call, so
-        -- /mab perf start can time them (Debug/Probe.lua); a hook itself can't be removed
+        -- /ncdm perf start can time them (Debug/Probe.lua); a hook itself can't be removed
         hooksecurefunc(v, "SetAlpha", function(self, alpha) Mx.OnViewerAlpha(self, alpha) end)
         if EditModeManagerFrame then
             EditModeManagerFrame:HookScript("OnShow", function() Mx.ApplyHide() end)

@@ -64,7 +64,7 @@ function K.RowStart(gid)
 end
 
 -- The game refused an anchor (or something of the row): this group goes back to
--- one row per kind, counted in NS.Error, shown by /mab debug. The layout of the
+-- one row per kind, counted in NS.Error, shown by /ncdm debug. The layout of the
 -- containers is set again when combat allows (RunPending).
 function K.RowFailed(gid, why)
     if K.rowFailed[gid] then return end
@@ -172,7 +172,7 @@ function K.Apply(lists)
     K.lastLists = lists
     S.applyN = S.applyN + 1
     local AT = K.applyT
-    local tA = dps()                                    -- (T-511) where the Apply's time goes (plain ms, /mab perf load)
+    local tA = dps()                                    -- (T-511) where the Apply's time goes (plain ms, /ncdm perf load)
     -- make the containers that are newly wanted
     for gid, units in pairs(lists) do
         if NS.IsLiveGroup(gid) then
@@ -522,7 +522,7 @@ if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventVali
     ev:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
 end
 -- (T-409) the handlers below are K.OnEvent / K.OnOverlayEvent / K.OnIconTexture, looked up at each call,
--- so /mab perf start can time them (Debug/Probe.lua)
+-- so /ncdm perf start can time them (Debug/Probe.lua)
 function K.OnEvent(_, event, isLogin, isReload)
     if event == "PLAYER_ENTERING_WORLD" then
         -- once per session: the first world entry (login or /reload), not zoning
@@ -548,5 +548,5 @@ C_Timer.NewTicker(10, function()
     if (K.pending == true or K.ovlStyle or K.relayoutLate) and not InCombatLockdown() then RunPending() end
 end)
 
--- (T-534) the helpers the /mab debug printer (Debug/Report.lua, diagnostics part) needs; the printer only reads
+-- (T-534) the helpers the /ncdm debug printer (Debug/Report.lua, diagnostics part) needs; the printer only reads
 K.dbg = { Key = Key, EachBox = EachBox, GroupName = GroupName }

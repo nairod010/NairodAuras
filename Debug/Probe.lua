@@ -1,16 +1,16 @@
--- Probe (development tool): /mab probe
+-- Probe (development tool): /ncdm probe
 -- Owner: Tracker (Debug/). Load: part Diag, first file of the part, after UI\LayoutsBuild.lua.
 -- Must not: load in combat (NS.EnsureDiag, out of combat only), use pairs / next / rawget / rawset on NS, compare a secret value.
 -- 1. Saves Blizzard's own API documentation for the aura-related systems (from the client's Blizzard_APIDocumentationGenerated).
 -- 2. For 15 seconds, records what each UNIT_AURA on the target carries and which instance-ID based calls answer, then saves it
---    all to MyAuraBarsDB.probe (db.probe, through NS.Set only). /reload afterwards writes it to disk.
--- (T-505) This file is the diagnostics part (the .toc's #@module Diag: My_Aura_Bars_Diag, LoadOnDemand): the core
--- loads it on demand (Core.lua NS.EnsureDiag: /mab perf, debug, probe, docs; out of combat only). Like
+--    all to NairodCDMDB.probe (db.probe, through NS.Set only). /reload afterwards writes it to disk.
+-- (T-505) This file is the diagnostics part (the .toc's #@module Diag: NairodCDM_Diag, LoadOnDemand): the core
+-- loads it on demand (Core.lua NS.EnsureDiag: /ncdm perf, debug, probe, docs; out of combat only). Like
 -- UI/OptionsBridge.lua, its own `...` table is new and empty in a build: every NS read and write here goes to the
 -- core's table through a proxy, and the rule is the same (no pairs / next / rawget / rawset on NS; NSC below is the
 -- core table itself, for the wrappers that need it). One folder (dev load): this file runs inside the core.
 local ADDON, NS = ...
-local CORE = "My_Aura_Bars"
+local CORE = "NairodCDM"
 local NSC = NS                          -- the core's own NS table (NS itself in a one-folder load)
 if ADDON ~= CORE then
     local A = C_AddOns
@@ -67,7 +67,7 @@ end
 -- or /reload (Sources/Container/Base.lua's K.cold, plain numbers added when a container is built; nothing is measured here).
 -- ms and KB are debugprofilestop and collectgarbage("count") deltas, so the KB is the Lua heap of ALL addons (a rough
 -- figure, a GC step inside a call shows as less). "cold" = a container made, or a new group / slot added; "warm" = an
--- existing group pointed at a bar again. Called from /mab debug; /mab perf load can call the same function.
+-- existing group pointed at a bar again. Called from /ncdm debug; /ncdm perf load can call the same function.
 function P.ColdLines(print)
     local K = NS.Containers
     local cold = K and K.cold
@@ -177,7 +177,7 @@ function P.Docs()
     return out
 end
 
--- /mab docs: the documentation alone, no combat needed
+-- /ncdm docs: the documentation alone, no combat needed
 function P.SaveDocs()
     -- (T-505) a part file: saved data is written through Core/Settings.lua (nothing to redraw)
     local docs = P.Docs()
@@ -308,7 +308,7 @@ end
 
 NS.Probe = P.Start
 
--- /mab perf: times our own rebuild and layout passes with the game's profiler
+-- /ncdm perf: times our own rebuild and layout passes with the game's profiler
 -- (C_AddOnProfiler.MeasureCall(func, ...) -> results, ...; results has
 -- elapsedMilliseconds and allocatedBytes / deallocatedBytes) and prints the
 -- addon's profiler totals. Nothing runs until the command is used.
@@ -350,8 +350,8 @@ local function Steps(events)
     return parts
 end
 
--- /mab perf start (T-388): a measuring window. It keeps the time, the addon memory and the
--- profiler's over-1 / over-5 ms frame counts; /mab perf then prints the difference, plus how
+-- /ncdm perf start (T-388): a measuring window. It keeps the time, the addon memory and the
+-- profiler's over-1 / over-5 ms frame counts; /ncdm perf then prints the difference, plus how
 -- often the main passes ran. The counters are hooksecurefunc hooks on our own table functions,
 -- installed once, on the first start: they only add 1 to a plain number (no arguments kept,
 -- nothing read from the game). Everything here is plain numbers; no aura, duration or other
@@ -378,7 +378,7 @@ end
 
 -- (T-444) the options part's memory, when it is loaded (call after AddonKB: it reads the numbers AddonKB's
 -- UpdateAddOnMemoryUsage refreshed); nil when not loaded or not available
-local OPTIONS_ADDON = "My_Aura_Bars_Options"
+local OPTIONS_ADDON = "NairodCDM_Options"
 local function OptionsKB()
     if not (GetAddOnMemoryUsage and C_AddOns and C_AddOns.IsAddOnLoaded) then return nil end
     local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, OPTIONS_ADDON)
@@ -415,7 +415,7 @@ end
 
 -- (T-401) Per-area CPU times for the window. While the window is open, each area's table function is
 -- swapped for a timed wrapper (debugprofilestop before and after); WindowNow puts the originals back,
--- so nothing is timed once /mab perf has printed (and nothing at all before the first start).
+-- so nothing is timed once /ncdm perf has printed (and nothing at all before the first start).
 -- A wrapper passes the arguments and the results through untouched (`return Leave(a, orig(...))`: no
 -- table per call, nothing read or compared but debugprofilestop numbers and plain counters). Nested
 -- areas (Cooldowns.UpdateAll -> Bar:Tick, Display.Layout -> Containers.Place) are counted in both
@@ -525,7 +525,7 @@ local T = {
     wakeN = {}, wakeOrder = {}, tickerOn = 0,
     -- (T-433) per sample: the running bars' clocks by kind / text path / time format (plain fields of our bars)
     mixN = {}, mixOrder = {},
-    -- (T-423) /mab perf start dispatch: alternating phases A (normal) / B (+ DUMMIES empty OnUpdates)
+    -- (T-423) /ncdm perf start dispatch: alternating phases A (normal) / B (+ DUMMIES empty OnUpdates)
     dispatch = false, phase = nil, phaseEnd = 0, phaseStart = 0,
     ph = { A = { sum = 0, n = 0, phases = 0 }, B = { sum = 0, n = 0, phases = 0 } },
     -- (T-423) event counts: ev[event][unit] = { c = in combat, o = out of combat }; combat seconds
@@ -540,7 +540,7 @@ local T = {
     -- (T-444) the worst timed frames: per frame, the areas that ran (own time in this frame, a.fOwn, marked by fid)
     -- and the counted events (names and counts in fixed slots); wf = the WORST slots, largest total first
     fid = 1, touched = {}, nTouched = 0, evName = {}, evCnt = {}, nEv = 0, evMore = 0, wf = {},
-    -- (T-444) /mab perf start alloc: KB allocated per area (collectgarbage("count") around each timed call)
+    -- (T-444) /ncdm perf start alloc: KB allocated per area (collectgarbage("count") around each timed call)
     alloc = false, a0 = {}, akids = {},
     -- (T-450 P1) RecentAverageTime 4x a second (the figure AddonPulse's "CPU peak" is the max of), with a ring of
     -- QN quarter-second buckets: each area's own time (a.q[i]) and the counted events (qName[i] / qCnt[i] / qN[i] /
@@ -555,7 +555,7 @@ local T = {
     -- (T-450 P3) plain feeds through Cooldowns.UpdateBar of the spell the bar was last fed plainly: end moved < 0.05 s
     -- (and of those, not at all), out of all such same-spell plain feeds; p3bar / p3s / p3l: the feed of the call
     p3 = { near = { c = 0, o = 0 }, zero = { c = 0, o = 0 }, all = { c = 0, o = 0 } }, p3bar = nil, p3s = nil, p3l = nil,
-    -- (T-457) detail: /mab perf start detail (the per-frame LastTime read, its histogram and the worst frames; off in
+    -- (T-457) detail: /ncdm perf start detail (the per-frame LastTime read, its histogram and the worst frames; off in
     -- the default window). The probe's own time split by part (all also in selfMs): the once-a-second samples, the
     -- 4x-a-second RecentAverageTime, the per-frame detail, the P2/P3 feed counters
     detail = false, selfSample = 0, selfRec = 0, selfDetail = 0, selfCnt = 0,
@@ -615,7 +615,7 @@ local function Leave(a, ...)
     local q, qi = a.q, T.qi
     q[qi] = q[qi] + own
     -- (T-444) this frame's own time per area, for the worst-frame list (the record is listed once per frame);
-    -- (T-457) only in /mab perf start detail
+    -- (T-457) only in /ncdm perf start detail
     if T.detail then
         local fid = T.fid
         if a.fMark ~= fid then
@@ -640,7 +640,7 @@ local function Timed(a, orig)
     end
 end
 
--- (T-444) /mab perf start alloc: the same wrapper plus the Lua heap before / after (collectgarbage("count"), a
+-- (T-444) /ncdm perf start alloc: the same wrapper plus the Lua heap before / after (collectgarbage("count"), a
 -- plain number). A negative change means a GC step ran inside the call: that call is left out. Own = without
 -- the timed areas inside. The two extra C calls slow every timed call, so it is off by default.
 local gcount = collectgarbage
@@ -1080,7 +1080,7 @@ local function ProbeTick()
     if f > 0.5 then T.over05 = T.over05 + 1 end
     if f > 1 then T.over1 = T.over1 + 1 end
     -- (T-444) the worst frames, then a fresh per-frame list (areas by fid, events by count), and the per-frame
-    -- LastTime read: (T-457) only in /mab perf start detail
+    -- LastTime read: (T-457) only in /ncdm perf start detail
     if T.detail then
         local s1 = dps()
         if f > 0 and f > T.wf[WORST].total then KeepWorst(f, now) end
@@ -1252,22 +1252,22 @@ function NS.PerfStart(mode)
     }
     if mode == "dispatch" then
         if T.dispatch then
-            NS.Print(string.format("perf window started with the dispatch measure: %d s phases, every other one adds %d empty OnUpdate scripts. Stand still or fight evenly for 2 minutes or more, then /mab perf.", PHASE, DUMMIES))
+            NS.Print(string.format("perf window started with the dispatch measure: %d s phases, every other one adds %d empty OnUpdate scripts. Stand still or fight evenly for 2 minutes or more, then /ncdm perf.", PHASE, DUMMIES))
         else
             NS.Print("perf window started, but the dispatch measure needs the game's addon profiler (C_AddOnProfiler.IsEnabled is false).")
         end
     elseif mode == "alloc" then
         -- (T-444)
-        NS.Print("perf window started with the allocation measure (KB per area). It slows every timed call: read the CPU figures from a normal window. Fight, then /mab perf.")
+        NS.Print("perf window started with the allocation measure (KB per area). It slows every timed call: read the CPU figures from a normal window. Fight, then /ncdm perf.")
     elseif mode == "detail" then
         -- (T-457)
-        NS.Print("perf window started with the per-frame detail (the game profiler's figure each frame, its histogram, the worst frames, the cooldown feed counts). The probe costs more in this mode: compare with AddonPulse from a normal window. Fight, then /mab perf.")
+        NS.Print("perf window started with the per-frame detail (the game profiler's figure each frame, its histogram, the worst frames, the cooldown feed counts). The probe costs more in this mode: compare with AddonPulse from a normal window. Fight, then /ncdm perf.")
     else
-        NS.Print("perf window started. Fight, then leave combat and use /mab perf. (Also: /mab perf start detail, /mab perf start dispatch, /mab perf start alloc, /mab perf mem, /mab perf nocontainers)")
+        NS.Print("perf window started. Fight, then leave combat and use /ncdm perf. (Also: /ncdm perf start detail, /ncdm perf start dispatch, /ncdm perf start alloc, /ncdm perf mem, /ncdm perf nocontainers)")
     end
 end
 
--- (T-523) /mab perf mem's breakdown: counts of what stays live, so a build can confirm where its size goes.
+-- (T-523) /ncdm perf mem's breakdown: counts of what stays live, so a build can confirm where its size goes.
 -- (T-526) Saved data is measured, not estimated: each part is copied (tables only; strings are shared, so a
 -- copy costs exactly the tables) and the heap growth of the copy is its size in this client. The strings of
 -- the saved data are summed apart (an upper figure: a string also used by the code is counted here too).
@@ -1450,7 +1450,7 @@ local function MemBreakdown(print)
     end
 end
 
--- (T-444) /mab perf mem: the addon's live memory, out of combat only. A full garbage collection first (the
+-- (T-444) /ncdm perf mem: the addon's live memory, out of combat only. A full garbage collection first (the
 -- whole Lua heap, every addon), then the game's per-addon count: what is left is the real footprint.
 function NS.PerfMem()
     local print = NS.Print
@@ -1470,7 +1470,7 @@ function NS.PerfMem()
     local heap1 = collectgarbage("count")
     local live = AddonKB()
     local opt = OptionsKB()
-    print(string.format("perf mem: My_Aura_Bars live %s after a full collect (%s before it, garbage included)", KB(live), KB(before)))
+    print(string.format("perf mem: NairodCDM live %s after a full collect (%s before it, garbage included)", KB(live), KB(before)))
     if opt then
         print(string.format("  options part (%s): %s; total live %s", OPTIONS_ADDON, KB(opt), KB(live and (live + opt))))
     else
@@ -1485,8 +1485,8 @@ function NS.PerfMem()
     if T.on then print("  a perf window is open: this collect shows in its peak frame and worst frames.") end
 end
 
--- (T-423) /mab perf nocontainers: turns our aura containers off until /reload (Sources/Container/Base.lua's
--- P.PerfDisable in Debug/Report.lua (T-534), out of combat only), for an A/B with AddonPulse or the profiler line of /mab perf
+-- (T-423) /ncdm perf nocontainers: turns our aura containers off until /reload (Sources/Container/Base.lua's
+-- P.PerfDisable in Debug/Report.lua (T-534), out of combat only), for an A/B with AddonPulse or the profiler line of /ncdm perf
 function NS.PerfNoContainers()
     if InCombatLockdown() then
         NS.Print("perf nocontainers: only out of combat.")
@@ -1499,7 +1499,7 @@ function NS.PerfNoContainers()
     local ok, res, msg = pcall(P.PerfDisable)
     if not ok then
         NS.Error("perf nocontainers", res)
-        NS.Print("perf nocontainers: failed (see /mab debug).")
+        NS.Print("perf nocontainers: failed (see /ncdm debug).")
     elseif res == false then
         NS.Print("perf nocontainers: " .. (type(msg) == "string" and msg or "refused (only out of combat)."))
     else
@@ -1507,11 +1507,11 @@ function NS.PerfNoContainers()
     end
 end
 
--- the window's numbers now (taken at the start of /mab perf, before its own passes run: those
+-- the window's numbers now (taken at the start of /ncdm perf, before its own passes run: those
 -- call the hooked functions too and would count as the player's)
 local function WindowNow()
     if not win then return nil end
-    StopTiming()                                 -- (T-401) before /mab perf's own passes, which call the timed areas too
+    StopTiming()                                 -- (T-401) before /ncdm perf's own passes, which call the timed areas too
     local CD, CB = NS.Cooldowns, NS.Castbars
     return {
         t = GetTime(), mem = AddonKB(), over1 = PMetric("CountTimeOver1Ms"), over5 = PMetric("CountTimeOver5Ms"),
@@ -1531,7 +1531,7 @@ end
 local function PrintWindow(print, now)
     if not (win and now) then return end
     local secs = math.max(0.001, now.t - win.t)
-    print(string.format("window: %.1f s since /mab perf start", secs))
+    print(string.format("window: %.1f s since /ncdm perf start", secs))
     if now.mem and win.mem then
         local d = now.mem - win.mem
         print(string.format("  addon memory: start %.0f KB, end %.0f KB: %+.0f KB, %+.1f KB/s%s", win.mem, now.mem, d, d / secs,
@@ -1541,7 +1541,7 @@ local function PrintWindow(print, now)
     end
     -- (T-444) the total now, garbage not yet collected included (now.mem was refreshed by WindowNow)
     local opt = OptionsKB()
-    print(string.format("  memory now: My_Aura_Bars %s + options part %s = %s (garbage included; /mab perf mem for the live size)",
+    print(string.format("  memory now: NairodCDM %s + options part %s = %s (garbage included; /ncdm perf mem for the live size)",
         KB(now.mem), opt and KB(opt) or "not loaded", KB(now.mem and (now.mem + (opt or 0)))))
     print(string.format("  frames over 1 ms: %s, over 5 ms: %s",
         (now.over1 and win.over1) and tostring(now.over1 - win.over1) or "?",
@@ -1583,7 +1583,7 @@ local function PrintWindow(print, now)
             a.own / frames, a.n, a.max, a.over > 0 and string.format(", %d calls over 0.5 ms", a.over) or ""))
     end
     if #idle > 0 then print("    not called: " .. table.concat(idle, ", ")) end
-    -- (T-444) /mab perf start alloc: KB allocated per area (own), top 8
+    -- (T-444) /ncdm perf start alloc: KB allocated per area (own), top 8
     if T.alloc then
         local al = {}
         for _, a in ipairs(list) do
@@ -1743,7 +1743,7 @@ local function PrintWindow(print, now)
     elseif T.detail and T.profOn then
         print("  game profiler per frame: no plain LastTime read in the window")
     elseif not T.detail then
-        print("  game profiler per frame, its histogram, the worst frames and the cooldown feed counts (P2/P3): not in this window (/mab perf start detail)")
+        print("  game profiler per frame, its histogram, the worst frames and the cooldown feed counts (P2/P3): not in this window (/ncdm perf start detail)")
     end
     -- (T-444) the session peak: the game has no reset for it, so it is only compared with its value at the start
     local peak1 = PMetric("PeakTime")
@@ -1914,7 +1914,7 @@ function NS.Perf()
                 print(string.format("    container buttons, first run: %d styled, %d skipped", styled, skipped))
             end
         else
-            print("  " .. p[1] .. ": failed (see /mab debug)")
+            print("  " .. p[1] .. ": failed (see /ncdm debug)")
         end
     end
 
@@ -1948,12 +1948,12 @@ function NS.Perf()
     PrintWindow(print, winNow)
 end
 
--- (T-505) /mab debug's module blocks (Doom Winds, souls, salvo, points, cooldown answers, items, clocks, Dominion)
+-- (T-505) /ncdm debug's module blocks (Doom Winds, souls, salvo, points, cooldown answers, items, clocks, Dominion)
 -- were moved to Core.lua's NS.Debug; since T-534 their printers are in Debug/Report.lua (this part) and Core's NS.Debug
 -- is a stub that calls P.Report.Run, or prints one short line when this part is not loaded (in combat).
 -- Report.lua calls P.ColdLines (below, the container cost lines).
 
--- (T-488) /mab perf load: the load timeline Core.lua recorded (NS.LoadTimeline) and the rebuild log
+-- (T-488) /ncdm perf load: the load timeline Core.lua recorded (NS.LoadTimeline) and the rebuild log
 -- (Render/Bars.lua, D.rlog). Reads plain numbers only; nothing is measured here.
 function NS.PerfLoad()
     local print = NS.Print
@@ -2000,7 +2000,7 @@ function NS.PerfLoad()
     end
     -- (T-499) the addon's memory, read now (never during the load: the read walks every addon); garbage included
     local kbNow = AddonKB()
-    print(string.format("addon memory: %s (read now, garbage included; /mab perf mem collects first and shows the live size)", KB(kbNow)))
+    print(string.format("addon memory: %s (read now, garbage included; /ncdm perf mem collects first and shows the live size)", KB(kbNow)))
     -- the slowest ticks the frame script saw and the marks in them. (T-492) LastTime read in an OnUpdate covers
     -- that frame's events before the script (build I login: the PEW marks share the first OnUpdate's GetTime and
     -- its LastTime held the PEW rebuild), so a tick's marks are the ones with that OnUpdate's GetTime
@@ -2080,7 +2080,7 @@ end
 -- key (inclusive: a nested area counts in both). Every pending NS.wakes callback is timed too. Core's window
 -- frame calls LoadAttribSample once per OnUpdate: the keys that grew since the last sample (top 4, over 0.3 ms)
 -- and the staged slices' counters (Container/Stage.lua K.stage) become that frame's line. Stop puts every original
--- back that is still ours (a wrapper left in place, e.g. under /mab perf start's own, only passes through).
+-- back that is still ours (a wrapper left in place, e.g. under /ncdm perf start's own, only passes through).
 ----------------------------------------------------------------------------
 local LOAD_EXTRA = {
     { "Display.Rebuild", function() return NS.Display end, "Rebuild" },
@@ -2163,10 +2163,10 @@ end
 function P.LoadFrameLines(print, LT)
     if not (LT and LT.fn and LT.fn > 0 and LT.fWall) then return end
     print("load frames (per OnUpdate of the window: the profiler's LastTime for that frame; wall ms and GetTime since the OnUpdate before; ours = timed areas that grew since then, ms, inclusive):")
-    -- (T-505) the attribution runs only on a load that /mab perf load trace asked for
+    -- (T-505) the attribution runs only on a load that /ncdm perf load trace asked for
     local traced = false
     for k = 1, LT.fn do if LT.fTop[k] then traced = true break end end
-    if not traced then print("  (ours = - on every frame: this load was not traced. /mab perf load trace, then /reload, records it once.)") end
+    if not traced then print("  (ours = - on every frame: this load was not traced. /ncdm perf load trace, then /reload, records it once.)") end
     local shown = 0
     for k = 1, LT.fn do
         local last, top = LT.fLast[k], LT.fTop[k]
@@ -2180,5 +2180,5 @@ function P.LoadFrameLines(print, LT)
         end
     end
 end
--- (T-505) a mark only when the part loads inside the load window (/mab perf load trace); no-op otherwise
+-- (T-505) a mark only when the part loads inside the load window (/ncdm perf load trace); no-op otherwise
 if NS.LoadMark then NS.LoadMark("diagnostics part loaded (Probe.lua)") end

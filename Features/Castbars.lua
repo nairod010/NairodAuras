@@ -250,7 +250,7 @@ local function BuildCastObj(o, parent, name, real)
 end
 
 local function BuildCast()
-    BuildCastObj(C, UIParent, "MyAuraBars_CastBar", true)
+    BuildCastObj(C, UIParent, "NairodCDM_CastBar", true)
 end
 
 local function Mark(o, list, i, layer)
@@ -672,7 +672,7 @@ local function OnUpdate()
     if C.fillGame then castWake:At(nextWork) end
 end
 
--- (T-401) the driver's script and the wake look the tick up in CB, so /mab perf start can time it
+-- (T-401) the driver's script and the wake look the tick up in CB, so /ncdm perf start can time it
 CB.CastTick = OnUpdate
 local function CastDriver(f, dt) return CB.CastTick(f, dt) end
 
@@ -896,7 +896,7 @@ local function BuildGCDObj(o, parent, name, real)
 end
 
 local function BuildGCD()
-    BuildGCDObj(G, UIParent, "MyAuraBars_GCDBar", true)
+    BuildGCDObj(G, UIParent, "NairodCDM_GCDBar", true)
 end
 
 -- Lays the GCD bar object o out from s (castbars.gcd). real: also sets the frame strata (the
@@ -940,11 +940,11 @@ function CB.LayoutGCD()
     CB.UpdateGCD()
 end
 
--- T-390: how many times the game was asked for the GCD (a plain counter; /mab perf start window)
+-- T-390: how many times the game was asked for the GCD (a plain counter; /ncdm perf start window)
 CB.gcdReads = 0
 
 -- (T-465 K2) why each read happened, and whether the answer's times were plain: plain counters, printed by
--- /mab perf (Debug/Probe.lua, the window's difference).
+-- /ncdm perf (Debug/Probe.lua, the window's difference).
 --   idle         StartGCD, no GCD known (or one with no plain times to compare)
 --   window       StartGCD, a known plain GCD within GCD_SKIP of its end or past it
 --   secretStart  StartGCD, a GCD with secret times and the poll interval passed
@@ -976,7 +976,7 @@ local GCD_POLL = 0.1
 -- (T-429) No always-on OnUpdate on the GCD anchor. With plain times a NS.NewWake fires at the GCD's end
 -- (G.start + G.dur: plain numbers only; the game's timer moves the fill meanwhile); with secret times it
 -- fires every GCD_POLL (GetTime + a constant) to look for the end. The wake calls CB.GCDTick through the
--- table (timed by /mab perf). Only when the game refuses the plain timer (G.fillGame false) the per-frame
+-- table (timed by /ncdm perf). Only when the game refuses the plain timer (G.fillGame false) the per-frame
 -- GCDDriver script stays, to move the fill by hand, for that GCD.
 local function GCDDriver() return CB.GCDTick() end
 local gcdWake = NS.NewWake("castbars gcd", function() CB.GCDTick() end)
@@ -1057,7 +1057,7 @@ local function GCDTick()
         ArmGCD()        -- T-429: secret times: look again in GCD_POLL
     end
 end
--- (T-401) as CastDriver: the wake and the fallback script look the tick up in CB, so /mab perf start can time it
+-- (T-401) as CastDriver: the wake and the fallback script look the tick up in CB, so /ncdm perf start can time it
 CB.GCDTick = GCDTick
 
 local function GCDWanted()
@@ -1341,7 +1341,7 @@ function CB.ApplyPositions()
     if NS.Display and NS.Display.built then NS.Display.PlaceGroups() end
 end
 
-CB.layouts, CB.layoutSkips, CB.layoutLater = 0, 0, false   -- (T-503, T-506) plain fields for /mab perf load
+CB.layouts, CB.layoutSkips, CB.layoutLater = 0, 0, false   -- (T-503, T-506) plain fields for /ncdm perf load
 
 function CB.Layout()
     if not NS.db then return end
@@ -1419,7 +1419,7 @@ local function LayoutLater(fn)
     return true
 end
 
--- (T-429) the handler is CB.OnEvent, looked up at each event, so /mab perf can time it (Debug/Probe.lua)
+-- (T-429) the handler is CB.OnEvent, looked up at each event, so /ncdm perf can time it (Debug/Probe.lua)
 function CB.OnEvent(_, event, unit, castGUID, spellID)
     local e = event
     -- (T-449) the most frequent events first (SPELL_UPDATE_COOLDOWN, SUCCEEDED); the branches are
@@ -1530,7 +1530,7 @@ function CB.Init()
     Register("res:cast", "cast", "Cast bar", function() BuildCast(); return C.anchor end)
     Register("res:gcd", "gcd", "GCD bar", function() BuildGCD(); return G.anchor end)
     -- (T-503) the first layout, a frame later. At a login / reload the PLAYER_ENTERING_WORLD handler lays out
-    -- before this timer fires (same tick as the build, 4.4 ms in build M's /mab perf load): then this one has
+    -- before this timer fires (same tick as the build, 4.4 ms in build M's /ncdm perf load): then this one has
     -- nothing left to do, and any layout since Init (a profile change, a setting) makes it redundant too.
     local atInit = CB.layouts
     C_Timer.After(0, function()

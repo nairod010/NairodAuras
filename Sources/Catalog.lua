@@ -729,7 +729,7 @@ function C.DebuffOf(entry)
     return { ids = ids, cooldown = real ~= false }
 end
 
--- (T-534) /mab debug's DescribeFlags (the plain flags of a Cooldown Manager entry) moved to Debug/Report.lua.
+-- (T-534) /ncdm debug's DescribeFlags (the plain flags of a Cooldown Manager entry) moved to Debug/Report.lua.
 
 ----------------------------------------------------------------------------
 -- Fuzzy finder: the query's letters in order, anywhere in the name ("swp"

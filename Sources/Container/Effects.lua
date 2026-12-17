@@ -143,14 +143,14 @@ end
 -- keeps running while the game locks the aura button in combat.
 -- The dash length is the texture's duty cycle: Media/ants/dashNN.tga is a
 -- 64 px repeat with NN/16 of it lit. Optional dark track under the dashes.
-local ANTS = "Interface\\AddOns\\My_Aura_Bars\\Media\\ants\\dash%02d.tga"
+local ANTS = "Interface\\AddOns\\" .. NS.ADDON .. "\\Media\\ants\\dash%02d.tga"   -- built once at load, from the addon's folder name
 local SIDES = { "top", "right", "bottom", "left" }
 
--- strips and their scrolling come from Ants.xml (MyAuraBarsAntsTemplate)
+-- strips and their scrolling come from Ants.xml (NairodCDMAntsTemplate)
 local CAP = { top = "Top", right = "Right", bottom = "Bottom", left = "Left" }
 
 local function NewAnts(parent)
-    local f = CreateFrame("Frame", nil, parent, "MyAuraBarsAntsTemplate")
+    local f = CreateFrame("Frame", nil, parent, "NairodCDMAntsTemplate")
     f:SetAllPoints(parent)
     local a = { frame = f, track = {}, edge = {}, slides = {}, ag = f.Scroll }
     for i, side in ipairs(SIDES) do

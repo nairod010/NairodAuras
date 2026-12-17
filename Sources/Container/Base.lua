@@ -17,7 +17,7 @@ K.parts = setmetatable({}, { __mode = "k" })   -- aura button -> our widgets
 K.cfgOf = {}                               -- aura group key -> the bar config it shows
 K.pending = false
 
--- (T-490 S0.3) What the template's containers cost to make and fill, for /mab perf load: per kind of container
+-- (T-490 S0.3) What the template's containers cost to make and fill, for /ncdm perf load: per kind of container
 -- ("player", "target" bar boxes, "clone" measuring boxes, "overlay" boxes, "gate" swap-gate boxes) and phase
 -- ("create" the container, "add" an AddAuraGroup / AddAuraSlot of a new group, "set" the Set* calls that point an
 -- existing group at a bar again): count, ms (debugprofilestop), KB of the Lua heap (collectgarbage("count"), all
@@ -46,7 +46,7 @@ end
 -- One shared row (T-98): an icon group's own icons, buffs and debuffs stand in
 -- ONE row. See "One shared row" below.
 K.rows = {}         -- gid -> plan of a group laid out as one row (absent: one row per kind)
-K.rowInfo = {}      -- gid -> the /mab debug line of the last decision
+K.rowInfo = {}      -- gid -> the /ncdm debug line of the last decision
 K.rowFrames = {}    -- gid -> { helper = frame, clone = { unit = measuring box } }
 K.rowFailed = {}    -- gid -> why the game refused (the group keeps one row per kind)
 K.lastLists = nil   -- the lists of the last K.Apply (to plan again after a style change)
@@ -219,7 +219,7 @@ function K.Box(gid, unit)
     local box = K.boxes[gid][unit]
     if box then return box end
     local t0, kb0 = dps(), heapKB("count")      -- (T-490 S0.3)
-    local ok, f = pcall(CreateFrame, "AuraContainer", "MyAuraBars_" .. gid .. "_" .. unit .. "_Auras",
+    local ok, f = pcall(CreateFrame, "AuraContainer", "NairodCDM_" .. gid .. "_" .. unit .. "_Auras",
         NS.Display.Group(gid).anchor, "CustomAuraContainerTemplate")
     ColdNote(unit, "create", t0, kb0)
     if not ok or not f or type(f.AddAuraGroup) ~= "function" then

@@ -38,7 +38,7 @@
 -- application bar, so it also works while the aura is secret), ticked by default for MAGE:1.
 -- Maximum: only C_Spell.GetSpellMaxCumulativeAuraApplications (through
 -- NS.MaxStacks), never GetSpellMaxApplications (it ignores talents).
--- (T-507) In the setup part (#@module Setup: My_Aura_Bars_Setup, LoadOnDemand): the guide, the options' resource
+-- (T-507) In the setup part (#@module Setup: NairodCDM_Setup, LoadOnDemand): the guide, the options' resource
 -- list and the quiet build ask Choices only after NS.EnsureSetup. The hand-set maxima the bars use at any time are
 -- the core's (Core/Data.lua NS.HAND_RULES / NS.HandMax).
 local ADDON, NS = ...
@@ -422,7 +422,7 @@ function R.Choices()
             color = { c[1], c[2], c[3] }, core = IsCore("dominion"),
             max = 5, on = s.dominion.enabled == true and R.SpecOn("dominion") }
     end
-    -- auras: an error here costs the auras, not the powers, and shows in /mab debug
+    -- auras: an error here costs the auras, not the powers, and shows in /ncdm debug
     local ok, err = pcall(AuraEntries, AURAS[key], list)
     if not ok and NS.Error then NS.Error("Resources.Choices", err) end
     -- charge spells (one segment per charge)

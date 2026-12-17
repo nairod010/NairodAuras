@@ -1,4 +1,4 @@
--- Report: /mab debug and the /mab perf container counts, the report printers (T-534).
+-- Report: /ncdm debug and the /ncdm perf container counts, the report printers (T-534).
 -- Owner: Tracker (Debug/). Load: part Diag, after Debug\Probe.lua.
 -- Must not: change any state (read only), compare, index or join a secret value, load in combat.
 -- They used to sit in the core files next to the code they describe (Container, Cooldowns, Catalog, Items, Resources,
@@ -20,7 +20,7 @@ local Rep = {}
 P.Report = Rep
 
 ----------------------------------------------------------------------------
--- Containers (Sources/Container/*.lua): the /mab debug lines, the /mab perf counts
+-- Containers (Sources/Container/*.lua): the /ncdm debug lines, the /ncdm perf counts
 ----------------------------------------------------------------------------
 
 local function ContainerRows(K)
@@ -41,7 +41,7 @@ local function ContainerRows(K)
     return out
 end
 
--- /mab debug lines
+-- /ncdm debug lines
 local function ContainerDescribe()
     local K = NS.Containers
     local dbg = K.dbg
@@ -243,7 +243,7 @@ end
 -- Cooldowns (Sources/Cooldowns.lua) and the Cooldown Manager entry flags (Sources/Catalog.lua)
 ----------------------------------------------------------------------------
 
--- /mab debug: one plain line that tells apart how the game swaps the icon (an
+-- /ncdm debug: one plain line that tells apart how the game swaps the icon (an
 -- override spell the game reports by default / only when known, or only the
 -- icon changing). Secret values print as "secret", nothing is compared.
 local function Plain(v)
@@ -294,7 +294,7 @@ local function DescribeSwap(bar)
     return ok and text or ("swap: error " .. tostring(text))
 end
 
--- /mab debug: the plain flags the game gives a Cooldown Manager entry, so we can
+-- /ncdm debug: the plain flags the game gives a Cooldown Manager entry, so we can
 -- see whether hasAura can be trusted. Out of combat only; secret values print
 -- as "secret"; nothing is compared.
 local function DescribeFlags(cooldownID)
@@ -315,7 +315,7 @@ local function DescribeFlags(cooldownID)
         tostring(n), spell and tostring(C.IsHarmful(spell)) or "?", spell and tostring(C.IsSummon(spell)) or "?")
 end
 
--- (T-447) /mab debug: which answers about a running cooldown are plain in combat. Run only when the
+-- (T-447) /ncdm debug: which answers about a running cooldown are plain in combat. Run only when the
 -- command is typed (nothing per frame or per event). For up to 6 running cooldown bars (all bars if
 -- none runs) one line each: the cooldown table's isActive / isOnGCD / startTime / duration, the
 -- duration object's IsZero / HasSecretValues / GetRemainingDuration, and whether GetSpellCharges
@@ -396,7 +396,7 @@ local function ProbeLine(bar, id)
 end
 
 -- (T-548) the fight recorder (Sources/Cooldowns.lua Rec, Render/Bars.lua bindN / modeChg / pathChg): what each cooldown
--- bar was fed in the last fight, with no /mab debug typed during it. Plain counts, our own pass names, GetTime and
+-- bar was fed in the last fight, with no /ncdm debug typed during it. Plain counts, our own pass names, GetTime and
 -- plain spell ids only: nothing secret is read, so the same lines print in or out of combat.
 local REC_PASSES = { "forced", "ids", "uncertain", "charges", "override", "follow", "sweep", "safety", "refeed" }
 local function FightLines(print, C)
@@ -487,7 +487,7 @@ end
 -- Items (Sources/Items.lua)
 ----------------------------------------------------------------------------
 
--- (T-480) /mab debug: for each shown item the action slot found for it and that slot's modRate (a secret prints as
+-- (T-480) /ncdm debug: for each shown item the action slot found for it and that slot's modRate (a secret prints as
 -- the word "secret"; nothing is compared). Run only when the command is typed.
 local function ItemLines(print)
     local I = NS.Items
@@ -521,7 +521,7 @@ end
 -- Resources (Features/Resources.lua): class points, Soul Fragments, Arcane Salvo. The state comes from R.DebugView().
 ----------------------------------------------------------------------------
 
--- /mab debug: what the per-point colours stand on (T-210); lines go to print
+-- /ncdm debug: what the per-point colours stand on (T-210); lines go to print
 local function PointsDebug(print)
     local R = NS.Resources
     local V = R.DebugView()
@@ -553,7 +553,7 @@ local function PointsDebug(print)
         nr, slots, ch == nil and "no API" or tostring(ch), buff))
 end
 
--- /mab debug (Probe.lua), only while the bar is on
+-- /ncdm debug (Probe.lua), only while the bar is on
 local function SoulsDebug(P_)
     local R = NS.Resources
     local V = R.DebugView().souls
@@ -583,7 +583,7 @@ local function SoulsDebug(P_)
         D.shown, D.sure and "sure" or "not sure (last value)", S.value[S.meta], S.max[S.meta]))
 end
 
--- /mab debug (Probe.lua): the slot, the cached maximum, and whether the game answers it now
+-- /ncdm debug (Probe.lua): the slot, the cached maximum, and whether the game answers it now
 local function SalvoDebug(P_)
     local R = NS.Resources
     if not R.HasSalvo() then return end
@@ -704,10 +704,10 @@ local function ClockLines(print)
 end
 
 ----------------------------------------------------------------------------
--- /mab debug (Core.lua keeps a short stub that calls this once the part is loaded)
+-- /ncdm debug (Core.lua keeps a short stub that calls this once the part is loaded)
 ----------------------------------------------------------------------------
 
--- the module blocks of /mab debug, in the old order: each module's own lines function (a module that is off or has
+-- the module blocks of /ncdm debug, in the old order: each module's own lines function (a module that is off or has
 -- none is skipped; an error is logged). Doom Winds: rule, state, stacks, procs, last signals; Soul Fragments: both
 -- counters and maxima (plain or secret); Arcane Salvo slot (T-252); class points colours (T-210); cooldown answers
 -- (T-447); the containers' cost (T-490); item slots and rates (T-480); bar clocks (T-475); Dominion of Argus: ranks,
@@ -736,7 +736,7 @@ function Rep.DebugBlocks()
     end
 end
 
--- the first part of /mab debug: the viewer, the catalog, the target and every bar
+-- the first part of /ncdm debug: the viewer, the catalog, the target and every bar
 function Rep.Debug()
     local Pr = NS.Print
     local v = _G[NS.Mirror.VIEWER]
@@ -789,7 +789,7 @@ function Rep.Debug()
     end
 end
 
--- one line for /mab debug: the welcome guide's counters (NS.GuideView() gives the core's table, read only)
+-- one line for /ncdm debug: the welcome guide's counters (NS.GuideView() gives the core's table, read only)
 local function GuideDebugLine()
     local guide = NS.GuideView()
     return ("welcome guide: %s | world ready: %s | prompt shown by itself: %d (showing now: %s), guide opened by itself: %d, came back after the game closed it: %d, failed: %d | last blocked by: %s | last closed: %s"):format(
@@ -800,10 +800,10 @@ local function GuideDebugLine()
         guide.blocked or "nothing", guide.closed or "not closed yet")
 end
 
--- (T-580) the first line of /mab debug: the running build (a packed test build says <version>-<git short SHA>, see
+-- (T-580) the first line of /ncdm debug: the running build (a packed test build says <version>-<git short SHA>, see
 -- build.ps1) and any part whose packed version differs (a part folder left over from another build). .toc metadata
 -- reads only (plain strings, never secret); a part that isn't installed (one-folder dev load) is skipped.
-local PART_ADDONS = { "My_Aura_Bars_Options", "My_Aura_Bars_Setup", "My_Aura_Bars_Diag" }
+local PART_ADDONS = { "NairodCDM_Options", "NairodCDM_Setup", "NairodCDM_Diag" }
 local function AddonVersion(name)
     local A = C_AddOns
     if not (A and A.GetAddOnMetadata) then return nil end
@@ -823,7 +823,7 @@ local function VersionLine()
     return "version: " .. core .. " | parts with another version: " .. table.concat(other, ", ")
 end
 
--- the whole of /mab debug: the version, the first part, the guide line, the settings line, the errors, then the
+-- the whole of /ncdm debug: the version, the first part, the guide line, the settings line, the errors, then the
 -- module blocks
 function Rep.Run()
     NS.Print(VersionLine())
@@ -840,7 +840,7 @@ function Rep.Run()
 end
 
 ----------------------------------------------------------------------------
--- /mab debug cd (T-553): a short readout of the running cooldown bars, small enough to paste
+-- /ncdm debug cd (T-553): a short readout of the running cooldown bars, small enough to paste
 ----------------------------------------------------------------------------
 
 -- two probe Cooldown widgets per bar, made once (kept: a diagnostics part has no reason to free them): one with our
