@@ -29,6 +29,9 @@ Render\Ants.xml
 Sources\Container\Base.lua
 Sources\Container\Effects.lua
 Sources\Container\Buttons.lua
+Sources\Container\Rows.lua
+Sources\Container\Stage.lua
+Sources\Container\Apply.lua
 Sources\Container.lua
 Sources\Cooldowns.lua
 Sources\Totems.lua
