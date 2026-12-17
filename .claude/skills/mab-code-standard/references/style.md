@@ -39,7 +39,7 @@ Owner by folder (Lead decision, T-571): Core/ = Responsive Rita; Sources/, Featu
 Render/, UI/, Media/ = Stylist. A new file has the header from its first commit. An existing file gets it when its owner
 next changes the file.
 - Check: `rg --files-without-match '^-- Owner: ' -g '*.lua'` lists the files still without it.
-- Baseline: 0 of 67 without the template (every file has the header). Stays 0: a new file starts with it.
+- Baseline: 0 of 68 without the template (every file has the header). Stays 0: a new file starts with it.
 
 **C5 Comments say why.** A comment explains a decision, a trap or a game rule, not what the next line plainly does.
 A non-obvious decision or fix carries its task tag `(T-NNN)` and, where one exists, the memory key. No chat in
@@ -53,7 +53,7 @@ comments (no "as asked", no names, no dates except in a decision record).
 
 **C7 Line length: no new line over 160 characters;** 120 is the aim.
 - Check: `rg --crlf -n '^.{161,}$' -g '*.lua'` on the changed files (compare with the count before).
-- Baseline: 68 lines over 160, 797 over 120 (93 of them in the C4 file headers; T-608).
+- Baseline: 68 lines over 160, 800 over 120 (93 of them in the C4 file headers, 3 from the T-618 split; T-619).
 
 **C8 No reused names in a long function** (lessons.lead.review-shadowed-locals). Before a new local in a function
 over ~100 lines, grep the function for the name.
