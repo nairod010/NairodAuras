@@ -4,7 +4,7 @@
 -- The tables the guide's build and its window share (NS.Setup = G: G.CARDS, G.state, Red, SetBuilding,
 -- CooldownWindowShown, HasAuras), and the "Set up this spec?" watch (T-75, T-163) with its event frame.
 -- The build steps themselves (the lists, the resource rows, the cast bar, the quiet build of a new spec, T-308) are Core/Setup.lua, in the
--- setup part (the .toc's #@module Setup: My_Aura_Bars_Setup, LoadOnDemand), loaded out of combat only by
+-- setup part (the .toc's #@module Setup: NairodCDM_Setup, LoadOnDemand), loaded out of combat only by
 -- NS.EnsureSetup (Core.lua) before the first one runs. UI/Welcome.lua (the window, the steps, the prompt and the
 -- toast frames) keeps using the same tables: NS.Setup.state, the same functions under the same names.
 --

@@ -4,7 +4,7 @@
 -- Must not: make frames, or import in combat (refused); its saved writes are allowed: the Setup part is core-owned (arch.ownership).
 --
 -- How settings are layered:
---   account  (MyAuraBarsDB)  window scale and font, unlock settings;
+--   account  (NairodCDMDB)   window scale and font, unlock settings;
 --                            the named profiles; which profile each character uses
 --   profile  (NS.db)         the looks every group shares (text layout, glow and
 --                            pandemic looks), Blizzard bar hiding, the groups,
@@ -21,14 +21,16 @@
 --            it is kept as a saved style (NS.Styles.Save) and may become the default for new groups.
 -- Spec and class exports may carry the shared looks too (looks = {...}).
 -- Encoding: Blizzard's own (CBOR, deflated, Base64 via C_EncodingUtil),
--- behind a "!MAB:1!" prefix. Version 2 added looks and whole profiles; version 3 added styles.
+-- behind a "!NCDM:1!" prefix (T-632; "!MAB:1!" before the rename, still read).
+-- Version 2 added looks and whole profiles; version 3 added styles.
 -- spec / class / profile strings are still written as version 2 (their shape didn't change), so
 -- older addon versions read them; only a style string is version 3 (an older version says it
--- was made by a newer one). Version 1, 2 and 3 strings all import.
+-- was made by a newer one). Version 1, 2 and 3 strings all import. (T-632) Versions before 2.0.0 know only the old
+-- prefix, so they no longer read strings made now.
 --
 -- (T-339) Split from UI/Profiles.lua: this file fills NS.Profiles; UI/Profiles.lua adds P.Toggle.
 -- An import tells the options window through NS.Fire("profileChanged").
--- (T-507) In the setup part (#@module Setup: My_Aura_Bars_Setup, LoadOnDemand): only the options window exports
+-- (T-507) In the setup part (#@module Setup: NairodCDM_Setup, LoadOnDemand): only the options window exports
 -- and imports, and NS.EnsureOptions loads this part first. UI/Styles.lua reads P.LOOK_KEYS with its own copy as
 -- the fallback.
 local ADDON, NS = ...
@@ -36,7 +38,10 @@ local ADDON, NS = ...
 local P = {}
 NS.Profiles = P
 
-P.PREFIX = "!MAB:1!"
+P.PREFIX = "!NCDM:1!"
+P.OLD_PREFIX = "!MAB:1!"   -- (T-632) strings made before the rename: still read, never written
+local ADDON_TAG = "NairodCDM"
+local ADDON_TAGS = { NairodCDM = true, MyAuraBars = true }   -- read: the tag now and the one before the rename
 local VERSION = 3          -- the newest version read
 local DATA_V = 2           -- what spec / class / profile exports are written as
 local STYLE_V = 3          -- what a style export is written as
@@ -82,7 +87,7 @@ function P.BuildSpec(tag, withLooks)
     local groups, index = ExportGroups(tag)
     local bars = {}
     for _, cfg in ipairs(NS.BarList(tag)) do bars[#bars + 1] = ExportBar(cfg, index) end
-    return { addon = "MyAuraBars", v = DATA_V, kind = "spec", class = ClassID(),
+    return { addon = ADDON_TAG, v = DATA_V, kind = "spec", class = ClassID(),
         spec = SpecIndex(tag), specName = NS.SpecName(tag), groups = groups, bars = bars,
         looks = withLooks and Looks() or nil }
 end
@@ -110,7 +115,7 @@ function P.BuildClass(withLooks)
         end
         specs[#specs + 1] = { spec = SpecIndex(s.tag), specName = s.name, groups = groups, bars = bars }
     end
-    return { addon = "MyAuraBars", v = DATA_V, kind = "class", class = ClassID(), shared = shared, specs = specs,
+    return { addon = ADDON_TAG, v = DATA_V, kind = "class", class = ClassID(), shared = shared, specs = specs,
         looks = withLooks and Looks() or nil }
 end
 
@@ -122,12 +127,12 @@ function P.BuildProfile()
     local data, lost = NS.ProfileSnapshot()
     if type(data) ~= "table" then return nil, "the profile could not be read" end
     if type(lost) == "number" and lost > 0 then
-        local why = lost .. " spec list(s) of this profile could not be read; nothing was exported (/mab debug)"
+        local why = lost .. " spec list(s) of this profile could not be read; nothing was exported (/ncdm debug)"
         NS.Print(why)
         return nil, why
     end
     data.locked = nil
-    return { addon = "MyAuraBars", v = DATA_V, kind = "profile", name = NS.ProfileName(), data = data }
+    return { addon = ADDON_TAG, v = DATA_V, kind = "profile", name = NS.ProfileName(), data = data }
 end
 
 ----------------------------------------------------------------------------
@@ -275,7 +280,7 @@ function P.BuildStyle(name)
     end
     local clean = CleanStyle(style)
     if not clean then return nil, "The style couldn't be prepared." end
-    return { addon = "MyAuraBars", v = STYLE_V, kind = "style", style = clean }
+    return { addon = ADDON_TAG, v = STYLE_V, kind = "style", style = clean }
 end
 
 function P.Encode(payload)
@@ -292,16 +297,22 @@ end
 function P.Decode(text)
     text = (text or ""):gsub("%s", "")
     if text == "" then return nil, "empty" end
-    if text:sub(1, #P.PREFIX) ~= P.PREFIX then return nil, "This isn't a NairodCDM export string." end
+    -- (T-632) the prefix written now, or the one of strings made before the rename
+    local prefix = text:sub(1, #P.PREFIX) == P.PREFIX and P.PREFIX
+        or text:sub(1, #P.OLD_PREFIX) == P.OLD_PREFIX and P.OLD_PREFIX or nil
+    if not prefix then return nil, "This isn't a NairodCDM export string." end
     local U = C_EncodingUtil
     local method = Enum.CompressionMethod and Enum.CompressionMethod.Deflate
     local ok, t = pcall(function()
-        return U.DeserializeCBOR(U.DecompressString(U.DecodeBase64(text:sub(#P.PREFIX + 1)), method))
+        return U.DeserializeCBOR(U.DecompressString(U.DecodeBase64(text:sub(#prefix + 1)), method))
     end)
     if not ok or type(t) ~= "table" then return nil, "The string is damaged or incomplete: copy it again, all of it." end
-    if t.addon ~= "MyAuraBars" or type(t.v) ~= "number" or t.v > VERSION then
+    if not ADDON_TAGS[t.addon] or type(t.v) ~= "number" or t.v > VERSION then
         return nil, "It was made by a newer version of NairodCDM: update the addon."
     end
+    -- (T-632) a string made before the rename may hold "MAB <x>" media and "MyAuraBars<x>" frame names: the same
+    -- rename as the saved data's version 13 step (Core.lua NS.RenameOldNames; plain decoded strings only)
+    NS.RenameOldNames(t)
     if t.kind == "style" then
         -- (version 3 and up only; no class: a style works on every class)
         if t.v < 3 then return nil, "Unknown kind of export." end
@@ -309,7 +320,7 @@ function P.Decode(text)
         if not clean then
             return nil, "The string holds a style that can't be used: it is damaged, or not a style. Copy it again, all of it."
         end
-        return { addon = "MyAuraBars", v = t.v, kind = "style", style = clean }
+        return { addon = ADDON_TAG, v = t.v, kind = "style", style = clean }
     end
     if t.kind == "profile" then
         if type(t.data) ~= "table" then return nil, "The string is damaged." end

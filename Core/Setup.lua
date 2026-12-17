@@ -2,7 +2,7 @@
 -- the resource rows, the cast bar) and the quiet build of a new spec (T-308, G.QuietBuild).
 -- Owner: Responsive Rita (Core). Load: part Setup, after Features/ResourceChoices.lua.
 -- Must not: make frames, or build or apply a style in combat (those calls return in combat).
--- This file is in the setup part (the .toc's #@module Setup: My_Aura_Bars_Setup, LoadOnDemand), loaded out of combat only by
+-- This file is in the setup part (the .toc's #@module Setup: NairodCDM_Setup, LoadOnDemand), loaded out of combat only by
 -- NS.EnsureSetup (Core.lua: before the options part, a style's apply / undo and the watch's quiet build).
 -- The tables it shares with the window (NS.Setup = G: CARDS, state, Red, SetBuilding,
 -- CooldownWindowShown, HasAuras) and the "Set up this spec?" watch stay in the core: Core/SetupWatch.lua.

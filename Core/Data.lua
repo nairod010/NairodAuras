@@ -2,7 +2,7 @@
 -- Owner: Responsive Rita (Core). Load: core, after Core/Core.lua.
 -- Must not: touch Blizzard frames or call protected API; read talent or stack data in combat (those reads wait or keep the last answer).
 --
--- MyAuraBarsDB layout:
+-- NairodCDMDB layout:
 --   groups[gid]            = { name, pos, style }   (each group belongs to one spec)
 --   specs[tag]             = { bars = {...}, groupOrder = { gid, ... } }
 --                            tag = class * 10 + spec index, as a string
@@ -251,15 +251,21 @@ local function UnpackSpec(p, k)
         end
         kept[k] = { s = slot.s, n = slot.n, v = slot.v, at = "conflict" }
         ps[k] = nil
-        if NS.Print then NS.Print("spec " .. k .. ": bars made by an older version are kept; the packed list before them is set aside (/mab debug).") end
+        if NS.Print then NS.Print("spec " .. k .. ": bars made by an older version are kept; the packed list before them is set aside (/ncdm debug).") end
         return true
     end
-    local bars, why = NS.Unpack and NS.Unpack(slot.s)
+    -- (T-632) both answers kept: `NS.Unpack and NS.Unpack(...)` kept only the first, so the reason was always lost
+    local bars, why
+    if NS.Unpack then bars, why = NS.Unpack(slot.s) end
     if type(bars) ~= "table" then
         packState[slot] = "bad"
         NS.Error("unpack", "spec " .. k .. ": " .. tostring(why or "the packer is not loaded") .. " (the packed list is kept)")
         return false
     end
+    -- (T-632) a list packed before the rename (its profile's version then, slot.v, is below 13) takes the new
+    -- media and frame names as it is read, whenever that is (Core.lua NS.RenameOldNames; plain saved strings only)
+    local v = rawget(slot, "v")
+    if not (type(v) == "number" and v >= NS.NAMES_VERSION) and NS.RenameOldNames then NS.RenameOldNames(bars) end
     if type(spec) ~= "table" then
         spec = {}
         specs[k] = spec

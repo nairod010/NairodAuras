@@ -1,5 +1,5 @@
 -- Settings (T-357, plan T-354): the one place where saved settings are written for the options
--- part (arch.ownership: only the core writes MyAuraBarsDB).
+-- part (arch.ownership: only the core writes NairodCDMDB).
 -- Owner: Responsive Rita (Core). Load: core, after Core/Pack.lua.
 -- Must not: save a secret value (refused), copy a table on write, run the refresh in combat (it waits for PLAYER_REGEN_ENABLED).
 -- The part keeps reading the live tables (NS.StyleOf, NS.Group, NS.BarList(tag)[i], NS.db.resources..., NS.acct) and writes through:
@@ -214,7 +214,7 @@ function NS.FlushSettings()
     return true
 end
 
--- /mab debug (Core.lua NS.Debug)
+-- /ncdm debug (Core.lua NS.Debug)
 function NS.SettingsDebugLine()
     return ("settings: %d sets, %d flushes, %d set in combat, last flush %.2f ms%s"):format(stats.sets, stats.flushes,
         stats.combatSets, stats.lastMs, stats.deferred and " (a refresh waits for the end of combat)" or "")
