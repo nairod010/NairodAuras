@@ -244,7 +244,7 @@ local function GroupRows(f, kind)
         f:Row("Hidden ones give up their slot", Toggle(StyleGet("collapse"), StyleSet("collapse")), function() return Style().hideIdle end)
     end
     if kind == "icons" then
-        -- "Debuffs on me" by kind (g.selfDebuffs, Container.lua K.SetSelfDebuffs): the game's own
+        -- "Debuffs on me" by kind (g.selfDebuffs, Container/Base.lua K.SetSelfDebuffs): the game's own
         -- boss / dispellable / mine filters, so they also show in combat
         local function SelfOK() return OneGroup() and CurrentGroup() ~= nil end
         local function SelfGet() return NS.Containers and NS.Containers.GetSelfDebuffs(CurrentGroup()) end

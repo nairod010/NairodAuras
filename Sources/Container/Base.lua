@@ -2,7 +2,7 @@
 -- Owner: Tracker (Sources). Load: core, after Render\Ants.xml.
 -- Must not: call protected API in combat, compare or do arithmetic on a secret value, set up a container in combat.
 -- Split from Sources/Container.lua (T-594 plan, step 1): sections A and B. This file makes K and is the only place that
--- assigns NS.Containers; S holds what the other Sources/Container files share (Base, Effects, Buttons, Container.lua).
+-- assigns NS.Containers; S holds what the other Sources/Container files share (the other Sources/Container files).
 local ADDON, NS = ...
 
 local K = {}

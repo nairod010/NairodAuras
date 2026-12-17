@@ -64,7 +64,7 @@ local function Wanted(sys)
 end
 
 -- (T-490 S0.3) NS.ProbeTool.ColdLines(print): what the template's containers cost to make and to configure since login
--- or /reload (Sources/Container.lua's K.cold, plain numbers added when a container is built; nothing is measured here).
+-- or /reload (Sources/Container/Base.lua's K.cold, plain numbers added when a container is built; nothing is measured here).
 -- ms and KB are debugprofilestop and collectgarbage("count") deltas, so the KB is the Lua heap of ALL addons (a rough
 -- figure, a GC step inside a call shows as less). "cold" = a container made, or a new group / slot added; "warm" = an
 -- existing group pointed at a bar again. Called from /mab debug; /mab perf load can call the same function.
@@ -91,7 +91,7 @@ function P.ColdLines(print)
             K.btn.full or 0, K.btn.bare or 0, K.btn.late or 0, K.stage and K.stage.freshSkips or 0,
             CBr and CBr.layouts or 0, CBr and CBr.layoutSkips or 0))
     end
-    -- (T-493 L3) the group adds of rebuilds, queued and run in slices of about 12 ms (Sources/Container.lua K.stage)
+    -- (T-493 L3) the group adds of rebuilds, queued and run in slices of about 12 ms (Sources/Container/Stage.lua K.stage)
     local S = K.stage
     if type(S) == "table" then
         print(string.format("  staged group adds: %d queued, %d run in %d slices (worst slice %.1f ms, avg %.1f ms), %d added at once (combat or an earlier-order flush; worst %.1f ms), %d cancelled by a newer rebuild, %d failed, %d placements waited for a group, %d slices ended early by the cost estimate",
@@ -443,7 +443,7 @@ local AREAS = {
     { "gcd", "GCD bar tick", function() return NS.Castbars end, "GCDTick" },
     { "gcdstart", "Castbars.StartGCD", function() return NS.Castbars end, "StartGCD" },
     -- (T-409) the event and hook handlers that were not timed: each frame script / hook calls the table
-    -- entry at call time (Auras.lua, Container.lua, Mirror.lua), so swapping the entry times it
+    -- entry at call time (Auras.lua, Container/*.lua, Mirror.lua), so swapping the entry times it
     { "aev", "Auras events (UNIT_AURA, target)", function() return NS.Auras end, "OnEvent" },
     { "kev", "Containers events", function() return NS.Containers end, "OnEvent" },
     { "kovlev", "Containers overlay events", function() return NS.Containers end, "OnOverlayEvent" },
@@ -1485,7 +1485,7 @@ function NS.PerfMem()
     if T.on then print("  a perf window is open: this collect shows in its peak frame and worst frames.") end
 end
 
--- (T-423) /mab perf nocontainers: turns our aura containers off until /reload (Sources/Container.lua's
+-- (T-423) /mab perf nocontainers: turns our aura containers off until /reload (Sources/Container/Base.lua's
 -- P.PerfDisable in Debug/Report.lua (T-534), out of combat only), for an A/B with AddonPulse or the profiler line of /mab perf
 function NS.PerfNoContainers()
     if InCombatLockdown() then
@@ -2079,7 +2079,7 @@ end
 -- (rebuild, positions, timers' targets) are swapped for timed wrappers that only add up debugprofilestop ms per
 -- key (inclusive: a nested area counts in both). Every pending NS.wakes callback is timed too. Core's window
 -- frame calls LoadAttribSample once per OnUpdate: the keys that grew since the last sample (top 4, over 0.3 ms)
--- and the staged slices' counters (Container.lua K.stage) become that frame's line. Stop puts every original
+-- and the staged slices' counters (Container/Stage.lua K.stage) become that frame's line. Stop puts every original
 -- back that is still ours (a wrapper left in place, e.g. under /mab perf start's own, only passes through).
 ----------------------------------------------------------------------------
 local LOAD_EXTRA = {

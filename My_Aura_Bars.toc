@@ -32,7 +32,9 @@ Sources\Container\Buttons.lua
 Sources\Container\Rows.lua
 Sources\Container\Stage.lua
 Sources\Container\Apply.lua
-Sources\Container.lua
+Sources\Container\Overlays.lua
+Sources\Container\Gates.lua
+Sources\Container\PreCreate.lua
 Sources\Cooldowns.lua
 Sources\Totems.lua
 Sources\Items.lua

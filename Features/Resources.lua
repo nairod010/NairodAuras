@@ -641,7 +641,7 @@ end
 
 ----------------------------------------------------------------------------
 -- Buff colours (T-203): while one of the listed buffs is up, the bar takes its colour. The
--- aura container (Container.lua, kind "powertint") shows one of our own StatusBars per fill
+-- aura container (Container/Overlays.lua, kind "powertint") shows one of our own StatusBars per fill
 -- while the buff is up; here they are fed the base fill's own values. List order is the
 -- priority (the first buff wins, by frame level). Entries are made by R.Layout, out of combat
 -- the container configures them.
@@ -859,7 +859,7 @@ end
 -- so for each point the winner is worked out HERE, from plain numbers, for every interval of x,
 -- and handed to the game as a Step colour curve of x: the (secret) amount only ever goes into
 -- EvaluateUnpacked and the colour comes back into a bar. Priority: a buff rule that is up
--- (an aura-container slot, Container.lua "powertint") beats an always rule, which beats the
+-- (an aura-container slot, Container/Overlays.lua "powertint") beats an always rule, which beats the
 -- amount steps and the plain colour; lines stay on top.
 ----------------------------------------------------------------------------
 
@@ -2243,7 +2243,7 @@ local function RunQueuedLayout()
     R.Layout()
 end
 -- (T-506) in the first frames of a session (out of combat, not ADDON_LOADED) the layout waits for a LATER frame
--- than the build's tick (NS.LoadLater, Sources/Container.lua): a C_Timer.After(0) from the login events fires
+-- than the build's tick (NS.LoadLater, Sources/Container/Stage.lua): a C_Timer.After(0) from the login events fires
 -- in that same tick (2.6 ms). Until it ran the bars do not exist (R.Layout makes them), so nothing is unplaced.
 -- Asked again when the timer fires, so one armed inside ADDON_LOADED (R.Init) is deferred too.
 local function TimerLayout()

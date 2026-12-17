@@ -556,7 +556,7 @@ local function BuildAuraPage()
             function(v) SetSwipeField("showTime", (not v) and false or nil) end)
     end, function() return SwipeOn() and OnTarget() end)
     f:Note(function() return "The debuff's remaining time on the icon while it is up." end, 20)
-    -- opt-in: bs.pandemic = true (Container.lua plays the Pandemic tab's look); nil = off
+    -- opt-in: bs.pandemic = true (Container/Buttons.lua plays the Pandemic tab's look); nil = off
     -- T-261: icons only: the row and its note are hidden (the saved bs.pandemic stays) for a bar group
     local _, pandCell = f:Row("Show the refresh window (pandemic)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.pandemic == true end,

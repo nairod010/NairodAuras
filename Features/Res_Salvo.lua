@@ -21,7 +21,7 @@ local issecret = issecretvalue or function() return false end
 ----------------------------------------------------------------------------
 -- The Arcane Salvo bar (T-252), Arcane Mage: the stacks of the buff 1242974 as one smooth bar.
 -- Nothing is read in Lua: the stack count may be secret in combat. The aura container shows
--- ONE slot (Container.lua kind "salvo", the entry is made by BuildSalvo below) while the buff
+-- ONE slot (Container/Overlays.lua kind "salvo", the entry is made by BuildSalvo below) while the buff
 -- is up, with our own StatusBar in it that the game fills from the stacks (SetApplicationBar,
 -- window 0 .. max) and the count text (SetApplicationCount). So the bar behaves the same
 -- whether the aura is plain or secret: the game draws it, Lua never sees the number.
