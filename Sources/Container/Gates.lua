@@ -206,12 +206,25 @@ function K.StyleOverlays()
         return
     end
     K.ovlStyle = false
+    -- (T-635) only a refusal (the game's lock) is retried by the 10 s ticker; any other error is counted in
+    -- NS.Error (literal text), once per kind per pass, and not retried (it would fail the same way forever).
+    local reported = {}
     for _, box in ipairs(EachOverlayBox()) do
         for _, kind in ipairs(K.KINDS) do
             for i, e in ipairs(box.entries[kind] or {}) do
                 local key = OverlayKey(kind, box.unit, i)
                 local button, p = box.frames[kind][i], box.parts[key]
-                if button and p and not pcall(STYLE[kind], button, p, e) then K.ovlStyle = true end
+                if button and p then
+                    local ok, err = pcall(STYLE[kind], button, p, e)
+                    if not ok then
+                        if K.Refused(err) then
+                            K.ovlStyle = true
+                        elseif not reported[kind] then
+                            reported[kind] = true
+                            NS.Error("overlay style", err)
+                        end
+                    end
+                end
             end
         end
     end
