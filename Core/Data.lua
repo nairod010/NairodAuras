@@ -739,7 +739,8 @@ local maxEpoch, maxSeen = 1, setmetatable({}, { __mode = "k" })
 do
     local f = CreateFrame("Frame")
     for _, e in ipairs({ "PLAYER_TALENT_UPDATE", "ACTIVE_PLAYER_SPECIALIZATION_CHANGED", "TRAIT_CONFIG_UPDATED" }) do
-        pcall(f.RegisterEvent, f, e)
+        local ok, err = pcall(f.RegisterEvent, f, e)
+        if not ok then NS.Error("max stacks events", err) end
     end
     f:SetScript("OnEvent", function() maxEpoch = maxEpoch + 1 end)
 end
@@ -823,6 +824,7 @@ function NS.MaxStacks(cfg)
     if not (n and n > 0) and cfg.maxRule then
         local id = cfg.spellID or (cfg.spellIDs and cfg.spellIDs[1])
         local ok, h = pcall(NS.HandMax, id)      -- (T-507: in the core, was Resources.HandMax)
+        if not ok then NS.Error("max stacks hand rule", h) end
         if ok and type(h) == "number" and h > 0 then return math.max(1, math.min(20, math.floor(h))) end
     end
     if not (n and n > 0) then
@@ -1226,6 +1228,7 @@ end
 function NS.GiveDebuffSwipe(cfg, entry)
     if type(cfg) ~= "table" or rawget(cfg, "buffSwipe") ~= nil or not NS.Catalog then return false end
     local ok, d = pcall(NS.Catalog.DebuffOf, entry)
+    if not ok then NS.Error("debuff swipe lookup", d) end
     if not ok or type(d) ~= "table" or type(d.ids) ~= "table" or #d.ids == 0 then return false end
     cfg.buffSwipe = { ids = d.ids, unit = "target", grey = d.cooldown == false or nil, auto = true }
     return true

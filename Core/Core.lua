@@ -728,7 +728,8 @@ local function Prepare(p)
     -- of the spec played, so a bar it can't decide is left (debuffChecked unset) and looked at
     -- again by NS.ConvertDebuffBars(db) when that spec is played; the version moves on anyway.
     if (p.version or 0) < 10 and NS.ConvertDebuffBars and NS.Catalog then
-        pcall(NS.ConvertDebuffBars, p)
+        local okC, errC = pcall(NS.ConvertDebuffBars, p)
+        if not okC then NS.Error("migration v10 debuff swipes", errC) end
         p.version = 10
     end
     -- T-221 (version 11): the stack count, centred since T-219, moves 3 to the right (x -5 -> -2) to
@@ -1001,6 +1002,8 @@ local function SpecKeep()
         if okK then
             Add(key, "current")
             known = true
+        else
+            NS.Error("pack keep set spec key", key)
         end
     end
     local D = NS.Display
@@ -1081,6 +1084,7 @@ function NS.PackSpecLines()
     local now
     if type(NS.db) == "table" then
         local ok, rep = pcall(SpecReport, NS.db, false)
+        if not ok then NS.Error("pack spec dry run", rep) end
         now = ok and rep or ("the dry run failed: " .. tostring(rep))
     end
     return type(last) == "string" and last or "logout: none recorded yet", now or "a logout now: no profile loaded"
@@ -1291,7 +1295,10 @@ local function LoadStore()
     if not okS then PackError("login sweep", errS) end
     -- the spec the player is likely to log in on is read now, before the first build asks for it
     local last = NS.LastSpec and NS.LastSpec()
-    if last and NS.PeekSpec then pcall(NS.PeekSpec, last) end
+    if last and NS.PeekSpec then
+        local okP, errP = pcall(NS.PeekSpec, last)
+        if not okP then NS.Error("load last spec read", errP) end
+    end
     -- a profile with an aura is no longer "empty": a "closed" mark from when it
     -- was empty is forgotten (building and later removing everything makes the
     -- guide due again)
@@ -1624,7 +1631,10 @@ function NS.MaybeOpenWelcome()
         if ok then err = "the window did not show" end
         guide.blocked = "error"
         NS.Error("welcome", err)
-        if not offer then pcall(NS.GuideOpenFailed) end
+        if not offer then
+            local okF, errF = pcall(NS.GuideOpenFailed)
+            if not okF then NS.Error("welcome open failed", errF) end
+        end
     end
 end
 
@@ -1922,6 +1932,7 @@ local function ZoneNeedsRebuild()
     if not (D and D.built) or D.builtOk ~= true then return true end
     if D.builtSpec ~= NS.SpecKey() or D.builtDb ~= NS.db then return true end
     local ok, changed = pcall(D.LoadChanged)
+    if not ok then NS.Error("zone load check", changed) end
     return not ok or changed == true
 end
 
@@ -1992,6 +2003,7 @@ local function LoadBuildValid()
     if not media or media ~= D.builtMedia then return false, "media registered since the first build" end
     if NS.Talents then NS.Talents.cache = nil end   -- (a fresh scan: what a rebuild now would read)
     local ok, changed = pcall(D.LoadChanged)
+    if not ok then NS.Error("load build check", changed) end
     if not ok or changed == true then return false, "a talent flips a bar's load" end
     return true, "load inputs unchanged since the " .. tostring(D.builtWhy) .. " build"
 end
@@ -2157,6 +2169,7 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
     -- the spec played); marked bars are never looked at twice. Data only.
     if NS.ConvertDebuffBars and NS.db and (NS.db.version or 0) >= 10 and not InCombatLockdown() then
         local okC, done = pcall(NS.ConvertDebuffBars, NS.db)
+        if not okC then NS.Error("debuff swipe conversion", done) end
         -- the events below that rebuild anyway need no second one; a skipped zone-in rebuild runs after all
         if okC and (done or 0) > 0 then
             if zoneIn or keep then
