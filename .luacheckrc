@@ -11,11 +11,7 @@ globals = {
     "NairodCDMDB",
     "SLASH_NAIRODCDM1",
     "SLASH_NAIRODCDM2",
-    -- (T-627) the old names stay allowed only while the rename steps land; the final sweep removes these three
-    "MyAuraBarsDB",
-    "SLASH_MYAURABARS1",
-    "SLASH_MYAURABARS2",
-    SlashCmdList = { fields = { NAIRODCDM = { read_only = false }, MYAURABARS = { read_only = false } } },
+    SlashCmdList = { fields = { NAIRODCDM = { read_only = false } } },
 }
 
 -- the WoW API and Blizzard globals the code reads (never written)

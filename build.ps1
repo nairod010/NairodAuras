@@ -396,8 +396,7 @@ function Get-ToolEnv([string]$suffix) {
 }
 
 # globals written
-# (T-627) the three old names stay allowed only while the rename steps land; the final sweep removes them
-$allowedSet = @('NairodCDMDB', 'SLASH_NAIRODCDM1', 'SLASH_NAIRODCDM2', 'MyAuraBarsDB', 'SLASH_MYAURABARS1', 'SLASH_MYAURABARS2')
+$allowedSet = @('NairodCDMDB', 'SLASH_NAIRODCDM1', 'SLASH_NAIRODCDM2')
 $setNote = 'skipped (needs the Lua 5.1 luac)'
 if ($luac -and $luacNote -notlike 'skipped*') {
     $ErrorActionPreference = 'Continue'
@@ -980,6 +979,13 @@ if ($Install.Count -gt 0) {
         foreach ($f in $known) {
             if ($built -notcontains $f -and (Test-Path -LiteralPath (Join-Path $addons $f))) {
                 Write-Host "  note: ${gf} still has $f, which this build doesn't make" -ForegroundColor Yellow
+            }
+        }
+        # (T-627) the folders from before the rename to NairodCDM: never deleted here (rule install.targets), but
+        # if they are still there the old addon loads next to this one (two sets of bars, the old settings)
+        foreach ($f in @('My_Aura_Bars', 'My_Aura_Bars_Options', 'My_Aura_Bars_Diag', 'My_Aura_Bars_Setup')) {
+            if (Test-Path -LiteralPath (Join-Path $addons $f)) {
+                Write-Host "  WARNING: ${gf} still has $f (the addon before the rename): delete or disable it, or both versions run" -ForegroundColor Yellow
             }
         }
     }

@@ -4,7 +4,6 @@
         "Core/Core.lua|inject-field": 2,
         "Core/Core.lua|param-type-mismatch": 1,
         "Core/Data.lua|cast-local-type": 1,
-        "Core/Data.lua|unbalanced-assignments": 1,
         "Core/Data.lua|undefined-field": 1,
         "Core/Position.lua|need-check-nil": 1,
         "Core/SetupWatch.lua|undefined-field": 1,

@@ -530,7 +530,7 @@ function U.Reanchor(gid, relTo, point, relPoint)
         local FRAME_PREFIXES = { "NairodCDM", "MyAuraBars" }
         local RES_FRAMES = { PowerBar = "power", ClassResource = "class", CastBar = "cast", GCDBar = "gcd",
             ExtraManaBar = "mana", StaggerBar = "stagger", DoomWindsBar = "doomwinds", DominionBar = "dominion",
-            SoulsBar = "souls" }
+            SoulsBar = "souls", SalvoBar = "salvo" }
         for _, pre in ipairs(FRAME_PREFIXES) do
             local other = relTo:match("^" .. pre .. "_Group_(.+)$") or relTo:match("^" .. pre .. "Anchor_(.+)$")
             if other and NS.Group(other) then
