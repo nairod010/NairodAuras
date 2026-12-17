@@ -1,5 +1,5 @@
--- luacheck config for My Aura Bars (T-572; code standard rows S6, C1, C8, X2). Run by build.ps1 -Check when luacheck
--- is found. WoW runs Lua 5.1. The only globals we write are MyAuraBarsDB and the slash command; every other name
+-- luacheck config for NairodCDM (T-572; code standard rows S6, C1, C8, X2). Run by build.ps1 -Check when luacheck
+-- is found. WoW runs Lua 5.1. The only globals we write are NairodCDMDB and the slash command; every other name
 -- read from the global table is listed under read_globals (generated from `luac -l` GETGLOBAL on 2026-12-16, then
 -- trimmed to what the code reads). Keep this list and .luarc.json's "diagnostics.globals" in step.
 std = "lua51"
@@ -8,10 +8,14 @@ codes = true
 
 -- globals we may write (S6): the saved variables and the slash command
 globals = {
+    "NairodCDMDB",
+    "SLASH_NAIRODCDM1",
+    "SLASH_NAIRODCDM2",
+    -- (T-627) the old names stay allowed only while the rename steps land; the final sweep removes these three
     "MyAuraBarsDB",
     "SLASH_MYAURABARS1",
     "SLASH_MYAURABARS2",
-    SlashCmdList = { fields = { MYAURABARS = { read_only = false } } },
+    SlashCmdList = { fields = { NAIRODCDM = { read_only = false }, MYAURABARS = { read_only = false } } },
 }
 
 -- the WoW API and Blizzard globals the code reads (never written)

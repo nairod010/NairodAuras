@@ -1,14 +1,14 @@
 ## Interface: 120100, 120105, 120107, 120200
 ## Title: |cff4fc3f7Nairod|rCDM
-## Notes: Companion to Blizzard's Cooldown Manager (CDM): restyles its tracked bars into your own stacked bars and icons, plus totems, resource bars and castbars. Mirrors the CDM, doesn't replace it: keep the Cooldown Manager enabled. /mab
-## Version: 1.48.1
+## Notes: Companion to Blizzard's Cooldown Manager (CDM): restyles its tracked bars into your own stacked bars and icons, plus totems, resource bars and castbars. Mirrors the CDM, doesn't replace it: keep the Cooldown Manager enabled. /ncdm
+## Version: 2.0.0
 ## Category: NairodCDM
-## SavedVariables: MyAuraBarsDB
+## SavedVariables: NairodCDMDB
 ## OptionalDeps: LibSharedMedia-3.0, SharedMedia
 ## AllowAddOnTableAccess: 1
-## X-Module-Options: My_Aura_Bars_Options, LoadOnDemand
-## X-Module-Diag: My_Aura_Bars_Diag, LoadOnDemand
-## X-Module-Setup: My_Aura_Bars_Setup, LoadOnDemand, CoreOwned
+## X-Module-Options: NairodCDM_Options, LoadOnDemand
+## X-Module-Diag: NairodCDM_Diag, LoadOnDemand
+## X-Module-Setup: NairodCDM_Setup, LoadOnDemand, CoreOwned
 
 # Core
 Core\Core.lua
@@ -67,7 +67,7 @@ Features\ResourceChoices.lua
 Core\Setup.lua
 UI\LayoutsBuild.lua
 #@end
-# Diagnostics (/mab perf, debug, probe, docs): its own addon in a build (LoadOnDemand)
+# Diagnostics (/ncdm perf, debug, probe, docs): its own addon in a build (LoadOnDemand)
 #@module Diag
 Debug\Probe.lua
 Debug\Report.lua

@@ -1,4 +1,4 @@
-# My Aura Bars: pins today's style (code standard rows C1, C2; T-572). Git stores LF; on Windows core.autocrlf
+# NairodCDM: pins today's style (code standard rows C1, C2; T-572). Git stores LF; on Windows core.autocrlf
 # may check files out as CRLF, which git turns back into LF on commit. Never convert line endings by hand.
 root = true
 

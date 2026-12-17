@@ -25,6 +25,9 @@
         "--Install"
     ],
     "diagnostics.globals": [
+        "NairodCDMDB",
+        "SLASH_NAIRODCDM1",
+        "SLASH_NAIRODCDM2",
         "MyAuraBarsDB",
         "SLASH_MYAURABARS1",
         "SLASH_MYAURABARS2",

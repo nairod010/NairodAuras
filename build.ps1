@@ -1,11 +1,11 @@
 <#
-  Checks, splits and packs My_Aura_Bars (PowerShell 5.1 or later).
+  Checks, splits and packs NairodCDM (PowerShell 5.1 or later).
 
-  My_Aura_Bars.toc is the only file list. Parts that ship as their own addon
+  NairodCDM.toc is the only file list. Parts that ship as their own addon
   are marked in it with plain comments (the game ignores them, so the repo
   folder still loads everything as one addon):
 
-      ## X-Module-Options: My_Aura_Bars_Options, LoadOnDemand
+      ## X-Module-Options: NairodCDM_Options, LoadOnDemand
       #@module Options
       UI\UIKit.lua
       #@end
@@ -23,7 +23,7 @@
   Build name (T-580): a test build stamps "## Version: <version>-<git short SHA>" into
   the four packed .tocs (plus "-dirty" when a shipped file has uncommitted changes)
   and names the zip the same way, so two test zips never overwrite each other and a
-  pasted /mab debug names its build. -Release keeps the plain version in the .tocs
+  pasted /ncdm debug names its build. -Release keeps the plain version in the .tocs
   and the zip name, and stops when a shipped file has uncommitted changes. The
   repo's own .toc is never rewritten: ## Version there stays the one version.
   Every packed .toc also gets the root .toc's ## Category (the AddOns list's tree
@@ -38,8 +38,9 @@
   Where -Install finds the game (the folder that holds _retail_, _xptr_, ...),
   first match wins:
     1. -GameRoot "C:\Program Files (x86)\World of Warcraft"
-    2. the environment variable MAB_GAME_ROOT (set it once for a repo kept
-       outside the game, e.g. setx MAB_GAME_ROOT "C:\Program Files (x86)\World of Warcraft")
+    2. the environment variable NCDM_GAME_ROOT (set it once for a repo kept
+       outside the game, e.g. setx NCDM_GAME_ROOT "C:\Program Files (x86)\World of Warcraft");
+       the old name MAB_GAME_ROOT is still read when NCDM_GAME_ROOT is not set (T-627)
     3. this folder itself sitting in <game>\_name_\Interface\AddOns\ (the old way)
   None of them: -Install stops (exit 1) and copies nothing. There is no guessed
   default, so a worktree or a test run never writes into a live game by itself.
@@ -47,7 +48,7 @@
   this folder, a folder inside it or one holding it, and never deletes through
   a junction or symlink.
 
-  The addon's name (My_Aura_Bars) is the one .toc next to this script, so the
+  The addon's name (NairodCDM) is the one .toc next to this script, so the
   repo folder itself may have any name (a worktree, a clone elsewhere).
 
   The checks: every listed file exists; every .lua/.xml in the code folders is
@@ -58,19 +59,20 @@
   a settings-writes scan of the part files (writes to saved settings that do
   not go through NS.Set / NS.SetEach / NS.Edit, Core/Settings.lua; an error,
   file:line each, rules in the code below). A part declared with the flag
-  CoreOwned (## X-Module-Setup: My_Aura_Bars_Setup, LoadOnDemand, CoreOwned)
+  CoreOwned (## X-Module-Setup: NairodCDM_Setup, LoadOnDemand, CoreOwned)
   is the core's own logic loaded on demand and is not scanned (T-507).
   A part's NS tables are not listed by hand: they are read from the part's own
   files, every line that starts with "NS.<Name> =" (UIKit's NS.UI, Options'
   NS.Options, ...), so the list follows the .toc markers and can't go stale.
 
   Lint (T-572, after luac -p; details at "lint" below): a globals-written scan
-  (luac -l, only MyAuraBarsDB and SLASH_MYAURABARS1/2 may be set), luacheck
+  (luac -l, only NairodCDMDB and SLASH_NAIRODCDM1/2 may be set), luacheck
   (.luacheckrc) and LuaLS (.luarc.json, findings counted against
   .lint-baseline.json). Each tool that isn't found is skipped with a warning.
-  Where they are found, first match wins:
-    luacheck: MAB_LUACHECK (the full path of luacheck.exe), then PATH
-    LuaLS:    MAB_LUALS (the full path of lua-language-server.exe), then PATH,
+  Where they are found, first match wins (the old MAB_* names are read when
+  the NCDM_* one is not set, T-627):
+    luacheck: NCDM_LUACHECK (the full path of luacheck.exe), then PATH
+    LuaLS:    NCDM_LUALS (the full path of lua-language-server.exe), then PATH,
               then the newest VS Code extension sumneko.lua-*
     .\build.ps1 -Check -SkipLint            no luacheck / LuaLS (LuaLS takes about 20 s)
     .\build.ps1 -Check -UpdateLintBaseline  rewrite .lint-baseline.json from today's
@@ -362,9 +364,9 @@ if ($luac) {
 # (the same globals in both); the code standard skill, rows K1-K9.
 #   globals written: luac -l lists every SETGLOBAL; only the names in
 #     $allowedSet may be set (an error, file:line each). Runs whenever luac does.
-#   luacheck (MAB_LUACHECK, then PATH): syntax errors and globals (E*, W111,
+#   luacheck (NCDM_LUACHECK or the old MAB_LUACHECK, then PATH): syntax errors and globals (E*, W111,
 #     W112, W113, W121, W122) fail; any other code is a warning.
-#   LuaLS (MAB_LUALS, then PATH, then the newest VS Code sumneko.lua-*
+#   LuaLS (NCDM_LUALS or the old MAB_LUALS, then PATH, then the newest VS Code sumneko.lua-*
 #     extension) with Ketho's WoW API annotations: undefined-global and
 #     lowercase-global fail; every other code is counted per file and code
 #     against .lint-baseline.json. A count above its baseline fails; a count
@@ -384,9 +386,18 @@ function Get-NewestExt([string]$pattern) {
     return @(Get-ChildItem -LiteralPath $root -Directory -Filter $pattern -ErrorAction SilentlyContinue |
         Sort-Object { Get-DirVersion $_.Name } -Descending)
 }
+# (T-627) a tool path from the environment: NCDM_<suffix>, else the old MAB_<suffix>; returns (name, value) or ($null, $null)
+function Get-ToolEnv([string]$suffix) {
+    foreach ($envName in @("NCDM_$suffix", "MAB_$suffix")) {
+        $envValue = [Environment]::GetEnvironmentVariable($envName)
+        if ($envValue) { return @($envName, $envValue) }
+    }
+    return @($null, $null)
+}
 
 # globals written
-$allowedSet = @('MyAuraBarsDB', 'SLASH_MYAURABARS1', 'SLASH_MYAURABARS2')
+# (T-627) the three old names stay allowed only while the rename steps land; the final sweep removes them
+$allowedSet = @('NairodCDMDB', 'SLASH_NAIRODCDM1', 'SLASH_NAIRODCDM2', 'MyAuraBarsDB', 'SLASH_MYAURABARS1', 'SLASH_MYAURABARS2')
 $setNote = 'skipped (needs the Lua 5.1 luac)'
 if ($luac -and $luacNote -notlike 'skipped*') {
     $ErrorActionPreference = 'Continue'
@@ -408,9 +419,10 @@ if ($luac -and $luacNote -notlike 'skipped*') {
 $luacheckNote = 'skipped (-SkipLint)'
 if (-not $SkipLint) {
     $luacheck = $null
-    if ($env:MAB_LUACHECK) {
-        if (Test-Path -LiteralPath $env:MAB_LUACHECK -PathType Leaf) { $luacheck = $env:MAB_LUACHECK }
-        else { $warnings.Add("MAB_LUACHECK points to a missing file: $env:MAB_LUACHECK") }
+    $lcVar, $lcPath = Get-ToolEnv 'LUACHECK'
+    if ($lcPath) {
+        if (Test-Path -LiteralPath $lcPath -PathType Leaf) { $luacheck = $lcPath }
+        else { $warnings.Add("$lcVar points to a missing file: $lcPath") }
     }
     if (-not $luacheck) {
         $cmd = Get-Command 'luacheck' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -418,7 +430,7 @@ if (-not $SkipLint) {
     }
     if (-not $luacheck) {
         $luacheckNote = 'skipped (not found)'
-        $warnings.Add('luacheck skipped: not found (set MAB_LUACHECK to luacheck.exe, or put luacheck on PATH: luarocks install luacheck)')
+        $warnings.Add('luacheck skipped: not found (set NCDM_LUACHECK to luacheck.exe, or put luacheck on PATH: luarocks install luacheck)')
     } else {
         $ErrorActionPreference = 'Continue'
         Push-Location -LiteralPath $src
@@ -448,9 +460,10 @@ $lualsNote = 'skipped (-SkipLint)'
 $baselinePath = Join-Path $src '.lint-baseline.json'
 if (-not $SkipLint) {
     $luals = $null; $lualsFrom = ''
-    if ($env:MAB_LUALS) {
-        if (Test-Path -LiteralPath $env:MAB_LUALS -PathType Leaf) { $luals = $env:MAB_LUALS; $lualsFrom = 'MAB_LUALS' }
-        else { $warnings.Add("MAB_LUALS points to a missing file: $env:MAB_LUALS") }
+    $lsVar, $lsPath = Get-ToolEnv 'LUALS'
+    if ($lsPath) {
+        if (Test-Path -LiteralPath $lsPath -PathType Leaf) { $luals = $lsPath; $lualsFrom = $lsVar }
+        else { $warnings.Add("$lsVar points to a missing file: $lsPath") }
     }
     if (-not $luals) {
         $cmd = Get-Command 'lua-language-server' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -476,7 +489,7 @@ if (-not $SkipLint) {
     }
     if (-not $luals) {
         $lualsNote = 'skipped (not found)'
-        $warnings.Add('LuaLS skipped: not found (set MAB_LUALS to lua-language-server.exe, put it on PATH, or install the VS Code extension sumneko.lua)')
+        $warnings.Add('LuaLS skipped: not found (set NCDM_LUALS to lua-language-server.exe, put it on PATH, or install the VS Code extension sumneko.lua)')
     } elseif ($libs.Count -eq 0) {
         $lualsNote = 'skipped (no WoW API annotations)'
         $warnings.Add('LuaLS skipped: no WoW API annotations found (install the VS Code extension ketho.wow-api); the baseline counts assume them')
@@ -613,7 +626,7 @@ if ($blockNames.Count -gt 0 -and $partApis.Count -eq 0) {
     $guardNote = "$hits unguarded line(s) (part tables: NS.$($partApis -join ', NS.'))"
 }
 
-# settings-writes scan (T-357, plan T-354): only the core writes MyAuraBarsDB (arch.ownership); the
+# settings-writes scan (T-357, plan T-354): only the core writes NairodCDMDB (arch.ownership); the
 # part writes through NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua). A rough, line-based scan of
 # the part files (an error since T-360):
 #   1. a write to NS.db... / NS.acct... (assignment, table.insert / table.remove / tinsert / tremove / wipe);
@@ -897,12 +910,14 @@ Write-Host "Made $zipPath  ($($zipFiles.Count) files, $size KB)" -ForegroundColo
 
 if ($Install.Count -gt 0) {
     $srcReal  = Resolve-RealPath $src
-    # the game folder (holds _retail_, _xptr_, ...): -GameRoot, then MAB_GAME_ROOT, then the
-    # folder this repo sits in (<game>\_name_\Interface\AddOns\<repo>); nothing else is guessed.
+    # the game folder (holds _retail_, _xptr_, ...): -GameRoot, then NCDM_GAME_ROOT (or the old
+    # MAB_GAME_ROOT), then the folder this repo sits in (<game>\_name_\Interface\AddOns\<repo>);
+    # nothing else is guessed.
     # (PowerShell names ignore case: $root, never $gameRoot, or the -GameRoot value is lost)
     $root, $from = $null, $null
+    $grVar, $grPath = Get-ToolEnv 'GAME_ROOT'
     if ($GameRoot) { $root, $from = $GameRoot, '-GameRoot' }
-    elseif ($env:MAB_GAME_ROOT) { $root, $from = $env:MAB_GAME_ROOT, 'MAB_GAME_ROOT' }
+    elseif ($grPath) { $root, $from = $grPath, $grVar }
     else {
         $addonsDir = Split-Path $src -Parent
         $ifaceDir  = Split-Path $addonsDir -Parent
@@ -916,7 +931,7 @@ if ($Install.Count -gt 0) {
     if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) {
         $why = 'none found'
         if ($root) { $why = "$root (from $from) doesn't exist" }
-        Write-Host "Install skipped: no game folder ($why). Give -GameRoot <folder holding _retail_, _xptr_...> or set MAB_GAME_ROOT." -ForegroundColor Red
+        Write-Host "Install skipped: no game folder ($why). Give -GameRoot <folder holding _retail_, _xptr_...> or set NCDM_GAME_ROOT." -ForegroundColor Red
         exit 1
     }
     $root = (Resolve-Path -LiteralPath $root).Path
