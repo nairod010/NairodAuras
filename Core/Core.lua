@@ -312,7 +312,7 @@ NS.previewWanted = false
 -- Groups (each with its own position and look) are shared by every spec; the bar list is per spec, because the
 -- Tracked Bars (and their cooldown IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 13,
+    version = 14,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
@@ -631,50 +631,35 @@ function NS.FixSummons(p)
     NS.RepairSummonBars(p)
 end
 
--- (T-632, the 2.0.0 rename) Saved names that carry the old addon name, in plain saved strings only (never a game
--- value): a media name "MAB <x>" (keys texture, bgTexture, font) becomes "NCDM <x>" (Media/Files.lua's names), a
--- frame name "MyAuraBars<x>" in a relTo becomes "NairodCDM<x>" (our frames' names). Walks the tables of t with pairs
--- (raw fields: a shared bar's link holds only ref and group, its real bar is walked where it lives), each table once,
--- leaving the tables of the keys in `skip` out. Idempotent: a new name never starts with an old prefix. Used by the
--- version 13 step (Prepare), the unpack of a spec list packed before it (Data.lua), the account tables (LoadStore)
--- and every import (Transfer.lua). Returns how many strings changed.
-NS.NAMES_VERSION = 13
-do
-    local MEDIA_KEYS = { texture = true, bgTexture = true, font = true }
-    local function Walk(t, seen, depth)
-        if seen[t] or depth > 40 then return 0 end
-        seen[t] = true
-        local n = 0
-        for k, v in pairs(t) do
-            if type(v) == "table" then
-                n = n + Walk(v, seen, depth + 1)
-            elseif type(v) == "string" then
-                if MEDIA_KEYS[k] and v:sub(1, 4) == "MAB " then
-                    t[k] = "NCDM " .. v:sub(5)
-                    n = n + 1
-                elseif k == "relTo" and v:sub(1, 10) == "MyAuraBars" then
-                    t[k] = "NairodCDM" .. v:sub(11)
-                    n = n + 1
+-- (T-656) The packed strings a profile table holds itself (its spec lists, active or staged, and the strings its
+-- conflict rule set aside) take the current tag (NS.PackRetag: an older "<CAPS>P1:" tag becomes "NCDMP1:"; the
+-- checksum covers the body only, so each string reads back the same). Idempotent. Returns how many changed.
+local function RetagProfile(p)
+    local n = 0
+    if type(p) ~= "table" or not NS.PackRetag then return n end
+    for _, key in ipairs({ "packedSpecs", "packedKept" }) do
+        local t = rawget(p, key)
+        if type(t) == "table" then
+            for _, slot in pairs(t) do
+                local s = type(slot) == "table" and rawget(slot, "s")
+                if type(s) == "string" then
+                    local s2, changed = NS.PackRetag(s)
+                    if changed then
+                        slot.s = s2
+                        n = n + 1
+                    end
                 end
             end
         end
-        return n
     end
-    function NS.RenameOldNames(t, skip)
-        if type(t) ~= "table" then return 0 end
-        local seen = {}
-        if type(skip) == "table" then
-            for k in pairs(skip) do
-                local v = rawget(t, k)
-                if type(v) == "table" then seen[v] = true end
-            end
-        end
-        return Walk(t, seen, 0)
-    end
+    return n
 end
 
 -- defaults and migrations for one profile
 local function Prepare(p)
+    -- T-656 (version 14): first, before anything below reads a packed list, the strings of this profile take the
+    -- current tag (a profile from a packed string meets this when it is used; LoadStore did the store's own)
+    if (p.version or 0) < 14 then RetagProfile(p) end
     -- T-537 (design T-528 §1 row 2): a profile that has steps to run gets every packed spec list back first, so a
     -- step that touches bars meets them all (the logout packs them again). Only active slots: staged ones are copies.
     local ps = rawget(p, "packedSpecs")
@@ -748,13 +733,14 @@ local function Prepare(p)
     if (p.version or 0) < 12 then
         p.version = 12
     end
-    -- T-632 (version 13): the rename to NairodCDM. The saved "MAB <x>" media names and "MyAuraBars<x>" frame names
-    -- of the whole profile (its groups, looks, resources, castbars and every spec's bars: the packed lists were read
-    -- back above, as for any step) take the new names (NS.RenameOldNames). A packed list that could not be read now
-    -- keeps its string; Data.lua's UnpackSpec renames it whenever it is read (its slot's v is below 13). Data only.
+    -- T-632 (version 13): the 2.0.0 rename of the saved names. T-656: the 1.x names are no longer read (user
+    -- choice), so the step only keeps the order of the versions.
     if (p.version or 0) < 13 then
-        NS.RenameOldNames(p)
         p.version = 13
+    end
+    -- T-656 (version 14): the packed strings' new tag, done at the top of Prepare (RetagProfile) before any unpack.
+    if (p.version or 0) < 14 then
+        p.version = 14
     end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
@@ -1264,6 +1250,46 @@ local function NormaliseStore(root)
     end
 end
 
+-- (T-656, version 14) The store's packed strings take the current tag, at every load (idempotent: a string with
+-- the tag is only looked at): every live profile's own strings (RetagProfile), and every packed profile and
+-- set-aside string of the account. A packed profile holds the strings of its own packed spec lists inside its body,
+-- so an old one is read, its inner strings retagged, and packed again (NS.PackVerified); a repack that is refused
+-- keeps the outer retag only (Prepare retags the inner ones when the profile is used). A string that does not read
+-- even with the new tag is kept exactly as saved (never overwritten): it was unreadable before as well.
+local function RetagStoreSlot(slot)
+    local s = type(slot) == "table" and rawget(slot, "s")
+    local s2, changed = NS.PackRetag(s)
+    if not changed then return false end
+    local t = NS.Unpack(s2)
+    if type(t) ~= "table" then return false end
+    if RetagProfile(t) > 0 then
+        local s3 = NS.PackVerified(t)
+        if s3 then
+            slot.s = s3
+            return true
+        end
+    end
+    slot.s = s2
+    return true
+end
+
+local function RetagStore(root)
+    if not (NS.PackRetag and NS.Unpack and NS.PackVerified) then return end
+    for name, prof in pairs(root.profiles) do
+        local ok, err = pcall(RetagProfile, prof)
+        if not ok then PackError("retag profile " .. tostring(name), err) end
+    end
+    for _, key in ipairs({ "packedProfiles", "packedKept" }) do
+        local P = rawget(root, key)
+        if type(P) == "table" then
+            for name, slot in pairs(P) do
+                local ok, err = pcall(RetagStoreSlot, slot)
+                if not ok then PackError("retag " .. key .. " " .. tostring(name), err) end
+            end
+        end
+    end
+end
+
 -- (§4.6) after an older version: a character it put back on Default that exactly one packed profile lists as
 -- its user goes back to that profile (only this character: the only one this load knows)
 local function RepairMapping(root)
@@ -1342,10 +1368,6 @@ local function LoadStore()
     if type(root.styles) ~= "table" then root.styles = {} end
     if type(root.defaultStyle) ~= "string" then root.defaultStyle = nil end
     root.styleVersion = root.styleVersion or 1
-    -- T-632: the account's own tables (saved styles, unlock settings) take the new names too. Idempotent, so it runs
-    -- at every load with no flag; the profiles and packed strings are left out (each profile is renamed by its
-    -- version 13 step, Prepare).
-    NS.RenameOldNames(root, { profiles = true, packedProfiles = true, packedKept = true })
     -- T-308: only an explicit false means anything (a new key: nothing to migrate, an old save has none)
     if root.styleAutoBuild ~= false then root.styleAutoBuild = nil end
     -- T-505: only an explicit true means anything (a new key: nothing to migrate, an old save has none). Read and
@@ -1374,6 +1396,7 @@ local function LoadStore()
     NS.charKey = CharKey()
     -- (T-537) the packed store: shape and conflicts first, then the session kind, then the §4.6 repair
     NormaliseStore(root)
+    RetagStore(root)
     migrating = rawget(root, "packVersion") == nil
     RepairMapping(root)
     -- the profile: through ProfileExists / ProfileTable (live or packed). A mapped profile whose string can't be
@@ -1931,6 +1954,7 @@ end
 function NS.PlainProfileCopy(data)
     if type(data) ~= "table" then return nil, "The profile data is not a table." end
     local copy = NS.CopyTable(data)
+    RetagProfile(copy)                           -- (T-656) a string with an older tag reads like any other
     local ps = rawget(copy, "packedSpecs")
     if type(ps) == "table" then
         local keys = {}

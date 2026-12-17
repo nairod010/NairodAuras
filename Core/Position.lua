@@ -524,10 +524,10 @@ function U.Reanchor(gid, relTo, point, relPoint)
     local g, G = Grp(gid), Frames(gid)
     if not (g and G) then return end
     -- our own group frames picked by name count as the group (so loops are caught)
-    -- (T-632) the frame names since the rename (NairodCDM...) and the ones before it (MyAuraBars...), as saved
+    -- (T-632) our frame names (NairodCDM...); T-656: the 1.x names are no longer read (user choice)
     -- (a picked name, a cold path: the two small tables are made here)
     if type(relTo) == "string" then
-        local FRAME_PREFIXES = { "NairodCDM", "MyAuraBars" }
+        local FRAME_PREFIXES = { "NairodCDM" }
         local RES_FRAMES = { PowerBar = "power", ClassResource = "class", CastBar = "cast", GCDBar = "gcd",
             ExtraManaBar = "mana", StaggerBar = "stagger", DoomWindsBar = "doomwinds", DominionBar = "dominion",
             SoulsBar = "souls", SalvoBar = "salvo" }
