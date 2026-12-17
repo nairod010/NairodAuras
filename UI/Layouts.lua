@@ -680,8 +680,12 @@ local function CastOffset(want)
     local rx, ry = U.ScreenOffset(rel, p.relPoint or p.point or "CENTER")
     local ok, w, h = pcall(function() return a:GetWidth(), a:GetHeight() end)
     -- (a secret or forbidden size is a refusal like Position.lua's PointXY / RectUI: nil, silent; any other error is reported)
-    if not ok and not (type(w) == "string" and (w:find("secret", 1, true) or w:find("forbidden", 1, true))) then
-        NS.Error("layouts cast size", w)
+    -- (a secret error value is the silent refusal too, and is tested before any string method touches it)
+    if not ok then
+        local secret = issecretvalue and issecretvalue(w)
+        if not secret and not (type(w) == "string" and (w:find("secret", 1, true) or w:find("forbidden", 1, true))) then
+            NS.Error("layouts cast size", w)
+        end
     end
     if not (rx and ok and Plain(w) and Plain(h) and Plain(p.x or 0) and Plain(p.y or 0)) then return nil end
     local point = p.point or "CENTER"
