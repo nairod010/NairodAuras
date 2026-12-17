@@ -335,6 +335,7 @@ function R.Choices()
                 max = Plain(mx) and mx or nil, on = s[id] and s[id].enabled == true and R.SpecOn(id) }
         end)
         if ok and entry then list[#list + 1] = entry end
+        if not ok and NS.Error then NS.Error("resource choices power", entry) end    -- (T-639) cold, options list
     end
 
     -- main power
@@ -354,6 +355,7 @@ function R.Choices()
                 core = IsCore("points"), max = n, on = s.class.enabled == true and R.SpecOn("class") }
         end)
         if ok and entry and entry.name then list[#list + 1] = entry end
+        if not ok and NS.Error then NS.Error("resource choices class", entry) end    -- (T-639) cold, options list
     end
     -- extra mana: never next to a main power that is mana already
     if R.HasExtraMana(spec) and main ~= PT.Mana then

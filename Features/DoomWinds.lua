@@ -124,6 +124,7 @@ function DW.Available()
         if not T.Has(CFG.ascendance) then return false end
         return T.Has(CFG.feralSpirit) == true or T.Has(CFG.rollingThunder) == true
     end)
+    if not ok then NS.Error("DoomWinds available", res) end    -- (T-639) still unavailable, but now with the reason
     return ok and res == true
 end
 
@@ -457,9 +458,11 @@ local function Register(on)
         if not on then
             ev:UnregisterEvent(e)
         elseif e == "UNIT_AURA" or e == "UNIT_SPELLCAST_SUCCEEDED" then
-            pcall(ev.RegisterUnitEvent, ev, e, "player")
+            local okR, errR = pcall(ev.RegisterUnitEvent, ev, e, "player")
+            if not okR then NS.Error("DoomWinds register unit event", errR) end    -- (T-639)
         elseif not (C_EventUtils and C_EventUtils.IsEventValid) or C_EventUtils.IsEventValid(e) then
-            pcall(ev.RegisterEvent, ev, e)
+            local okR, errR = pcall(ev.RegisterEvent, ev, e)
+            if not okR then NS.Error("DoomWinds register event", errR) end    -- (T-639)
         end
     end
 end

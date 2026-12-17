@@ -1384,7 +1384,12 @@ local function SyncCastEvents()
     if want == castEvents then return end
     castEvents = want
     for _, e in ipairs(CAST_EVENTS) do
-        if want then pcall(ev.RegisterUnitEvent, ev, e, "player") else ev:UnregisterEvent(e) end
+        if want then
+            local okR, errR = pcall(ev.RegisterUnitEvent, ev, e, "player")
+            if not okR then NS.Error("castbar register event", errR) end    -- (T-639) on a setting change, not per frame
+        else
+            ev:UnregisterEvent(e)
+        end
     end
 end
 
@@ -1396,7 +1401,8 @@ function CB.SyncGCDEvents()
     gcdEvents = want
     if want then
         NS.CdEvent.On("cast", CB, "OnEvent")        -- (T-471) Core's one SPELL_UPDATE_COOLDOWN dispatcher
-        pcall(ev.RegisterUnitEvent, ev, "UNIT_SPELLCAST_SUCCEEDED", "player")
+        local okR, errR = pcall(ev.RegisterUnitEvent, ev, "UNIT_SPELLCAST_SUCCEEDED", "player")
+        if not okR then NS.Error("gcd register event", errR) end    -- (T-639) on a setting change, not per frame
     else
         NS.CdEvent.Off("cast")
         ev:UnregisterEvent("UNIT_SPELLCAST_SUCCEEDED")
