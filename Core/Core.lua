@@ -1076,8 +1076,113 @@ local function SpecReport(p, doPack)
         #parts > 0 and ("; not packed: " .. table.concat(parts, ", ")) or "")
 end
 
+-- (T-647) The specs left this session, packed again. A spec change (the event handler below) asks for it; LEFT_DELAY s
+-- later (the change's own work, the setup toast's 20 s Undo, the staged adds are over by then) every played spec but
+-- the one played now, the built one and the predicted one (LastSpec) has its bar list packed by PackSpec (the logout's
+-- own path: NS.PackVerified, else the list stays live and PackError reports it once) and leaves playedSpecs, so the
+-- logout keep set and /ncdm perf mem's "kept live" no longer count it. A return to it unpacks it as ever (Data.lua's
+-- UnpackSpec, from NS.SpecData / NS.PeekSpec) and the build notes it played again. Never in combat, never while the
+-- options window or the guide is open (a page may be on that spec), never during a held change (NS.holdRebuild),
+-- never in the migration session (its lists stay live, as at its logout). Waiting retries every LEFT_DELAY s,
+-- LEFT_TRIES times; after that the next spec change asks again (the logout packs it anyway). Session state only.
+local LEFT_DELAY, LEFT_TRIES = 30, 10
+local leftArmed, leftTries = false, 0
+local leftCount = { packed = 0, kept = 0 }     -- this session: lists packed on leaving / kept live (refused, error...)
+local leftWhy                                  -- the last reason a list stayed live or a pass waited (plain string)
+
+-- a reason to wait (plain string), or nil
+local function LeftWait()
+    if InCombatLockdown() then return "combat" end
+    if NS.optionsShown then return "the options window is open" end
+    if NS.GuideActive() then return "the guide is open" end
+    if NS.holdRebuild then return "a change is being made" end
+    if not (NS.SpecInitialized() and NS.SpecReady()) then return "the spec data is not ready" end
+    local D = NS.Display
+    if not (type(D) == "table" and D.builtOk == true and D.builtDb == NS.db) then return "the bars are not built" end
+    return nil
+end
+
+-- one left spec k of profile p: its list packed, or why not (PackSpec's words, "unreadable", "error")
+local function PackLeftOne(p, k)
+    local ps = rawget(p, "packedSpecs")
+    local slot = type(ps) == "table" and rawget(ps, k)
+    if type(slot) == "table" and rawget(slot, "staged") ~= true then
+        -- a string that failed to read stays as it is (its stand-in list is the logout's business)
+        if NS.PackSpecState and NS.PackSpecState(slot) == "bad" then return "unreadable" end
+        playedSpecs[k] = nil                       -- already a string: nothing of it is live
+        return "already packed"
+    end
+    local ok, packed, why = pcall(PackSpec, p, k)
+    if not ok then
+        PackError("spec " .. k, packed)
+        return "error"
+    end
+    -- packed, or nothing to pack (no list, an empty one): it is no longer kept live for having been played
+    if why == "packed" or why == "no list" or why == "empty" then playedSpecs[k] = nil end
+    return why
+end
+
+-- true: done (nothing left to try); false: wait and try again
+local function PackLeftSpecs()
+    local p = NS.db
+    if migrating or type(p) ~= "table" then return true end
+    local wait = LeftWait()
+    if wait then
+        leftWhy = "waited: " .. wait
+        return false
+    end
+    local okK, cur = pcall(NS.SpecKey)
+    if not okK then
+        NS.Error("pack left spec key", cur)
+        return true
+    end
+    local built = NS.Display.builtSpec
+    local last = NS.LastSpec and NS.LastSpec()
+    local keys = {}
+    for k in pairs(playedSpecs) do keys[#keys + 1] = k end
+    table.sort(keys)
+    local waiting = false
+    for _, k in ipairs(keys) do
+        if k ~= cur and k ~= built then
+            if k == last then
+                waiting = true                     -- the new build has not saved its spec yet: later
+            else
+                local why = PackLeftOne(p, k)
+                if why == "packed" then
+                    leftCount.packed = leftCount.packed + 1
+                elseif why == "refused" or why == "unreadable" or why == "error" then
+                    leftCount.kept = leftCount.kept + 1
+                    leftWhy = "spec " .. k .. " kept live: " .. why
+                end
+            end
+        end
+    end
+    return not waiting
+end
+
+local function LeftTick()
+    leftArmed = false
+    local ok, done = pcall(PackLeftSpecs)
+    if not ok then
+        NS.Error("pack left specs", done)
+        return
+    end
+    if done or leftTries >= LEFT_TRIES then return end
+    leftTries = leftTries + 1
+    leftArmed = true
+    C_Timer.After(LEFT_DELAY, LeftTick)
+end
+
+-- the event handler's call after a spec change's rebuild (also in combat: the tick waits for its end)
+local function QueuePackLeft()
+    leftTries = 0
+    if leftArmed then return end
+    leftArmed = true
+    C_Timer.After(LEFT_DELAY, LeftTick)
+end
+
 -- /ncdm perf mem (Debug/Probe.lua): the last logout's spec sweep (saved, a diagnostic line only: nothing reads it to
--- decide) and what a logout now would do
+-- decide) and what a logout now would do, with (T-647) the lists packed on leaving a spec this session
 function NS.PackSpecLines()
     local root = NS.acct
     local last = type(root) == "table" and rawget(root, "packLastLogout")
@@ -1087,7 +1192,9 @@ function NS.PackSpecLines()
         if not ok then NS.Error("pack spec dry run", rep) end
         now = ok and rep or ("the dry run failed: " .. tostring(rep))
     end
-    return type(last) == "string" and last or "logout: none recorded yet", now or "a logout now: no profile loaded"
+    now = (now or "a logout now: no profile loaded") .. ("; left specs this session: packed %d, kept live %d%s"):format(
+        leftCount.packed, leftCount.kept, leftWhy and (" (last: " .. leftWhy .. ")") or "")
+    return type(last) == "string" and last or "logout: none recorded yet", now
 end
 
 -- The sweep: every live profile but the one in use; at logout also this profile's spec lists but the one played
@@ -2191,6 +2298,8 @@ ev:SetScript("OnEvent", function(self, event, arg1, arg2)
             D.rebuildWhy = event
         end
         D.Rebuild()
+        -- (T-647) the spec left: its bar list is packed a little later, out of combat (QueuePackLeft above)
+        if event == "PLAYER_SPECIALIZATION_CHANGED" then QueuePackLeft() end
     elseif keep then
         -- (T-488, L1) what the skipped rebuild did besides building: the group positions (an anchor frame of an
         -- addon loaded after ours exists now), one full layout, and the zone-in refresh (every source read again,
