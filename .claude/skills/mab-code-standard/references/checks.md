@@ -72,15 +72,15 @@ e-mails or account folders (a WTF path without the account folder is fine).
 12. Commit: `(T-NNN)` (R1), right branch (R2), no version string (R3), nothing private (R4). Perf work also passes
     mab-perf-standard. A `.lint-baseline.json` change only lowers counts (X3).
 
-## Baseline (master 35f8ffa, 1.48.0, 2026-12-16, T-571; lint rows d5bb6c9, T-575; Z2, X3 rows db8799f, T-608; Z1, C4, C7 rows fa93451, T-619)
+## Baseline (master 35f8ffa, 1.48.0, 2026-12-16, T-571; lint rows d5bb6c9, T-575; Z2, X3 rows db8799f, T-608; C7 row fa93451, T-619; Z1, C4 rows 6a4c4c6, T-623)
 
 The standard is "no new violations; the baseline only goes down". Record a lower number here when a task cuts one.
 
 | Row | What is counted | Baseline |
 |---|---|---|
-| Z1 | .lua files over 2500 lines (2000–2500 band) | 1 (5): Bars 3150 (Welcome 2462, Core 2241, Resources 2197, Probe 2184, StyleDesigner 2170) |
+| Z1 | .lua files over 2500 lines (2000–2500 band) | 0 (5): none (Welcome 2462, Core 2241, Resources 2197, Probe 2184, StyleDesigner 2170) |
 | Z2 | functions at ≥ 180 luac slots | 0 (largest: SD.New 169 slots, 38 locals free) |
-| C4 | .lua files without the `-- Owner:` header | 0 of 68 |
+| C4 | .lua files without the `-- Owner:` header | 0 of 69 |
 | C1 | tab-indented lines | 0 |
 | C2 | non-LF files in git / trailing-whitespace lines / no final newline / BOM | 0 / 0 / 0 / 0 |
 | C3 | file names off the rule | 0 |

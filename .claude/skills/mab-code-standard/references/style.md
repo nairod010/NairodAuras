@@ -39,7 +39,7 @@ Owner by folder (Lead decision, T-571): Core/ = Responsive Rita; Sources/, Featu
 Render/, UI/, Media/ = Stylist. A new file has the header from its first commit. An existing file gets it when its owner
 next changes the file.
 - Check: `rg --files-without-match '^-- Owner: ' -g '*.lua'` lists the files still without it.
-- Baseline: 0 of 68 without the template (every file has the header). Stays 0: a new file starts with it.
+- Baseline: 0 of 69 without the template (every file has the header). Stays 0: a new file starts with it.
 
 **C5 Comments say why.** A comment explains a decision, a trap or a game rule, not what the next line plainly does.
 A non-obvious decision or fix carries its task tag `(T-NNN)` and, where one exists, the memory key. No chat in
