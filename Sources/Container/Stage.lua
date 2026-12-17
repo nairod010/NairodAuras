@@ -172,7 +172,10 @@ local function OverlaysAdded()
     local S = K.stage
     if not S.ovlRan then return end
     S.ovlRan = false
-    if #K.tints > 0 and K.onTintsApplied then pcall(K.onTintsApplied) end
+    if #K.tints > 0 and K.onTintsApplied then
+        local okT, errT = pcall(K.onTintsApplied)       -- (T-638) the resource bars' callback: a failure is counted
+        if not okT then NS.Error("tints added", errT) end
+    end
 end
 
 local function StageStep(_, elapsed)

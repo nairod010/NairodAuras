@@ -137,6 +137,7 @@ local function EnsureRowFrames(gid, plan)
     if not fr.helper then
         local ok, f = pcall(CreateFrame, "Frame", "NairodCDM_" .. gid .. "_RowStart", anchor,
             "DisableUntrustedLayoutScriptsTemplate")
+        if not ok and not K.Refused(f) then NS.Error("row start frame", f) end    -- (T-638)
         if not ok or not f then return false, "row start frame: " .. tostring(f) end
         f:SetHeight(1)
         fr.helper = f
@@ -147,6 +148,7 @@ local function EnsureRowFrames(gid, plan)
             local ok, c = pcall(CreateFrame, "AuraContainer", "NairodCDM_" .. gid .. "_" .. unit .. "_Measure",
                 anchor, "CustomAuraContainerTemplate")
             ColdNote("clone", "create", t0, kb0)
+            if not ok and not K.Refused(c) then NS.Error("measuring container", c) end    -- (T-638)
             if not ok or not c or type(c.AddAuraGroup) ~= "function" then
                 return false, "measuring container: " .. tostring(c)
             end
