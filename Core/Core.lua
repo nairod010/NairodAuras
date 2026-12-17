@@ -13,16 +13,45 @@ end
 
 -- Errors from code that handles secret values: BugGrabber can't record them (the game refuses error reports whose
 -- locals hold secrets), so the message text alone is kept here, counted, and shown by /ncdm debug.
+-- (T-634, audit T-628 A.2) At most 100 distinct messages are kept; after that every new one counts in the single
+-- "(more distinct errors)" entry, so the table can't grow without bound in a long session (nothing is allocated for
+-- them any more). NS.errTotal counts every call. The display list (the array part, read by /ncdm debug) keeps its 20.
 NS.errors = {}
-function NS.Error(where, err)
-    local msg = where .. ": " .. ((issecretvalue and issecretvalue(err)) and "<secret>" or tostring(err))
-    local e = NS.errors[msg]
-    if e then
-        e.n = e.n + 1
-    else
-        NS.errors[msg] = { n = 1 }
-        if #NS.errors < 20 then NS.errors[#NS.errors + 1] = msg end
+NS.errTotal = 0
+do
+    local MAX_KEYS = 100
+    local OVERFLOW = "(more distinct errors)"
+    local keys = 0                                 -- distinct messages stored (the overflow entry not counted)
+    function NS.Error(where, err)
+        NS.errTotal = NS.errTotal + 1
+        local errors = NS.errors
+        local msg = where .. ": " .. ((issecretvalue and issecretvalue(err)) and "<secret>" or tostring(err))
+        local e = errors[msg]
+        if e then
+            e.n = e.n + 1
+            return
+        end
+        if keys >= MAX_KEYS then
+            msg = OVERFLOW
+            e = errors[msg]
+            if e then
+                e.n = e.n + 1
+                return
+            end
+        else
+            keys = keys + 1
+        end
+        errors[msg] = { n = 1 }
+        if #errors < 20 then errors[#errors + 1] = msg end
     end
+end
+
+-- (T-634, audit T-628 A.4) Silent-failure counters for the pcalls that are quiet by design (a secret value refused by
+-- a widget, a game read that may throw): /ncdm debug shows how often each one failed. Nothing runs on success.
+-- site must be a string literal; call only on a pcall failure branch.
+NS.misses = {}
+function NS.Miss(site)
+    NS.misses[site] = (NS.misses[site] or 0) + 1
 end
 
 -- (T-488) The load timeline for /ncdm perf load (printed by Debug/Probe.lua, NS.PerfLoad). Plain numbers in
