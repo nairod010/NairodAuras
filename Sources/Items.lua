@@ -126,6 +126,8 @@ function I.UpdateBar(bar)
             if ok and Readable(name) and name then
                 cfg.name = name
                 bar.itNameId = id
+            elseif not ok then
+                NS.Miss("item name")
             end
         else
             bar.itNameId = id
@@ -140,11 +142,13 @@ function I.UpdateBar(bar)
         if okI and icon and Readable(icon) then
             bar:FeedIcon(icon)
             bar.itIconId = id
+        elseif not okI then
+            NS.Miss("item icon")
         end
     end
 
     local ok, start, duration, enabled = pcall(C_Item.GetItemCooldown, id)
-    if not ok then start, duration, enabled = nil, nil, nil end
+    if not ok then start, duration, enabled = nil, nil, nil NS.Miss("item cooldown") end
     -- (T-465) Readable(start) and Readable(duration), inline: both secrecy checks before either type test
     local running = not issecret(start) and not issecret(duration) and type(start) == "number" and type(duration) == "number"
         and start > 0 and duration > 1.5 and enabled ~= false and enabled ~= 0
@@ -178,6 +182,8 @@ function I.UpdateBar(bar)
         if okN and Readable(n) and type(n) == "number" then
             bar:FeedText("stack", true, "%d", n)      -- (T-449) no string made per count
             if n == 0 then bar.icon:SetDesaturated(true) end
+        elseif not okN then
+            NS.Miss("item count")
         end
     end
     return res

@@ -224,6 +224,7 @@ function K.StyleOverlays()
                     if not ok then
                         if K.Refused(err) then
                             K.ovlStyle = true
+                            if issecretvalue and issecretvalue(err) then NS.Miss("overlay style secret") end    -- (T-641)
                         elseif not reported[kind] then
                             reported[kind] = true
                             NS.Error("overlay style", err)

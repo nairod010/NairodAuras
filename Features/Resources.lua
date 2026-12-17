@@ -728,17 +728,25 @@ local function FeedTints(key, i, lo, hi, v, smooth)
         if sb then
             if e.solid then
                 -- "next point" tint: the whole point's area, its colour from the curve
-                pcall(sb.SetMinMaxValues, sb, 0, 1)
-                pcall(sb.SetValue, sb, 1)
+                if not pcall(sb.SetMinMaxValues, sb, 0, 1) then NS.Miss("res tints") end
+                if not pcall(sb.SetValue, sb, 1) then NS.Miss("res tints") end
             else
-                pcall(sb.SetMinMaxValues, sb, lo, hi)
-                if smooth and SMOOTH then pcall(sb.SetValue, sb, v, SMOOTH) else pcall(sb.SetValue, sb, v) end
+                if not pcall(sb.SetMinMaxValues, sb, lo, hi) then NS.Miss("res tints") end
+                if smooth and SMOOTH then
+                    if not pcall(sb.SetValue, sb, v, SMOOTH) then NS.Miss("res tints") end
+                elseif not pcall(sb.SetValue, sb, v) then
+                    NS.Miss("res tints")
+                end
             end
             local cv = e.curves and e.curves[j]
             if cv then
                 -- the colour comes from the amount; it may be secret and only goes to the bar
                 local ok, r, g, b, a = pcall(cv.EvaluateUnpacked, cv, v)
-                if ok then pcall(sb.SetStatusBarColor, sb, r, g, b, a) end
+                if ok then
+                    if not pcall(sb.SetStatusBarColor, sb, r, g, b, a) then NS.Miss("res tints") end
+                else
+                    NS.Miss("res tint curve")
+                end
             end
         end
     end
@@ -1175,7 +1183,7 @@ local function UpdatePoints(F, raw)
     local partial, havePartial = nil, false
     if F.regenAny and UnitPartialPower then
         local ok, v = pcall(UnitPartialPower, "player", PT.Essence)
-        if ok then partial, havePartial = v, true end
+        if ok then partial, havePartial = v, true else NS.Miss("res partial") end
     end
     for i = 1, F.n do
         local P = F.pts[i]
@@ -1185,13 +1193,13 @@ local function UpdatePoints(F, raw)
                 P.rule:SetMinMaxValues(lo, hi)
                 P.rule:SetValue(raw)
                 local ok, r, g, b, a = pcall(P.fillCurve.EvaluateUnpacked, P.fillCurve, raw)
-                if ok then P.rule:SetStatusBarColor(r, g, b, a) end
+                if ok then P.rule:SetStatusBarColor(r, g, b, a) else NS.Miss("res point curve") end
             end
             if P.underOn then
                 local t = P.unders[F.look == "bar" and "bar" or "seg"]
                 if t then
                     local ok, r, g, b, a = pcall(P.bgCurve.EvaluateUnpacked, P.bgCurve, raw)
-                    if ok then t:SetVertexColor(r, g, b, a) end
+                    if ok then t:SetVertexColor(r, g, b, a) else NS.Miss("res point curve") end
                 end
             end
             if P.cbOn then
@@ -1199,9 +1207,9 @@ local function UpdatePoints(F, raw)
                 P.cb:SetValue(raw)
             end
             if P.regenOn then
-                if havePartial then pcall(P.regen.SetValue, P.regen, partial) end
+                if havePartial and not pcall(P.regen.SetValue, P.regen, partial) then NS.Miss("res regen") end
                 local ok, r, g, b, a = pcall(P.regenCurve.EvaluateUnpacked, P.regenCurve, raw)
-                if ok then P.regen:SetStatusBarColor(r, g, b, a) end
+                if ok then P.regen:SetStatusBarColor(r, g, b, a) else NS.Miss("res point curve") end
             end
         end
     end
@@ -1213,10 +1221,10 @@ end
 local function UpdateRegen(F)
     if not (F.pts and F.ptsOn and F.regenAny and UnitPartialPower) then return end
     local ok, partial = pcall(UnitPartialPower, "player", PT.Essence)
-    if not ok then return end
+    if not ok then NS.Miss("res partial") return end
     for i = 1, F.n do
         local P = F.pts[i]
-        if P and P.regenOn then pcall(P.regen.SetValue, P.regen, partial) end
+        if P and P.regenOn and not pcall(P.regen.SetValue, P.regen, partial) then NS.Miss("res regen") end
     end
 end
 

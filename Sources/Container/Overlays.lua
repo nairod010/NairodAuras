@@ -159,7 +159,7 @@ function K.MirrorIcon(src, dst)
     K.iconMirror[src] = dst
     if iconHooked[src] then return end
     local ok, err = pcall(hooksecurefunc, src, "SetTexture", function(self, tex) K.OnIconTexture(self, tex) end)
-    if ok then iconHooked[src] = true else NS.Error("icon mirror hook", err) end    -- (T-638)
+    if ok then iconHooked[src] = true elseif not K.Refused(err) then NS.Error("icon mirror hook", err) end    -- (T-638)
 end
 -- the SetTexture hook's body (T-409: a table entry, so the Probe can time it); tex is only handed on
 function K.OnIconTexture(self, tex)

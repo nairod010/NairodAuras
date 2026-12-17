@@ -654,14 +654,18 @@ local function OnUpdate()
     elseif textDue and s.showTimer and C.obj then
         -- secret times: the value goes to the text as it is (no compare, no arithmetic)
         local ok, left = pcall(C.obj.GetRemainingDuration, C.obj)
-        if ok and (issecret(left) or left ~= nil) then pcall(C.time.SetFormattedText, C.time, "%.1f", left) end
+        if ok and (issecret(left) or left ~= nil) then
+            if not pcall(C.time.SetFormattedText, C.time, "%.1f", left) then NS.Miss("cast text") end
+        elseif not ok then
+            NS.Miss("cast time read")
+        end
     end
     if s.rangeGray and C.spellID then
         if now >= (C.rangeNext or 0) then
             C.rangeNext = now + RANGE_EVERY
             local out = false
             local ok, r = pcall(C_Spell.IsSpellInRange, C.spellID, "target")
-            if ok and Plain(r) then out = r == false end
+            if ok and Plain(r) then out = r == false elseif not ok then NS.Miss("cast range") end
             if out ~= C.outOfRange then C.outOfRange = out; CB.Repaint() end
         end
         if C.rangeNext < nextWork then nextWork = C.rangeNext end
@@ -737,7 +741,7 @@ function CB.Start(kind)
             local sum = 0
             for i = 1, (Num(numStages) and numStages or 0) do
                 local ok, d = pcall(GetUnitEmpowerStageDuration, "player", i - 1)
-                if ok and Num(d) then sum = sum + d / 1000; ends[#ends + 1] = sum end
+                if ok and Num(d) then sum = sum + d / 1000; ends[#ends + 1] = sum elseif not ok then NS.Miss("cast stage") end
             end
             C.numStages = #ends
             C.stageEnds = #ends > 0 and ends or nil
@@ -786,7 +790,8 @@ function CB.Start(kind)
             C.gcd = G.dur
         else
             local ok, info = pcall(C_Spell.GetSpellCooldown, GCD_SPELL)
-            if ok and type(info) == "table" and Num(info.duration) then C.gcd = info.duration end
+            if ok and type(info) == "table" and Num(info.duration) then C.gcd = info.duration
+            elseif not ok then NS.Miss("cast gcd read") end
         end
     else
         -- secret times: the game runs the bar
@@ -798,7 +803,9 @@ function CB.Start(kind)
         C.obj = obj
         C.total = nil
         if obj and C.sb.SetTimerDuration then
-            pcall(C.sb.SetTimerDuration, C.sb, obj, nil, (kind == "channel") and T.RemainingTime or T.ElapsedTime)
+            if not pcall(C.sb.SetTimerDuration, C.sb, obj, nil, (kind == "channel") and T.RemainingTime or T.ElapsedTime) then
+                NS.Miss("cast bar fill")
+            end
         end
         C.fillGame = true   -- T-418: nothing moves per frame with secret times (the text is scheduled)
     end
@@ -1171,7 +1178,11 @@ function CB.StartGCD()
         local okD, obj = pcall(C_Spell.GetSpellCooldownDuration, GCD_SPELL)
         local T = Enum.StatusBarTimerDirection
         if okD and obj and G.sb.SetTimerDuration then
-            pcall(G.sb.SetTimerDuration, G.sb, obj, nil, s.deplete and T.RemainingTime or T.ElapsedTime)
+            if not pcall(G.sb.SetTimerDuration, G.sb, obj, nil, s.deplete and T.RemainingTime or T.ElapsedTime) then
+                NS.Miss("gcd bar fill")
+            end
+        elseif not okD then
+            NS.Miss("gcd duration read")
         end
     elseif G.start then
         FeedGCD()       -- T-418: plain times: the game timer from the one read
