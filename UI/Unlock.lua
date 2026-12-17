@@ -1,6 +1,6 @@
 -- Unlock: the mover window for moving the groups on screen (the position half is Core/Position.lua).
 -- Owner: Stylist (UI). Load: part Options, after UI\UIKit.lua.
--- Must not: write MyAuraBarsDB directly (places go through NS.Set / the position registry) or move groups in combat (it pauses).
+-- Must not: write NairodCDMDB directly (places go through NS.Set / the position registry) or move groups in combat (it pauses).
 --   toolbar : Exit, grid (on / dim / off) and its size, snapping, dark
 --             backdrop, coordinates, Lock & save
 --   grid    : lines over the whole screen, brighter through its centre
@@ -54,7 +54,7 @@ local UpdateLinks, HideLinks          -- (T-170) the anchor lines (defined after
 function U.Typing() return false end  -- (replaced when the panel is built: an X / Y box has the keys)
 
 local function BuildOverlay()
-    overlay = CreateFrame("Frame", "MyAuraBarsUnlock", UIParent)
+    overlay = CreateFrame("Frame", "NairodCDMUnlock", UIParent)
     overlay:SetAllPoints(UIParent)
     overlay:SetFrameStrata("BACKGROUND")
     overlay:Hide()
@@ -296,7 +296,7 @@ local function Candidate(f, gid, maxArea)
         if not f or f:IsForbidden() then return nil end
         name = f:GetName()
     end
-    if f == UIParent or f == WorldFrame or name:find("^MyAuraBars") then return nil end
+    if f == UIParent or f == WorldFrame or name:find("^NairodCDM") then return nil end
     -- nothing to see there: faded out, or an empty holder (widget containers
     -- sit invisible in the middle of the screen)
     if (f.GetEffectiveAlpha and f:GetEffectiveAlpha() or 1) < 0.05 then return nil end

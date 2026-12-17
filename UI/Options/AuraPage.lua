@@ -1,6 +1,6 @@
--- Options/AuraPage: the Aura page of the /mab window (General / Load / Stacks & effects / Look) under a live preview.
+-- Options/AuraPage: the Aura page of the /ncdm window (General / Load / Stacks & effects / Look) under a live preview.
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\Tree.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 2). It registers its builder in S.pageBuilders.aura; Build copies it into the window's builders.
 local ADDON, NS = ...
 

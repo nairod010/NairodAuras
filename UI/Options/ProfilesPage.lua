@@ -1,6 +1,6 @@
--- Options/ProfilesPage: the Profiles page of the /mab window (switch, copy, rename, reset; export and import of a string).
+-- Options/ProfilesPage: the Profiles page of the /ncdm window (switch, copy, rename, reset; export and import of a string).
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\CastbarsPage.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 3). It registers its builder in S.pageBuilders.profiles; Build copies it into the window's builders.
 local ADDON, NS = ...
 

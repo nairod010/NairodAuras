@@ -1,6 +1,6 @@
 -- Bars: our bar frames and the groups they sit in; a bar is fed by one source (Sources/*) through the Feed* methods.
 -- Owner: Stylist (Render). Load: core, after Sources\Talents.lua.
--- Must not: write MyAuraBarsDB, call protected API in combat, compare / compute with / index a secret, or pass one to a SecretArguments-refusing setter.
+-- Must not: write NairodCDMDB, call protected API in combat, compare / compute with / index a secret, or pass one to a SecretArguments-refusing setter.
 -- A group has its own anchor (moved with a mover while unlocked), position and look; its bars stack from the anchor,
 -- then the game's aura containers for that group. Anything fed may be secret: secrets only go to widget setters
 -- (inside pcall where the game may refuse them) and are never compared.
@@ -35,7 +35,7 @@ local function Icons(o) return S(o).display == "icons" end
 
 local Bar = {}
 Bar.__index = Bar
-D.Bar = Bar     -- (T-401) the class table: /mab perf start times Bar.Tick through it (Debug/Probe.lua)
+D.Bar = Bar     -- (T-401) the class table: /ncdm perf start times Bar.Tick through it (Debug/Probe.lua)
 
 -- the format for our own time texts ("blizzard" falls back to whole seconds)
 local function TimeFmt(s)
@@ -129,9 +129,9 @@ local function TextStep(fmt, v)
     return f + 0.01
 end
 local running, nRun, driverNext = {}, 0, 0
-function D.RunningBars() return nRun end         -- (T-411: /mab perf counts the running bars)
+function D.RunningBars() return nRun end         -- (T-411: /ncdm perf counts the running bars)
 local driver = CreateFrame("Frame")
-D.barDriver = driver                             -- (T-411: /mab perf reads whether its OnUpdate is on)
+D.barDriver = driver                             -- (T-411: /ncdm perf reads whether its OnUpdate is on)
 -- (T-469) The driver sleeps between due times. driverOn: its OnUpdate is set. When a walk finds that no
 -- bar needs a frame before driverNext (every nextWork is a plain future time: a game-filled bar, an object
 -- clock, a text step), the OnUpdate comes off and one wake (NS.NewWake, a C_Timer) is armed at driverNext;
@@ -339,7 +339,7 @@ function Bar:BindText(obj)
     if self.bindCanMod then mod = Enum.DurationTimeModifier.RealTime end
     if wantW then mode = "real (cooldown widget refused)" end
     if mod ~= nil and self.bindMod ~= mod and pcall(b.SetTimeModifier, b, mod) then self.bindMod = mod end
-    -- (T-548) the fight recorder (Sources/Cooldowns.lua, read by /mab debug): plain counters of ours, never reset here
+    -- (T-548) the fight recorder (Sources/Cooldowns.lua, read by /ncdm debug): plain counters of ours, never reset here
     if self.textMode ~= mode then self.modeChg, self.modeAt = (self.modeChg or 0) + 1, GetTime() end
     self.textMode = mode
     if not pcall(b.SetDuration, b, obj) then

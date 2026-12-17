@@ -1,6 +1,6 @@
 -- BarsBuild: how our bars and groups are styled, built and placed: looks, Bar:Style*, groups, layout, rebuild.
 -- Owner: Stylist (Render). Load: core, after Render\Bars.lua (takes its helpers when it loads).
--- Must not: write MyAuraBarsDB, call protected API in combat, compare / compute with / index a secret.
+-- Must not: write NairodCDMDB, call protected API in combat, compare / compute with / index a secret.
 -- (T-620) Moved out of Render/Bars.lua unchanged. Every Feed*, the bar driver, clocks and TickCache stay in Bars.lua.
 local ADDON, NS = ...
 
@@ -124,7 +124,7 @@ end
 -- only when the bar is bound to the same gid and the look's key is the same; anything else is a full style as
 -- before. useFp is consumed by the first read, so no later restyle ever skips.
 local skipCount = 0                              -- bars whose widget calls were skipped in this rebuild
--- (T-520) why bars were not skipped, counted during a logged rebuild (RebuildBody makes `why`, /mab perf load prints it):
+-- (T-520) why bars were not skipped, counted during a logged rebuild (RebuildBody makes `why`, /ncdm perf load prints it):
 -- nopre = bound with no pre-style, used = a second style call in the same bind found the shortcut already used,
 -- gid = another group than the pre-style's, key = the look key differs (fields: the first differing piece's name)
 local why
@@ -453,7 +453,7 @@ function Bar:ResetKept()
     self.bindMod = nil                           -- (T-489) the applied time modifier: set again on the next bind
 end
 
--- (T-499) the bind bars split for /mab perf load: a table while a logged rebuild runs (RebuildBody), else nil
+-- (T-499) the bind bars split for /ncdm perf load: a table while a logged rebuild runs (RebuildBody), else nil
 local bindT
 -- (T-514) ADDON_LOADED, out of combat (D.PreMake): style a still-unbound pre-made bar for cfg (a bar of the
 -- predicted spec's saved list) in group gid, from the saved group style only. Not a bind: no icon, no state, no
@@ -543,7 +543,7 @@ function Bar:BindPreview(cfg, gid)
     self:FeedIdle()
 end
 
--- (T-475) /mab debug: one line per running cooldown or item bar, from our own plain fields only (the clock
+-- (T-475) /ncdm debug: one line per running cooldown or item bar, from our own plain fields only (the clock
 -- kind, the paths, the flags, and for a clock with plain times the remaining time they give). Nothing is
 -- read from a duration object.
 
@@ -554,7 +554,7 @@ function D.RefreshCdRate()
     if NS.Items and NS.Items.UpdateAll then pcall(NS.Items.UpdateAll) end
 end
 
--- (T-534) the bar clock lines of /mab debug (T-475) moved to the diagnostics part (Debug/Report.lua); they read D.objs,
+-- (T-534) the bar clock lines of /ncdm debug (T-475) moved to the diagnostics part (Debug/Report.lua); they read D.objs,
 -- and D.RateOn, which stays here.
 
 function Bar:Release()
@@ -587,7 +587,7 @@ end
 function D.Group(gid)
     local G = D.groups[gid]
     if G then return G end
-    local anchor = CreateFrame("Frame", "MyAuraBarsAnchor_" .. gid, UIParent)
+    local anchor = CreateFrame("Frame", "NairodCDMAnchor_" .. gid, UIParent)
     anchor:SetMovable(true)
     anchor:SetClampedToScreen(true)
     anchor:SetFrameStrata("MEDIUM")
@@ -614,8 +614,8 @@ function D.Group(gid)
     mover:Hide()
 
     -- the whole group's rectangle, named for /fstack and other addons
-    -- (MyAuraBars_Group_g3): what other groups and frames anchor to
-    local box = CreateFrame("Frame", "MyAuraBars_Group_" .. gid, UIParent)
+    -- (NairodCDM_Group_g3): what other groups and frames anchor to
+    local box = CreateFrame("Frame", "NairodCDM_Group_" .. gid, UIParent)
     box:SetSize(1, 1)
     G = { id = gid, anchor = anchor, mover = mover, label = label, box = box }
     D.groups[gid] = G
@@ -642,7 +642,7 @@ local hold, layoutDue, placeDue = 0, false, false
 local lightDue, lightFull, layoutBusy = false, false, false
 local placedT, slotsT, listPool = {}, {}, {}      -- (reused by every layout: emptied with wipe, never new tables)
 local lightFrame = CreateFrame("Frame")
-D.lightFrame = lightFrame                        -- (T-411: /mab perf)
+D.lightFrame = lightFrame                        -- (T-411: /ncdm perf)
 lightFrame:SetScript("OnUpdate", nil)
 local function FlushLight()
     lightFrame:SetScript("OnUpdate", nil)
@@ -1086,13 +1086,13 @@ function D.CondTick(now)
     if NS.db then D.CheckConditions() end
 end
 
-D.condFrame = CreateFrame("Frame")               -- (T-411: /mab perf; no script any more, the wake-up runs the check)
+D.condFrame = CreateFrame("Frame")               -- (T-411: /ncdm perf; no script any more, the wake-up runs the check)
 
--- /mab perf asks the game's profiler for a snapshot at each step of a rebuild
+-- /ncdm perf asks the game's profiler for a snapshot at each step of a rebuild
 -- (C_AddOnProfiler.AddMeasuredCallEvent records only inside a MeasureCall and
 -- does nothing otherwise)
 local AddMark = C_AddOnProfiler and C_AddOnProfiler.AddMeasuredCallEvent
--- (T-488) /mab perf load's rebuild log: the first RLOG_MAX calls of D.Rebuild this session (the load ones and
+-- (T-488) /ncdm perf load's rebuild log: the first RLOG_MAX calls of D.Rebuild this session (the load ones and
 -- the next ones), each with its cause, cold (no bar made yet) or warm, combat, the frame, the total ms and heap
 -- KB, and ms / KB per step (the steps Mark names). Nothing is kept or timed once the log is full.
 local RLOG_MAX = 14
@@ -1206,7 +1206,7 @@ local function RebuildBody()
     -- one container per group and unit
     local useContainer = NS.Containers.Ready()
     local lists = {}
-    -- (T-499) a logged rebuild splits its bind bars step (bindT, read by Bar:Bind; /mab perf load prints it)
+    -- (T-499) a logged rebuild splits its bind bars step (bindT, read by Bar:Bind; /ncdm perf load prints it)
     local bt = rlogCur and { n = 0, made = 0, create = 0, icon = 0, style = 0, look = 0, cache = 0, idle = 0, bindRest = 0,
         load = 0, add = 0, rest = 0, scan = NS.Talents and NS.Talents.cache == nil }
     if bt then rlogCur.bind = bt end
@@ -1426,7 +1426,7 @@ function D.Rebuild()
         if not okR then NS.Error("pre-style refresh", errR) end
     end
     D.built = true
-    D.builtSpecInit = NS.SpecInitialized()       -- (T-492) for /mab perf load when the spec differs at PEW
+    D.builtSpecInit = NS.SpecInitialized()       -- (T-492) for /ncdm perf load when the spec differs at PEW
     -- (T-453) what this build was made for (plain: the spec key and the profile table), so a zone-in can tell
     -- whether a rebuild would change anything (Core.lua); builtOk below: the body ran without an error
     D.builtSpec, D.builtDb, D.builtOk = NS.SpecKey(), NS.db, false
@@ -1436,7 +1436,7 @@ function D.Rebuild()
     Mark("positions")
 
     hold = hold + 1
-    -- whatever fails in the body is reported (/mab debug and the error handler)
+    -- whatever fails in the body is reported (/ncdm debug and the error handler)
     -- and the hold is released below all the same: a stuck hold would stop
     -- every layout for good
     local ok, err = xpcall(RebuildBody, function(e)
@@ -1565,7 +1565,7 @@ end
 for _, ev in ipairs({ "PLAYER_SPECIALIZATION_CHANGED", "UNIT_PET" }) do
     pcall(iconEvents.RegisterUnitEvent, iconEvents, ev, "player")
 end
-function D.OnIconEvent(_, ev, unit)              -- (T-428: through the table, so /mab perf can time it)
+function D.OnIconEvent(_, ev, unit)              -- (T-428: through the table, so /ncdm perf can time it)
     if ev == "UNIT_PET" and unit ~= "player" then return end
     if iconsQueued or not D.built then return end
     iconsQueued = true
@@ -1716,7 +1716,7 @@ end
 -- (T-522) The pre-style measured with the saved scale of the last build when there is one (D.PreMake), so on a
 -- login with an unchanged UI scale nothing differs here. Events before PLAYER_LOGIN only note what they see (the
 -- scale may still move): the decision is taken at PLAYER_LOGIN and by a later scale event, the last moment before
--- the first build. Every outcome is a load timeline mark (/mab perf load).
+-- the first build. Every outcome is a load timeline mark (/ncdm perf load).
 function D.PreStyleRefresh(event)
     if InCombatLockdown() or D.built or #D.objs > 0 or not D.preStyled or D.preStyled == 0 then return end
     local sc, k = UIParent:GetEffectiveScale(), NS.PixelFactor()
@@ -1765,7 +1765,7 @@ function D.PreStyleRefresh(event)
     end)
     lookOn = false
     if not ok then NS.Error("pre-style refresh", err) end
-    D.preRefreshed = (D.preRefreshed or 0) + n            -- (shown on the count line of /mab perf load)
+    D.preRefreshed = (D.preRefreshed or 0) + n            -- (shown on the count line of /ncdm perf load)
     if NS.LoadMark then
         NS.LoadMark(("pre-style refresh at %s: %d bars, %.1f ms (scale %.4f, was %s)"):format(
             tostring(event), n, debugprofilestop() - t0, sc, src))

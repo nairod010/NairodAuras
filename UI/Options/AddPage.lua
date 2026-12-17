@@ -1,6 +1,6 @@
--- Options/AddPage: the Add an aura page of the /mab window (finder, Cooldown Manager lists, items, spell ID).
+-- Options/AddPage: the Add an aura page of the /ncdm window (finder, Cooldown Manager lists, items, spell ID).
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\AuraPage.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 2). It registers its builder in S.pageBuilders.add; Build copies it into the window's builders.
 local ADDON, NS = ...
 

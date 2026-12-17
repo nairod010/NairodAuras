@@ -1,12 +1,12 @@
 -- Launcher: the ways to reach the options window quickly.
 -- Owner: Stylist (UI). Load: core, after UI\Layouts.lua.
--- Must not: call protected API, or do in combat anything /mab does not do (see below).
+-- Must not: call protected API, or do in combat anything /ncdm does not do (see below).
 --   * a round button on the Minimap ring (left-click: options, right-click:
 --     unlock mode, drag: move it round the ring)
 --   * an entry in the minimap's addon drop-down (AddonCompartmentFrame:RegisterAddon)
 --   * a "NairodCDM" page in Settings > AddOns (a canvas category)
 -- Blizzard API only. Nothing here is protected: every action is also what the
--- /mab command does, and in combat it does what /mab does (or nothing).
+-- /ncdm command does, and in combat it does what /ncdm does (or nothing).
 local ADDON, NS = ...
 if NS.LoadMark then NS.LoadMark("loaded: Layouts.lua") end    -- (T-505) per-file load mark
 
@@ -29,10 +29,10 @@ end
 -- actions (the same for the button, the compartment and the Settings page)
 -- ---------------------------------------------------------------------------
 
--- left-click: exactly /mab (opens or closes the window; in combat it opens
+-- left-click: exactly /ncdm (opens or closes the window; in combat it opens
 -- when combat ends)
 function L.ToggleOptions()
-    SlashCmdList.MYAURABARS("")
+    SlashCmdList.NAIRODCDM("")
 end
 
 -- right-click: unlock mode on / off. Out of combat only; in combat nothing.
@@ -99,7 +99,7 @@ end
 
 local function Build()
     if button then return button end
-    local b = CreateFrame("Button", "MyAuraBarsMinimapButton", Minimap)
+    local b = CreateFrame("Button", "NairodCDMMinimapButton", Minimap)
     b:SetSize(31, 31)
     b:SetFrameStrata("MEDIUM")
     b:SetFrameLevel(8)
@@ -145,7 +145,7 @@ function L.Apply()
     if L.check then L.check:SetChecked(not m.hide) end
 end
 
--- the one entry point for the General page, the Settings page and /mab minimap
+-- the one entry point for the General page, the Settings page and /ncdm minimap
 function L.SetShown(show)
     if not (NS.acct and type(NS.acct.minimap) == "table") then return end
     NS.acct.minimap.hide = not show
@@ -157,7 +157,7 @@ end
 -- ---------------------------------------------------------------------------
 
 local function BuildSettingsPage()
-    local panel = CreateFrame("Frame", "MyAuraBarsSettingsPanel")
+    local panel = CreateFrame("Frame", "NairodCDMSettingsPanel")
     panel:SetSize(600, 300)
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalHuge")

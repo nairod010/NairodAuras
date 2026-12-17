@@ -1,10 +1,10 @@
 -- LayoutsBuild: the half of UI/Layouts.lua that builds and changes a setup (T-507).
 -- Owner: Stylist (UI). Load: part Setup, after Core\Setup.lua.
--- Must not: write MyAuraBarsDB directly, load in combat (NS.EnsureSetup, out of combat only), or hold what runs at any time.
+-- Must not: write NairodCDMDB directly, load in combat (NS.EnsureSetup, out of combat only), or hold what runs at any time.
 -- It holds: a new group (Place, MakeRaw, L.Make, L.Build), L.Replace, the cast bar's place (L.SetCast / L.UndoCast), the extra
 -- resources (L.SizeExtras, L.SetResources / L.UndoResources) and the bars as wide as the icons (L.Fit,
 -- L.Refit, L.Separate and their Undo). Moved as they were; they are added to the same NS.Layouts table.
--- This file is in the setup part (the .toc's #@module Setup: My_Aura_Bars_Setup, LoadOnDemand), loaded
+-- This file is in the setup part (the .toc's #@module Setup: NairodCDM_Setup, LoadOnDemand), loaded
 -- out of combat only by NS.EnsureSetup (Core.lua): before the options part, a style's apply / undo
 -- (UI/Styles.lua Ready) and the watch's quiet build (Core/SetupWatch.lua). What runs at any time stays in
 -- UI/Layouts.lua (core): the places (PosFor, SlotPos, the stack), L.Free and its scan at login, spec change

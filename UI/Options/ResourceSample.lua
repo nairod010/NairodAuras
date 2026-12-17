@@ -1,6 +1,6 @@
 -- Options/ResourceSample: the live sample at the top of the Resources page (power bar, extra mana bar, class resource) and its text drag.
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\GroupPages.lua.
--- Must not: write MyAuraBarsDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
+-- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 4). It exports S.BuildResourceSample and the position lists / class key the Resources page (PowerPage.lua) reads.
 local ADDON, NS = ...
 
