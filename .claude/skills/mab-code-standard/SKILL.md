@@ -1,9 +1,9 @@
 ---
 name: mab-code-standard
-description: How My Aura Bars (My_Aura_Bars / NairodCDM) code is written and structured, with the checks and the baseline every change must keep. Load it whenever you write, move, split, review or merge My Aura Bars Lua/XML code or its .toc; add a file, module, saved setting, hook or pcall; touch secret values or combat code; write a commit; or review a change as Warden.
+description: How NairodCDM (formerly My Aura Bars) code is written and structured, with the checks and the baseline every change must keep. Load it whenever you write, move, split, review or merge NairodCDM Lua/XML code or its .toc; add a file, module, saved setting, hook or pcall; touch secret values or combat code; write a commit; or review a change as Warden.
 ---
 
-# My Aura Bars code standard
+# NairodCDM code standard
 
 The user set this on 2026-12-16 (T-571), next to the performance standard (mab-perf-standard). Each rule is a row
 with an id, a check (a grep, a `build.ps1 -Check` line or a review question) and a baseline.
@@ -35,7 +35,7 @@ Code that is already over a limit may be fixed but never made worse (a file over
 
 - Secret values: never compare, do arithmetic on, concatenate, index or cache them (K1–K3).
 - Taint: hooksecurefunc only, no protected calls in combat, Blizzard bars hidden with alpha 0 (K5–K6).
-- Only core code writes MyAuraBarsDB; a saved-setting change needs NS.DEFAULTS plus a DEFAULTS.version migration (S7–S8).
+- Only core code writes NairodCDMDB; a saved-setting change needs NS.DEFAULTS plus a DEFAULTS.version migration (S7–S8).
 - Code sources: no ArcAuras, Ellesmere, DominionTracker or DeadlyBossMods code. Check the licence before borrowing
   from any other addon (licence.closed-addons).
 

@@ -62,7 +62,7 @@ SetAlpha(0), never Hide() or SetParent (Sources/Mirror.lua).
 
 **K7 A pcall reports what it catches** (lessons.warden.pcall-must-log, lessons.stylist.pcall-wrapper-logs-error,
 lessons.lead.pcall-hides-missing-ui). A pcall around our own code logs the error with `NS.Error(where, err)` (it
-feeds /mab debug and BugSack). A silent pcall is allowed only around one game-API read whose failure means "no value":
+feeds /ncdm debug and BugSack). A silent pcall is allowed only around one game-API read whose failure means "no value":
 `pcall(C_Spell.GetX, id)`, `pcall(f.GetLeft, f)` or a closure that only returns game reads.
 - Check: `rg -n 'pcall\(\s*function' -g '*.lua'`: each closure that does more than return game reads has
   `NS.Error` in its error branch. Review every new pcall.

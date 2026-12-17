@@ -13,29 +13,29 @@ against [benchmark.md](benchmark.md).
 ## Steps
 1. `/reload` and wait about 10 seconds until the bars are built.
 2. Go to the training dummies. AddonPulse fight: "5 Enemies, 2 Minutes, Stacked".
-3. Make sure **no** `/mab perf start` window is running: the probe adds about 0.011 ms per frame to our average. Run
+3. Make sure **no** `/ncdm perf start` window is running: the probe adds about 0.011 ms per frame to our average. Run
    the AddonPulse fight.
-4. Read AddonPulse at the end. For My_Aura_Bars and EllesmereUICooldownManager, read Mem, CPU peak and CPU avg,
+4. Read AddonPulse at the end. For NairodCDM and EllesmereUICooldownManager, read Mem, CPU peak and CPU avg,
    plus frames over 10 ms.
 5. If B2, B4 or B8 is over its limit, run the fight once more (step 3) and note both fights.
-6. Only now run `/mab perf mem`. Its full garbage collect is charged to our addon and would raise the AddonPulse peak
+6. Only now run `/ncdm perf mem`. Its full garbage collect is charged to our addon and would raise the AddonPulse peak
    if it ran before or during the fight. Copy the lines: "live … after a full collect", "saved data, measured …",
    "packed: …", "specs logout: …" and "specs a logout now: …".
 7. **Quit the game fully** (Exit Game, or close the client) and start it again, then log in to the reference
    character. A logout to the character screen is not enough: it keeps the session's PeakTime and counts as a
-   reload. After about 10 seconds, run `/mab perf load` and copy the line "peak X ms: …" (B6). If it says "already
+   reload. After about 10 seconds, run `/ncdm perf load` and copy the line "peak X ms: …" (B6). If it says "already
    there at the first mark", the game was not fully restarted: repeat step 7.
-8. `/reload`, wait about 10 seconds, run `/mab perf load` and copy the first line under "slowest ticks": "X ms, the
+8. `/reload`, wait about 10 seconds, run `/ncdm perf load` and copy the first line under "slowest ticks": "X ms, the
    tick of frame K" (B7, by the user's decision T-568).
 9. Paste everything into `C:\ui examples\perf results.txt` using the template below, and save with **Ctrl+S**.
 
 ## Rules for the readouts
-- Short readouts only: the lines named above, at most about 12 lines per command. Never paste the full `/mab debug`
+- Short readouts only: the lines named above, at most about 12 lines per command. Never paste the full `/ncdm debug`
   output, and never `/dump NS.*`.
 - Perf test builds skip the dungeon and full function checks; only the perf output, AddonPulse and a look check are
   asked for. A release candidate adds the dungeon test.
 - Any `/run` line given to the user must be at most 255 characters (the chat limit).
-- A traced load (`/mab perf load trace`, then `/reload`) is for attribution only: it reads about 1 ms higher, so B7
+- A traced load (`/ncdm perf load trace`, then `/reload`) is for attribution only: it reads about 1 ms higher, so B7
   is scored on an untraced reload.
 
 ## Report template (the user fills it in)
@@ -43,13 +43,13 @@ against [benchmark.md](benchmark.md).
 ```
 PERF TEST  build: ________  date: ________  character/spec: ________
 B2-B5,B8 AddonPulse fight 1 (5 Enemies, 2 Minutes, Stacked):
-  My_Aura_Bars             Mem ____ MB  CPU peak ____  CPU avg ____  frames>10ms ____
+  NairodCDM                Mem ____ MB  CPU peak ____  CPU avg ____  frames>10ms ____
   EllesmereUICooldownMgr   Mem ____ MB  CPU peak ____  CPU avg ____
   fight 2 (only if needed): ours ____ / ____ / ____   theirs ____ / ____ / ____
-B1,B9 /mab perf mem (after the fight):
+B1,B9 /ncdm perf mem (after the fight):
   (paste: live line, saved data line, packed: line, specs logout: line, specs a logout now: line)
-B6 login after a full game restart, /mab perf load: (paste the "peak X ms: ..." line)
-B7 reload /mab perf load: (paste the first "slowest ticks" line: "X ms, the tick of frame K")
+B6 login after a full game restart, /ncdm perf load: (paste the "peak X ms: ..." line)
+B7 reload /ncdm perf load: (paste the first "slowest ticks" line: "X ms, the tick of frame K")
 Look check: bars, timers and cooldown text look and behave as before? yes / no: ________
 ```
 

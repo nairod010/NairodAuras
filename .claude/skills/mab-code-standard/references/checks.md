@@ -7,12 +7,12 @@ then `powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Check`. Del
 `build.ps1 -Check` runs today:
 - every .toc file exists, every .lua/.xml is listed, none twice, markers and X-Module lines well formed (S2, S3);
 - `luac -p` on all 47 files when a Lua 5.1 luac is on PATH;
-- **X4 globals written** (`luac -l` SETGLOBAL): any global set besides MyAuraBarsDB, SLASH_MYAURABARS1/2 fails,
+- **X4 globals written** (`luac -l` SETGLOBAL): any global set besides NairodCDMDB, SLASH_NAIRODCDM1/2 fails,
   file:line each (S6). The same allow-list, plus the Blizzard API we read, is in `.luarc.json` and `.luacheckrc`;
-- **X2 luacheck** (`.luacheckrc`, std lua51; found via MAB_LUACHECK, then PATH): syntax errors (E*) and globals
+- **X2 luacheck** (`.luacheckrc`, std lua51; found via NCDM_LUACHECK, then MAB_LUACHECK, then PATH): syntax errors (E*) and globals
   (W111, W112, W113, W121, W122) fail; every other code is a warning (shadowing W42x/W43x, C8). On the build PC:
-  luacheck 1.2.0 in C:\Tools\luacheck, found via MAB_LUACHECK (T-624). Missing: skipped with a warning;
-- **X3 LuaLS headless** (`.luarc.json` with Ketho's WoW API annotations; found via MAB_LUALS, then PATH, then the
+  luacheck 1.2.0 in C:\Tools\luacheck, found via NCDM_LUACHECK (T-624). Missing: skipped with a warning;
+- **X3 LuaLS headless** (`.luarc.json` with Ketho's WoW API annotations; found via NCDM_LUALS, then MAB_LUALS, then PATH, then the
   newest VS Code sumneko.lua-*; about 20 s): undefined-global and lowercase-global fail; every other code is counted
   per file|code against `.lint-baseline.json`. A count above its baseline fails and lists that pair's findings; a
   count below it warns to shrink the baseline. Not found: skipped with a warning;
@@ -47,7 +47,7 @@ staging branch for the user's test, then master and a tag. The main folder stays
 **R3 The version lives only in the .toc** (`## Version:`), changed only by a release task. Lua reads it with
 C_AddOns.GetAddOnMetadata; no version string is written in Lua.
 - Check: `rg -n "[\"']\d+\.\d+\.\d+[\"']" -g '*.lua'` prints nothing.
-- Baseline: 0 version strings in Lua; .toc 1.48.0.
+- Baseline: 0 version strings in Lua; .toc 2.0.0.
 
 **R4 Nothing private or generated is committed:** no luac.out, no _scratch, no SavedVariables, no account names,
 e-mails or account folders (a WTF path without the account folder is fine).
@@ -72,7 +72,7 @@ e-mails or account folders (a WTF path without the account folder is fine).
 12. Commit: `(T-NNN)` (R1), right branch (R2), no version string (R3), nothing private (R4). Perf work also passes
     mab-perf-standard. A `.lint-baseline.json` change only lowers counts (X3).
 
-## Baseline (master 35f8ffa, 1.48.0, 2026-12-16, T-571; lint rows d5bb6c9, T-575; Z2, X3 rows db8799f, T-608; C7 row fa93451, T-619; Z1, C4 rows 6a4c4c6, T-623; X2 row 52dcc02, T-624)
+## Baseline (master 35f8ffa, 1.48.0, 2026-12-16, T-571; lint rows d5bb6c9, T-575; Z2, X3 rows db8799f, T-608; C7 row fa93451, T-619; Z1, C4 rows 6a4c4c6, T-623; X2 row 52dcc02, T-624; X2, X3, S6, S7 rows after the NairodCDM rename 6b31834, 2.0.0, T-627)
 
 The standard is "no new violations; the baseline only goes down". Record a lower number here when a task cuts one.
 
@@ -89,12 +89,12 @@ The standard is "no new violations; the baseline only goes down". Record a lower
 | S4 | .lua files without `local ADDON, NS = ...` | 0 |
 | S5 | NS names assigned at file level in two places | 0 |
 | S6 | globals written besides the allowed ones (X4) / unprefixed frame names | 0 / 0 |
-| S7 | direct saved writes in Options/Diag (build.ps1) / files naming MyAuraBarsDB besides Core.lua | 0 / 0 |
+| S7 | direct saved writes in Options/Diag (build.ps1) / files naming NairodCDMDB besides Core.lua | 0 / 0 |
 | S3 | raw NS access or login events in part files | 0 / 0 |
 | K5 | Blizzard tables or methods assigned | 0 |
 | K7 | closure pcalls without NS.Error in or right after the body | 21 of 40 (to review; pure reads allowed) |
-| X3 | LuaLS findings (.lint-baseline.json, may only shrink) / undefined-global | 130 in 45 file+code pairs / 0 |
-| X2 | luacheck findings | 0 failing / 144 warnings (W211 77: 62 the unused ADDON header name; W431 40; 27 other) |
+| X3 | LuaLS findings (.lint-baseline.json, may only shrink) / undefined-global | 129 in 44 file+code pairs / 0 |
+| X2 | luacheck findings | 0 failing / 143 warnings (W211 77: 62 the unused ADDON header name; W431 40; 26 other) |
 | R1 | last 200 master commits without `(T-NNN)` | 7 (none after the T-537 work) |
 | R3 | version strings in Lua | 0 |
 

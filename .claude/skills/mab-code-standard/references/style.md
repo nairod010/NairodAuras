@@ -21,7 +21,7 @@ lessons.tracker.edit-tool-only).
 - Locals and fields: camelCase (`loadPewDone`, `preScale`).
 - Constants: UPPER_SNAKE locals (`local STAGE_MS = 5`).
 - Files: PascalCase.lua; class-gated resource files use `Res_<Name>.lua`.
-- Named frames: `MyAuraBars…` (S6).
+- Named frames: `NairodCDM…` (S6).
 - Check: `git ls-files '*.lua' | rg -v '/[A-Z][A-Za-z]*(_[A-Z][A-Za-z]*)?\.lua$'` prints nothing. Review for the rest.
 - Baseline: 0 file names off the rule (4 `Res_` files).
 
@@ -30,7 +30,7 @@ lessons.tracker.edit-tool-only).
 ```lua
 -- <File>: <what it does, one or two lines>.
 -- Owner: <agent> (<folder>). Load: <core | part Options / Diag / Setup>, after <file before it in the .toc>.
--- Must not: <what it never does, e.g. write MyAuraBarsDB, run in combat, read auras in combat, call protected API>.
+-- Must not: <what it never does, e.g. write NairodCDMDB, run in combat, read auras in combat, call protected API>.
 -- <free notes: the design, its T- tags and memory keys>
 local ADDON, NS = ...
 ```

@@ -38,17 +38,17 @@ owner file. A plain NS function or state field is assigned in one file only (les
   `rg -o --no-filename -N '^NS\.[A-Za-z_]+\s*=' -g '*.lua' | sort | uniq -d` prints nothing.
 - Baseline: 0 NS names assigned at file level in two places.
 
-**S6 No globals** except MyAuraBarsDB, SLASH_MYAURABARS1/2 and SlashCmdList.MYAURABARS. Named frames are
-globals too: their name starts with `MyAuraBars`.
+**S6 No globals** except NairodCDMDB, SLASH_NAIRODCDM1/2 and SlashCmdList.NAIRODCDM. Named frames are
+globals too: their name starts with `NairodCDM`.
 - Check: `for f in $(git ls-files '*.lua'); do luac -p -l "$f" | grep SETGLOBAL; done` shows only the names above
-  (delete luac.out after). `rg -n 'CreateFrame\(\s*"[^"]+"\s*,\s*"' -g '*.lua' | rg -v '"MyAuraBars'` prints nothing.
-- Baseline: 0 other globals written; 9 named frames, all `MyAuraBars…`.
+  (delete luac.out after). `rg -n 'CreateFrame\(\s*"[^"]+"\s*,\s*"' -g '*.lua' | rg -v '"NairodCDM'` prints nothing.
+- Baseline: 0 other globals written; 9 named frames, all `NairodCDM…`.
 
-**S7 Only the core writes saved data** (arch.ownership, split.core-setters). MyAuraBarsDB is named only in
+**S7 Only the core writes saved data** (arch.ownership, split.core-setters). NairodCDMDB is named only in
 Core/Core.lua. Options/Diag code writes settings only through NS.Set / NS.SetEach / NS.Edit (Core/Settings.lua).
 Parts never migrate or hook. Setup is CoreOwned (core logic loaded on demand).
-- Check: `build.ps1 -Check` "settings writes: 0". `rg -n MyAuraBarsDB -g '*.lua'` only in Core/Core.lua.
-- Baseline: 0 direct writes in parts; MyAuraBarsDB on 2 lines, both Core/Core.lua.
+- Check: `build.ps1 -Check` "settings writes: 0". `rg -n NairodCDMDB -g '*.lua'` only in Core/Core.lua.
+- Baseline: 0 direct writes in parts; NairodCDMDB on 2 lines, both Core/Core.lua.
 
 **S8 Defaults and migrations.** A new or changed saved setting gets its default in NS.DEFAULTS and, when old saves
 need it, a step under a new DEFAULTS.version number. A step is idempotent (running it twice changes nothing), only

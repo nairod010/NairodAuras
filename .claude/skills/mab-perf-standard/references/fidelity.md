@@ -22,14 +22,14 @@ memory or CPU but breaks one of these rules is rejected, whatever the numbers.
   out of combat.
 - **Taint:** hooksecurefunc only; no protected calls in combat; Blizzard bars are hidden with alpha 0.
 - **Saved data:** a saved-setting change needs NS.DEFAULTS plus a migration through DEFAULTS.version. No table is
-  dropped before its replacement is verified, and session-only state never goes into MyAuraBarsDB.
+  dropped before its replacement is verified, and session-only state never goes into NairodCDMDB.
 - **Flags and memos** set around a call are cleared on every path (pcall and restore).
 - **Code sources:** no ArcAuras code or methods. Never read Ellesmere code: the comparison uses AddonPulse numbers
   only. Check the licence before borrowing from any other addon.
 
 ## How to propose a perf change (checklist)
 1. **Name the target row** (B1–B9 in benchmark.md) and the one source you cut. Change one garbage source at a time.
-2. **Measure before:** the protocol readouts on the current build, plus `/mab perf start alloc` or the probe areas
+2. **Measure before:** the protocol readouts on the current build, plus `/ncdm perf start alloc` or the probe areas
    for the source itself (never in the comparison fight).
 3. **Check fidelity:** walk the rules above; say which rule could be touched and why it isn't.
 4. **Syntax and checks:** run `luac -p` on the changed files and `build.ps1 -Check`; an offline harness if saved

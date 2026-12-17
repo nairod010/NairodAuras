@@ -7,16 +7,16 @@ recall before changing that area.
 - **The AddonPulse peak is a moving average** (perf.addonpulse-peak, T-446). CPU peak is the max of
   RecentAverageTime, not of one frame's time. It matches the game profiler max, so cut the cost of bursts (cooldown
   passes, cast start, target-swap rebuilds), not single frames.
-- **Compare only in a clean fight** (perf.measure-addonpulse-clean, T-444/T-450). Any `/mab perf start` window adds
+- **Compare only in a clean fight** (perf.measure-addonpulse-clean, T-444/T-450). Any `/ncdm perf start` window adds
   about 0.011 ms per frame to our average, so close it before an AddonPulse comparison.
-- **Count our addon only** (perf.measure-addon-only). Use UpdateAddOnMemoryUsage + GetAddOnMemoryUsage("My_Aura_Bars"),
+- **Count our addon only** (perf.measure-addon-only). Use UpdateAddOnMemoryUsage + GetAddOnMemoryUsage("NairodCDM"),
   never collectgarbage("count"), which is every addon. Read memory after the fight: the collect is charged to us.
 - **Where live memory sits** (perf.live-memory-sources, T-523/T-526). Code and static data are about 1.6 MB in a
-  32-bit measure. The client is 64-bit: the `/mab perf mem` calibration chunk (111.43 KB in 32-bit) gives a ratio of
+  32-bit measure. The client is 64-bit: the `/ncdm perf mem` calibration chunk (111.43 KB in 32-bit) gives a ratio of
   about 1.33. With about 1100 small functions, only whole unused areas are worth cutting.
 - **Load marks are not file sizes** (perf.live-memory-sources). A "loaded: X" mark sits at the top of the next file
   and includes that file's compile, about 3.9 KB of heap and 0.02 ms per KB of source.
-- **Probe modes** (perf.probe-window-modes, T-457). `/mab perf start` is light; `detail` adds per-frame reads and
+- **Probe modes** (perf.probe-window-modes, T-457). `/ncdm perf start` is light; `detail` adds per-frame reads and
   costs more. Probe wrappers inside a cooldown pass show up as that pass's "rest".
 - **Load peak traps** (core.load-build-flow, T-499/T-519). PeakTime survives a /reload (and a logout to the
   character screen). Only ADDON_LOADED work escapes it, and the events before the first OnUpdate count as one tick.
@@ -72,7 +72,7 @@ recall before changing that area.
 - **Logout facts** (T-550):
   - C_SpecializationInfo.IsInitialized() is not true at PLAYER_LOGOUT, so the logout keep set comes from what the
     session recorded (played, built, predicted specs);
-  - NS.Error entries are lost at logout, so the logout writes one diagnostic line, shown by `/mab perf mem`.
+  - NS.Error entries are lost at logout, so the logout writes one diagnostic line, shown by `/ncdm perf mem`.
 - **Saved scale prediction** (T-522, T-550, T-566). The pre-style uses the saved screen scale of the session's first
   (load) build. With EllesmereUI the scale is 0.64 at the load build and 0.5333 later (set without a scale event),
   so a save at PEW + 3 s or by a later build predicted wrong and re-styled every bar at the next load (+1.7–2.3 ms).
