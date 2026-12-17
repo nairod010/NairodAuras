@@ -78,7 +78,7 @@ The standard is "no new violations; the baseline only goes down". Record a lower
 
 | Row | What is counted | Baseline |
 |---|---|---|
-| Z1 | .lua files over 2500 lines (2000–2500 band) | 4 (3): Preview 3379, Bars 3150, StyleDesigner 2576, Resources 2509 (Welcome 2462, Core 2241, Probe 2184) |
+| Z1 | .lua files over 2500 lines (2000–2500 band) | 3 (4): Preview 3379, Bars 3150, Resources 2509 (Welcome 2462, Core 2241, Probe 2184, StyleDesigner 2170) |
 | Z2 | functions at ≥ 180 luac slots | 1: SD.New 182 slots, 25 locals free |
 | C4 | .lua files without the `-- Owner:` header | 47 of 47 |
 | C1 | tab-indented lines | 0 |
