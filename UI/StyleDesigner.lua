@@ -70,6 +70,7 @@ local function TexBarHas(key)
     local R = NS.Resources
     if not (R and R[fn]) then return false end
     local ok, v = pcall(R[fn])
+    if not ok then NS.Error("styledesigner texbar has", v) end
     return ok and v ~= nil and v ~= false
 end
 
@@ -305,6 +306,7 @@ function SD.New(parent, opts)
             if st then Take(st, nil, "Blank") end
         elseif key == "current" then
             local ok, st = pcall(S.Capture, Spec())
+            if not ok then NS.Error("styledesigner capture", st) end
             if ok and type(st) == "table" then Take(Resolve(st), nil, "my current setup") end
         elseif type(key) == "string" and key:sub(1, 2) == "s:" then
             local name = key:sub(3)
@@ -498,6 +500,7 @@ function SD.New(parent, opts)
         if NS.Catalog and NS.Catalog.Dirty then NS.Catalog.Dirty() end
         for field, key in pairs(CDM_KEYS) do
             local ok, list = pcall(NS.Layouts.Entries, key)
+            if not ok then NS.Error("styledesigner cdm entries", list) end
             if ok and type(list) == "table" then
                 local items = {}
                 for _, e in ipairs(list) do
@@ -509,7 +512,10 @@ function SD.New(parent, opts)
         end
     end
     local specEv = CreateFrame("Frame")
-    pcall(specEv.RegisterUnitEvent, specEv, "PLAYER_SPECIALIZATION_CHANGED", "player")
+    do      -- (a block: its two locals are not kept in SD.New's local slots)
+        local okE, errE = pcall(specEv.RegisterUnitEvent, specEv, "PLAYER_SPECIALIZATION_CHANGED", "player")
+        if not okE then NS.Error("styledesigner spec event", errE) end
+    end
     specEv:SetScript("OnEvent", function() cdmStale = true; needPaint = true end)
 
     local function ColorOf(c, d) return (type(c) == "table" and c) or d end
@@ -905,6 +911,7 @@ function SD.New(parent, opts)
         local O = NS.Options
         if not (O and O.TextSpots and NS.Preview and NS.Preview.SpotCentre) then return nil end
         local ok, items = pcall(O.TextSpots, d.kind)
+        if not ok then NS.Error("styledesigner text spots", items) end
         if not (ok and type(items) == "table") then return nil end
         local best, bd
         for _, it in ipairs(items) do
@@ -2075,7 +2082,10 @@ function SD.New(parent, opts)
         dirty = false
         if useDefault then S.SetDefault(clean) end
         Say(("Style \"%s\" saved%s. Groups you already have didn't change."):format(clean, useDefault and " and used for new groups" or ""))
-        if opts.onSave then pcall(opts.onSave, clean) end
+        if opts.onSave then
+            local okS, errS = pcall(opts.onSave, clean)
+            if not okS then NS.Error("styledesigner on save", errS) end
+        end
         return true
     end
     local function SaveAs()

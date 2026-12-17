@@ -779,6 +779,7 @@ function Panel:NearestSpot(d)
     if not self.textSpots then return end
     local o = d.o
     local ok, items = pcall(self.textSpots, d.kind)
+    if not ok then NS.Error("preview text spots", items) end
     if not (ok and type(items) == "table") then return end
     local fs = (d.key == "time" and o.time) or (d.key == "name" and o.name) or o.stk
     local es = self.content:GetEffectiveScale()

@@ -46,6 +46,7 @@ function P.ReadEntries()
     if InCombatLockdown() or not (NS.Layouts and NS.Layouts.Entries) then return out, "none" end
     local function List(key)
         local ok, list = pcall(NS.Layouts.Entries, key)
+        if not ok then NS.Error("lookpicker entries", list) end
         if ok and type(list) == "table" then return list end
         return {}
     end
@@ -202,6 +203,7 @@ function P.StyleFor(key)
     if not (S and type(key) == "string") then return nil end
     if key == "own" then
         local ok, st = pcall(S.Capture, NS.SpecKey())
+        if not ok then NS.Error("lookpicker capture", st) end
         return ok and st or nil
     end
     local name = key:match("^s:(.+)$")
@@ -218,6 +220,7 @@ function P.Items(o)
     local function Add(key, name, desc, style)
         if type(style) ~= "table" then return end
         local ok, icons, res = pcall(P.CardInput, style)
+        if not ok then NS.Error("lookpicker card input", icons) end
         if ok then items[#items + 1] = { key = key, name = name, desc = desc, icons = icons, res = res } end
     end
     for _, id in ipairs(PRESETS) do

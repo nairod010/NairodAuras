@@ -574,6 +574,7 @@ local function BuildPowerPage()
         local SHARD_INSTABILITY_BUFF = 1260269
         local function MaxPoints()
             local ok, n = pcall(NS.Resources.ClassSample)
+            if not ok then NS.Error("powerpage class sample", n) end
             return (ok and type(n) == "number" and n >= 1) and n or 10
         end
         local function SubGet(sub, field)
@@ -686,6 +687,7 @@ local function BuildPowerPage()
                         local readable = true
                         if NS.Resources.ChargedReadable then
                             local ok, v = pcall(NS.Resources.ChargedReadable)
+                            if not ok then NS.Error("powerpage charged readable", v) end
                             if ok and v == false then readable = false end
                         end
                         tg:Refresh(); sw:Refresh()
