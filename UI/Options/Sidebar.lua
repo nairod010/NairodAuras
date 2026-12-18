@@ -199,16 +199,30 @@ local PAGE_NAMES = { bars = "Bar groups", icons = "Icon groups", resources = "Re
 local TAB_NAMES = { layout = "Layout", appearance = "Appearance", text = "Text", effects = "Effects", general = "General", load = "Load",
     stacks = "Stacks & effects", look = "Look", bars = "Bars", icons = "Icons", pandemic = "Pandemic", procs = "Procs" }
 
--- 1 = the label starts with q, 2 = a word of it does, 3 = q is inside a word, 4 = only an alias has it; nil = no match
+-- the first place q (plain, no patterns) starts a word of s, and the first place it occurs at all; nil, nil when it doesn't
+local function WordHit(s, q)
+    local first = s:find(q, 1, true)
+    local at = first
+    while at do
+        if at == 1 or s:sub(at - 1, at - 1):find("[^%w]") then return at, first end
+        at = s:find(q, at + 1, true)
+    end
+    return nil, first
+end
+
+-- 1 = the label starts with q, 2 = a word of it does (the first such word, even when q also sits earlier inside a word), 3 = q is only
+-- inside a word, 4 = a word of an alias starts with q, 5 = q is only inside an alias word; nil = no match
 local function Rank(entry, q)
     local label = entry.label:lower()
-    local at = label:find(q, 1, true)
-    if at then
-        if at == 1 then return 1, at end
-        if label:sub(at - 1, at - 1):find("[^%w]") then return 2, at end
-        return 3, at
+    local word, first = WordHit(label, q)
+    if word == 1 then return 1, 1 end
+    if word then return 2, word end
+    if first then return 3, first end
+    if type(entry.alias) == "string" then
+        local aword, afirst = WordHit(entry.alias:lower(), q)
+        if aword then return 4 end
+        if afirst then return 5 end
     end
-    if type(entry.alias) == "string" and entry.alias:lower():find(q, 1, true) then return 4 end
 end
 
 local function Hex(c) return ("|cff%02x%02x%02x"):format(c[1] * 255 + 0.5, c[2] * 255 + 0.5, c[3] * 255 + 0.5) end
