@@ -194,6 +194,7 @@ function SD.BuildControls(X)
         R.Slider("Time size (% of the icon height)", "iconTimerPct", 20, 80, 40)
         R.Drop("Time format", "timeFormat", NS.TimeFormatChoices, "mmss", 220)
         R.Slider("Stack text size", "iconStackSize", 6, 32, 14)
+        R.Slider("Darken on cooldown (%)", "iconDarken", 0, 80, 0, 5)      -- (T-665) with the cooldown grey on
         R.Drop("Outline", "outline", OUTLINES, "OUTLINE")
         R.Media("Font", "font", "font")
         g:Finish()
