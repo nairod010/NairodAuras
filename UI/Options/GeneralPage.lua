@@ -57,9 +57,11 @@ local function BuildStyleSection(f)
     -- T-308: with a default style set, a spec with no bars yet is set up with it by itself (a small message
     -- with Undo / Change...), instead of asking first
     f:Row("Set up new specs with this style automatically", Toggle(function() return NS.acct.styleAutoBuild ~= false end,
-        function(v) NS.Set(NS.acct, "styleAutoBuild", v and nil or false, "none") end), function() return S.HasDefault() end)
+        function(v) NS.Set(NS.acct, "styleAutoBuild", v and nil or false, "none") end), function() return S.HasDefault() end, nil,
+        { help = "A spec you open that has no bars yet is set up with your default style by itself, with a message to undo it." })
 
-    f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end))
+    f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end), nil, nil,
+        { help = "Also makes the style you save the one new groups start from." })
     local function DoSave(name)
         if InCombatLockdown() then Say(Why("in combat"), true) return end
         local style = S.Capture(Spec())
@@ -218,14 +220,15 @@ local function BuildGeneralPage()
     local p = NewPage("general", "General", "Moving the groups, your styles, Blizzard's own bars, and the guide and minimap button.")
     local f = FormIn(p, "general", nil, 10, 20, FORM_W)
     f:Section("Groups")
-    f:Row("Unlock groups (drag to move)", Toggle(function() return not NS.db.locked end, function(v) NS.Display.SetLocked(not v) end))
+    f:Row("Unlock groups (drag to move)", Toggle(function() return not NS.db.locked end, function(v) NS.Display.SetLocked(not v) end), nil, nil,
+        { default = function() return not NS.DEFAULTS.locked end })
     f:Row("Reset group positions", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function() SlashCmdList.NAIRODCDM("reset") end)
-    end)
+    end, nil, nil, { help = "Puts every group back at its starting place. Their looks and auras don't change." })
     BuildStyleSection(f)
     f:Section("Blizzard")
     f:Row("Hide Blizzard's Tracked Bars", Toggle(function() return NS.db.hideBlizzard == true end,
-        function(v) NS.Set(NS.db, "hideBlizzard", v, "blizz") end))
+        function(v) NS.Set(NS.db, "hideBlizzard", v, "blizz") end), nil, nil, { default = function() return NS.DEFAULTS.hideBlizzard end })
     f:Row("Cooldown Manager settings", function(cell)
         return UI.Button(cell, "Open", 80, 22, function()
             local cv = CooldownViewerSettings
@@ -268,7 +271,7 @@ local function BuildGeneralPage()
         function() return O.addKind end, function(v) O.addKind = v end))
     f:Row("Name in the menus", function(cell)
         return UI.Edit(cell, 220, function() return O.addName end, function(v) O.addName = v or "" end)
-    end)
+    end, nil, nil, { help = "The name the texture or font gets in the pickers." })
     f:Row("File path", function(cell)
         return UI.Edit(cell, 300, function() return O.addPath end, function(v) O.addPath = v or "" end)
     end, nil, true)
@@ -316,7 +319,7 @@ local function BuildGeneralPage()
             end
             if not any then root:CreateTitle("Nothing added yet") end
         end)
-    end)
+    end, nil, nil, { help = "Takes a file you added back out of the pickers. The file itself isn't deleted." })
     f:Section("Commands")
     f:Note(function()
         return "/ncdm  this window   ·   /ncdm unlock | lock   ·   /ncdm reset  group positions   ·   /ncdm debug  what each aura is doing"
