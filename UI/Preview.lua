@@ -1185,7 +1185,7 @@ function Panel:StepGold(o, i, cfg, now)
     end
     if WantsStacks(cfg) then
         o.stk:SetAlpha(1)
-        o.stk:SetText(gold and "3" or "")
+        o:FeedText("stack", false, gold and "3" or "")      -- (T-666: "(3)" when a bar's count stands after the name)
     end
     if o.pvPan then
         o.pvPan.root:SetShown(gold and bs.pandemic == true and (GOLD - t) < GOLD * 0.3)
@@ -1223,7 +1223,7 @@ function Panel:Step(o, i, cfg, now)
         end
         if WantsStacks(cfg) then
             o.stk:SetAlpha(1)
-            o.stk:SetText(running and "3" or "")
+            o:FeedText("stack", false, running and "3" or "")
         end
         if o.pvPan then
             local aura = cfg.source == "target" or cfg.source == "player" or cfg.source == "selfdebuff"
