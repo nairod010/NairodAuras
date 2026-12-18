@@ -351,7 +351,9 @@ NS.DEFAULTS = {
         outline = "OUTLINE",    -- "" | "OUTLINE" | "THICKOUTLINE"
         showName = true,
         showTime = true,
-        timeFormat = "dec1",    -- "dec1" | "dec0" ("blizzard" in old saves reads as "dec0")
+        timeFormat = "dec1",    -- "dec1" | "dec0" | "mmss" | "mmss1" | "short" ("blizzard" in old saves reads as "dec0")
+        iconTimerAuto = false,  -- (T-664) icon groups: the time text is iconTimerPct % of the icon height, not iconFontSize
+        iconTimerPct = 40,      -- (T-664) 20..80
         showStacks = true,
         stackSize = 13,
 

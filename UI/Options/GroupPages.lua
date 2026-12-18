@@ -323,14 +323,7 @@ local function GroupRows(f, kind)
     end, function(v) NS.Unlock.SetMatch(CurrentGroup(), nil, v) end), function() return Anchored() and NS.Unlock.Matching(CurrentGroup()) end)
 end
 
-local TIME_FORMATS = function()
-    return {
-        { "12 (seconds, digits only)", "dec0" },
-        { "12.3 (one decimal)", "dec1" },
-        { "12, then 1:30 (m:ss above a minute)", "mmss" },
-        { "4.2 under 10 s, then 12, then 1:30", "mmss1" },
-    }
-end
+local TIME_FORMATS = NS.TimeFormatChoices         -- (T-664: Core/Data.lua, shared with the style designer)
 
 -- A group's own look for an effect (key: "pandemicLook" | "glowLook"), then
 -- the default one every group without its own uses.
@@ -592,7 +585,14 @@ local function BuildDisplayPage(kind)
         return UI.MediaPicker(cell, 300, "font", StyleGet("font"), StyleSet("font"))
     end, nil, true)
     f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")))
-    f:Row("Font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), kind) end, StyleSet(NS.FontSizeKey(kind))))
+    -- (T-664) an icon group's time text can follow the icon's height instead of the fixed size
+    f:Row("Font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), kind) end, StyleSet(NS.FontSizeKey(kind))),
+        kind == "icons" and function() return Style().iconTimerAuto ~= true end or nil)
+    if kind == "icons" then
+        f:Row("Time size follows the icon", Toggle(StyleGet("iconTimerAuto"), StyleSet("iconTimerAuto")))
+        f:Row("Time size (% of the icon height)", Slider(20, 80, 1, function() return Style().iconTimerPct or 40 end,
+            StyleSet("iconTimerPct")), function() return Style().iconTimerAuto == true end)
+    end
     f:Section(isBars and "Name and time" or "Time")
     if isBars then
         f:Row("Show name", Toggle(StyleGet("showName"), StyleSet("showName")))

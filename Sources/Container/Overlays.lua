@@ -338,7 +338,7 @@ function STYLE.buffswipe(button, p, e)
     local iw, ih = NS.IconDims(s)
     local size
     if e.cfg and e.cfg.bigStacks then
-        size = math.max(8, math.floor(NS.FontSize(s, "icons") * 0.85 + 0.5))
+        size = math.max(8, math.floor(NS.TimerSize(s, ih) * 0.85 + 0.5))
         p.time:ClearAllPoints()
         p.time:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", -1, 2)
         p.time:SetJustifyH("RIGHT")

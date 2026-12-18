@@ -400,6 +400,16 @@ function NS.StackSize(s, display)
     if display == "icons" then return s.iconStackSize or s.stackSize end
     return s.stackSize
 end
+-- (T-664) The time text of an icon group: its own size (iconFontSize), or, with iconTimerAuto, a share of the
+-- icon's height (iconTimerPct, default 40 %), whole units clamped 8..40. ih: the icon height when the caller
+-- has it (else the style's own is read). The stack text keeps iconStackSize. Every drawer of an icon timer
+-- (Bars, the aura container, the previews) asks this, so a new icon size or scale restyles it.
+function NS.TimerSize(s, ih)
+    if s.iconTimerAuto ~= true then return NS.FontSize(s, "icons") end
+    ih = ih or select(2, NS.IconDims(s))
+    local pct = tonumber(s.iconTimerPct) or 40
+    return math.max(8, math.min(40, math.floor(ih * pct / 100 + 0.5)))
+end
 
 -- Icon size: iconWidth x iconHeight, each falling back to the older square
 -- iconSize. Zoom (iconZoom, 0-60 %) crops into the artwork; a non-square
@@ -506,6 +516,8 @@ end
 --   "dec1"  12.3          "dec0"  12 (plain digits, 90 stays 90)
 --   "mmss"  12, then 1:30 and 1:02:03 above a minute / an hour
 --   "mmss1" like mmss with one decimal under 10 seconds (4.2)
+--   "short" (T-664) 52, then 1:50 under 2 minutes, then whole minutes 3m, then whole hours 1h; everything
+--           rounds UP (121 s is 3m, 3601 s is 2h): the number never reads shorter than what is left
 --   "blizzard"  (removed with the copied bars: an old save reads as "dec0")
 -- NS.TimeFormatter(fmt): the game's rule formatter for a format (or nil);
 -- the aura container formats its own timers with it, also in combat.
@@ -524,6 +536,16 @@ function NS.TimeFormatter(fmt)
         bps[1] = { threshold = 0, format = "%.1f" }
     elseif fmt == "dec0" then
         bps[1] = { threshold = 0, step = 1, rounding = R.Up, format = "%.0f" }
+    elseif fmt == "short" then
+        -- (T-664) 52, then 1:50 under two minutes, then whole minutes (3m), then whole hours (1h): every step
+        -- rounds the input UP to its unit first (a step of 60 / 3600 s), then the one component divides it
+        bps[1] = { threshold = 0, step = 1, rounding = R.Up, format = "%.0f" }
+        bps[2] = { threshold = 60, step = 1, rounding = R.Up, format = "%.0f:%02.0f", components = {
+            { div = 60, step = 1, rounding = down }, { mod = 60, step = 1, rounding = down } } }
+        bps[3] = { threshold = 120, step = 60, rounding = R.Up, format = "%.0fm", components = {
+            { div = 60, step = 1, rounding = down } } }
+        bps[4] = { threshold = 3600, step = 3600, rounding = R.Up, format = "%.0fh", components = {
+            { div = 3600, step = 1, rounding = down } } }
     else
         if fmt == "mmss1" then
             bps[#bps + 1] = { threshold = 0, format = "%.1f" }
@@ -544,8 +566,25 @@ function NS.TimeFormatter(fmt)
     return f
 end
 
+-- (T-664) the formats the options offer, { label, value }: one list for the group pages and the style designer
+function NS.TimeFormatChoices()
+    return {
+        { "12 (seconds, digits only)", "dec0" },
+        { "12.3 (one decimal)", "dec1" },
+        { "12, then 1:30 (m:ss above a minute)", "mmss" },
+        { "4.2 under 10 s, then 12, then 1:30", "mmss1" },
+        { "52, then 1:50, then 3m, 1h (short)", "short" },
+    }
+end
+
 -- The same formats in Lua, for readable numbers.
 function NS.TimeString(fmt, v)
+    if fmt == "short" and v >= 60 then          -- (T-664) 1:50 under 2 min, then whole minutes / hours, rounded up
+        if v >= 3600 then return string.format("%dh", math.ceil(v / 3600)) end
+        if v >= 120 then return string.format("%dm", math.ceil(v / 60)) end
+        local t = math.ceil(v)
+        return string.format("%d:%02d", math.floor(t / 60), t % 60)
+    end
     if fmt == "dec1" or (fmt == "mmss1" and v < 10) then return string.format("%.1f", v) end
     if fmt ~= "mmss" and fmt ~= "mmss1" or v < 60 then return string.format("%.0f", math.ceil(v)) end
     local t = math.ceil(v)          -- (T-555) the total seconds round up first, like the game: 109.3 s is "1:50"
@@ -560,6 +599,7 @@ end
 -- (T-518) A plain time is written with SetFormattedText: the FontString formats it, so no Lua string is
 -- made per write. The branches, formats and arguments are NS.TimeString's, one for one (same text):
 --   dec1, or mmss1 under 10 s      "%.1f", v
+--   short from 1 minute            "%d:%02d" under 120 s (as mmss), "%dm" ceil(v / 60), "%dh" ceil(v / 3600) from 1 hour
 --   dec0 / any other format, or mmss / mmss1 under 60 s      "%.0f", math.ceil(v)
 --   mmss / mmss1 from 1 hour       "%d:%02d:%02d", hours, minutes, seconds of math.ceil(v) (T-555: the total rounds up first)
 --   mmss / mmss1 from 1 minute     "%d:%02d", minutes, seconds of math.ceil(v)
@@ -571,7 +611,16 @@ function NS.SetTimeText(fs, fmt, v)
     if not issecretTF(v) then
         if type(v) ~= "number" then fs:SetText("") return end
         if v < 0 then v = 0 end
-        if fmt == "dec1" or (fmt == "mmss1" and v < 10) then
+        if fmt == "short" and v >= 60 then      -- (T-664) NS.TimeString's rule: m:ss under 2 min, then 3m / 1h, rounded up
+            if v >= 3600 then
+                fs:SetFormattedText("%dh", mceil(v / 3600))
+            elseif v >= 120 then
+                fs:SetFormattedText("%dm", mceil(v / 60))
+            else
+                local t = mceil(v)
+                fs:SetFormattedText("%d:%02d", mfloor(t / 60), t % 60)
+            end
+        elseif fmt == "dec1" or (fmt == "mmss1" and v < 10) then
             fs:SetFormattedText("%.1f", v)
         elseif fmt ~= "mmss" and fmt ~= "mmss1" or v < 60 then
             fs:SetFormattedText("%.0f", mceil(v))
@@ -677,7 +726,7 @@ end
 --   a position the player set that isn't ABOVE*: both as they are.
 -- Returns the time size and the stack size.
 function NS.IconTextSizes(s, gid, ih, layout)
-    local fsz, ssz = NS.FontSize(s, "icons"), NS.StackSize(s, "icons")
+    local fsz, ssz = NS.TimerSize(s, ih), NS.StackSize(s, "icons")
     local tl = (layout or (NS.db and NS.db.textLayout)) and (layout or NS.db.textLayout).icons
     local e = tl and tl.stacks
     if type(e) ~= "table" or type(e.pos) ~= "string" or e.pos:sub(1, 5) ~= "ABOVE" or s.showStacks == false then
