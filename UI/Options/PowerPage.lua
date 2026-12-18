@@ -54,15 +54,22 @@ local function BuildPowerPage()
         return rel ~= nil and rel ~= "UIParent"
     end
     local function Matching(key) return NS.Unlock.Matching("res:" .. key) end
+    -- (T-667) the power and class bars can take the main icon row's width, live (Unlock.WidthFor)
+    local function Follows(key) return R()[key].widthFrom == "essential" end
+    local function FollowRow(key, on)
+        f:Row("Match main icon row width", Toggle(function() return Follows(key) end,
+            function(v) NS.Set(R()[key], "widthFrom", v and "essential" or "manual", "res") end), on)
+    end
     local function MatchRows(key, on)
         f:Row("Match the anchor's width", Toggle(function() return Matching(key) end,
-            function(v) NS.Unlock.SetMatch("res:" .. key, v) end), function() return on() and Anchored(key) end)
+            function(v) NS.Unlock.SetMatch("res:" .. key, v) end), function() return on() and Anchored(key) and not Follows(key) end)
         f:Row("Width offset", Slider(-50, 50, 1, function()
             local m = R()[key].match
             return (m and m.adjust) or 0
         end, function(v) NS.Unlock.SetMatch("res:" .. key, nil, v) end), function() return on() and Matching(key) end)
     end
-    f:Row("Width", Slider(40, 800, 1, Get("power", "width"), Set("power", "width")), function() return PowerOn() and not Matching("power") end)
+    f:Row("Width", Slider(40, 800, 1, Get("power", "width"), Set("power", "width")), function() return PowerOn() and not Matching("power") and not Follows("power") end)
+    FollowRow("power", PowerOn)
     MatchRows("power", PowerOn)
     f:Row("Height", Slider(2, 60, 1, Get("power", "height"), Set("power", "height")), PowerOn)
     f:Row("Text", Drop(function()
@@ -72,6 +79,7 @@ local function BuildPowerPage()
     local function PowerText() return PowerOn() and R().power.text ~= "none" end
     f:Row("Text position", Drop(ResPowerPos, Get("power", "textPos"), Set("power", "textPos")), PowerText)
     -- T-239 / T-240: the text's own nudge (also dragged in the sample)
+    f:Row("Text color", Swatch(Get("power", "textColor"), Set("power", "textColor"), true), PowerText)
     f:Row("Text X offset", Slider(-60, 60, 1, function() return R().power.textX or 0 end, Set("power", "textX")), PowerText)
     f:Row("Text Y offset", Slider(-60, 60, 1, function() return R().power.textY or 0 end, Set("power", "textY")), PowerText)
     f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
@@ -85,7 +93,8 @@ local function BuildPowerPage()
         if HasClass() then return "Shown as segments, one per point. Runes recharge in their segment." end
         return "|cffffd100This spec has no class resource to show|r (combo points, holy power, chi, soul shards, arcane charges, essence or runes)."
     end, 26)
-    f:Row("Width", Slider(40, 800, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") end)
+    f:Row("Width", Slider(40, 800, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") and not Follows("class") end)
+    FollowRow("class", ClassOn)
     MatchRows("class", ClassOn)
     f:Row("Height", Slider(2, 60, 1, Get("class", "height"), Set("class", "height")), ClassOn)
     -- T-200: "segments" (one cell per point) or "bar" (one bar, divider lines between the points)

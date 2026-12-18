@@ -415,11 +415,13 @@ NS.DEFAULTS = {
         fontSize = 12,
         outline = "OUTLINE",
         -- T-239: textX / textY nudge a bar's text from its textPos spot (power, class, mana, souls, stagger)
+        -- T-667: widthFrom "essential" = the main icon row's width, live; textColor = the value's colour
         power = { enabled = true, width = 240, height = 14, text = "auto", textPos = "CENTER", textX = 0, textY = 0,
+            widthFrom = "manual", textColor = { 1, 1, 1, 1 },
             colorByType = true, color = { 0.30, 0.65, 1.00, 1 }, pos = { point = "CENTER", x = 0, y = -210 } },
         -- T-200: look "segments" (one cell per point, the default) or "bar" (one bar with
         -- divider lines between the points; a Death Knight's runes always use segments)
-        class = { enabled = true, width = 240, height = 10, gap = 3, showText = false, textPos = "CENTER", textX = 0, textY = 0,
+        class = { enabled = true, width = 240, height = 10, gap = 3, widthFrom = "manual", showText = false, textPos = "CENTER", textX = 0, textY = 0,
             look = "segments", dividerWidth = 1, dividerColor = { 0, 0, 0, 1 },
             colorByType = true, color = { 1.00, 0.82, 0.20, 1 }, pos = { point = "CENTER", x = 0, y = -192 } },
         -- T-200: three lists on `power`, `mana` and `class`. Their default is nil on purpose (nil
@@ -491,7 +493,7 @@ NS.DEFAULTS = {
             enabled = true, keepBlizzard = false, alwaysShow = false,
             -- no pos: above the resource bars (Castbars.lua CB.CastPos); not a
             -- default table, which would be merged into a position set by hand
-            width = 240, height = 20,
+            width = 240, height = 20, widthFrom = "manual",    -- T-667: "essential" = the main icon row's width
             showIcon = true, iconRight = false, iconDivider = true, iconSize = 0, iconX = 0, iconY = 0,
             texture = "NCDM Smooth", bgTexture = "Flat", bgColor = { 0, 0, 0, 0.7 },
             classColor = false, color = { 0.90, 0.73, 0.27, 1 }, fillAlpha = 1,

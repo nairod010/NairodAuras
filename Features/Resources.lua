@@ -1606,6 +1606,9 @@ local function LayoutPowerOn(F, s, w, h)
     local pb = s.border and math.floor(s.borderSize + 0.5) * px or 0
     StyleBordered(F.bar, s, W, H, pb, "power")
     SetFont(F.text, s, s.fontSize)
+    -- (T-667) the value's colour: a plain colour setting (the value itself only goes to SetText / SetFormattedText)
+    local tc = s.power.textColor
+    if type(tc) == "table" then F.text:SetTextColor(tc[1] or 1, tc[2] or 1, tc[3] or 1, tc[4] or 1) end
     F.text:ClearAllPoints()
     local tp = s.power.textPos or "CENTER"
     local tdx, tdy = TextOffset(s.power)
@@ -1761,7 +1764,7 @@ function R.Layout()
     local P = BuildPower()
     local pOn = s.power.enabled and R.SpecOn("power") and show
     do  -- whole pixels, a border exactly borderSize pixels wide (T-370: the shared LayoutPowerOn)
-        local px, W, H, pb = LayoutPowerOn(P, s, s.power.width, s.power.height)
+        local px, W, H, pb = LayoutPowerOn(P, s, NS.Unlock.WidthFor("res:power", s.power), s.power.height)
         -- colour steps and lines (T-202), from plain numbers
         local ppt, ptoken = UnitPowerType("player")
         local pmax = PlainMaxOf(ppt)
@@ -1780,9 +1783,9 @@ function R.Layout()
     local cOn = s.class.enabled and R.SpecOn("class") and show and pt ~= nil
     if pt then
         local n, mod = Segments(pt)
-        LayoutClassOn(F, s, n, mod, s.class.width, s.class.height)    -- T-370: shared with the sample
+        LayoutClassOn(F, s, n, mod, NS.Unlock.WidthFor("res:class", s.class), s.class.height)    -- T-370: shared with the sample
     else
-        F.anchor:SetSize(s.class.width, s.class.height)
+        F.anchor:SetSize(NS.Unlock.WidthFor("res:class", s.class), s.class.height)
         F.look = "segments"
         if F.one then F.one:Hide() end
         if F.divHolder then F.divHolder:Hide() end
@@ -1927,7 +1930,7 @@ function R.Extent(key)
             s.timerHeight or 4, D.border and D.borderSize or 0, s.display)
         return g.W, g.H, "CENTER"
     end
-    return s.width, s.height, "CENTER"
+    return NS.Unlock.WidthFor("res:" .. key, s), s.height, "CENTER"
 end
 
 ----------------------------------------------------------------------------
@@ -2173,6 +2176,9 @@ function R.Init()
             -- width matching (Unlock.lua): { width = bool, adjust = px }
             match = function() return DB()[key].match end,
             setMatch = function(m) DB()[key].match = m end,
+            -- (T-667) power and class follow the main icon row's width (the extra bars keep their own)
+            widthFrom = (key == "power" or key == "class") and function() return DB()[key].widthFrom end or nil,
+            relayout = function() R.Layout() end,
             setWidth = function(w)
                 if DB()[key].width == w then return false end
                 DB()[key].width = w

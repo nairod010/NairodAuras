@@ -295,12 +295,13 @@ end
 -- at active casts. Returns W, H (the anchor's size) and the box the whole drawing covers,
 -- relative to the anchor's TOPLEFT (x right, y up): minX, maxX, minY, maxY (an outside
 -- icon, or one moved by iconX/iconY, reaches past the anchor).
-local function LayoutCastObj(o, s)
+local function LayoutCastObj(o, s, real)
     local a = o.anchor
     local px = NS.PixelSize(a)
     o.px = px
     local b = s.border and math.floor((s.borderSize or 1) + 0.5) * px or 0
-    local W, H = Snap(s.width or 240, px), Snap(s.height or 20, px)
+    -- (T-667) the real bar may follow the main icon row's width (Unlock.WidthFor); a sample keeps the saved one
+    local W, H = Snap((real and NS.Unlock.WidthFor("res:cast", s)) or s.width or 240, px), Snap(s.height or 20, px)
     if H < 2 * b + px then H = 2 * b + px end
     a:SetSize(W, H)
     local inner = H - 2 * b
@@ -404,7 +405,7 @@ end
 
 function CB.LayoutCast()
     BuildCast()
-    LayoutCastObj(C, DB().cast)
+    LayoutCastObj(C, DB().cast, true)
     -- (T-452) switched off during a cast: its STOP events are no longer registered (SyncCastEvents), so
     -- the cast ends here and cannot stay "active" until the next cast
     if C.active and not DB().cast.enabled then CB.Stop() end
@@ -1536,6 +1537,9 @@ function CB.Init()
             options = function() NS.OpenOptions("castbars") end,
             match = function() return DB()[key].match end,
             setMatch = function(m) DB()[key].match = m end,
+            -- (T-667) only the cast bar follows the main icon row (the GCD bar has no such option)
+            widthFrom = key == "cast" and function() return DB().cast.widthFrom end or nil,
+            relayout = function() CB.Layout() end,
             setWidth = function(w)
                 if DB()[key].width == w then return false end
                 DB()[key].width = w

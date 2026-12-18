@@ -474,10 +474,16 @@ local function BuildCastbarsPage()
         return rel ~= nil and rel ~= "UIParent"
     end
     local function SizeRows(f, k, id, G, S, on)
-        f:Row("Width", Slider(20, 800, 1, G("width"), S("width")), function() return on() and not Matching(id) end)
+        -- (T-667) the cast bar can take the main icon row's width, live (Unlock.WidthFor); then the own width and the
+        -- anchor match are not used
+        local function Follows() return k == "cast" and G("widthFrom")() == "essential" end
+        f:Row("Width", Slider(20, 800, 1, G("width"), S("width")), function() return on() and not Matching(id) and not Follows() end)
+        if k == "cast" then
+            f:Row("Match main icon row width", Toggle(Follows, function(v) S("widthFrom")(v and "essential" or "manual") end), on)
+        end
         f:Row("Height", Slider(2, 80, 1, G("height"), S("height")), on)
         f:Row("Match the anchor's width", Toggle(function() return Matching(id) end, function(v) NS.Unlock.SetMatch(id, v) end),
-            function() return on() and Anchored(k) end)
+            function() return on() and Anchored(k) and not Follows() end)
         f:Row("Width offset", Slider(-50, 50, 1, function()
             local m = DBc(k).match
             return (m and m.adjust) or 0
