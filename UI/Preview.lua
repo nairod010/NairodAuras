@@ -1185,7 +1185,7 @@ function Panel:StepGold(o, i, cfg, now)
     end
     if WantsStacks(cfg) then
         o.stk:SetAlpha(1)
-        o.stk:SetText(gold and "3" or "")
+        o:FeedText("stack", false, gold and "3" or "")      -- (T-666: "(3)" when a bar's count stands after the name)
     end
     if o.pvPan then
         o.pvPan.root:SetShown(gold and bs.pandemic == true and (GOLD - t) < GOLD * 0.3)
@@ -1223,7 +1223,7 @@ function Panel:Step(o, i, cfg, now)
         end
         if WantsStacks(cfg) then
             o.stk:SetAlpha(1)
-            o.stk:SetText(running and "3" or "")
+            o:FeedText("stack", false, running and "3" or "")
         end
         if o.pvPan then
             local aura = cfg.source == "target" or cfg.source == "player" or cfg.source == "selfdebuff"
@@ -1445,6 +1445,8 @@ end
 -- one sample icon of entry e (name, icon) at size w x h, in icon style si
 -- aura: a buff row's icon (its count may stand above it)
 local function StyleIcon(f, si, M, w, h, e, fsz, ssz, aura)
+    f.tfmt = si.timeFormat == "short" and "short" or "mmss"     -- (T-664) the sample time follows the short format; else as it was
+    f.darken = tonumber(si.iconDarken)               -- (T-665) dims the sample icon while it shows the cooldown grey
     if M.b > 0 then
         f.edge:SetColorTexture(unpack(si.borderColor or { 0, 0, 0, 1 }))
         f.edge:Show()
@@ -1483,7 +1485,7 @@ local function TickIcon(f, slot, now, desat)
         local span = slot.len + 2
         local t = (now + slot.off) % span
         if t < slot.len then
-            state, text = "running", NS.TimeString("mmss", slot.len - t)
+            state, text = "running", NS.TimeString(f.tfmt or "mmss", slot.len - t)
             if slot.stacks then stacks = "3" end
         elseif slot.aura then
             state = "gone"
@@ -1499,6 +1501,8 @@ local function TickIcon(f, slot, now, desat)
         -- a cooldown recovering: dimmed and grey (an aura just runs; a gone one is dim)
         local cd = state == "running" and not slot.aura
         f.icon:SetDesaturated(cd and desat or false)
+        local v = (cd and desat and f.darken and f.darken > 0) and (1 - math.min(f.darken, 80) / 100) or 1
+        f.icon:SetVertexColor(v, v, v)
         f.shade:SetShown(cd or state == "gone")
     end
 end

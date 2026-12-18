@@ -103,7 +103,11 @@ M.PROVIDERS = {
 }
 
 local extra, extraDirty = {}, true
-function M.Changed() extraDirty = true end
+local resolved = { font = {}, statusbar = {} }      -- M.Fetch's cache (below)
+function M.Changed()
+    extraDirty = true
+    resolved.font, resolved.statusbar = {}, {}
+end
 
 local function Extra(kind)
     if extraDirty then
@@ -176,12 +180,35 @@ function M.FontWorks(path)
     return probe:SetFont(path, 12, "") and probe:GetFont() ~= nil
 end
 
-function M.Fetch(kind, name)
+-- (T-681) A font used by NAME only (its file is not ours: Expressway is a commercial font that other addons
+-- may register on LibSharedMedia). Where it is missing the named stand-in is drawn, never the plain game font.
+-- (T-685) The stand-in is the bundled look-alike Saira Semi Condensed (Bold, SIL OFL).
+M.FALLBACK = { ["Expressway"] = "Saira Semi Condensed" }
+
+-- the path of `name` among our own, the built-in, other addons' and LibSharedMedia media, or nil. LibSharedMedia
+-- spells names in many ways, so a name that is not valid as written is also looked for ignoring case.
+local function Lookup(kind, name)
     local own = Find(M.OWN[kind], name) or Find(M.BUILTIN[kind], name) or Find(Extra(kind), name)
     if own then return own end
     local lib = LSM()
-    if lib and name and lib:IsValid(kind, name) then return lib:Fetch(kind, name) end
-    return M.BUILTIN[kind][1][2]
+    if not lib then return nil end
+    if lib:IsValid(kind, name) then return lib:Fetch(kind, name) end
+    local low = name:lower()
+    for _, n in ipairs(lib:List(kind) or {}) do
+        if type(n) == "string" and n:lower() == low then return lib:Fetch(kind, n) end
+    end
+end
+
+-- resolved paths per kind and name; cleared by M.Changed (an addon loaded, a list changed), so a font another
+-- addon registers later is found. SetFont runs for every bar text and so costs one table read.
+function M.Fetch(kind, name)
+    local cache = resolved[kind]
+    local hit = cache and type(name) == "string" and cache[name]
+    if hit then return hit end
+    local path = type(name) == "string" and (Lookup(kind, name) or (M.FALLBACK[name] and Lookup(kind, M.FALLBACK[name]))) or nil
+    path = path or M.BUILTIN[kind][1][2]
+    if cache and type(name) == "string" then cache[name] = path end
+    return path
 end
 
 -- Gives a FontString a font: the bundled / LibSharedMedia font called `name`, else the game's

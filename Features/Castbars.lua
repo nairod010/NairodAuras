@@ -295,12 +295,13 @@ end
 -- at active casts. Returns W, H (the anchor's size) and the box the whole drawing covers,
 -- relative to the anchor's TOPLEFT (x right, y up): minX, maxX, minY, maxY (an outside
 -- icon, or one moved by iconX/iconY, reaches past the anchor).
-local function LayoutCastObj(o, s)
+local function LayoutCastObj(o, s, real)
     local a = o.anchor
     local px = NS.PixelSize(a)
     o.px = px
     local b = s.border and math.floor((s.borderSize or 1) + 0.5) * px or 0
-    local W, H = Snap(s.width or 240, px), Snap(s.height or 20, px)
+    -- (T-667) the real bar may follow the main icon row's width (Unlock.WidthFor); a sample keeps the saved one
+    local W, H = Snap((real and NS.Unlock.WidthFor("res:cast", s)) or s.width or 240, px), Snap(s.height or 20, px)
     if H < 2 * b + px then H = 2 * b + px end
     a:SetSize(W, H)
     local inner = H - 2 * b
@@ -320,7 +321,8 @@ local function LayoutCastObj(o, s)
     o.iconBorder:Hide()
     o.sb:ClearAllPoints()
     local right = s.iconRight == true
-    local ix, iy = s.iconX or 0, s.iconY or 0
+    -- (T-669) the nudges land on whole screen pixels (a setting of 3 at a pixel of 0.75 UI units blurred the edges)
+    local ix, iy = NS.SnapPx(s.iconX or 0, px), NS.SnapPx(s.iconY or 0, px)
     if iconIn then
         local x0
         if right then
@@ -350,6 +352,9 @@ local function LayoutCastObj(o, s)
         if iconOut then
             local size = Snap(s.iconSize, px)
             o.icon:SetSize(size - 2 * b, size - 2 * b)
+            -- (T-669) centred on the bar's middle line: when bar and icon differ by an odd number of pixels the
+            -- middle is a half pixel, so move the icon half a pixel up to keep every edge on a whole pixel
+            if math.floor((H - (size - 2 * b)) / px + 0.5) % 2 == 1 then iy = iy + px / 2 end
             local x0
             if right then
                 o.icon:SetPoint("LEFT", a, "RIGHT", b + px + ix, iy)
@@ -404,7 +409,7 @@ end
 
 function CB.LayoutCast()
     BuildCast()
-    LayoutCastObj(C, DB().cast)
+    LayoutCastObj(C, DB().cast, true)
     -- (T-452) switched off during a cast: its STOP events are no longer registered (SyncCastEvents), so
     -- the cast ends here and cannot stay "active" until the next cast
     if C.active and not DB().cast.enabled then CB.Stop() end
@@ -542,7 +547,8 @@ local function DrawLatency(o, s, d)
     o.latency:Hide()
     o.lat:SetText("")
     if not (s.latency and d.plain and d.lag and d.total > 0) then return end
-    local w = math.min(1, d.lag / d.total) * o.barW
+    -- (T-669) whole screen pixels (the sample and the real bar both set o.px in LayoutCastObj)
+    local w = NS.SnapPx(math.min(1, d.lag / d.total) * o.barW, o.px or 1)
     if w < (o.px or 1) then return end
     o.latency:ClearAllPoints()
     -- the part of the bar the server already counts: its end (casts), its start (channels)
@@ -1536,6 +1542,9 @@ function CB.Init()
             options = function() NS.OpenOptions("castbars") end,
             match = function() return DB()[key].match end,
             setMatch = function(m) DB()[key].match = m end,
+            -- (T-667) only the cast bar follows the main icon row (the GCD bar has no such option)
+            widthFrom = key == "cast" and function() return DB().cast.widthFrom end or nil,
+            relayout = function() CB.Layout() end,
             setWidth = function(w)
                 if DB()[key].width == w then return false end
                 DB()[key].width = w

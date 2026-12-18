@@ -39,6 +39,7 @@ NS.MEDIA_FILES = {
         { "Ropa Sans", "RopaSans-Regular.ttf" },
         { "Russo One", "RussoOne-Regular.ttf" },
         { "Saira Condensed", "SairaCondensed-SemiBold.ttf" },
+        { "Saira Semi Condensed", "SairaSemiCondensed-Bold.ttf" },
         { "Sarpanch", "Sarpanch-SemiBold.ttf" },
         { "Share Tech Mono", "ShareTechMono-Regular.ttf" },
         { "Titillium Web", "TitilliumWeb-SemiBold.ttf" },

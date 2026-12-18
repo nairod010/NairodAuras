@@ -96,7 +96,7 @@ local function IconsLook(o, s, f)
     L.b = NS.IconBorder(s, f)
     L.iw, L.ih = NS.IconDims(s)
     L.c1, L.c2, L.c3, L.c4 = NS.IconCoords(s, L.iw, L.ih)
-    L.fsz = NS.FontSize(s, "icons")
+    L.fsz = NS.TimerSize(s, L.ih)                -- (T-664: the time size: its own, or a share of the icon height)
     L.tsz, L.ssz = NS.IconTextSizes(s, o.gid, L.ih)
     L.entry, L.above = NS.StackEntry(o.gid)
     L.font = NS.Media.Fetch("font", s.font)
@@ -201,7 +201,8 @@ local function SetFontP(fs, path, size, outline)
 end
 
 -- where a bar text sits: "ICON:" spots fall back to the bar when the icon is hidden
-local function TextRegion(o, s, entry)
+local function TextRegion(o, s, entry, stack)
+    if stack and entry.pos == "AFTERNAME" then return o.name end      -- (T-666) the count hangs from the end of the name
     return (entry.pos or ""):find("^ICON:") and s.showIcon and o.icon or o.fill
 end
 
@@ -209,6 +210,7 @@ end
 -- and the stack count in a corner. The bar parts stay but are not seen.
 function Bar:StyleIcon(s)
     local f, cfg = self.f, self.cfg
+    self.stkWrap, self.nameRoom = false, nil     -- (T-666) only a bar's count may stand after the name, in brackets
     local L = IconsLook(self, s, f)              -- (T-508) the group's shared geometry / text sizes
     local b, iw, ih = L.b, L.iw, L.ih
     -- (T-514) skip: styled at ADDON_LOADED for this group with this key (Bar:CanSkip); the texts too when neither
@@ -370,6 +372,7 @@ function Bar:StyleNow()
     elseif self.ownName then
         self.name:SetText(self.ownName)       -- an aura button's name we write ourselves (Container/Buttons.lua)
     end
+    self:FitName()                            -- (T-666) the name's width follows its text when the count stands after it
     self:RecordPre(L)
     self:ApplyGrey()
 end
@@ -433,10 +436,36 @@ function Bar:StyleBarsGeometry(s, L)
     -- icon is hidden
     local TL = L.TL
     D.PlaceText(self.time, TextRegion(self, s, TL.time), TL.time)
-    D.PlaceText(self.stk, TextRegion(self, s, TL.stacks), TL.stacks)
+    D.PlaceText(self.stk, TextRegion(self, s, TL.stacks, true), TL.stacks)
     D.PlaceText(self.name, TextRegion(self, s, TL.name), TL.name)
     -- a long name stops short of the bar's end rather than running over it
-    self.name:SetWidth(math.max(20, s.width - (s.showIcon and ih or 0) - (s.showTime and 44 or 10)))
+    local room = math.max(20, s.width - (s.showIcon and ih or 0) - (s.showTime and 44 or 10))
+    -- (T-666) the count after the name: the name takes only its text's width (up to what it has room for, less
+    -- the count's own), so the count's start follows the text's end; the brackets are the feed's (FeedText)
+    local after = TL.stacks.pos == "AFTERNAME"
+    self.stkWrap = after
+    if after then
+        self.nameRoom = math.max(20, room - (s.showStacks and math.ceil((s.stackSize or 12) * 2.2 + 4) or 0))
+        self:FitName()
+    else
+        self.nameRoom = nil
+        self.name:SetWidth(room)
+    end
+end
+
+-- (T-666) With the count after the name, the name FontString is as wide as its text (at most nameRoom), so
+-- the count anchored to its right edge starts where the text ends. The name is always a plain string of ours
+-- (the aura's label or name, never a game value), so its width is a plain number; guarded all the same.
+function Bar:FitName()
+    local room = self.nameRoom
+    if not room then return end
+    local fs = self.name
+    local w = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
+    if issecret(w) or type(w) ~= "number" or w ~= w or w <= 0 then
+        fs:SetWidth(room)
+    else
+        fs:SetWidth(math.min(room, math.ceil(w) + 1))
+    end
 end
 
 -- (T-469) The feeds kept for a half that was not drawn (T-464) belong to the cfg that was fed: a pooled bar
@@ -504,6 +533,7 @@ function Bar:Bind(cfg)
     self:TickCache()
     local t4 = bt and debugprofilestop()
     self.name:SetText((cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "")
+    self:FitName()
     self:FeedIdle()
     if bt then
         local t5 = debugprofilestop()
@@ -540,6 +570,7 @@ function Bar:BindPreview(cfg, gid)
     self.stk:SetAlpha(1)
     self:Style()
     self.name:SetText((cfg.label and cfg.label ~= "") and cfg.label or cfg.name or "")
+    self:FitName()
     self:FeedIdle()
 end
 
@@ -892,7 +923,8 @@ function D.IconCell(s, slot, total, gid)
         local h = right and "LEFT" or "RIGHT"
         if s.growV == "CENTER" then
             local inCol = math.min(per, (total or per) - line * per)
-            return x, -(k - (inCol - 1) / 2) * stepY, h
+            -- (T-668) a centred line's start is a whole number of screen pixels (half a step may be a half pixel)
+            return x, NS.SnapPx((inCol - 1) / 2 * stepY, NS.PixelSize(UIParent)) - k * stepY, h
         end
         local down = s.growV ~= "UP"
         return x, (down and -1 or 1) * k * stepY, (down and "TOP" or "BOTTOM") .. h
@@ -906,7 +938,7 @@ function D.IconCell(s, slot, total, gid)
     local v = down and "TOP" or "BOTTOM"
     if s.growH == "CENTER" then
         local inRow = math.min(per, (total or per) - row * per)
-        return (col - (inRow - 1) / 2) * stepX, y, v
+        return col * stepX - NS.SnapPx((inRow - 1) / 2 * stepX, NS.PixelSize(UIParent)), y, v
     end
     local right = s.growH ~= "LEFT"
     return (right and 1 or -1) * col * stepX, y, v .. (right and "LEFT" or "RIGHT")

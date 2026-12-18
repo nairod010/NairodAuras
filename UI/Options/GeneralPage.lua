@@ -33,7 +33,7 @@ local function BuildStyleSection(f)
         if e.preset then return e.name:sub(1, 1):upper() .. e.name:sub(2) .. " (built-in)" end
         return e.name
     end
-    local sel                                   -- the style picked in the "Style" row (nil: Clean)
+    local sel                                   -- the style picked in the "Style" row (nil: the first, Block)
     local function Sel()
         for _, e in ipairs(S.List()) do if e.name == sel then return e end end
         sel = nil
@@ -110,14 +110,14 @@ local function BuildStyleSection(f)
     -- buttons below act on. The old "Ready-made looks" cards are gone; this is the one place.
     local function CardKey()
         local e = Sel()
-        if not e then return "clean" end
+        if not e then return "block" end                  -- (T-671: the first card, as S.List()[1] answers)
         return e.preset and e.name or ("s:" .. e.name)
     end
     local picker
     if NS.LookPicker then
         f:NewLine()
         picker = NS.LookPicker.New(f.parent, {
-            cols = 3, rows = 2, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = "clean",
+            cols = 3, rows = 2, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = "block",
             onSelect = function(key)
                 sel = key:match("^s:(.+)$") or key
                 O.styleMsg = ""
@@ -256,6 +256,59 @@ local function BuildGeneralPage()
     f:Row("Show minimap button", Toggle(function() return not NS.acct.minimap.hide end, function(v)
         if NS.Launcher then NS.Launcher.SetShown(v) end
     end), function() return NS.Launcher ~= nil end)
+    -- (T-673) the one accent colour of every window of the addon: a bar per palette, your class colour, or a colour
+    -- of your own. Saved account-wide (NS.acct.uiAccent: nil = Ice); the Kit recolours what is on screen at once.
+    f:Row("Accent colour", function(cell)
+        local K, C = NS.Kit, UI.C
+        local fr = CreateFrame("Frame", nil, cell)
+        local items, n = {}, 0
+        local function Pick(spec)
+            NS.Set(NS.acct, "uiAccent", spec, "none")
+            K.ApplyAccent()
+            UI.RefreshAll()
+        end
+        local function Cur()
+            local a = NS.acct.uiAccent
+            return type(a) == "table" and a.id or "ice"
+        end
+        local function Bar(id, name, rgb, spec)
+            local b = CreateFrame("Button", nil, fr)
+            b:SetSize(28, 18)
+            b:SetPoint("LEFT", n * 32, 0)
+            n = n + 1
+            b.fill = UI.Tex(b, "ARTWORK", { rgb[1], rgb[2], rgb[3], 1 })
+            b.fill:SetPoint("TOPLEFT", 2, -2)
+            b.fill:SetPoint("BOTTOMRIGHT", -2, 2)
+            b.line = UI.Outline(b, C.edge)
+            b.id = id
+            b:SetScript("OnClick", function() Pick(spec) end)
+            b:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                GameTooltip:SetText(name, 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            items[#items + 1] = b
+            return b
+        end
+        for _, a in ipairs(K.ACCENTS) do Bar(a.id, a.name, a.c, { id = a.id }) end
+        local cr, cg, cb = K.AccentRGB({ id = "class" })
+        Bar("class", "Your class colour", { cr, cg, cb }, { id = "class" })
+        -- a colour of your own (the game's colour picker)
+        local sw = UI.Swatch(fr, function()
+            local a = NS.acct.uiAccent
+            return (type(a) == "table" and a.id == "custom" and type(a.c) == "table" and a.c) or { C.accent[1], C.accent[2], C.accent[3], 1 }
+        end, function(c) Pick({ id = "custom", c = { c[1], c[2], c[3] } }) end)
+        sw:SetPoint("LEFT", n * 32, 0)
+        fr:SetSize(n * 32 + 24, 24)
+        function fr:Refresh()
+            local cur = Cur()
+            for _, b in ipairs(items) do b.line(b.id == cur and { 1, 1, 1, 1 } or C.edge) end
+            sw:Refresh()
+        end
+        function fr:Enable() end
+        return fr
+    end)
     f:Row("Window scale", Slider(SCALE_MIN, SCALE_MAX, SCALE_STEP, function() return S.win and S.win:GetScale() or NS.acct.optScale or 1 end,
         function(v) O.SetScale(v) end))
     f:Row("Window font", function(cell)

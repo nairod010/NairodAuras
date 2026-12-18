@@ -71,7 +71,7 @@ end
 
 local DESC_H = 30                       -- two lines of the one-line text
 local NAV_H = 26                        -- the page buttons under the grid (kept free when there is one page)
-local PRESETS = { "clean", "compact" }
+local PRESETS = { "block", "clean", "compact" }      -- (T-671: Block first)
 
 -- the icon style a card draws: Clean's complete style with the style's Essential slot (else its first
 -- icon slot) on top, sizes scaled at the screen factor like the Style designer's preview
@@ -270,7 +270,7 @@ function P.New(parent, o)
         b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.04 })
         b.bg:SetAllPoints()
         b.outline = UI.Outline(b, C.edge)
-        UI.Tex(b, "HIGHLIGHT", { 1, 1, 1, 0.05 }):SetAllPoints()
+        UI.HoverPlate(b)
         b.card = NS.Preview.NewCard(b)
         b.card.frame:SetPoint("TOPLEFT", b, "TOPLEFT", PAD, -PAD)
         b.card.frame:SetSize(self.boxW, self.boxH)

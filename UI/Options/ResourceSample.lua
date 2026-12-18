@@ -97,7 +97,7 @@ local function BuildResourceSample(fr, W, edit)
     end, function() return S.pick[edit.sel] or 0 end, function(v) S.pick[edit.sel] = v end)
     buffDrop:SetPoint("TOPLEFT", 530, -12)
     local rule = UI.Tex(fr, "ARTWORK", C.line)
-    rule:SetHeight(1)
+    UI.Hair(rule)
     rule:SetPoint("TOPLEFT", 0, -44)
     rule:SetPoint("TOPRIGHT", 0, -44)
 

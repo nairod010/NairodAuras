@@ -144,7 +144,7 @@ local STYLE_TOP = { name = "string", from = "string", slots = "table", res = "ta
     castPos = "table", resPos = "table" }          -- (T-291: { x, y }, checked below)
 local SLOT_KEYS = { id = "string", role = "string", display = "string", style = "table", place = "table",
     sizeRule = "string", noBuild = "boolean" }       -- noBuild (T-278): a look for hand-made groups, not a group to create
-local FROM = { clean = true, compact = true, blank = true, capture = true }
+local FROM = { block = true, clean = true, compact = true, blank = true, capture = true }   -- (T-671: block)
 local SPELL_KEYS = { ids = true, spell = true, spellID = true, spellId = true, spells = true, glowAura = true,
     stackAura = true, buffSwipe = true }
 local MAX_SLOTS, MAX_NODES, MAX_DEPTH = 24, 3000, 8

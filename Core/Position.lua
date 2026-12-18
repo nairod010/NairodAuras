@@ -633,7 +633,42 @@ function U.TargetWidth(gid)
     return w + ((g.match and g.match.adjust) or 0)
 end
 
+-- (T-667) A bar (cast, power, class) with widthFrom = "essential" takes the width of the main icon row (the
+-- Essential group, else Utility), kept in U.live[id] and never written over the bar's own saved width: a
+-- switch back to "manual" finds it as it was. Plain numbers from U.Extent (icon sizes and counts), no secret.
+U.live = {}
+function U.MainRowWidth()
+    local Ly = NS.Layouts
+    if not (Ly and Ly.CdmGroup) then return nil end
+    local tag = NS.SpecKey()
+    local gid = Ly.CdmGroup("essential", tag) or Ly.CdmGroup("utility", tag)
+    if not (gid and Live(gid)) then return nil end
+    local w = U.Extent(gid)
+    if type(w) ~= "number" or issecret(w) or w < 10 then return nil end
+    return math.max(20, math.min(2000, math.floor(w + 0.5)))
+end
+
+-- the width a bar lays out at: the main row's while it follows it, else its own
+function U.WidthFor(id, cfg)
+    if cfg.widthFrom == "essential" and U.live[id] then return U.live[id] end
+    return cfg.width
+end
+
+local function SyncFollow(id, rec)
+    local from = rec.widthFrom()
+    local w = from == "essential" and U.MainRowWidth() or nil
+    if U.live[id] == w then return false end
+    U.live[id] = w
+    if rec.relayout then rec.relayout() end
+    return true
+end
+
 local function SyncOne(gid)
+    local rec0 = U.extra[gid]
+    if rec0 and rec0.widthFrom then
+        if SyncFollow(gid, rec0) then return true end
+        if rec0.widthFrom() == "essential" then return false end
+    end
     local g = Grp(gid)
     if not (g and g.match and g.match.width) then return false end
     local w = U.TargetWidth(gid)
@@ -688,20 +723,27 @@ function U.SyncWidths()
     end
     syncing = true
     local changed = false
+    -- (T-677) SyncOne can run a bar's relayout / setWidth (R.Layout, CB.Layout): an error there must not leave
+    -- `syncing` set, or width sync would stop for the session. Each step is pcalled; errors go to NS.Error.
+    local function Step(fn, ...)
+        local ok, r = pcall(fn, ...)
+        if not ok then NS.Error("sync", r); return false end
+        return r
+    end
     -- a group may match a group that matches a frame: settle in a few passes
     for _ = 1, 3 do
         local any = false
         for _, gid in ipairs(NS.GroupIDs()) do
-            Watch(gid)
-            if SyncOne(gid) then any = true end
+            Step(Watch, gid)
+            if Step(SyncOne, gid) then any = true end
         end
         for id in pairs(U.extra) do
-            Watch(id)
-            if SyncOne(id) then any = true end
+            Step(Watch, id)
+            if Step(SyncOne, id) then any = true end
         end
         if not any then break end
         changed = true
-        NS.Display.StyleAll()
+        Step(NS.Display.StyleAll)
     end
     syncing = false
     if changed and U.active then U.Refresh() end
@@ -789,8 +831,12 @@ function U.SizeInfo(gid)
         local t, rk = ExtraSizeTable(gid)
         if not (t and type(t.width) == "number" and type(t.height) == "number") then return nil end
         local r = SIZE_RANGE[rk]
+        -- (T-677) a cast / power / class bar that follows the main icon row (widthFrom "essential", the source
+        -- U.WidthFor / SyncFollow read) has its width set by that row: the box and the drag would edit a saved
+        -- width with no visible effect
+        local follows = rec.widthFrom ~= nil and rec.widthFrom() == "essential" and U.live[gid] ~= nil
         return { kind = "extra", t = t, w = t.width, h = t.height, wMin = r[1], wMax = r[2], hMin = r[3], hMax = r[4],
-            wLocked = U.Matching(gid) }
+            wLocked = U.Matching(gid) or follows, wFollows = follows }
     end
     local g = NS.Group(gid)
     local s = g and g.style
