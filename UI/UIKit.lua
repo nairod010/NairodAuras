@@ -110,6 +110,7 @@ end
 function UI.Toggle(parent, get, set)
     local t = CreateFrame("Button", nil, parent)
     t:SetSize(36, 18)
+    t.get, t.set = get, set          -- (T-691) read by Form:Row (changed marker, reset)
     local parts = {}
     parts[1] = UI.Tex(t, "BACKGROUND", C.off)
     parts[1]:SetAllPoints()
@@ -175,6 +176,7 @@ function UI.Slider(parent, lo, hi, step, get, set, width)
     local w = width or 150
     local f = CreateFrame("Frame", nil, parent)
     f:SetSize(w + 52, 20)
+    f.get, f.set = get, set          -- (T-691)
     local s = CreateFrame("Slider", nil, f)
     s:SetPoint("LEFT")
     s:SetSize(w, 16)
@@ -211,6 +213,7 @@ function UI.Slider(parent, lo, hi, step, get, set, width)
         v = Snap(math.max(lo, math.min(hi, v)), step)
         box.eb:SetText(ShowNum(v, step))
         set(v)
+        if f.changed then f.changed() end       -- (T-691) the row's changed marker
     end
     s:SetScript("OnValueChanged", function(_, v) if not busy then Apply(v) end end)
     local enabled = true
@@ -229,6 +232,13 @@ function UI.Slider(parent, lo, hi, step, get, set, width)
         e:ClearFocus()
     end)
     box.eb:SetScript("OnEscapePressed", function(e) e:ClearFocus(); f:Refresh() end)
+    -- (T-691) a unit suffix after the value ("%", "px"): the frame grows by its width
+    function f.SetUnit(u)
+        if f.unitText or type(u) ~= "string" then return end
+        f.unitText = UI.Text(f, u, 11, C.dim)
+        f.unitText:SetPoint("LEFT", box, "RIGHT", 3, 0)
+        f:SetWidth(f:GetWidth() + 5 + 7 * #u)
+    end
     function f:Refresh()
         local v = get() or lo
         busy = true
@@ -267,6 +277,13 @@ end
 function UI.Dropdown(parent, width, items, get, set)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(width or 170, 22)
+    b.get, b.set = get, set          -- (T-691)
+    -- the text the menu shows for a stored value (a "Default: x" tooltip)
+    function b.NameOf(v)
+        for _, it in ipairs(items()) do
+            if it[2] == v then return it[1] end
+        end
+    end
     b.bg = UI.Tex(b, "BACKGROUND", C.field)
     b.bg:SetAllPoints()
     b.outline = UI.Outline(b, C.edge)
@@ -512,6 +529,7 @@ end
 function UI.MediaPicker(parent, width, kind, get, set, tint, none)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(width or 220, 26)
+    b.get, b.set = get, set          -- (T-691)
     b.bg = UI.Tex(b, "BACKGROUND", C.field)
     b.bg:SetAllPoints()
     b.outline = UI.Outline(b, C.edge)
@@ -560,6 +578,7 @@ end
 function UI.Swatch(parent, get, set, hasAlpha)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(22, 22)
+    b.get, b.set = get, set          -- (T-691)
     local swOutline = UI.Outline(b, C.edge)
     b:SetScript("OnEnter", function() swOutline(C.accent) end)
     b:SetScript("OnLeave", function() swOutline(C.edge) end)
@@ -578,11 +597,16 @@ function UI.Swatch(parent, get, set, hasAlpha)
             local nr, ng, nb = ColorPickerFrame:GetColorRGB()
             set({ nr, ng, nb, hasAlpha and ColorPickerFrame:GetColorAlpha() or 1 })
             b:Refresh()
+            if b.changed then b.changed() end
         end
         ColorPickerFrame:SetupColorPickerAndShow({
             r = r, g = g, b = bl, opacity = a, hasOpacity = hasAlpha,
             swatchFunc = Take, opacityFunc = Take,
-            cancelFunc = function() set({ r, g, bl, a }); b:Refresh() end,
+            cancelFunc = function()
+                set({ r, g, bl, a })
+                b:Refresh()
+                if b.changed then b.changed() end
+            end,
         })
     end)
     return b
@@ -591,6 +615,7 @@ end
 -- an edit box committing on Enter / leaving it
 function UI.Edit(parent, width, get, set, numeric)
     local f = UI.Field(parent, width or 170, 22)
+    f.get, f.set = get, set          -- (T-691)
     if numeric then f.eb:SetNumeric(true) end
     local function Commit()
         set(f.eb:GetText())
@@ -612,8 +637,25 @@ UI.refreshers = {}
 UI.index = {}        -- { label, page, tab, form, cell }
 UI.sections = {}     -- the same, for the section titles (not searched; O.GoTo jumps to them)
 
+-- (T-691) Rows marked `reload` (Form:Row opts): UI.reloadNeeded is true while any of them holds another value than
+-- it had when the window first showed it. Re-evaluated by UI.RefreshAll and by a row's own change; when it flips,
+-- UI.onReload(flag) is called (the window header reads it).
+UI.reloadNeeded = false
+local reloadRows = {}
+function UI.EvalReload()
+    local need = false
+    for _, r in ipairs(reloadRows) do
+        if r.dirty then need = true break end
+    end
+    if need ~= UI.reloadNeeded then
+        UI.reloadNeeded = need
+        if UI.onReload then UI.onReload(need) end
+    end
+end
+
 function UI.RefreshAll()
     for _, fn in ipairs(UI.refreshers) do fn() end
+    UI.EvalReload()
     if UI.onRefresh then UI.onRefresh() end
 end
 
@@ -624,15 +666,20 @@ end
 local Form = {}
 Form.__index = Form
 
--- scroll: the ScrollFrame holding `parent` (for search jumps)
-function UI.Form(parent, width, page, tab, scroll)
-    return setmetatable({ parent = parent, width = width, y = -6, col = 0, page = page, tab = tab, scroll = scroll }, Form)
+-- (T-691) one setting per row: the columns a form has unless its page asks for 2 (o.cols)
+local FORM_COLS = 1
+
+-- scroll: the ScrollFrame holding `parent` (for search jumps); o.cols: 1 (default) or 2 (two half-width cards per line)
+function UI.Form(parent, width, page, tab, scroll, o)
+    local cols = o and o.cols == 2 and 2 or FORM_COLS
+    return setmetatable({ parent = parent, width = width, y = -6, col = 0, page = page, tab = tab, scroll = scroll,
+        cols = cols }, Form)
 end
 
 local ROW_H, GAP = 40, 8
 
 function Form:NewLine()
-    if self.col == 1 then
+    if self.cols == 2 and self.col == 1 then
         self.y = self.y - ROW_H - 2
         self.col = 0
     end
@@ -668,6 +715,7 @@ end
 function Form:Cell(full)
     local half = (self.width - GAP) / 2
     local x, w
+    full = full or self.cols == 1
     if full then
         self:NewLine()
         x, w = 0, self.width
@@ -696,29 +744,173 @@ function Form:Cell(full)
     return cell, w
 end
 
+-- (T-691) saved values are plain (never secret): numbers within 1e-4, colour tables field by field (alpha 1 when absent)
+local function SameVal(a, b)
+    if type(a) == "table" and type(b) == "table" then
+        for i = 1, 4 do
+            local x, y = a[i], b[i]
+            if i == 4 then x, y = x or 1, y or 1 end
+            if x ~= y and not (type(x) == "number" and type(y) == "number" and math.abs(x - y) < 1e-4) then return false end
+        end
+        return true
+    end
+    if type(a) == "number" and type(b) == "number" then return math.abs(a - b) < 1e-4 end
+    return a == b
+end
+
+local function CopyVal(v)
+    if type(v) == "table" then return { v[1], v[2], v[3], v[4] } end
+    return v
+end
+
+-- a value as the "Default: x" tooltip shows it
+local function ShowVal(widget, v, unit)
+    local name = widget.NameOf and widget.NameOf(v)
+    if name then return name end
+    if v == nil then return "none" end
+    if type(v) == "boolean" then return v and "on" or "off" end
+    if type(v) == "number" then return ("%g"):format(v) .. (unit or "") end
+    if type(v) == "table" then
+        local function B(x) return math.floor(math.max(0, math.min(1, tonumber(x) or 0)) * 255 + 0.5) end
+        return ("#%02X%02X%02X"):format(B(v[1]), B(v[2]), B(v[3]))
+    end
+    return tostring(v)
+end
+
+local function Tip(owner, text)
+    GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+    GameTooltip:SetText(text, 1, 1, 1, 1, true)
+    GameTooltip:Show()
+end
+
 -- label: text, or function returning it. build(cell, width) -> widget
--- placed at the cell's right. enabled(): optional. full: span both columns.
-function Form:Row(label, build, enabled, full)
+-- placed at the cell's right. enabled(): optional. full: span both columns (always, in a one-column form).
+-- opts (T-691, optional): { help = "text" (a "?" after the label), default = value | function (the label takes the
+-- accent while the value differs, its tooltip says "Default: x", a reset puts it back through the widget's own
+-- setter), alias = "search words", reload = true (a mark; UI.reloadNeeded, see UI.EvalReload), unit = "%" }
+function Form:Row(label, build, enabled, full, opts)
     local cell, w = self:Cell(full)
+    local o = opts or {}
     local fs = UI.Text(cell, type(label) == "function" and "" or label, 12, C.text)
     fs:SetPoint("LEFT", 12, 0)
     local widget = build(cell, w)
+    local hasDef = o.default ~= nil
+    local mark, reset, help
     if widget then
-        widget:SetPoint("RIGHT", cell, "RIGHT", -10, 0)
-        fs:SetPoint("RIGHT", widget, "LEFT", -8, 0)
+        widget:SetPoint("RIGHT", cell, "RIGHT", hasDef and -30 or -10, 0)
+        if o.unit and widget.SetUnit then widget.SetUnit(o.unit) end
+        local left = widget
+        if o.reload then
+            mark = CreateFrame("Frame", nil, cell)
+            mark:SetSize(12, 12)
+            mark:SetPoint("RIGHT", widget, "LEFT", -6, 0)
+            UI.Outline(mark, C.accent)
+            UI.Text(mark, "R", 11, C.accent, "CENTER", true):SetPoint("CENTER")
+            mark:EnableMouse(true)
+            mark:SetScript("OnEnter", function() Tip(mark, "Needs a /reload to take effect.") end)
+            mark:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            left = mark
+        end
+        fs:SetPoint("RIGHT", left, "LEFT", o.help and -26 or -8, 0)
+        if hasDef then
+            reset = CreateFrame("Button", nil, cell)
+            reset:SetSize(16, 16)
+            reset:SetPoint("RIGHT", cell, "RIGHT", -8, 0)
+            local bars = {}
+            for i, a in ipairs({ 45, -45 }) do
+                bars[i] = UI.Tex(reset, "ARTWORK", C.dim)
+                bars[i]:SetSize(9, 1.5)
+                bars[i]:SetRotation(math.rad(a))
+                bars[i]:SetPoint("CENTER")
+            end
+            local function Tint(c) for _, b in ipairs(bars) do b:SetVertexColor(unpack(c)) end end
+            reset:SetScript("OnLeave", function() Tint(C.dim); GameTooltip:Hide() end)
+            reset:Hide()
+            reset.tint = Tint
+        end
+    end
+    -- the "?" stands right after the label text (or at the end of the room the label has)
+    if o.help then
+        help = CreateFrame("Button", nil, cell)
+        help:SetSize(14, 14)
+        local q = UI.Text(help, "?", 11, C.faint, "CENTER", true)
+        q:SetPoint("CENTER")
+        help:SetScript("OnEnter", function() q:SetTextColor(unpack(C.accent)); Tip(help, o.help) end)
+        help:SetScript("OnLeave", function() q:SetTextColor(unpack(C.faint)); GameTooltip:Hide() end)
+    end
+    local function PlaceHelp()
+        if not help then return end
+        local room = w - 12 - 8 - 18 - (hasDef and 30 or 10) - (widget and widget:GetWidth() or 0) - (mark and 18 or 0)
+        help:ClearAllPoints()
+        help:SetPoint("LEFT", cell, "LEFT", 12 + math.max(0, math.min(fs:GetStringWidth(), room)) + 4, 0)
+    end
+    PlaceHelp()
+
+    local reloadRow, base, baseSet = o.reload and { dirty = false }, nil, false
+    if reloadRow then reloadRows[#reloadRows + 1] = reloadRow end
+    local changed = false
+    local function DefaultValue()
+        local d = o.default
+        if type(d) == "function" then d = d() end
+        return d
+    end
+    -- the changed marker (accent label, reset) and the reload state: from the widget's own getter, no polling
+    local function Update(on)
+        if not widget then return end
+        if on == nil then on = not enabled or enabled() end
+        local cur = widget.get and widget.get()
+        if hasDef and widget.get then
+            local d = DefaultValue()
+            if type(d) == "boolean" then cur = cur == true end
+            changed = d ~= nil and not SameVal(cur, d)
+        else
+            changed = false
+        end
+        fs:SetTextColor(unpack(not on and C.dim or changed and C.accent or C.text))
+        if reset then reset:SetShown(changed) end
+        if reloadRow and widget.get then
+            if not baseSet then base, baseSet = CopyVal(cur), true end
+            reloadRow.dirty = not SameVal(cur, base)
+        end
+    end
+    if widget then widget.changed = function() Update(); UI.EvalReload() end end
+    if reset then
+        reset:SetScript("OnClick", function()
+            local d = DefaultValue()
+            if d == nil or not widget.set then return end
+            widget.set(CopyVal(d))
+            UI.RefreshAll()
+        end)
+        reset:SetScript("OnEnter", function()
+            reset.tint(C.accent)
+            Tip(reset, "Reset to default: " .. ShowVal(widget, DefaultValue(), o.unit))
+        end)
+        -- the label's own tooltip while the value differs
+        local hit = CreateFrame("Frame", nil, cell)
+        hit:SetPoint("LEFT", fs, "LEFT")
+        hit:SetPoint("RIGHT", fs, "RIGHT")
+        hit:SetHeight(18)
+        hit:EnableMouse(true)
+        hit:SetScript("OnEnter", function()
+            if changed then Tip(hit, "Default: " .. ShowVal(widget, DefaultValue(), o.unit)) end
+        end)
+        hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        if help then help:SetFrameLevel(hit:GetFrameLevel() + 1) end
     end
     UI.refreshers[#UI.refreshers + 1] = function()
         if not self.parent:IsVisible() then return end
-        if type(label) == "function" then fs:SetText(label()) end
+        if type(label) == "function" then fs:SetText(label()); PlaceHelp() end
         local on = not enabled or enabled()
         fs:SetTextColor(unpack(on and C.text or C.dim))
         if widget then
             widget:Refresh()
             widget:Enable(on)
+            Update(on)
         end
     end
     if type(label) == "string" then
-        UI.index[#UI.index + 1] = { label = label, page = self.page, tab = self.tab, form = self, cell = cell }
+        UI.index[#UI.index + 1] = { label = label, page = self.page, tab = self.tab, form = self, cell = cell,
+            alias = type(o.alias) == "string" and o.alias:lower() or nil }
     end
     return widget, cell
 end
