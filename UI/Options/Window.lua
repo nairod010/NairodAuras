@@ -115,6 +115,10 @@ local function Build()
     local function TopLine(r, g, b) topLine:SetGradient("HORIZONTAL", CreateColor(r, g, b, 1), CreateColor(r, g, b, 0.05)) end
     TopLine(C.accent[1], C.accent[2], C.accent[3])
     NS.Kit.OnAccent(TopLine)
+    -- (E6) EllesmereUI's window backdrop and border while the account chose to let it repaint (NS.EUI.skin, bridge; nil = our Block look
+    -- as is). noTopBar: our own header (Home, Move, Fold all, Reload, Close) is the title strip, theirs would sit under it.
+    -- The footer strip is left out too (the sidebar has its own footer).
+    UI.Skin("Shell", win, { noTopBar = true })
 
     -- sidebar (T-697): the feature areas, the search and the footer are UI/Options/Sidebar.lua's
     local side = CreateFrame("Frame", nil, win)

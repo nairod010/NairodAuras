@@ -4,7 +4,8 @@
 -- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, read EllesmereUI code.
 -- Saved (account): uiAccent, uiFont, optScale (as before, moved from GeneralPage) and optUI = { sideFolded, fold,
 -- accentFrom = "ncdm"|"eui", fontFrom = "ncdm"|"eui", euiSkin }. Missing optUI fields = default; read (NS.acct.optUI or {}).x.
--- sideFolded / accentFrom / fontFrom / euiSkin are only saved here: later steps (S2, bridge tasks E2 / E4 / E6) apply them.
+-- sideFolded is only saved here (a later step of the window uses it); accentFrom / fontFrom are applied by KitCore (E2 / E4),
+-- euiSkin by the bridge, UIKit.lua and Window.lua (E6, after a /reload).
 local ADDON, NS = ...
 
 local O = NS.Options
@@ -91,8 +92,6 @@ local function AccentRow(cell)
     return fr
 end
 
-local SAVED_ONLY = " Saved for now: a later version of the EllesmereUI link applies it."
-
 local function BuildWindowPage()
     local p = NewPage("window", "This window", "The look and size of this window, and how it starts.")
     local f = FormIn(p, "window", nil, 10, 20, FORM_W)
@@ -138,7 +137,8 @@ local function BuildWindowPage()
             { reload = true, help = "Our font: the window font picked above. Follow EllesmereUI: its font (shows after a /reload)." })
         f:Row("Let EllesmereUI repaint this window", Toggle(function() return Opt().euiSkin == true end,
             function(v) OptSet("euiSkin", v == true) end), nil, nil,
-            { reload = true, help = "EllesmereUI draws this window's frame and buttons in its own style (needs a /reload)." .. SAVED_ONLY })
+            { reload = true, help = "EllesmereUI draws this window's frame, buttons, inputs and scroll bars in its own style. Applies after a"
+                .. " /reload, and only while EllesmereUI's skinning for NairodCDM is on in its options." })
     end
     f:Finish()
 end
