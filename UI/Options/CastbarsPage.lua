@@ -67,6 +67,8 @@ local function BuildCastbarsPage()
         local function S(key) return function(v) NS.Set(DBc(k), key, v, "cast") end end
         return G, S
     end
+    -- (T-731) a row's reset value: NS.DEFAULTS.castbars[bar][key], read when asked (never a copied literal)
+    local function Def(k, key) return function() return NS.DEFAULTS.castbars[k][key] end end
     local SIDES3 = function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end
     local SIDES2 = function() return { { "Left", "LEFT" }, { "Right", "RIGHT" } } end
     local DIRS = function() return { { "Horizontal", "HORIZONTAL" }, { "Vertical", "VERTICAL" } } end
@@ -477,39 +479,51 @@ local function BuildCastbarsPage()
         -- (T-667) the cast bar can take the main icon row's width, live (Unlock.WidthFor); then the own width and the
         -- anchor match are not used
         local function Follows() return k == "cast" and G("widthFrom")() == "essential" end
-        f:Row("Width", Slider(20, 800, 1, G("width"), S("width")), function() return on() and not Matching(id) and not Follows() end)
+        f:Row("Width", Slider(20, 800, 1, G("width"), S("width")), function() return on() and not Matching(id) and not Follows() end, nil,
+            { default = Def(k, "width") })
         -- (T-693) the size first, then what makes the width follow something else
-        f:Row("Height", Slider(2, 80, 1, G("height"), S("height")), on)
+        f:Row("Height", Slider(2, 80, 1, G("height"), S("height")), on, nil, { default = Def(k, "height") })
         if k == "cast" then
-            f:Row("Match main icon row width", Toggle(Follows, function(v) S("widthFrom")(v and "essential" or "manual") end), on)
+            f:Row("Match main icon row width", Toggle(Follows, function(v) S("widthFrom")(v and "essential" or "manual") end), on, nil,
+                { help = "Keeps the bar as wide as your main icon row, even when that row changes size." })
         end
         f:Row("Match the anchor's width", Toggle(function() return Matching(id) end, function(v) NS.Unlock.SetMatch(id, v) end),
-            function() return on() and Anchored(k) and not Follows() end)
+            function() return on() and Anchored(k) and not Follows() end, nil,
+            { help = "Only for a bar you anchored to another frame in unlock mode: it takes that frame's width and follows it." })
         f:Row("Width offset", Slider(-50, 50, 1, function()
             local m = DBc(k).match
             return (m and m.adjust) or 0
-        end, function(v) NS.Unlock.SetMatch(id, nil, v) end), function() return on() and Matching(id) end)
+        end, function(v) NS.Unlock.SetMatch(id, nil, v) end), function() return on() and Matching(id) end, nil,
+            { help = "Makes the bar a few pixels wider or narrower than the frame it matches." })
     end
-    local function FillRows(f, G, S, on)
+    local function FillRows(f, G, S, on, k)
         f:Row("Fill texture", function(cell)
             return UI.MediaPicker(cell, 300, "statusbar", G("texture"), S("texture"), function() return G("color")() end)
-        end, nil, true)
-        f:Row("Class color", Toggle(G("classColor"), S("classColor")), on)
-        f:Row("Fill color", Swatch(G("color"), S("color"), true), function() return on() and not G("classColor")() end)
-        f:Row("Fill opacity", Slider(0.1, 1, 0.05, G("fillAlpha"), S("fillAlpha")), on)
-        f:Row("Gradient", Toggle(G("gradient"), S("gradient")), on)
-        f:Row("Gradient to", Swatch(G("gradientColor"), S("gradientColor"), true), function() return on() and G("gradient")() end)
-        f:Row("Gradient direction", Drop(DIRS, G("gradientDir"), S("gradientDir")), function() return on() and G("gradient")() end)
-        f:Row("Spark", Toggle(G("spark"), S("spark")), on)
+        end, nil, true, { default = Def(k, "texture") })
+        f:Row("Class color", Toggle(G("classColor"), S("classColor")), on, nil,
+            { default = Def(k, "classColor"), help = "Colours the fill with your class colour instead of the fill colour below." })
+        f:Row("Fill color", Swatch(G("color"), S("color"), true), function() return on() and not G("classColor")() end, nil,
+            { default = Def(k, "color") })
+        f:Row("Fill opacity", Slider(0.1, 1, 0.05, G("fillAlpha"), S("fillAlpha")), on, nil, { default = Def(k, "fillAlpha") })
+        f:Row("Gradient", Toggle(G("gradient"), S("gradient")), on, nil,
+            { default = Def(k, "gradient"), help = "Blends the fill into a second colour along the bar." })
+        f:Row("Gradient to", Swatch(G("gradientColor"), S("gradientColor"), true), function() return on() and G("gradient")() end, nil,
+            { default = Def(k, "gradientColor") })
+        f:Row("Gradient direction", Drop(DIRS, G("gradientDir"), S("gradientDir")), function() return on() and G("gradient")() end, nil,
+            { default = Def(k, "gradientDir") })
+        f:Row("Spark", Toggle(G("spark"), S("spark")), on, nil,
+            { default = Def(k, "spark"), help = "A bright line at the leading edge of the fill." })
         f:Section("Background")
         f:Row("Background texture", function(cell)
             return UI.MediaPicker(cell, 300, "statusbar", G("bgTexture"), S("bgTexture"), function() return { 0.55, 0.57, 0.62 } end)
-        end, nil, true)
-        f:Row("Background color", Swatch(G("bgColor"), S("bgColor"), true), on)
+        end, nil, true, { default = Def(k, "bgTexture") })
+        f:Row("Background color", Swatch(G("bgColor"), S("bgColor"), true), on, nil, { default = Def(k, "bgColor") })
         f:Section("Border")
-        f:Row("Border", Toggle(G("border"), S("border")), on)
-        f:Row("Border color", Swatch(G("borderColor"), S("borderColor"), true), function() return on() and G("border")() end)
-        f:Row("Border size (pixels)", Slider(1, 6, 1, G("borderSize"), S("borderSize")), function() return on() and G("border")() end)
+        f:Row("Border", Toggle(G("border"), S("border")), on, nil, { default = Def(k, "border") })
+        f:Row("Border color", Swatch(G("borderColor"), S("borderColor"), true), function() return on() and G("border")() end, nil,
+            { default = Def(k, "borderColor") })
+        f:Row("Border size (pixels)", Slider(1, 6, 1, G("borderSize"), S("borderSize")), function() return on() and G("border")() end, nil,
+            { default = Def(k, "borderSize") })
     end
 
     -- Player cast bar
@@ -518,74 +532,102 @@ local function BuildCastbarsPage()
         local G, S = Mk("cast")
         local function On() return DBc("cast").enabled end
         f:Section("Cast bar")
-        f:Row("Show the cast bar", Toggle(G("enabled"), S("enabled")))
-        f:Row("Keep Blizzard's cast bar too", Toggle(G("keepBlizzard"), S("keepBlizzard")), On)
-        f:Row("Keep it shown between casts", Toggle(G("alwaysShow"), S("alwaysShow")), On)
+        f:Row("Show the cast bar", Toggle(G("enabled"), S("enabled")), nil, nil, { default = Def("cast", "enabled") })
+        f:Row("Keep Blizzard's cast bar too", Toggle(G("keepBlizzard"), S("keepBlizzard")), On, nil,
+            { default = Def("cast", "keepBlizzard"), help = "Shows Blizzard's own cast bar next to this one instead of hiding it." })
+        f:Row("Keep it shown between casts", Toggle(G("alwaysShow"), S("alwaysShow")), On, nil,
+            { default = Def("cast", "alwaysShow"), help = "Leaves the empty bar on screen when you aren't casting, so you can see where it sits." })
         f:Note(function()
             return "While this cast bar is on, Blizzard's is hidden (no /reload needed either way). Frame name for other addons: NairodCDM_CastBar."
         end)
         f:Section("Size")
         SizeRows(f, "cast", "res:cast", G, S, On)
         f:Section("Fill")
-        FillRows(f, G, S, On)
+        FillRows(f, G, S, On, "cast")
         f:Section("Spell icon")
-        f:Row("Show the icon", Toggle(G("showIcon"), S("showIcon")), On)
+        f:Row("Show the icon", Toggle(G("showIcon"), S("showIcon")), On, nil, { default = Def("cast", "showIcon") })
         local function IconOn() return On() and G("showIcon")() end
-        f:Row("Icon on the right", Toggle(G("iconRight"), S("iconRight")), IconOn)
+        f:Row("Icon on the right", Toggle(G("iconRight"), S("iconRight")), IconOn, nil, { default = Def("cast", "iconRight") })
         f:Row("Line between icon and bar", Toggle(G("iconDivider"), S("iconDivider")),
-            function() return IconOn() and (G("iconSize")() or 0) <= 0 end)
-        f:Row("Icon size (0 = inside the bar)", Slider(0, 80, 1, G("iconSize"), S("iconSize")), IconOn)
-        f:Row("Icon offset X", Slider(-50, 50, 1, G("iconX"), S("iconX")), IconOn)
-        f:Row("Icon offset Y", Slider(-50, 50, 1, G("iconY"), S("iconY")), IconOn)
+            function() return IconOn() and (G("iconSize")() or 0) <= 0 end, nil, { default = Def("cast", "iconDivider") })
+        f:Row("Icon size (0 = inside the bar)", Slider(0, 80, 1, G("iconSize"), S("iconSize")), IconOn, nil,
+            { default = Def("cast", "iconSize"), help = "At 0 the icon sits inside the bar; a bigger number sets its size in pixels." })
+        f:Row("Icon offset X", Slider(-50, 50, 1, G("iconX"), S("iconX")), IconOn, nil, { default = Def("cast", "iconX") })
+        f:Row("Icon offset Y", Slider(-50, 50, 1, G("iconY"), S("iconY")), IconOn, nil, { default = Def("cast", "iconY") })
         f:Section("Spell name")
-        f:Row("Show the name", Toggle(G("showName"), S("showName")), On)
+        f:Row("Show the name", Toggle(G("showName"), S("showName")), On, nil, { default = Def("cast", "showName") })
         local function NameOn() return On() and G("showName")() end
-        f:Row("Name position", Drop(SIDES3, G("nameSide"), S("nameSide")), NameOn)
-        f:Row("Name size", Slider(6, 32, 1, G("nameSize"), S("nameSize")), NameOn)
-        f:Row("Name offset X", Slider(-100, 100, 1, G("nameX"), S("nameX")), NameOn)
-        f:Row("Name offset Y", Slider(-50, 50, 1, G("nameY"), S("nameY")), NameOn)
-        f:Row("Name color", Swatch(G("nameColor"), S("nameColor"), true), NameOn)
-        f:Row("Show the rank", Toggle(G("showRank"), S("showRank")), NameOn)
-        f:Row("Shrink long names to fit", Toggle(G("fitName"), S("fitName")), NameOn)
+        f:Row("Name position", Drop(SIDES3, G("nameSide"), S("nameSide")), NameOn, nil, { default = Def("cast", "nameSide") })
+        f:Row("Name size", Slider(6, 32, 1, G("nameSize"), S("nameSize")), NameOn, nil, { default = Def("cast", "nameSize") })
+        f:Row("Name offset X", Slider(-100, 100, 1, G("nameX"), S("nameX")), NameOn, nil,
+            { default = Def("cast", "nameX"), help = "Nudges the name sideways. You can also drag it in the preview." })
+        f:Row("Name offset Y", Slider(-50, 50, 1, G("nameY"), S("nameY")), NameOn, nil,
+            { default = Def("cast", "nameY"), help = "Nudges the name up or down. You can also drag it in the preview." })
+        f:Row("Name color", Swatch(G("nameColor"), S("nameColor"), true), NameOn, nil, { default = Def("cast", "nameColor") })
+        f:Row("Show the rank", Toggle(G("showRank"), S("showRank")), NameOn, nil,
+            { default = Def("cast", "showRank"), help = "Adds the spell's rank after its name, for spells that have ranks." })
+        f:Row("Shrink long names to fit", Toggle(G("fitName"), S("fitName")), NameOn, nil,
+            { default = Def("cast", "fitName"), help = "Makes the name text smaller so a long spell name fits on the bar." })
         f:Section("Time")
-        f:Row("Show the time", Toggle(G("showTimer"), S("showTimer")), On)
+        f:Row("Show the time", Toggle(G("showTimer"), S("showTimer")), On, nil, { default = Def("cast", "showTimer") })
         local function TimeOn() return On() and G("showTimer")() end
-        f:Row("Time position", Drop(SIDES3, G("timerSide"), S("timerSide")), TimeOn)
-        f:Row("Time size", Slider(6, 32, 1, G("timerSize"), S("timerSize")), TimeOn)
-        f:Row("Time offset X", Slider(-100, 100, 1, G("timerX"), S("timerX")), TimeOn)
-        f:Row("Time offset Y", Slider(-50, 50, 1, G("timerY"), S("timerY")), TimeOn)
-        f:Row("Time color", Swatch(G("timerColor"), S("timerColor"), true), TimeOn)
-        f:Row("Show the total (1.2 / 2.5)", Toggle(G("totalTime"), S("totalTime")), TimeOn)
+        f:Row("Time position", Drop(SIDES3, G("timerSide"), S("timerSide")), TimeOn, nil, { default = Def("cast", "timerSide") })
+        f:Row("Time size", Slider(6, 32, 1, G("timerSize"), S("timerSize")), TimeOn, nil, { default = Def("cast", "timerSize") })
+        f:Row("Time offset X", Slider(-100, 100, 1, G("timerX"), S("timerX")), TimeOn, nil,
+            { default = Def("cast", "timerX"), help = "Nudges the time sideways. You can also drag it in the preview." })
+        f:Row("Time offset Y", Slider(-50, 50, 1, G("timerY"), S("timerY")), TimeOn, nil,
+            { default = Def("cast", "timerY"), help = "Nudges the time up or down. You can also drag it in the preview." })
+        f:Row("Time color", Swatch(G("timerColor"), S("timerColor"), true), TimeOn, nil, { default = Def("cast", "timerColor") })
+        f:Row("Show the total (1.2 / 2.5)", Toggle(G("totalTime"), S("totalTime")), TimeOn, nil, { default = Def("cast", "totalTime") })
         f:Section("Font")
-        f:Row("Font", function(cell) return UI.MediaPicker(cell, 300, "font", G("font"), S("font")) end, nil, true)
-        f:Row("Outline", Drop(OUTLINES, G("outline"), S("outline")), On)
+        f:Row("Font", function(cell) return UI.MediaPicker(cell, 300, "font", G("font"), S("font")) end, nil, true,
+            { default = Def("cast", "font") })
+        f:Row("Outline", Drop(OUTLINES, G("outline"), S("outline")), On, nil, { default = Def("cast", "outline") })
         f:Section("Colors by cast")
-        f:Row("Own color for channels", Toggle(G("channelColorOn"), S("channelColorOn")), On)
-        f:Row("Channel color", Swatch(G("channelColor"), S("channelColor"), true), function() return On() and G("channelColorOn")() end)
-        f:Row("Own color when it can't be interrupted", Toggle(G("lockedColorOn"), S("lockedColorOn")), On)
-        f:Row("Uninterruptible color", Swatch(G("lockedColor"), S("lockedColor"), true), function() return On() and G("lockedColorOn")() end)
-        f:Row("Gray while the target is out of range", Toggle(G("rangeGray"), S("rangeGray")), On)
-        f:Row("Empowered spells: red to green by stage", Toggle(G("empowerColors"), S("empowerColors")), On)
+        f:Row("Own color for channels", Toggle(G("channelColorOn"), S("channelColorOn")), On, nil,
+            { default = Def("cast", "channelColorOn"), help = "Uses the channel colour below for channelled spells instead of the normal fill." })
+        f:Row("Channel color", Swatch(G("channelColor"), S("channelColor"), true), function() return On() and G("channelColorOn")() end, nil,
+            { default = Def("cast", "channelColor") })
+        f:Row("Own color when it can't be interrupted", Toggle(G("lockedColorOn"), S("lockedColorOn")), On, nil,
+            { default = Def("cast", "lockedColorOn"), help = "Uses the colour below while the cast can't be interrupted." })
+        f:Row("Uninterruptible color", Swatch(G("lockedColor"), S("lockedColor"), true), function() return On() and G("lockedColorOn")() end, nil,
+            { default = Def("cast", "lockedColor") })
+        f:Row("Gray while the target is out of range", Toggle(G("rangeGray"), S("rangeGray")), On, nil,
+            { default = Def("cast", "rangeGray"), help = "Greys the bar while your target is out of range for the spell you are casting." })
+        f:Row("Empowered spells: red to green by stage", Toggle(G("empowerColors"), S("empowerColors")), On, nil,
+            { default = Def("cast", "empowerColors"), help = "Colours an empowered spell's bar from red to green as it reaches each stage." })
         f:Section("Marks on the bar")
-        f:Row("Channel ticks", Toggle(G("ticks"), S("ticks")), On)
-        f:Row("Tick color", Swatch(G("tickColor"), S("tickColor"), true), function() return On() and G("ticks")() end)
-        f:Row("Mark the last tick", Toggle(G("lastTick"), S("lastTick")), function() return On() and G("ticks")() end)
-        f:Row("Last tick color", Swatch(G("lastTickColor"), S("lastTickColor"), true), function() return On() and G("ticks")() and G("lastTick")() end)
+        f:Row("Channel ticks", Toggle(G("ticks"), S("ticks")), On, nil,
+            { default = Def("cast", "ticks"), help = "Draws a mark on the bar at each tick of a channelled spell." })
+        f:Row("Tick color", Swatch(G("tickColor"), S("tickColor"), true), function() return On() and G("ticks")() end, nil,
+            { default = Def("cast", "tickColor") })
+        f:Row("Mark the last tick", Toggle(G("lastTick"), S("lastTick")), function() return On() and G("ticks")() end, nil,
+            { default = Def("cast", "lastTick"), help = "Draws the final tick of a channel in its own colour." })
+        f:Row("Last tick color", Swatch(G("lastTickColor"), S("lastTickColor"), true),
+            function() return On() and G("ticks")() and G("lastTick")() end, nil, { default = Def("cast", "lastTickColor") })
         f:Row("Your tick counts (spellID=ticks, ...)", function(cell)
             return UI.Edit(cell, 220, function() return NS.Castbars.TicksToText(DBc("cast").tickCounts) end,
                 function(v) NS.Set(DBc("cast"), "tickCounts", NS.Castbars.TextToTicks(v), "cast") end)
         end, function() return On() and G("ticks")() end, true)
         f:Note(function() return "About 25 channels are built in, talents included (Castigation, Azure Celerity, Amplification, Quick Draw). Add or override one here as spellID=hits, e.g. 234153=6. Empowered spells always show their stages." end)
         f:Section("Global cooldown mark")
-        f:Row("Where the global cooldown ends", Toggle(G("gcdLine"), S("gcdLine")), On)
-        f:Row("GCD line color", Swatch(G("gcdLineColor"), S("gcdLineColor"), true), function() return On() and G("gcdLine")() end)
+        f:Row("Where the global cooldown ends", Toggle(G("gcdLine"), S("gcdLine")), On, nil,
+            { default = Def("cast", "gcdLine"),
+                help = "Draws a line on the bar where your global cooldown ends, so you can see when you can queue the next spell." })
+        f:Row("GCD line color", Swatch(G("gcdLineColor"), S("gcdLineColor"), true), function() return On() and G("gcdLine")() end, nil,
+            { default = Def("cast", "gcdLineColor") })
         f:Section("Latency")
-        f:Row("Show latency", Toggle(G("latency"), S("latency")), On)
-        f:Row("Latency color", Swatch(G("latencyColor"), S("latencyColor"), true), function() return On() and G("latency")() end)
-        f:Row("Show latency in ms", Toggle(G("latencyText"), S("latencyText")), function() return On() and G("latency")() end)
+        f:Row("Show latency", Toggle(G("latency"), S("latency")), On, nil,
+            { default = Def("cast", "latency"), help = "Marks the end of the bar with your latency: the time the game needs to register your cast." })
+        f:Row("Latency color", Swatch(G("latencyColor"), S("latencyColor"), true), function() return On() and G("latency")() end, nil,
+            { default = Def("cast", "latencyColor") })
+        f:Row("Show latency in ms", Toggle(G("latencyText"), S("latencyText")), function() return On() and G("latency")() end, nil,
+            { default = Def("cast", "latencyText"), help = "Writes the latency in milliseconds on the bar." })
         f:Section("Crafting")
-        f:Row("Time counts the whole batch", Toggle(G("craftTotal"), S("craftTotal")), On)
-        f:Row("One bar for the whole batch", Toggle(G("craftMerge"), S("craftMerge")), On)
+        f:Row("Time counts the whole batch", Toggle(G("craftTotal"), S("craftTotal")), On, nil,
+            { default = Def("cast", "craftTotal"), help = "When you craft several items at once, the time covers the whole batch instead of one item." })
+        f:Row("One bar for the whole batch", Toggle(G("craftMerge"), S("craftMerge")), On, nil,
+            { default = Def("cast", "craftMerge"), help = "When you craft several items at once, shows one bar for the whole batch instead of one per item." })
         f:Buttons({
             { "Unlock to move it", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 150 },
             { "Reset position", function()
@@ -601,22 +643,27 @@ local function BuildCastbarsPage()
         local G, S = Mk("gcd")
         local function On() return DBc("gcd").enabled end
         f:Section("GCD bar")
-        f:Row("Show the GCD bar", Toggle(G("enabled"), S("enabled")))
-        f:Row("Keep it shown between GCDs", Toggle(G("alwaysShow"), S("alwaysShow")), On)
-        f:Row("Only in instances", Toggle(G("instanceOnly"), S("instanceOnly")), On)
-        f:Row("Only for instant spells (hide while casting)", Toggle(G("instantOnly"), S("instantOnly")), On)
+        f:Row("Show the GCD bar", Toggle(G("enabled"), S("enabled")), nil, nil, { default = Def("gcd", "enabled") })
+        f:Row("Keep it shown between GCDs", Toggle(G("alwaysShow"), S("alwaysShow")), On, nil,
+            { default = Def("gcd", "alwaysShow"), help = "Leaves the empty bar on screen between global cooldowns, so you can see where it sits." })
+        f:Row("Only in instances", Toggle(G("instanceOnly"), S("instanceOnly")), On, nil,
+            { default = Def("gcd", "instanceOnly"), help = "Shows the bar only inside dungeons, raids and other instances." })
+        f:Row("Only for instant spells (hide while casting)", Toggle(G("instantOnly"), S("instantOnly")), On, nil,
+            { default = Def("gcd", "instantOnly") })
         f:Note(function() return "Frame name for other addons: NairodCDM_GCDBar." end)
         f:Section("Size and direction")
         SizeRows(f, "gcd", "res:gcd", G, S, On)
         f:Row("Orientation", Drop(function()
             return { { "Horizontal", "HORIZONTAL" }, { "Vertical, filling up", "VERTICAL_UP" }, { "Vertical, filling down", "VERTICAL_DOWN" } }
-        end, G("orientation"), S("orientation"), 200), On)
-        f:Row("Start full and empty out", Toggle(G("deplete"), S("deplete")), On)
+        end, G("orientation"), S("orientation"), 200), On, nil, { default = Def("gcd", "orientation") })
+        f:Row("Start full and empty out", Toggle(G("deplete"), S("deplete")), On, nil,
+            { default = Def("gcd", "deplete"), help = "The bar starts full and drains during the global cooldown instead of filling up." })
         f:Row("Frame strata", Drop(function()
             return { { "Low", "LOW" }, { "Medium", "MEDIUM" }, { "High", "HIGH" }, { "Dialog", "DIALOG" } }
-        end, G("strata"), S("strata")), On)
+        end, G("strata"), S("strata")), On, nil,
+            { default = Def("gcd", "strata"), help = "Which layer the bar is drawn on. Raise it if other frames cover the bar." })
         f:Section("Fill")
-        FillRows(f, G, S, On)
+        FillRows(f, G, S, On, "gcd")
         f:Buttons({
             { "Unlock to move it", function() NS.Display.SetLocked(false); UI.RefreshAll() end, nil, 150 },
             { "Reset position", function()
