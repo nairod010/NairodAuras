@@ -768,6 +768,21 @@ function Form.SecOn(sec)
     return not (sec and sec.switch) or sec.switch.get() == true
 end
 
+-- (T-739) the rows of a section that a Reset would put back: changed, enabled, and not hidden by the page itself (a fold hides
+-- a row too, but the link must show on a folded section: the item's own shown flag tells the two apart). The link follows.
+function Form.SecCount(sec)
+    if not (sec and sec.rows) then return end
+    local n = 0
+    for _, r in ipairs(sec.rows) do
+        local it = r.form.byCell[r.cell]
+        local visible = (it and it.shown == false) or r.cell:IsShown()
+        r.active = (r.changed and r.on and visible) and true or false
+        if r.active then n = n + 1 end
+    end
+    sec.nActive = n
+    sec.rb:SetShown(n > 0)
+end
+
 -- the saved fold of a section key: true (folded), false (opened by hand), nil (never touched). NS.acct.optUI.secFold[key]
 function Form.SavedFold(key)
     local ui = NS.acct and NS.acct.optUI
@@ -826,7 +841,7 @@ end
 -- once the scroll child has its new height)
 function Form:UnfoldFor(cell)
     local it = self.byCell[cell]
-    if not (it and it.sec and it.sec.folded and not it.header) or self.rigid or not self.finished then return false end
+    if not (it and it.sec and it.sec.folded) or self.rigid or not self.finished then return false end
     self:SetFold(it.sec, false)
     return true
 end
@@ -874,20 +889,41 @@ function Form:Section(title, opts)
         objs[#objs + 1] = sww
         right = right + 44
     end
-    if type(opts.reset) == "function" then
-        rb = CreateFrame("Button", nil, parent)
-        rb:SetSize(46, 18)
-        rb:SetFrameLevel(strip:GetFrameLevel() + 2)
-        local label = UI.Text(rb, "Reset", 11, C.dim, "CENTER")
-        label:SetPoint("CENTER")
-        rb:SetScript("OnEnter", function() label:SetTextColor(unpack(C.accent)) end)
-        rb:SetScript("OnLeave", function() label:SetTextColor(unpack(C.dim)) end)
+    -- (T-738) the Reset link: with opts.reset = fn it is always there and runs the page's fn; without, it is automatic: it shows
+    -- while one of the section's rows that has a default is changed and enabled (sec.nActive, kept by Form:Row's Update, no
+    -- polling) and puts those rows back through each row's own reset (sec.rows)
+    local custom = type(opts.reset) == "function"
+    rb = CreateFrame("Button", nil, parent)
+    rb:SetSize(46, 18)
+    rb:SetFrameLevel(strip:GetFrameLevel() + 2)
+    local label = UI.Text(rb, "Reset", 11, C.dim, "CENTER")
+    label:SetPoint("CENTER")
+    rb:SetScript("OnEnter", function() label:SetTextColor(unpack(C.accent)) end)
+    rb:SetScript("OnLeave", function() label:SetTextColor(unpack(C.dim)) end)
+    if custom then
         rb:SetScript("OnClick", function()
             UI.Confirm("Reset " .. title, "Put every setting in this section back to its default?", opts.reset, "Reset")
         end)
-        objs[#objs + 1] = rb
-        right = right + 54
+    else
+        sec.rows, sec.nActive, sec.rb = {}, 0, rb
+        rb:Hide()
+        rb:SetScript("OnClick", function()
+            if InCombatLockdown() then return end
+            UI.Confirm("Reset " .. title, "Put the changed settings in this section back to their defaults?", function()
+                local todo = {}                          -- (the rows to reset, taken before the first one is written)
+                for _, r in ipairs(sec.rows) do
+                    if r.active then todo[#todo + 1] = r end
+                end
+                for _, r in ipairs(todo) do r.apply() end
+                UI.RefreshAll()
+            end, "Reset")
+        end)
     end
+    objs[#objs + 1] = rb
+    -- (T-739) the link's room in the title line is kept only where a Reset can show: a page's own fn, or a section with a row
+    -- that has a default (known when the form is laid out; Finish places the titles again)
+    self.secs = self.secs or {}
+    self.secs[#self.secs + 1] = sec
     strip:SetScript("OnEnter", function() if self.finished and not self.rigid then fs:SetTextColor(unpack(C.text)); chev:Tint(C.text) end end)
     strip:SetScript("OnLeave", function() fs:SetTextColor(unpack(C.dim)); chev:Tint(C.dim) end)
     strip:SetScript("OnClick", function()
@@ -912,9 +948,11 @@ function Form:Section(title, opts)
         if rb then rb:ClearAllPoints(); rb:SetPoint("TOPRIGHT", parent, "TOPLEFT", width - 6 - (sww and 44 or 0), y + 1) end
         rule:ClearAllPoints()
         rule:SetPoint("LEFT", fs, "RIGHT", 10, 0)
-        rule:SetWidth(math.max(8, width - (right > 0 and right + 6 or 0) - sec.titleX - fs:GetStringWidth() - 10))
+        local room = right + ((custom or (sec.rows and #sec.rows > 0)) and 54 or 0)
+        rule:SetWidth(math.max(8, width - (room > 0 and room + 6 or 0) - sec.titleX - fs:GetStringWidth() - 10))
     end)
     it.header = true
+    self.byCell[cell] = it                                   -- (T-739) a jump to the title opens the section: UnfoldFor
     self.cy = self.cy - 36
 end
 
@@ -1065,6 +1103,15 @@ function Form:Row(label, build, enabled, full, opts)
         if type(d) == "function" then d = d() end
         return d
     end
+    -- (T-738) a row with a default and a getter, under a section with the automatic Reset link, is listed in it
+    local secRow
+    if hasDef and widget and sec and sec.rows then
+        secRow = { active = false, cell = cell, form = self, apply = function()
+            local d = DefaultValue()
+            if d ~= nil and widget.set then widget.set(CopyVal(d)) end
+        end }
+        sec.rows[#sec.rows + 1] = secRow
+    end
     -- the changed marker (accent label, reset) and the reload state: from the widget's own getter, no polling
     local function Update(on)
         if not widget then return end
@@ -1080,6 +1127,11 @@ function Form:Row(label, build, enabled, full, opts)
         end
         fs:SetTextColor(unpack(not on and C.dim or changed and C.accent or C.text))
         if reset then reset:SetShown(changed and on) end      -- (a disabled row never shows its reset x)
+        -- (T-738) the section's automatic Reset link follows the count of rows that are changed and enabled
+        if secRow then
+            secRow.changed, secRow.on = changed, on
+            Form.SecCount(sec)
+        end
         if reloadRow and widget.get then
             if not baseSet then base, baseSet = CopyVal(cur), true end
             reloadRow.dirty = not SameVal(cur, base)
@@ -1226,8 +1278,16 @@ end
 function Form:Finish()
     self:NewLine()
     self.finished = true
+    -- (T-739) the pages' own refreshers (a row they hide) are registered before this one: count the Reset rows after them
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not self.parent:IsVisible() then return end
+        for _, sec in ipairs(self.secs or {}) do Form.SecCount(sec) end
+    end
     if self.rigid then
         -- (a page placed something by hand: laid out once, as before; no chevrons, no fold)
+        for _, it in ipairs(self.items) do
+            if it.header then it.place(it.top) end        -- (the title lines know now which sections keep room for a Reset)
+        end
         self.parent:SetHeight(-self.cy + 12)
         return
     end
