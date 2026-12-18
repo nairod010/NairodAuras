@@ -337,10 +337,19 @@ function NS.HasGroup(id, tag)
 end
 
 -- a group of the spec being played and switched on (others are kept, not shown)
+-- (T-709, plan D6) the Tracked bars list's groups are not live either while the profile lets EllesmereUI's
+-- Cooldown Manager draw them (trackedBy "eui") and that module is loaded: no double drawing. NS.EUI comes from
+-- UI/EllesmereBridge.lua, which loads after this file, so it is read here at call time. Plain values only.
 function NS.IsLiveGroup(id)
     if not NS.HasGroup(id) then return false end
     local g = db().groups[id]
-    return not (g and g.disabled)
+    if not g then return true end
+    if g.disabled then return false end
+    if g.cdmList == "bars" and db().trackedBy == "eui" then
+        local eui = NS.EUI
+        if eui and eui.cdmActive and eui.cdmActive() then return false end
+    end
+    return true
 end
 
 -- a group switched off loads nothing, but keeps its auras and settings
