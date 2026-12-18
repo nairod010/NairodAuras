@@ -1,4 +1,4 @@
--- Options/Tree: the sidebar tree of the /ncdm window: a row per group, per type under it, per aura, with drag and fold.
+-- Options/Tree: the group / aura tree (the left column of the group and aura pages): a row per group, per type, per aura; drag and fold.
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\Base.lua.
 -- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 2). It exports S.RefreshTree and S.drag (the ghost and line Build creates);
@@ -10,7 +10,7 @@ local S = O.Shared
 local UI = NS.UI
 local C = UI.C
 
-local SIDE_W = S.SIDE_W
+local TREE_W = S.TREE_W
 local Spec, IsGroupPage, GroupName, AuraName = S.Spec, S.IsGroupPage, S.GroupName, S.AuraName
 local SOURCE_TEXT, TYPES, TypeOf = S.SOURCE_TEXT, S.TYPES, S.TypeOf
 
@@ -205,7 +205,7 @@ local function RefreshTree()
         rows[i] = r
         r.entry = e
         local h = ROW[e.kind]
-        r:SetSize(SIDE_W - 22, h)
+        r:SetSize(TREE_W - 22, h)
         r:ClearAllPoints()
         r:SetPoint("TOPLEFT", 0, -y)
         y = y + h + (e.kind == "group" and 2 or 0)

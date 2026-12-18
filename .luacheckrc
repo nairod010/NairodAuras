@@ -22,7 +22,7 @@ read_globals = {
     -- C_ namespaces and other API tables
     "C_ActionBar", "C_AddOnProfiler", "C_AddOns", "C_CVar", "C_ClassColor", "C_ClassTalents", "C_Container",
     "C_CooldownViewer", "C_CurveUtil", "C_DurationUtil", "C_EncodingUtil", "C_EventUtils", "C_Item", "C_Secrets",
-    "C_SpecializationInfo", "C_Spell", "C_SpellBook", "C_StringUtil", "C_Timer", "C_TradeSkillUI", "C_Traits",
+    "C_SpecializationInfo", "C_Spell", "C_SpellBook", "C_StringUtil", "C_Timer", "C_TradeSkillUI", "C_Traits", "C_UI",
     "C_UnitAuras", "Constants", "CurveConstants", "CustomAuraContainerConstants", "Enum", "EventRegistry",
     "AnchorUtil", "CooldownViewerUtil", "PixelUtil",
     -- global functions
