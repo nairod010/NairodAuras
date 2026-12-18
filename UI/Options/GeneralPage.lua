@@ -267,7 +267,10 @@ local function BuildGeneralPage()
             K.ApplyAccent()
             UI.RefreshAll()
         end
-        local function Cur() return NS.acct.uiAccent and NS.acct.uiAccent.id or "ice" end
+        local function Cur()
+            local a = NS.acct.uiAccent
+            return type(a) == "table" and a.id or "ice"
+        end
         local function Bar(id, name, rgb, spec)
             local b = CreateFrame("Button", nil, fr)
             b:SetSize(28, 18)
@@ -294,7 +297,7 @@ local function BuildGeneralPage()
         -- a colour of your own (the game's colour picker)
         local sw = UI.Swatch(fr, function()
             local a = NS.acct.uiAccent
-            return (a and a.id == "custom" and a.c) or { C.accent[1], C.accent[2], C.accent[3], 1 }
+            return (type(a) == "table" and a.id == "custom" and type(a.c) == "table" and a.c) or { C.accent[1], C.accent[2], C.accent[3], 1 }
         end, function(c) Pick({ id = "custom", c = { c[1], c[2], c[3] } }) end)
         sw:SetPoint("LEFT", n * 32, 0)
         fr:SetSize(n * 32 + 24, 24)

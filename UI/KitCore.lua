@@ -18,6 +18,7 @@ local Kit = {}
 NS.Kit = Kit
 
 local WHITE = "Interface\\Buttons\\WHITE8X8"
+local abs = math.abs
 
 Kit.C = {
     bg = { 0.070, 0.074, 0.084, 0.94 },      -- the window: dark silver, a little see-through
@@ -93,12 +94,20 @@ function Kit.SetAccent(r, g, b)
     r, g, b = Chan(r, ICE[1]), Chan(g, ICE[2]), Chan(b, ICE[3])
     local a = C.accent
     if a[1] == r and a[2] == g and a[3] == b then return end
+    local or_, og, ob = a[1], a[2], a[3]
     for _, name in pairs(ROLE) do
         local t = C[name]
         t[1], t[2], t[3] = r, g, b
     end
-    for tex, name in pairs(accentTex) do tex:SetVertexColor(unpack(C[name])) end
-    for fs, name in pairs(accentText) do fs:SetTextColor(unpack(C[name])) end
+    -- (T-678) only what shows the OLD accent is recoloured: a widget that has since taken another colour
+    -- (a selected / drop state) keeps it. The game stores colours as single floats, so compare with a tolerance.
+    local function Shows(x, y, z) return abs(x - or_) < 0.004 and abs(y - og) < 0.004 and abs(z - ob) < 0.004 end
+    for tex, name in pairs(accentTex) do
+        if Shows(tex:GetVertexColor()) then tex:SetVertexColor(unpack(C[name])) end
+    end
+    for fs, name in pairs(accentText) do
+        if Shows(fs:GetTextColor()) then fs:SetTextColor(unpack(C[name])) end
+    end
     for _, fn in ipairs(listeners) do
         local ok, err = pcall(fn, r, g, b)
         if not ok and NS.Error then NS.Error("kit accent", err) end

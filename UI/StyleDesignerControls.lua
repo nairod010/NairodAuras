@@ -97,10 +97,11 @@ function SD.BuildControls(X)
             t[key] = v
             Mark()
         end
-        function R.Slider(label, key, lo, hi, fallback, step)
+        -- `also`: a further condition (a row that depends on a toggle above it), greyed while false
+        function R.Slider(label, key, lo, hi, fallback, step, also)
             g:Row(function() return label end, function(cell)
                 return UI.Slider(cell, lo, hi, step or 1, function() return Val(key, fallback) end, function(v) Put(key, v) end, 130)
-            end, On)
+            end, also and function() return On() and also() end or On)
         end
         function R.Toggle(label, key, fallback)
             g:Row(function() return label end, function(cell)
@@ -191,8 +192,10 @@ function SD.BuildControls(X)
         R.Slider("Time text size", "iconFontSize", 6, 32, 14)
         -- (T-664) the time text can follow the icon's height instead; the format adds a short one (52, 1:50, 3m)
         R.Toggle("Time size follows the icon", "iconTimerAuto", false)
-        R.Slider("Time size (% of the icon height)", "iconTimerPct", 20, 80, 40)
-        R.Drop("Time format", "timeFormat", NS.TimeFormatChoices, "mmss", 220)
+        R.Slider("Time size (% of the icon height)", "iconTimerPct", 20, 80, 40, nil, function()
+            return Val("iconTimerAuto", false) == true
+        end)
+        R.Drop("Time format", "timeFormat", NS.TimeFormatChoices, NS.DEFAULTS.style.timeFormat, 220)
         R.Slider("Stack text size", "iconStackSize", 6, 32, 14)
         R.Slider("Darken on cooldown (%)", "iconDarken", 0, 80, 0, 5)      -- (T-665) with the cooldown grey on
         R.Drop("Outline", "outline", OUTLINES, "OUTLINE")
