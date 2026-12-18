@@ -22,7 +22,8 @@ end
 local EUI = { present = true, apiVersion = tonumber(E.PLUGIN_API_VERSION) or 0, skin = nil }   -- skin: step E6
 NS.EUI = EUI
 
--- EllesmereUI's own Cooldown Manager module (plan D6). Blizzard API, not EllesmereUI's; cached at PLAYER_LOGIN.
+-- EllesmereUI's own Cooldown Manager module (plan D6). Blizzard API, not EllesmereUI's; cached at PLAYER_LOGIN,
+-- read again when that module loads later (ADDON_LOADED below, T-712).
 local cdm
 local function CdmLoaded()
     return C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("EllesmereUICooldownManager") == true
@@ -69,12 +70,36 @@ if type(E.RegAccent) == "function" then
     if not ok and NS.Error then NS.Error("EllesmereUI RegAccent", err) end
 end
 
--- (an anonymous frame, as the other core files: no global name)
-local ev = CreateFrame("Frame")
+-- (T-712) its Cooldown Manager loading after the login (load on demand, or turned on later): the cached state flips,
+-- and the same path a trackedBy change takes runs: a rebuild (Data.lua NS.IsLiveGroup empties or fills the tracked-bar
+-- groups; the rebuild ends with NS.Mirror.ApplyHide, which reads cdmActive), then the options window redraws if open.
+-- Out of combat only: in combat it waits for PLAYER_REGEN_ENABLED, once.
+local ev = CreateFrame("Frame")          -- (an anonymous frame, as the other core files: no global name)
+local function CdmChanged()
+    local D = NS.Display
+    if D and D.Rebuild then
+        D.rebuildWhy = "EllesmereUI's Cooldown Manager loaded"
+        local ok, err = pcall(D.Rebuild)
+        if not ok and NS.Error then NS.Error("EllesmereUI cdm rebuild", err) end
+    end
+    if NS.optionsShown then NS.Fire("refresh") end
+end
 ev:RegisterEvent("PLAYER_LOGIN")
-ev:SetScript("OnEvent", function(self)
-    self:UnregisterAllEvents()
-    cdm = CdmLoaded()
-    -- a saved "follow EllesmereUI" choice applies now that its accent can be read
-    if NS.Kit and NS.Kit.FollowsEUI and NS.Kit.FollowsEUI("accentFrom") then NS.Kit.ApplyAccent() end
+ev:RegisterEvent("ADDON_LOADED")
+ev:SetScript("OnEvent", function(self, event, name)
+    if event == "ADDON_LOADED" then
+        if name ~= "EllesmereUICooldownManager" or cdm == nil then return end   -- (before the login: PLAYER_LOGIN reads it)
+        local now = CdmLoaded()
+        if now == cdm then return end
+        cdm = now
+        if InCombatLockdown() then self:RegisterEvent("PLAYER_REGEN_ENABLED") else CdmChanged() end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        self:UnregisterEvent("PLAYER_REGEN_ENABLED")      -- (no InCombatLockdown test here: lesson regen-disabled-lockdown)
+        CdmChanged()
+    elseif event == "PLAYER_LOGIN" then
+        self:UnregisterEvent("PLAYER_LOGIN")
+        cdm = CdmLoaded()
+        -- a saved "follow EllesmereUI" choice applies now that its accent can be read
+        if NS.Kit and NS.Kit.FollowsEUI and NS.Kit.FollowsEUI("accentFrom") then NS.Kit.ApplyAccent() end
+    end
 end)
