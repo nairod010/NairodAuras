@@ -12,7 +12,7 @@ Fonts included (all under the SIL Open Font License 1.1, see Fonts\licenses):
 Audiowide, Bai Jamjuree, Barlow, Barlow Condensed, Bebas Neue, Black Ops One,
 Chakra Petch, Days One, Fira Sans, Fira Sans Condensed, Fjalla One, Kanit, Lato,
 Pathway Gothic One, Play, Poppins, PT Sans Narrow, Rajdhani, Righteous, Ropa Sans,
-Russo One, Saira Condensed, Sarpanch, Share Tech Mono, Titillium Web
+Russo One, Saira Condensed, Saira Semi Condensed (Bold), Sarpanch, Share Tech Mono, Titillium Web
 (unmodified, from the Google Fonts repository).
 
 The "NCDM" bar textures were made for NairodCDM.

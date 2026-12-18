@@ -104,7 +104,8 @@ BuildData = function()
 local BLACK = { 0, 0, 0, 1 }
 local DARK = { 0.055, 0.055, 0.04, 0.88 }           -- (T-671) Block's background: near-black, 88 % opaque
 local DATA = {
-    -- (T-671) Block: flat fills, 1 px black lines, no gaps, one condensed bold font, a muted palette. The bars
+    -- (T-671) Block: flat fills, 1 px black lines, no gaps, one condensed bold font (Expressway when another addon
+    -- registers it on LibSharedMedia, else the bundled Saira Semi Condensed: Media.FALLBACK), a muted palette. The bars
     -- have one fixed muted red instead of the class colour (the shots use fixed dark-mode colours; the class
     -- colours would break the palette: tick "class colour" on a group to get them back). The cast bar is a muted
     -- lavender blue so a cast stands apart. The icons' timer size, short time format and darkening are set by the
