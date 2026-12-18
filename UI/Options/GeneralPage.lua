@@ -10,9 +10,8 @@ local S = O.Shared
 local UI = NS.UI
 
 local FORM_W = S.FORM_W
-local SCALE_MIN, SCALE_MAX, SCALE_STEP = S.SCALE_MIN, S.SCALE_MAX, S.SCALE_STEP
 local Spec, Confirm, CtrlWheel, NewPage, FormIn = S.Spec, S.Confirm, S.CtrlWheel, S.NewPage, S.FormIn
-local Toggle, Slider, Drop = S.Toggle, S.Slider, S.Drop
+local Toggle, Drop = S.Toggle, S.Drop
 
 -- "My style" (T-270): the account's saved styles (UI/Styles.lua, NS.Styles). Which style new groups
 -- start from, save this spec's setup as a style, and apply / undo / delete one. Out of combat only.
@@ -216,7 +215,7 @@ local function BuildDesignerPage()
 end
 
 local function BuildGeneralPage()
-    local p = NewPage("general", "General", "Moving the groups, Blizzard's own bars, and this window.")
+    local p = NewPage("general", "General", "Moving the groups, your styles, Blizzard's own bars, and the guide and minimap button.")
     local f = FormIn(p, "general", nil, 10, 20, FORM_W)
     f:Section("Groups")
     f:Row("Unlock groups (drag to move)", Toggle(function() return not NS.db.locked end, function(v) NS.Display.SetLocked(not v) end))
@@ -237,7 +236,8 @@ local function BuildGeneralPage()
     f:Note(function()
         return "Hiding sets Blizzard's Tracked Bars to opacity 0; they stay where they are."
     end, 30)
-    f:Section("This window")
+    -- (T-699) the accent colour, window font and scale moved to the "This window" page (UI/Options/WindowPage.lua)
+    f:Section("Guide and minimap")
     f:Row("Welcome guide", function(cell)
         return UI.Button(cell, "Show the welcome guide", 190, 22, function()
             if NS.Welcome and NS.Welcome.Open then
@@ -255,69 +255,6 @@ local function BuildGeneralPage()
     f:Row("Show minimap button", Toggle(function() return not NS.acct.minimap.hide end, function(v)
         if NS.Launcher then NS.Launcher.SetShown(v) end
     end), function() return NS.Launcher ~= nil end)
-    -- (T-673) the one accent colour of every window of the addon: a bar per palette, your class colour, or a colour
-    -- of your own. Saved account-wide (NS.acct.uiAccent: nil = Ice); the Kit recolours what is on screen at once.
-    f:Row("Accent colour", function(cell)
-        local K, C = NS.Kit, UI.C
-        local fr = CreateFrame("Frame", nil, cell)
-        local items, n = {}, 0
-        local function Pick(spec)
-            NS.Set(NS.acct, "uiAccent", spec, "none")
-            K.ApplyAccent()
-            UI.RefreshAll()
-        end
-        local function Cur()
-            local a = NS.acct.uiAccent
-            return type(a) == "table" and a.id or "ice"
-        end
-        local function Bar(id, name, rgb, spec)
-            local b = CreateFrame("Button", nil, fr)
-            b:SetSize(28, 18)
-            b:SetPoint("LEFT", n * 32, 0)
-            n = n + 1
-            b.fill = UI.Tex(b, "ARTWORK", { rgb[1], rgb[2], rgb[3], 1 })
-            b.fill:SetPoint("TOPLEFT", 2, -2)
-            b.fill:SetPoint("BOTTOMRIGHT", -2, 2)
-            b.line = UI.Outline(b, C.edge)
-            b.id = id
-            b:SetScript("OnClick", function() Pick(spec) end)
-            b:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText(name, 1, 1, 1)
-                GameTooltip:Show()
-            end)
-            b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-            items[#items + 1] = b
-            return b
-        end
-        for _, a in ipairs(K.ACCENTS) do Bar(a.id, a.name, a.c, { id = a.id }) end
-        local cr, cg, cb = K.AccentRGB({ id = "class" })
-        Bar("class", "Your class colour", { cr, cg, cb }, { id = "class" })
-        -- a colour of your own (the game's colour picker)
-        local sw = UI.Swatch(fr, function()
-            local a = NS.acct.uiAccent
-            return (type(a) == "table" and a.id == "custom" and type(a.c) == "table" and a.c) or { C.accent[1], C.accent[2], C.accent[3], 1 }
-        end, function(c) Pick({ id = "custom", c = { c[1], c[2], c[3] } }) end)
-        sw:SetPoint("LEFT", n * 32, 0)
-        fr:SetSize(n * 32 + 24, 24)
-        function fr:Refresh()
-            local cur = Cur()
-            for _, b in ipairs(items) do b.line(b.id == cur and { 1, 1, 1, 1 } or C.edge) end
-            sw:Refresh()
-        end
-        function fr:Enable() end
-        return fr
-    end)
-    f:Row("Window scale", Slider(SCALE_MIN, SCALE_MAX, SCALE_STEP, function() return S.win and S.win:GetScale() or NS.acct.optScale or 1 end,
-        function(v) O.SetScale(v) end))
-    f:Row("Window font", function(cell)
-        return UI.MediaPicker(cell, 220, "font", function() return NS.acct.uiFont or NS.Media.UI_FONT_DEFAULT end,
-            function(v) NS.Set(NS.acct, "uiFont", v, "media"); O.fontChanged = true end)
-    end)
-    f:Note(function()
-        return O.fontChanged and "|cffffd100The new window font shows after a /reload.|r"
-            or "Bar fonts and textures are set per group. Add your own in the addon's Media folder (see Media\\README.txt)."
-    end, 26)
     -- fonts and textures from other addons' folders (Media.lua): most come
     -- in by themselves; this adds any file by its path
     f:Section("Fonts and textures from other addons")
