@@ -656,6 +656,18 @@ function Bar:ApplyGrey()
     -- always grey; the gold overlay carries the full colour while the debuff is up. Never
     -- tied to aura or cooldown state, so every path through here gives the same answer.
     self.icon:SetDesaturated((cd or self.condGrey or self.alwaysShow or self.staticGrey) and true or false)
+    -- (T-665) iconDarken (0..80 %): the icon also dims while it shows the COOLDOWN grey (cd, with its plain flags
+    -- only: nothing secret reaches here); condGrey / alwaysShow / staticGrey keep today's look. Written only when
+    -- the level changes, so a group with darken 0 costs one compare.
+    local v = 1
+    if cd then
+        local pct = tonumber(s.iconDarken)
+        if pct and pct > 0 then v = 1 - math.min(pct, 80) / 100 end
+    end
+    if self.dimV ~= v then
+        self.dimV = v
+        self.icon:SetVertexColor(v, v, v)
+    end
 end
 
 function Bar:FeedIdle()

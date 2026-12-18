@@ -573,6 +573,8 @@ local function BuildDisplayPage(kind)
         f:Row("Buffs and debuffs: swipe starts clear", Toggle(StyleGet("buffSwipeReverse"), StyleSet("buffSwipeReverse")),
             function() return Style().iconSwipe ~= false end)
         f:Row("Grey while on cooldown", Toggle(StyleGet("iconDesaturate"), StyleSet("iconDesaturate")))
+        f:Row("Darken while on cooldown (%)", Slider(0, 80, 5, function() return Style().iconDarken or 0 end,
+            StyleSet("iconDarken")), function() return Style().iconDesaturate == true end)
         f:Row("Keep colour while the spell is swapped", Toggle(StyleGet("iconSwapColor"), StyleSet("iconSwapColor")),
             function() return Style().iconDesaturate == true end)
         f:Note(function()

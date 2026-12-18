@@ -369,6 +369,7 @@ NS.DEFAULTS = {
         buffSwipeReverse = true,
         iconTimeText = true,
         iconDesaturate = true,
+        iconDarken = 0,         -- (T-665) 0..80 %: the icon also dims while it shows the cooldown grey (needs iconDesaturate)
         -- a cooldown icon the game swapped for another, ready spell (a talent or
         -- buff turns Summon Darkglare into something else) stays in colour
         iconSwapColor = true,
