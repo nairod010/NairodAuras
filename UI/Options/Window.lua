@@ -322,6 +322,10 @@ local function Build()
         if NS.Welcome and NS.Welcome.Hide then NS.Welcome.Hide() end
         O.spec = NS.SpecKey()
         NS.Catalog.Dirty()
+        -- (T-701) a fresh open shows Home; a deep link (O.Open(page)) and the reopen after combat keep their page. Tab state and
+        -- O.group stay as they were, so the page opens on its last tab.
+        O.page = O.openTarget or O.reopenPage or "home"
+        O.openTarget, O.reopenPage = nil, nil
         if O.page == "aura" and not Sel() then O.page = "group" end
         O.ShowPage(O.page)
         NS.Display.UpdatePreview()
@@ -373,10 +377,17 @@ function O.EditGroup(gid)
     O.Open("group")
 end
 
+-- page: a deep link (the guide, the unlock cog, Profiles, the cast bar / resources cogs): the window shows that page. No page:
+-- an open window stays where it is, a closed one opens on Home (or on O.reopenPage after combat), see its OnShow.
 function O.Open(page)
     if not S.win then Build() end
-    O.page = page or O.page
-    if S.win:IsShown() then O.ShowPage(O.page) else S.win:Show() end
+    if S.win:IsShown() then
+        O.page = page or O.page
+        O.ShowPage(O.page)
+    else
+        O.openTarget = page
+        S.win:Show()
+    end
 end
 
 -- T-258: the window closes when combat starts and opens again when it ends (Core's
@@ -386,8 +397,16 @@ end
 -- that belong to the window. Only our own plain frames are touched.
 local combatWatch = CreateFrame("Frame")
 combatWatch:RegisterEvent("PLAYER_REGEN_DISABLED")
-combatWatch:SetScript("OnEvent", function()
+combatWatch:RegisterEvent("PLAYER_REGEN_ENABLED")
+combatWatch:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_REGEN_ENABLED" then
+        -- (T-701) the core reopens in this very event (NS.OpenOptions with no page, which lands on reopenPage); one that was
+        -- cancelled or never came must not send a later, fresh open to a stale page
+        C_Timer.After(1, function() O.reopenPage = nil end)
+        return
+    end
     if S.win and S.win:IsShown() then
+        O.reopenPage = O.page           -- (T-701) the same page after combat; group and tabs stay in O
         NS.openAfterCombat = true
         S.win:Hide()
     end
