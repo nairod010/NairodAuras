@@ -40,7 +40,7 @@ D.Bar = Bar     -- (T-401) the class table: /ncdm perf start times Bar.Tick thro
 -- the format for our own time texts ("blizzard" falls back to whole seconds)
 local function TimeFmt(s)
     local f = s.timeFormat
-    if f == "dec0" or f == "dec1" or f == "mmss" or f == "mmss1" then return f end
+    if f == "dec0" or f == "dec1" or f == "mmss" or f == "mmss1" or f == "short" then return f end
     return "dec0"
 end
 
@@ -124,7 +124,12 @@ local HUGE = math.huge
 local function TextStep(fmt, v)
     if not (v and v > 0) or fmt == "dec1" or (fmt == "mmss1" and v < 10) then return 0.1 end
     local f
-    if (fmt == "mmss" or fmt == "mmss1") and v >= 60 then
+    if fmt == "short" and v >= 120 then
+        -- (T-664) whole minutes / hours, rounded up: the text changes when v drops to the next lower multiple
+        local u = v >= 3600 and 3600 or 60
+        return v - u * (math.ceil(v / u) - 1) + 0.01
+    end
+    if (fmt == "mmss" or fmt == "mmss1" or fmt == "short") and v >= 60 then
         f = v - math.floor(v)
     else
         f = v - math.ceil(v) + 1
