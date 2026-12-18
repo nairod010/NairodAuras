@@ -6,6 +6,8 @@
 --     (and E.PLUGIN_API_VERSION where the docs give the call a version)
 --   * no hooks, no writes to its tables or frames, no reads or writes of its `_` fields
 --   * no EllesmereUI names in our labels (our section is "NairodCDM"; "EllesmereUI" only as a dropdown choice)
+--   * (E7b) our groups and extras as movers in its Unlock Mode (MakeUnlockElement, RegisterUnlockElements, a mode listener,
+--     NotifyElementResized), registered once at PLAYER_LOGIN unless optUI.euiUnlock == false; saves go through our own setters
 --   * (E3) our slim section in its options panel: RegisterPlugin("NairodCDM") with one module and one page "Main", the main
 --     switches and an "Open NairodCDM" button; rows from EllesmereUI.Widgets only, setters are core setters, refused in combat
 --     and during the search pre-build; /ncdm still opens OUR window
@@ -224,6 +226,188 @@ local function RefreshPanel()
 end
 if NS.On then NS.On("settingsChanged", RefreshPanel) end
 
+-- (E7b, plan T-689 §5.2 D7, decision 11) our groups and extras (resource bars, cast bar, GCD bar) as movers in its Unlock Mode,
+-- registered once at PLAYER_LOGIN (below) when optUI.euiUnlock ~= false (nil = on; read here, so a change needs a /reload).
+-- Doc calls (PLUGINS_API.md): MakeUnlockElement(opts) (597-601) and RegisterUnlockElements(elements [, folder]) (660), "Unlock Mode
+-- movers" (597-662: required fields 603-614, elementOptions 616-624 v7, optional fields 650-658 v8: isHidden, noInitHook, noSpecLayout);
+-- NotifyElementResized(key) (664, v8); RegisterUnlockModeListener(owner, fn(active, closeAction)) (676-695, v8);
+-- GetPluginModuleKey (154); folder / owner naming (955). Everything needs API version 8. The doc does not say a second RegisterUnlockElements is allowed, so
+-- every group of the profile (all specs: they are separate lists in NS.db.groups) and every extra that exists at login is
+-- registered once and isHidden() says which are live; a group made later (or a profile switch) shows in Unlock Mode after a /reload.
+-- The adapter is Core/Position.lua U.ElementInfo (key, label, frame, size, isHidden, load / save / clear / apply; the three that
+-- write refuse in combat). noInitHook + noSpecLayout: our saved position stays the only source of truth; EllesmereUI never
+-- places our frames itself, it asks applyPos.
+local function Plain(v) return type(v) == "number" and v == v and not (issecretvalue and issecretvalue(v)) end
+local moverGid = {}              -- element key -> group id
+local moverKeys = {}             -- the registered keys in order (the resize notice walks them)
+local snap = nil                 -- key -> { point, relPoint, x, y } as loadPos gave when the session opened
+
+local function Info(gid) return NS.Unlock and NS.Unlock.ElementInfo and NS.Unlock.ElementInfo(gid) or nil end
+
+-- an offset of a point of the screen from its centre, in UIParent units
+local function ScreenPointOffset(point)
+    local w, h = UIParent:GetWidth(), UIParent:GetHeight()
+    local x = point:find("LEFT") and -w / 2 or (point:find("RIGHT") and w / 2 or 0)
+    local y = point:find("TOP") and h / 2 or (point:find("BOTTOM") and -h / 2 or 0)
+    return x, y
+end
+
+-- where the frame really is, as { point, relPoint, x, y } relative to UIParent: as saved when it hangs from the screen; a
+-- stacked group (hung from another group or a named frame) from its screen position, the same point of it. Frame reads go through
+-- NS.Unlock.ScreenOffset (pcall + issecretvalue); when it can't read, the saved numbers are given.
+local function LoadPos(key)
+    local info = Info(moverGid[key])
+    if not info then return nil end
+    local point, relTo, relPoint, x, y = info.load()
+    if type(point) ~= "string" then return nil end
+    x, y = Plain(x) and x or 0, Plain(y) and y or 0
+    if type(relPoint) ~= "string" then relPoint = point end
+    if relTo ~= nil and relTo ~= "UIParent" then
+        local dx, dy = NS.Unlock.ScreenOffset(info.getFrame(), point)
+        if dx and dy then
+            local rx, ry = ScreenPointOffset(point)
+            point, relPoint, x, y = point, point, dx - rx, dy - ry
+        end
+    end
+    return { point = point, relPoint = relPoint, x = x, y = y }
+end
+
+local function Near(a, b) return math.abs(math.floor(a + 0.5) - math.floor(b + 0.5)) <= 1 end
+local function SamePos(p, q)
+    return type(p) == "table" and type(q) == "table" and p.point == q.point and p.relPoint == q.relPoint
+        and Plain(p.x) and Plain(q.x) and Plain(p.y) and Plain(q.y) and Near(p.x, q.x) and Near(p.y, q.y)
+end
+
+-- EllesmereUI asks us to save a place: a real move is saved; the exit / discard restore gives back the values loadPos gave when
+-- the session opened (snap, taken in the listener's fn(true); the listener is registered at login, and the doc calls fn(true) at
+-- once for a session already open), so those write nothing and a stacked group is not cut loose onto the screen. The frame is put
+-- back where our saved place says (applyPos; no saved write), which also undoes a preview move of the session.
+-- Only the snapshot is compared: loadPos NOW reads the frame's live spot, and EllesmereUI moves the frame while dragging, so at
+-- "save" it equals the dragged place and would swallow a real move. LoadPos is the reference only when there is no snapshot.
+local function SavePos(key, point, relPoint, x, y)
+    if InCombatLockdown() then return end
+    local info = Info(moverGid[key])
+    if not info then return end
+    local want = { point = point, relPoint = relPoint, x = x, y = y }
+    local ref = snap and snap[key]
+    if ref == nil then ref = LoadPos(key) end
+    if SamePos(want, ref) then
+        info.apply()
+        return
+    end
+    info.save(point, relPoint, x, y)
+end
+
+-- sizes are plain numbers or 0 (a frame anchored to a secret one reports secret sizes)
+local function SizeOf(key)
+    local info = Info(moverGid[key])
+    if not info then return 0, 0 end
+    local ok, w, h = pcall(info.getSize)
+    if ok and Plain(w) and Plain(h) then return w, h end
+    return 0, 0
+end
+
+local lastSize = {}
+local resizeQueued = false
+local function NotifyResized()
+    resizeQueued = false
+    if InCombatLockdown() or type(E.NotifyElementResized) ~= "function" then return end
+    for _, key in ipairs(moverKeys) do
+        local w, h = SizeOf(key)
+        local old = lastSize[key]
+        if old == nil then
+            lastSize[key] = { w, h }                    -- the first look is the size at registration: no notice
+        elseif old[1] ~= w or old[2] ~= h then
+            old[1], old[2] = w, h
+            -- (throttled per key by EllesmereUI; only changed sizes, once per frame batch)
+            local ok, err = pcall(E.NotifyElementResized, key)
+            if not ok and NS.Error then NS.Error("EllesmereUI NotifyElementResized", err) end
+        end
+    end
+end
+local function QueueResized()
+    if resizeQueued or #moverKeys == 0 then return end
+    resizeQueued = true
+    C_Timer.After(0.3, NotifyResized)
+end
+
+local moversDone = false
+local function RegisterMovers()
+    if moversDone then return end
+    moversDone = true
+    local ui = NS.acct and NS.acct.optUI
+    if type(ui) == "table" and ui.euiUnlock == false then return end
+    if EUI.apiVersion < 8 then return end
+    if type(E.MakeUnlockElement) ~= "function" or type(E.RegisterUnlockElements) ~= "function"
+        or type(E.RegisterUnlockModeListener) ~= "function" or not (NS.Unlock and NS.Unlock.ElementInfo and NS.db) then
+        return
+    end
+    -- the ids: this spec's groups and the extras first (U.ElementGroups), then the other specs' groups
+    local ids, seen = {}, {}
+    for _, gid in ipairs(NS.Unlock.ElementGroups(true)) do
+        if not seen[gid] then seen[gid] = true; ids[#ids + 1] = gid end
+    end
+    local rest = {}
+    for gid in pairs(NS.db.groups or {}) do
+        if not seen[gid] then rest[#rest + 1] = gid end
+    end
+    table.sort(rest, function(a, b) return tostring(a) < tostring(b) end)
+    for _, gid in ipairs(rest) do ids[#ids + 1] = gid end
+
+    local modKey = type(E.GetPluginModuleKey) == "function" and E.GetPluginModuleKey("NairodCDM", "Main") or nil
+    local list = {}
+    for i, gid in ipairs(ids) do
+        local info = Info(gid)
+        if info then
+            local key = info.key
+            moverGid[key] = gid
+            moverKeys[#moverKeys + 1] = key
+            local ok, el = pcall(E.MakeUnlockElement, {
+                key = key, label = info.label, group = "NairodCDM", order = i,
+                getFrame = function() local f = Info(gid); return f and f.getFrame() or nil end,
+                getSize = function() return SizeOf(key) end,
+                isHidden = function() local f = Info(gid); return f == nil or f.isHidden() == true end,
+                savePos = SavePos,
+                loadPos = LoadPos,
+                clearPos = function() local f = Info(gid); if f then f.clear() end end,
+                applyPos = function() local f = Info(gid); if f then f.apply() end end,
+                noInitHook = true, noSpecLayout = true,
+                elementOptions = type(modKey) == "string" and { module = modKey, page = "Main" } or nil,
+            })
+            if ok and el then list[#list + 1] = el elseif NS.Error then NS.Error("EllesmereUI MakeUnlockElement", el) end
+        end
+    end
+    if #list == 0 then return end
+    local ok, err = pcall(E.RegisterUnlockElements, E, list, "NairodCDM")
+    if not ok then
+        if NS.Error then NS.Error("EllesmereUI RegisterUnlockElements", err) end
+        return
+    end
+    -- a session opens: take the places loadPos gives (the exit / discard restore is compared with them); close OUR unlock mode so
+    -- the two don't fight. A session closes: drop them; after "save" our frames follow the saved places (stacked children too).
+    local okL, errL = pcall(E.RegisterUnlockModeListener, E, "NairodCDM", function(active, closeAction)
+        if active then
+            snap = {}
+            for _, key in ipairs(moverKeys) do snap[key] = LoadPos(key) end
+            if NS.Unlock.active and not InCombatLockdown() and NS.Display and NS.Display.SetLocked then NS.Display.SetLocked(true) end
+        else
+            snap = nil
+            if closeAction == "save" and not InCombatLockdown() and NS.Display and NS.Display.ApplyPositions then
+                NS.Display.ApplyPositions()
+            end
+        end
+    end)
+    if not okL and NS.Error then NS.Error("EllesmereUI RegisterUnlockModeListener", errL) end
+    -- our layout changes sizes (a setting, a rebuild, a spec change): the settings flush and the options refresh are the core hooks;
+    -- the timer is coalesced and only a changed plain size makes a call. Known limit: our own unlock mode is not blocked while an
+    -- EllesmereUI session is open (our Enter does not ask it); the listener only closes ours when theirs opens.
+    if NS.On then
+        NS.On("settingsChanged", QueueResized)
+        NS.On("refresh", QueueResized)
+    end
+    QueueResized()
+end
+
 -- (T-712) its Cooldown Manager loading after the login (load on demand, or turned on later): the cached state flips,
 -- and the same path a trackedBy change takes runs: a rebuild (Data.lua NS.IsLiveGroup empties or fills the tracked-bar
 -- groups; the rebuild ends with NS.Mirror.ApplyHide, which reads cdmActive), then the options window redraws if open.
@@ -281,6 +465,9 @@ ev:SetScript("OnEvent", function(self, event, name)
     elseif event == "PLAYER_LOGIN" then
         self:UnregisterEvent("PLAYER_LOGIN")
         cdm, res = CdmLoaded(), ResLoaded()
+        -- (E7b) the groups and extras exist as data now (LoadStore, Resources.Init and Castbars.Init ran at ADDON_LOADED)
+        local okM, errM = pcall(RegisterMovers)
+        if not okM and NS.Error then NS.Error("EllesmereUI movers", errM) end
         -- a saved "follow EllesmereUI" choice applies now that its accent can be read
         if NS.Kit and NS.Kit.FollowsEUI and NS.Kit.FollowsEUI("accentFrom") then NS.Kit.ApplyAccent() end
     end

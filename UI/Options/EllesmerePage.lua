@@ -5,7 +5,7 @@
 --   run protected calls in combat, read secret values.
 -- Saved: NS.db.trackedBy = "eui" | "ncdm" (default "eui", T-713; the groups' source, applied by Data.lua and Mirror.lua);
 --   NS.db.resourcesBy = "eui" | "ncdm" (default "eui", T-715; who draws the power and class resource bars, hint "res"),
---   account optUI.euiUnlock (nil counts as ON; the Unlock Mode registration comes in a later step and reads it after a /reload).
+--   account optUI.euiUnlock (nil counts as ON; the bridge reads it at login, so a change applies after a /reload).
 -- Without EllesmereUI (NS.EUI.present false) the page shows one note and the sidebar hides the area.
 local _, NS = ...
 
