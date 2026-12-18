@@ -36,7 +36,8 @@ local function BuildAddPage()
     -- The finder: a big search box, the matches under it
     ------------------------------------------------------------------------
     f:Section("Where")
-    f:Row("Into group", Drop(GroupItems, CurrentGroup, function(v) O.group = v end, 200))
+    f:Row("Into group", Drop(GroupItems, CurrentGroup, function(v) O.group = v end, 200), nil, nil,
+        { help = "The group the next aura you add goes into. Pick it before you add." })
     f:Section("Find an aura")
     local ROWS, RH = 9, 30
     local HL = "4fc2f7"   -- the accent colour, for matched letters
@@ -315,7 +316,7 @@ local function BuildAddPage()
                 if not any then root:CreateButton(#list == 0 and "|cff808080(empty)|r" or "|cff808080(all added)|r", function() end) end
             end
         end)
-    end, nil, true)
+    end, nil, true, { help = "Lists what your Cooldown Manager offers that you don't track yet. The one you pick goes into the group above." })
     f:Row("Every Tracked Bars entry", function(cell)
         return UI.Button(cell, "Add all", 90, 22, function()
             for _, e in ipairs(NS.Catalog.Lists().bars) do
@@ -323,14 +324,14 @@ local function BuildAddPage()
             end
             UI.RefreshAll()
         end)
-    end)
+    end, nil, nil, { help = "Adds every Tracked Bars entry of your Cooldown Manager that you don't track yet to the group above." })
     f:Section("Items")
     local itemTyped = ""
     local itemBox
     f:Row("Item ID or Shift-click an item", function(cell)
         itemBox = UI.Edit(cell, 160, function() return itemTyped end, function(v) itemTyped = v or "" end)
         return itemBox
-    end)
+    end, nil, nil, { help = "Type an item's ID, or hold Shift and click an item in your bags or in chat while this box has the cursor." })
     -- a Shift-clicked item lands in the box while it has the focus
     hooksecurefunc("ChatEdit_InsertLink", function(link)
         if itemBox and itemBox.eb:HasFocus() and type(link) == "string" then
@@ -359,13 +360,13 @@ local function BuildAddPage()
         function holder:Refresh() end
         function holder:Enable() end
         return holder
-    end, nil, true)
+    end, nil, true, { help = "Adds a bar for whatever trinket you wear in that slot, so it stays right when you swap trinkets." })
     f:Section("By spell ID")
     local typed = ""
     f:Row("Spell ID", function(cell)
         local box = UI.Edit(cell, 120, function() return typed end, function(v) typed = v or "" end, true)
         return box
-    end)
+    end, nil, nil, { help = "Type any spell's ID, then press one of the buttons below to add it." })
     f:Row("Add it", function(cell)
         return UI.Button(cell, "Add", 90, 22, function()
             local e = NS.Catalog.FromSpell(typed)

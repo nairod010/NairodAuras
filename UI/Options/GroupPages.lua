@@ -10,12 +10,47 @@ local S = O.Shared
 local UI = NS.UI
 local C = UI.C
 
-local FORM_W = S.FORM_W
+local FORM_W = S.FORM_W_TREE        -- (T-697: the pages sit right of the 230 px tree column)
 local Spec, CurrentGroup, Style, KindOf, GroupsOfKind = S.Spec, S.CurrentGroup, S.Style, S.KindOf, S.GroupsOfKind
 local EditTargets, OneGroup, StyleGet, StyleSet = S.EditTargets, S.OneGroup, S.StyleGet, S.StyleSet
 local GroupName, AuraName, Icon, Confirm = S.GroupName, S.AuraName, S.Icon, S.Confirm
 local FormIn, TabbedPage, Toggle, Slider, Drop, Swatch = S.FormIn, S.TabbedPage, S.Toggle, S.Slider, S.Drop, S.Swatch
 local LookRows, Matching, OUTLINES = S.LookRows, S.Matching, S.OUTLINES
+
+-- (T-728) the group style's starting value of a key, read from the defaults when asked (never a copied literal): the row's `default`
+local function Def(key) return function() return NS.DEFAULTS.style[key] end end
+-- the same for a screen-scaled size key (Core/Scale.lua SCALED): a new group that copies nothing starts at the default times the
+-- screen factor (NS.Looks.ScaleStyle), so that is its reset value; Scaled keeps it inside the slider like the new group does
+local function DefScaled(key)
+    return function()
+        local v = NS.DEFAULTS.style[key]
+        local Sc = NS.Scale
+        if Sc and Sc.Scaled and Sc.ScreenFactor then return Sc.Scaled(v, Sc.ScreenFactor(), key) end
+        return v
+    end
+end
+
+-- (T-728, A4) a tracked-bars group (cdmList "bars") that is switched on but not live: EllesmereUI's Cooldown Manager draws those bars
+-- now (Core/Data.lua NS.IsLiveGroup: trackedBy "eui" and its Cooldown Manager loaded). Read through pcall, NS.EUI nil-guarded, on each refresh.
+local euiLogged = false      -- the error is logged once a session (this runs on every refresh)
+local function EuiDraws()
+    local gid = CurrentGroup()
+    local ok, yes = pcall(function()
+        local g = gid and NS.Group(gid)
+        return g ~= nil and g.cdmList == "bars" and NS.GroupEnabled(gid) and OneGroup() and not NS.IsLiveGroup(gid)
+            and NS.EUI ~= nil and NS.EUI.present == true and NS.EUI.cdmActive ~= nil and NS.EUI.cdmActive() == true
+    end)
+    if not ok and not euiLogged and NS.Error then euiLogged = true; NS.Error("group eui note", yes) end
+    return ok and yes == true
+end
+-- the note at the top of a tab's form; its room stays when it is empty (the form cannot hide a row)
+local function EuiNote(f)
+    f:Note(function()
+        if not EuiDraws() then return "" end
+        return "|cffffd100EllesmereUI draws these bars now.|r To draw them with NairodCDM, turn on \"Use Blizzard CDM Bars\" in EllesmereUI"
+            .. " (Cooldown Manager > Tracking Bars), or pick NairodCDM on our EllesmereUI page. The settings below still apply when we draw them."
+    end, 34)
+end
 
 local SIDES = { { "", "" }, { ", left", "LEFT" }, { ", right", "RIGHT" } }
 local function Points(prefix, label)
@@ -207,6 +242,9 @@ local function EmptyState(p, kind, set)
 end
 
 local function GroupRows(f, kind)
+    -- (only a bar group can be a tracked-bars group, and EllesmereUI's presence is fixed at login: without it the page has no
+    -- extra room at the top)
+    if kind == "bars" and NS.EUI ~= nil and NS.EUI.present == true then EuiNote(f) end
     f:Section("Group")
     f:Row("Name", function(cell)
         return UI.Edit(cell, 170, function() local g = NS.Group(CurrentGroup()); return g and g.name or "" end, function(v)
@@ -230,13 +268,14 @@ local function GroupRows(f, kind)
         end)
     end, function() return OneGroup() and CurrentGroup() ~= nil end)
     f:Row("Load this group", Toggle(function() return NS.GroupEnabled(CurrentGroup()) end,
-        function(v) NS.SetGroupEnabled(CurrentGroup(), v) end), OneGroup)
+        function(v) NS.SetGroupEnabled(CurrentGroup(), v) end), OneGroup, nil,
+        { help = "Off keeps the group and its auras but loads and shows nothing. Turn it on again any time." })
     f:Row("Display as", Drop(function() return { { "Bars", "bars" }, { "Icons", "icons" }, { "Resources (stack segments)", "resources" } } end,
         StyleGet("display"), function(v)
         StyleSet("display")(v)
         O.editAll = false
         O.ShowPage("group")     -- the group moves to the other page
-    end))
+    end), nil, nil, { help = "Draws this group's auras as bars, as icons, or as stacked resource segments. The group then moves to that page." })
     f:Note(function()
         return NS.GroupEnabled(CurrentGroup()) and "" or "|cffffd100Switched off:|r its auras aren't loaded and it isn't shown. Nothing is deleted."
     end)
@@ -247,8 +286,10 @@ local function GroupRows(f, kind)
             return "Off: the empty segments stay on screen. On: the bar appears with the aura (its slot stays reserved)."
         end, 26)
     else
-        f:Row("Hide while the aura is down", Toggle(StyleGet("hideIdle"), StyleSet("hideIdle")))
-        f:Row("Hidden ones give up their slot", Toggle(StyleGet("collapse"), StyleSet("collapse")), function() return Style().hideIdle end)
+        f:Row("Hide while the aura is down", Toggle(StyleGet("hideIdle"), StyleSet("hideIdle")), nil, nil,
+            { default = Def("hideIdle"), help = "Hides the bar or icon while its aura isn't active. It shows again when the aura returns." })
+        f:Row("Hidden ones give up their slot", Toggle(StyleGet("collapse"), StyleSet("collapse")), function() return Style().hideIdle end, nil,
+            { default = Def("collapse"), help = "The ones still showing close the gap, instead of leaving an empty space where a hidden one was." })
     end
     if kind == "icons" then
         -- "Debuffs on me" by kind (g.selfDebuffs, Container/Base.lua K.SetSelfDebuffs): the game's own
@@ -278,7 +319,7 @@ local function GroupRows(f, kind)
         f:Row("Up to", Slider(1, NS.Containers and NS.Containers.SELF_MAX or 12, 1,
             function() local t = SelfGet(); return t and t.max or (NS.Containers and NS.Containers.SELF_DEFAULT_MAX or 6) end,
             function(v) if SelfGet() then SelfSet("max", v) end end),
-            function() return SelfOK() and SelfGet() ~= nil end)
+            function() return SelfOK() and SelfGet() ~= nil end, nil, { help = "The most debuffs this group shows at the same time." })
         f:Note(function()
             local lines = {}
             for _, k in ipairs(NS.Containers and NS.Containers.SELF_KINDS or {}) do
@@ -322,11 +363,13 @@ local function GroupRows(f, kind)
         return "This frame covers the whole group (all its bars or icons). Other addons, and other groups, anchor to it."
     end)
     f:Row("Match the anchor's width", Toggle(function() return NS.Unlock.Matching(CurrentGroup()) end,
-        function(v) NS.Unlock.SetMatch(CurrentGroup(), v) end), Anchored)
+        function(v) NS.Unlock.SetMatch(CurrentGroup(), v) end), Anchored, nil,
+        { help = "Makes the group as wide as the frame it hangs from, so the two line up. Needs an anchor, set in unlock mode." })
     f:Row("Width offset", Slider(-50, 50, 1, function()
         local g = NS.Group(CurrentGroup())
         return (g and g.match and g.match.adjust) or 0
-    end, function(v) NS.Unlock.SetMatch(CurrentGroup(), nil, v) end), function() return Anchored() and NS.Unlock.Matching(CurrentGroup()) end)
+    end, function(v) NS.Unlock.SetMatch(CurrentGroup(), nil, v) end), function() return Anchored() and NS.Unlock.Matching(CurrentGroup()) end, nil,
+        { help = "Pixels added to (or taken off) the matched width." })
 end
 
 local TIME_FORMATS = NS.TimeFormatChoices         -- (T-664: Core/Data.lua, shared with the style designer)
@@ -475,10 +518,12 @@ local function BuildDisplayPage(kind)
     GroupRows(f, kind)
     if isBars then
         f:Section("Bar size and growth")
-        f:Row("Width", Slider(60, 600, 1, StyleGet("width"), StyleSet("width")), function() return not Matching() end)
-        f:Row("Height", Slider(6, 60, 1, StyleGet("height"), StyleSet("height")))
-        f:Row("Spacing", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")))
-        f:Row("Grow", Drop(function() return NS.GROW_V end, StyleGet("grow"), StyleSet("grow")))
+        f:Row("Width", Slider(60, 600, 1, StyleGet("width"), StyleSet("width")), function() return not Matching() end, nil,
+            { default = DefScaled("width"), help = "Bar width in pixels. Greyed while the group takes its width from the frame it is anchored to." })
+        f:Row("Height", Slider(6, 60, 1, StyleGet("height"), StyleSet("height")), nil, nil, { default = DefScaled("height") })
+        f:Row("Spacing between bars", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")), nil, nil,
+            { default = Def("spacing"), help = "The gap in pixels between one bar and the next. A negative number makes them overlap." })
+        f:Row("Bars grow", Drop(function() return NS.GROW_V end, StyleGet("grow"), StyleSet("grow")), nil, nil, { default = Def("grow") })
     else
         f:Section("Icon size and growth")
         -- square: one size (iconSize) for both sides; otherwise iconWidth / iconHeight
@@ -505,16 +550,20 @@ local function BuildDisplayPage(kind)
                 UI.RefreshAll()
             end
         end
-        f:Row("Keep icons square", Toggle(function() return Square(Style()) end, SetSquare))
+        f:Row("Keep icons square", Toggle(function() return Square(Style()) end, SetSquare), nil, nil,
+            { help = "On: one size for both sides. Off: the width and the height are set separately." })
         f:Row("Icon width", Slider(12, 128, 1, function() return Style().iconWidth or Style().iconSize end, SetSide("iconWidth")),
-            function() return not Matching() end)
+            function() return not Matching() end, nil,
+            { help = "Icon size in pixels. Greyed while the group takes its width from the frame it is anchored to." })
         f:Row("Icon height", Slider(12, 128, 1, function() return Style().iconHeight or Style().iconSize end, SetSide("iconHeight")),
-            function() return not Square(Style()) end)
-        f:Row("Icon zoom (%)", Slider(0, 60, 1, function() return Style().iconZoom or 0 end, StyleSet("iconZoom")))
-        f:Row("Icon spacing", Slider(-2, 30, 1, StyleGet("iconSpacing"), StyleSet("iconSpacing")))
+            function() return not Square(Style()) end, nil, { help = "Only used when the icons are not kept square." })
+        f:Row("Icon zoom (%)", Slider(0, 60, 1, function() return Style().iconZoom or 0 end, StyleSet("iconZoom")), nil, nil,
+            { default = Def("iconZoom"), help = "Crops the border of the icon art so the picture fills the icon. 0 shows all of it." })
+        f:Row("Icon spacing", Slider(-2, 30, 1, StyleGet("iconSpacing"), StyleSet("iconSpacing")), nil, nil,
+            { default = Def("iconSpacing"), help = "The gap in pixels between icons." })
         -- rows or columns (Data.lua NS.IconLayout); the two grow settings swap roles
         local function Cols() return NS.IconColumns(Style()) end
-        f:Row("Layout", Drop(function() return { { "Rows (horizontal)", "ROW" }, { "Columns (vertical)", "COLUMN" } } end,
+        f:Row("Icons in rows or columns", Drop(function() return { { "Rows (horizontal)", "ROW" }, { "Columns (vertical)", "COLUMN" } } end,
             function() return Cols() and "COLUMN" or "ROW" end,
             function(v)
                 for _, gid in ipairs(EditTargets()) do
@@ -526,18 +575,22 @@ local function BuildDisplayPage(kind)
                     end, "style")
                 end
                 UI.RefreshAll()
-            end, 200))
-        f:Row("Icons per row / column", Slider(1, 20, 1, StyleGet("perRow"), StyleSet("perRow")))
+            end, 200), nil, nil,
+            { help = "Rows fill sideways and start a new row below or above. Columns fill up or down and start a new column beside." })
+        f:Row("Icons per row / column", Slider(1, 20, 1, StyleGet("perRow"), StyleSet("perRow")), nil, nil,
+            { default = Def("perRow"), help = "How many icons fit before the next row (or column) starts." })
         f:Row("Icons grow", Drop(function()
             return Cols() and NS.GROW_V_CENTER or NS.GROW_H_CENTER
         end, function() return Cols() and (Style().growV or "DOWN") or Style().growH end,
-            function(v) StyleSet(Cols() and "growV" or "growH")(v) end))
+            function(v) StyleSet(Cols() and "growV" or "growH")(v) end), nil, nil,
+            { help = "The direction icons are added in along a row (or column). Center spreads them out from the middle." })
         f:Row("New rows / columns grow", Drop(function()
             return Cols() and NS.GROW_H or NS.GROW_V
         end, function()
             if Cols() then return Style().growH == "LEFT" and "LEFT" or "RIGHT" end
             return Style().growV == "UP" and "UP" or "DOWN"
-        end, function(v) StyleSet(Cols() and "growH" or "growV")(v) end))
+        end, function(v) StyleSet(Cols() and "growH" or "growV")(v) end), nil, nil,
+            { help = "The direction the next row (or column) is added in." })
     end
     f:Finish()
 
@@ -551,39 +604,51 @@ local function BuildDisplayPage(kind)
         f:Section("Bar texture")
         f:Row("Fill texture", function(cell)
             return UI.MediaPicker(cell, 300, "statusbar", StyleGet("texture"), StyleSet("texture"), FillTint)
-        end, nil, true)
+        end, nil, true, { default = Def("texture") })
+        -- (T-693) one column: the fill with its colour, how it fills, then the background with its colour
+        f:Row("Class color", Toggle(StyleGet("classColor"), StyleSet("classColor")), nil, nil,
+            { default = Def("classColor"), help = "Fills the bars with your class colour instead of the fill colour below." })
+        f:Row("Fill color", Swatch(StyleGet("fillColor"), StyleSet("fillColor"), true), function() return not Style().classColor end, nil,
+            { default = Def("fillColor") })
+        f:Row("Reverse fill", Toggle(StyleGet("reverseFill"), StyleSet("reverseFill")), nil, nil,
+            { default = Def("reverseFill"), help = "The fill runs from the right instead of from the left." })
+        f:Row("Spark", Toggle(StyleGet("spark"), StyleSet("spark")), nil, nil,
+            { default = Def("spark"), help = "A thin bright line at the moving end of the fill." })
+        f:Section("Background")
         f:Row("Background texture", function(cell)
             return UI.MediaPicker(cell, 300, "statusbar", StyleGet("bgTexture"), StyleSet("bgTexture"),
                 function() return { 0.55, 0.57, 0.62 } end)
-        end, nil, true)
-        f:Section("Colors")
-        f:Row("Fill color", Swatch(StyleGet("fillColor"), StyleSet("fillColor"), true), function() return not Style().classColor end)
-        f:Row("Background color", Swatch(StyleGet("bgColor"), StyleSet("bgColor"), true))
-        f:Row("Class color", Toggle(StyleGet("classColor"), StyleSet("classColor")))
-        f:Row("Reverse fill", Toggle(StyleGet("reverseFill"), StyleSet("reverseFill")))
-        f:Row("Spark", Toggle(StyleGet("spark"), StyleSet("spark")))
+        end, nil, true, { default = Def("bgTexture") })
+        f:Row("Background color", Swatch(StyleGet("bgColor"), StyleSet("bgColor"), true), nil, nil, { default = Def("bgColor") })
         f:Section("Icon on the bar")
-        f:Row("Show icon", Toggle(StyleGet("showIcon"), StyleSet("showIcon")))
+        f:Row("Show icon", Toggle(StyleGet("showIcon"), StyleSet("showIcon")), nil, nil, { default = Def("showIcon") })
         f:Row("Icon side", Drop(function() return { { "Left", "LEFT" }, { "Right", "RIGHT" } } end, StyleGet("iconSide"), StyleSet("iconSide")),
-            function() return Style().showIcon end)
+            function() return Style().showIcon end, nil, { default = Def("iconSide") })
     else
         f:Section("Icon")
-        f:Row("Swipe while recovering", Toggle(StyleGet("iconSwipe"), StyleSet("iconSwipe")))
+        f:Row("Swipe while recovering", Toggle(StyleGet("iconSwipe"), StyleSet("iconSwipe")), nil, nil,
+            { default = Def("iconSwipe"), help = "The dark sweep around the icon while the spell recovers or the aura runs." })
         f:Row("Buffs and debuffs: swipe starts clear", Toggle(StyleGet("buffSwipeReverse"), StyleSet("buffSwipeReverse")),
-            function() return Style().iconSwipe ~= false end)
-        f:Row("Grey while on cooldown", Toggle(StyleGet("iconDesaturate"), StyleSet("iconDesaturate")))
+            function() return Style().iconSwipe ~= false end, nil,
+            { default = Def("buffSwipeReverse"),
+              help = "For buffs and debuffs the sweep starts clear and darkens as the time runs out. Off: it starts dark, like a cooldown." })
+        f:Row("Grey while on cooldown", Toggle(StyleGet("iconDesaturate"), StyleSet("iconDesaturate")), nil, nil,
+            { default = Def("iconDesaturate"), help = "The icon turns grey while its spell is recovering." })
         f:Row("Darken while on cooldown (%)", Slider(0, 80, 5, function() return Style().iconDarken or 0 end,
-            StyleSet("iconDarken")), function() return Style().iconDesaturate == true end)
+            StyleSet("iconDarken")), function() return Style().iconDesaturate == true end, nil,
+            { default = Def("iconDarken"), help = "How much darker the grey icon gets. 0 leaves it as it is." })
         f:Row("Keep colour while the spell is swapped", Toggle(StyleGet("iconSwapColor"), StyleSet("iconSwapColor")),
-            function() return Style().iconDesaturate == true end)
+            function() return Style().iconDesaturate == true end, nil, { default = Def("iconSwapColor") })
         f:Note(function()
             return "When a talent or buff turns the spell into another one you can use (Summon Darkglare, for example), its icon stays in colour although the main spell is on cooldown."
         end, 34)
     end
     f:Section("Border")
-    f:Row("Border", Toggle(StyleGet("border"), StyleSet("border")))
-    f:Row("Border color", Swatch(StyleGet("borderColor"), StyleSet("borderColor"), true), function() return Style().border end)
-    f:Row("Border size", Slider(1, 6, 1, StyleGet("borderSize"), StyleSet("borderSize")), function() return Style().border end)
+    f:Row("Border", Toggle(StyleGet("border"), StyleSet("border")), nil, nil, { default = Def("border") })
+    f:Row("Border color", Swatch(StyleGet("borderColor"), StyleSet("borderColor"), true), function() return Style().border end, nil,
+        { default = Def("borderColor") })
+    f:Row("Border size", Slider(1, 6, 1, StyleGet("borderSize"), StyleSet("borderSize")), function() return Style().border end, nil,
+        { default = Def("borderSize"), help = "Border thickness in pixels." })
     f:Finish()
 
     -- Text
@@ -591,24 +656,29 @@ local function BuildDisplayPage(kind)
     f:Section("Font")
     f:Row("Font", function(cell)
         return UI.MediaPicker(cell, 300, "font", StyleGet("font"), StyleSet("font"))
-    end, nil, true)
-    f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")))
+    end, nil, true, { default = Def("font") })
+    f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")), nil, nil, { default = Def("outline") })
     -- (T-664) an icon group's time text can follow the icon's height instead of the fixed size
+    -- (the default is the bar groups' key only: an icon group's size lives under another key)
     f:Row("Font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), kind) end, StyleSet(NS.FontSizeKey(kind))),
-        kind == "icons" and function() return Style().iconTimerAuto ~= true end or nil)
+        kind == "icons" and function() return Style().iconTimerAuto ~= true end or nil, nil,
+        { default = isBars and DefScaled("fontSize") or nil, help = isBars and "The size of the name and time text." or "The size of the time text on the icon." })
     if kind == "icons" then
-        f:Row("Time size follows the icon", Toggle(StyleGet("iconTimerAuto"), StyleSet("iconTimerAuto")))
+        f:Row("Time size follows the icon", Toggle(StyleGet("iconTimerAuto"), StyleSet("iconTimerAuto")), nil, nil,
+            { default = Def("iconTimerAuto"), help = "The time text is sized as a share of the icon height, so it grows and shrinks with the icon." })
         f:Row("Time size (% of the icon height)", Slider(20, 80, 1, function() return Style().iconTimerPct or 40 end,
-            StyleSet("iconTimerPct")), function() return Style().iconTimerAuto == true end)
+            StyleSet("iconTimerPct")), function() return Style().iconTimerAuto == true end, nil, { default = Def("iconTimerPct") })
     end
     f:Section(isBars and "Name and time" or "Time")
     if isBars then
-        f:Row("Show name", Toggle(StyleGet("showName"), StyleSet("showName")))
-        f:Row("Show time", Toggle(StyleGet("showTime"), StyleSet("showTime")))
+        f:Row("Show name", Toggle(StyleGet("showName"), StyleSet("showName")), nil, nil, { default = Def("showName") })
+        f:Row("Show time", Toggle(StyleGet("showTime"), StyleSet("showTime")), nil, nil, { default = Def("showTime") })
     else
-        f:Row("Time on the icon", Toggle(StyleGet("iconTimeText"), StyleSet("iconTimeText")))
+        f:Row("Time on the icon", Toggle(StyleGet("iconTimeText"), StyleSet("iconTimeText")), nil, nil,
+            { default = Def("iconTimeText"), help = "Shows the time left as a number on the icon." })
     end
-    f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200))
+    f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200), nil, nil,
+        { default = Def("timeFormat"), help = "How the time left is written, for example 4.3, 4 or 0:04." })
     -- (T-481) a profile-wide option: the cooldown time follows the cooldown rate (haste and similar)
     local rateTip = "When something makes your cooldowns recover faster (a cooldown rate below 1, such as 0.95), "
         .. "real seconds show a few percent LESS than an action button does. On: the time is the real time left "
@@ -616,7 +686,8 @@ local function BuildDisplayPage(kind)
         .. "The fill and the swipe always run on real time."
     local rateToggle = f:Row("Cooldown time follows the cooldown rate (like action buttons)", Toggle(
         function() return NS.db.cdRateText ~= false end,
-        function(v) NS.Set(NS.db, "cdRateText", v, "cdrate") end))
+        function(v) NS.Set(NS.db, "cdRateText", v, "cdrate") end), nil, nil,
+        { help = "Shows the time the way the action buttons do when something speeds up your cooldowns. Applies to every group of the profile." })
     if rateToggle and rateToggle.HookScript then
         rateToggle:HookScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -629,11 +700,13 @@ local function BuildDisplayPage(kind)
     f:Section("Stacks")
     -- (an icon group's stack count above the icon: its size and whether it shows change the room)
     local function RoomSet(k) return StyleSet(k, RoomHint(kind, "stacks")) end
-    f:Row("Show stacks", Toggle(StyleGet("showStacks"), RoomSet("showStacks")))
+    f:Row("Show stacks", Toggle(StyleGet("showStacks"), RoomSet("showStacks")), nil, nil,
+        { default = Def("showStacks"), help = "Shows the stack count of an aura that stacks." })
     f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, RoomSet(NS.StackSizeKey(kind))),
-        function() return Style().showStacks end)
+        function() return Style().showStacks end, nil, { default = isBars and DefScaled("stackSize") or nil })
     if not isBars then
-        f:Row("Big stack number size (0 = auto)", Slider(0, 64, 1, StyleGet("bigStackSize"), StyleSet("bigStackSize")), nil, true)
+        f:Row("Big stack number size (0 = auto)", Slider(0, 64, 1, StyleGet("bigStackSize"), StyleSet("bigStackSize")), nil, true,
+            { default = Def("bigStackSize"), help = "The size of the large stack number some auras show on their icon. 0 picks half the icon size." })
     end
     if isBars then
         f:Section("Where the texts sit")
@@ -695,12 +768,16 @@ local function BuildResourceGroupPage()
     local f = FormIn(H.layout, kind, "layout", 6, 20, FORM_W)
     GroupRows(f, kind)
     f:Section("Bar size")
-    f:Row("Width", Slider(40, 600, 1, StyleGet("width"), StyleSet("width")), function() return not Matching() end)
+    f:Row("Width", Slider(40, 600, 1, StyleGet("width"), StyleSet("width")), function() return not Matching() end, nil,
+        { help = "Bar width in pixels. Greyed while the group takes its width from the frame it is anchored to." })
     f:Row("Height", Slider(4, 60, 1, StyleGet("height"), StyleSet("height")))
-    f:Row("Gap between segments", Slider(0, 12, 1, function() return Style().pipGap or 2 end, StyleSet("pipGap")))
-    f:Row("Spacing between bars", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")))
-    f:Row("Grow", Drop(function() return NS.GROW_V end, StyleGet("grow"), StyleSet("grow")))
-    f:Row("Fill from the right", Toggle(StyleGet("reverseFill"), StyleSet("reverseFill")))
+    f:Row("Gap between segments", Slider(0, 12, 1, function() return Style().pipGap or 2 end, StyleSet("pipGap")), nil, nil,
+        { help = "The space in pixels between one segment and the next." })
+    f:Row("Spacing between bars", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")), nil, nil,
+        { help = "The gap in pixels between one bar and the next. A negative number makes them overlap." })
+    f:Row("Bars grow", Drop(function() return NS.GROW_V end, StyleGet("grow"), StyleSet("grow")))
+    f:Row("Fill from the right", Toggle(StyleGet("reverseFill"), StyleSet("reverseFill")), nil, nil,
+        { default = Def("reverseFill"), help = "The segments fill from the right instead of from the left." })
     f:Note(function() return "The number of segments is set per aura (aura page > General > Segments)." end)
     f:Finish()
 
@@ -712,40 +789,49 @@ local function BuildResourceGroupPage()
     f:Section("Textures")
     f:Row("Fill texture", function(cell)
         return UI.MediaPicker(cell, 300, "statusbar", StyleGet("texture"), StyleSet("texture"), FillTint)
-    end, nil, true)
+    end, nil, true, { default = Def("texture") })
+    f:Section("Colors")
+    f:Row("Class color", Toggle(StyleGet("classColor"), StyleSet("classColor")), nil, nil,
+        { default = Def("classColor"), help = "Fills the segments with your class colour instead of the fill colour below." })
+    f:Row("Fill color", Swatch(StyleGet("fillColor"), StyleSet("fillColor"), true), function() return not Style().classColor end, nil,
+        { default = Def("fillColor") })
+    f:Row("Shade the first segments", Toggle(function() return Style().resGradient == true end, StyleSet("resGradient")), nil, nil,
+        { help = "Makes the first segments a little darker than the last, so you can read the count at a glance." })
+    f:Row("Ease stack changes", Toggle(function() return Style().resSmooth ~= false end, StyleSet("resSmooth")), nil, nil,
+        { help = "The fill slides to a new stack count instead of jumping." })
+    f:Section("Background")
     f:Row("Background texture", function(cell)
         return UI.MediaPicker(cell, 300, "statusbar", StyleGet("bgTexture"), StyleSet("bgTexture"),
             function() return { 0.55, 0.57, 0.62 } end)
-    end, nil, true)
-    f:Section("Colors")
-    f:Row("Fill color", Swatch(StyleGet("fillColor"), StyleSet("fillColor"), true), function() return not Style().classColor end)
-    f:Row("Class color", Toggle(StyleGet("classColor"), StyleSet("classColor")))
-    f:Row("Shade the first segments", Toggle(function() return Style().resGradient == true end, StyleSet("resGradient")))
-    f:Row("Ease stack changes", Toggle(function() return Style().resSmooth ~= false end, StyleSet("resSmooth")))
-    f:Row("Background color", Swatch(StyleGet("bgColor"), StyleSet("bgColor"), true))
+    end, nil, true, { default = Def("bgTexture") })
+    f:Row("Background color", Swatch(StyleGet("bgColor"), StyleSet("bgColor"), true), nil, nil, { default = Def("bgColor") })
     f:Note(function() return "An aura with its own color (aura page) uses that instead." end)
     f:Section("Border")
-    f:Row("Border", Toggle(StyleGet("border"), StyleSet("border")))
-    f:Row("Border color", Swatch(StyleGet("borderColor"), StyleSet("borderColor"), true), function() return Style().border end)
-    f:Row("Border size", Slider(1, 6, 1, StyleGet("borderSize"), StyleSet("borderSize")), function() return Style().border end)
+    f:Row("Border", Toggle(StyleGet("border"), StyleSet("border")), nil, nil, { default = Def("border") })
+    f:Row("Border color", Swatch(StyleGet("borderColor"), StyleSet("borderColor"), true), function() return Style().border end, nil,
+        { default = Def("borderColor") })
+    f:Row("Border size", Slider(1, 6, 1, StyleGet("borderSize"), StyleSet("borderSize")), function() return Style().border end, nil,
+        { default = Def("borderSize"), help = "Border thickness in pixels." })
     f:Finish()
 
     f = FormIn(H.text, kind, "text", 6, 20, FORM_W)
     f:Section("Font")
     f:Row("Font", function(cell)
         return UI.MediaPicker(cell, 300, "font", StyleGet("font"), StyleSet("font"))
-    end, nil, true)
-    f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")))
+    end, nil, true, { default = Def("font") })
+    f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")), nil, nil, { default = Def("outline") })
     f:Section("Stack count")
-    f:Row("Show the count", Toggle(function() return Style().resShowCount ~= false end, StyleSet("resShowCount")))
-    f:Row("Where", Drop(function() return { { "On the bar, right", "RIGHT" }, { "On the bar, center", "CENTER" }, { "Right of the bar", "OUTRIGHT" } } end,
+    f:Row("Show the count", Toggle(function() return Style().resShowCount ~= false end, StyleSet("resShowCount")), nil, nil,
+        { help = "Shows the current stack number next to the segments." })
+    f:Row("Count position", Drop(function() return { { "On the bar, right", "RIGHT" }, { "On the bar, center", "CENTER" }, { "Right of the bar", "OUTRIGHT" } } end,
         function() return Style().resCountPos or "RIGHT" end, StyleSet("resCountPos")), function() return Style().resShowCount ~= false end)
     f:Row("Count size", Slider(6, 32, 1, function() return NS.StackSize(Style(), "bars") end, StyleSet("stackSize")),
-        function() return Style().resShowCount ~= false end)
+        function() return Style().resShowCount ~= false end, nil, { default = DefScaled("stackSize") })
     f:Section("Name")
-    f:Row("Show the name above", Toggle(function() return Style().resShowName == true end, StyleSet("resShowName")))
+    f:Row("Show the name above", Toggle(function() return Style().resShowName == true end, StyleSet("resShowName")), nil, nil,
+        { help = "Writes the aura's name above the bar." })
     f:Row("Name size", Slider(6, 32, 1, function() return NS.FontSize(Style(), "bars") end, StyleSet("fontSize")),
-        function() return Style().resShowName == true end)
+        function() return Style().resShowName == true end, nil, { default = DefScaled("fontSize") })
     f:Finish()
 
     UI.refreshers[#UI.refreshers + 1] = function()

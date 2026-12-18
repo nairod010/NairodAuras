@@ -910,6 +910,80 @@ for _, name in ipairs({ "Reanchor", "Center", "Place", "SetMatch", "SetXY", "Set
     U[name] = function(...) return Track(raw, ...) end
 end
 
+----------------------------------------------------------------------------
+-- (T-704) Per-group position info for an unlock mode outside this addon (UI/EllesmereBridge.lua registers the
+-- elements later). Plain values and functions only; no calls into the other addon here. Everything that
+-- writes goes through the setters our own drag / reset use, and does nothing in combat.
+----------------------------------------------------------------------------
+
+-- the saved place as a plain point (UIParent-relative, as the outside mode saves it): the group's box is
+-- hung from the screen at (point, relPoint, x, y), whole pixels. The same path as U.Reanchor's write.
+local function SetPlace(gid, point, relPoint, x, y)
+    local g = Grp(gid)
+    if not g or type(point) ~= "string" then return end
+    x, y = tonumber(x), tonumber(y)
+    if not (x and y) then return end
+    g.pos = { point = point, relTo = "UIParent", relPoint = type(relPoint) == "string" and relPoint or point,
+        x = math.floor(x + 0.5), y = math.floor(y + 0.5), box = true }
+    ApplyAll()
+    if U.SyncWidths then U.SyncWidths() end
+    U.Refresh()
+end
+
+-- the group ids that should be elements now: every group of the current spec (a hidden one included: its
+-- isHidden() says so), in the player's order. With withExtras, the extras' ids ("res:power"...) follow.
+function U.ElementGroups(withExtras)
+    local out = {}
+    for _, gid in ipairs(NS.GroupIDs()) do out[#out + 1] = gid end
+    if withExtras then
+        for id in pairs(U.extra) do out[#out + 1] = id end
+        table.sort(out)
+    end
+    return out
+end
+
+-- U.ElementInfo(gid) -> nil for an unknown id, else
+--   { key = "NCDM_<gid>", label, getFrame() -> frame or nil, getSize() -> w, h, isHidden() -> bool,
+--     load() -> point, relTo ("UIParent" or a name / "group:<id>"), relPoint, x, y,
+--     save(point, relPoint, x, y), clear(), apply() }   (save / clear / apply return early in combat)
+function U.ElementInfo(gid)
+    local g = Grp(gid)
+    if not g then return nil end
+    return {
+        key = "NCDM_" .. tostring(gid),
+        label = g.name or tostring(gid),
+        getFrame = function() return Placed(gid) end,
+        getSize = function()
+            local w, h = U.Extent(gid)
+            if type(w) == "number" and type(h) == "number" then return w, h end
+            local f = Placed(gid)
+            if f then return f:GetSize() end
+            return 0, 0
+        end,
+        isHidden = function() return not Live(gid) end,
+        load = function()
+            local gr = Grp(gid)
+            local p = gr and gr.pos
+            if type(p) ~= "table" then return "CENTER", "UIParent", "CENTER", 0, 0 end
+            local point = p.point or "CENTER"
+            return point, p.relTo or "UIParent", p.relPoint or point, p.x or 0, p.y or 0
+        end,
+        save = function(point, relPoint, x, y)
+            if InCombatLockdown() then return end
+            Track(SetPlace, gid, point, relPoint, x, y)
+        end,
+        clear = function()
+            if InCombatLockdown() then return end
+            U.ResetPosition(gid)
+        end,
+        apply = function()
+            if InCombatLockdown() then return end
+            local rec = U.extra[gid]
+            if rec then rec.apply() else NS.Display.ApplyPositions() end
+        end,
+    }
+end
+
 -- what a group covers on screen, from its anchor: size and the corner shared
 function U.Extent(gid)
     if U.extra[gid] then return U.extra[gid].extent() end

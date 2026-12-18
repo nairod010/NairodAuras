@@ -16,9 +16,39 @@ local Icon, OUTLINES = S.Icon, S.OUTLINES
 local SAMPLE_H, BuildResourceSample = S.SAMPLE_H, S.BuildResourceSample
 local ResClassKey, ResPowerPos, ResClassPos = S.ResClassKey, S.ResPowerPos, S.ResClassPos
 
+-- (T-729) a row's reset value: NS.DEFAULTS.resources[...] read when asked, never a copied literal (Def("power", "width"))
+local function Def(...)
+    local path = { ... }
+    return function()
+        local v = NS.DEFAULTS.resources
+        for _, k in ipairs(path) do v = type(v) == "table" and v[k] or nil end
+        return v
+    end
+end
+
+-- (T-729, A4) EllesmereUI draws the resource bars while resourcesBy is not "ncdm" and its resource module is on
+-- (same test as Features/Resources.lua RefreshEuiDraws). NS.EUI may have no functions: each field is tested, read through pcall.
+local euiLogged = false      -- the error is logged once a session (this runs on every refresh); NS.Error guards a secret value
+local function EuiDraws()
+    local ok, yes = pcall(function()
+        local e = NS.EUI
+        return e ~= nil and e.resActive ~= nil and NS.db ~= nil and NS.db.resourcesBy ~= "ncdm" and e.resActive() == true
+    end)
+    if not ok and not euiLogged and NS.Error then euiLogged = true; NS.Error("power eui note", yes) end
+    return ok and yes == true
+end
+
 local function BuildPowerPage()
     local p = NewPage("power", "Resources", "Your power bar and class resource (combo points, holy power, runes...).")
     local f, content = FormIn(p, "power", nil, 10, 20, FORM_W)
+    -- (built only when EllesmereUI is loaded: NS.EUI.present is set at login and cannot change without a /reload, so a user
+    -- without it gets the page without the note's room; Form:Note keeps its height while its text is empty)
+    if NS.EUI and NS.EUI.present == true then
+        f:Note(function()
+            if not EuiDraws() then return "" end
+            return "|cffffd100EllesmereUI draws your resource bars now;|r pick NairodCDM on our EllesmereUI page to draw them with these settings."
+        end, 22)
+    end
     local function R() return NS.db.resources end
     -- (T-359: the writes below carry the "res" hint: Resources.Layout + QueueSync run once a frame in the core, so
     -- groups matching a resource bar's width follow it; the samples on this page draw from the saved data, so
@@ -32,7 +62,7 @@ local function BuildPowerPage()
     -- first entry, "Same as all bars", is nil. It is saved in NS.db.resources[key].texture and redraws
     -- the bars like the shared one does (Resources.TextureOf, where there is one, reads it).
     local function BarTexture(g, key, on)
-        g:Row("Texture", function(cell)
+        g:Row("Bar texture", function(cell)
             return UI.MediaPicker(cell, 300, "statusbar",
                 function() local t = R()[key]; return type(t) == "table" and t.texture or nil end,
                 function(v) local t = R()[key]; if type(t) == "table" then NS.Set(t, "texture", v, "res") end end,
@@ -47,7 +77,8 @@ local function BuildPowerPage()
     f:Block(SAMPLE_H, function(fr, w) BuildResourceSample(fr, w, resEdit) end)
 
     f:Section("Power bar")
-    f:Row("Show the power bar", Toggle(Get("power", "enabled"), Set("power", "enabled")))
+    f:Row("Show the power bar", Toggle(Get("power", "enabled"), Set("power", "enabled")), nil, nil,
+        { default = Def("power", "enabled"), help = "Turns your mana, rage, energy or other primary resource bar on or off for every spec." })
     local function PowerOn() return R().power.enabled end
     local function Anchored(key)
         local rel = R()[key].pos and R()[key].pos.relTo
@@ -58,70 +89,91 @@ local function BuildPowerPage()
     local function Follows(key) return R()[key].widthFrom == "essential" end
     local function FollowRow(key, on)
         f:Row("Match main icon row width", Toggle(function() return Follows(key) end,
-            function(v) NS.Set(R()[key], "widthFrom", v and "essential" or "manual", "res") end), on)
+            function(v) NS.Set(R()[key], "widthFrom", v and "essential" or "manual", "res") end), on, nil,
+            { help = "Keeps this bar as wide as your main icon row, even when that row changes size." })
     end
     local function MatchRows(key, on)
         f:Row("Match the anchor's width", Toggle(function() return Matching(key) end,
-            function(v) NS.Unlock.SetMatch("res:" .. key, v) end), function() return on() and Anchored(key) and not Follows(key) end)
+            function(v) NS.Unlock.SetMatch("res:" .. key, v) end), function() return on() and Anchored(key) and not Follows(key) end, nil,
+            { help = "Only for a bar you anchored to another frame in unlock mode: it takes that frame's width and follows it." })
         f:Row("Width offset", Slider(-50, 50, 1, function()
             local m = R()[key].match
             return (m and m.adjust) or 0
-        end, function(v) NS.Unlock.SetMatch("res:" .. key, nil, v) end), function() return on() and Matching(key) end)
+        end, function(v) NS.Unlock.SetMatch("res:" .. key, nil, v) end), function() return on() and Matching(key) end, nil,
+            { help = "Makes the bar a few pixels wider or narrower than the frame it matches." })
     end
-    f:Row("Width", Slider(40, 800, 1, Get("power", "width"), Set("power", "width")), function() return PowerOn() and not Matching("power") and not Follows("power") end)
+    f:Row("Width", Slider(40, 800, 1, Get("power", "width"), Set("power", "width")),
+        function() return PowerOn() and not Matching("power") and not Follows("power") end, nil, { default = Def("power", "width") })
     FollowRow("power", PowerOn)
     MatchRows("power", PowerOn)
-    f:Row("Height", Slider(2, 60, 1, Get("power", "height"), Set("power", "height")), PowerOn)
-    f:Row("Text", Drop(function()
+    f:Row("Height", Slider(2, 60, 1, Get("power", "height"), Set("power", "height")), PowerOn, nil, { default = Def("power", "height") })
+    -- (T-692) one column: size, then texture, then the colours, then the value text
+    BarTexture(f, "power", PowerOn)
+    f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn, nil,
+        { default = Def("power", "colorByType"),
+            help = "Uses the usual colour of your power (blue for mana, red for rage, yellow for energy) instead of one of your own." })
+    f:Row("Bar color", Swatch(Get("power", "color"), Set("power", "color"), true),
+        function() return PowerOn() and not R().power.colorByType end, nil, { default = Def("power", "color") })
+    f:Row("Power text", Drop(function()
         return { { "Auto (mana in %, others as a number)", "auto" }, { "Number", "value" }, { "Percent", "percent" },
             { "Number and percent", "both" }, { "None", "none" } }
-    end, Get("power", "text"), Set("power", "text"), 240), PowerOn)
+    end, Get("power", "text"), Set("power", "text"), 240), PowerOn, nil, { default = Def("power", "text") })
     local function PowerText() return PowerOn() and R().power.text ~= "none" end
-    f:Row("Text position", Drop(ResPowerPos, Get("power", "textPos"), Set("power", "textPos")), PowerText)
+    f:Row("Text position", Drop(ResPowerPos, Get("power", "textPos"), Set("power", "textPos")), PowerText, nil,
+        { default = Def("power", "textPos") })
     -- T-239 / T-240: the text's own nudge (also dragged in the sample)
-    f:Row("Text color", Swatch(Get("power", "textColor"), Set("power", "textColor"), true), PowerText)
-    f:Row("Text X offset", Slider(-60, 60, 1, function() return R().power.textX or 0 end, Set("power", "textX")), PowerText)
-    f:Row("Text Y offset", Slider(-60, 60, 1, function() return R().power.textY or 0 end, Set("power", "textY")), PowerText)
-    f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
-    f:Row("Color", Swatch(Get("power", "color"), Set("power", "color"), true), function() return PowerOn() and not R().power.colorByType end)
-    BarTexture(f, "power", PowerOn)
+    f:Row("Text color", Swatch(Get("power", "textColor"), Set("power", "textColor"), true), PowerText, nil, { default = Def("power", "textColor") })
+    f:Row("Text X offset", Slider(-60, 60, 1, function() return R().power.textX or 0 end, Set("power", "textX")), PowerText, nil,
+        { default = Def("power", "textX"), help = "Nudges the text sideways from its position. You can also drag it in the sample." })
+    f:Row("Text Y offset", Slider(-60, 60, 1, function() return R().power.textY or 0 end, Set("power", "textY")), PowerText, nil,
+        { default = Def("power", "textY"), help = "Nudges the text up or down from its position. You can also drag it in the sample." })
 
     f:Section("Class resource")
-    f:Row("Show the class resource", Toggle(Get("class", "enabled"), Set("class", "enabled")))
+    f:Row("Show the class resource", Toggle(Get("class", "enabled"), Set("class", "enabled")), nil, nil,
+        { default = Def("class", "enabled"),
+            help = "Turns the bar of points your spec builds up (combo points, holy power, runes...) on or off for every spec." })
     local function ClassOn() return R().class.enabled end
     f:Note(function()
         if HasClass() then return "Shown as segments, one per point. Runes recharge in their segment." end
         return "|cffffd100This spec has no class resource to show|r (combo points, holy power, chi, soul shards, arcane charges, essence or runes)."
     end, 26)
-    f:Row("Width", Slider(40, 800, 1, Get("class", "width"), Set("class", "width")), function() return ClassOn() and not Matching("class") and not Follows("class") end)
+    f:Row("Width", Slider(40, 800, 1, Get("class", "width"), Set("class", "width")),
+        function() return ClassOn() and not Matching("class") and not Follows("class") end, nil, { default = Def("class", "width") })
     FollowRow("class", ClassOn)
     MatchRows("class", ClassOn)
-    f:Row("Height", Slider(2, 60, 1, Get("class", "height"), Set("class", "height")), ClassOn)
+    f:Row("Height", Slider(2, 60, 1, Get("class", "height"), Set("class", "height")), ClassOn, nil, { default = Def("class", "height") })
     -- T-200: "segments" (one cell per point) or "bar" (one bar, divider lines between the points)
     local function OneBar() return R().class.look == "bar" end
-    f:Row("Look", Drop(function() return { { "Segments", "segments" }, { "One bar with dividers", "bar" } } end,
-        function() return R().class.look == "bar" and "bar" or "segments" end, Set("class", "look"), 200), ClassOn)
+    f:Row("Class resource look", Drop(function() return { { "Segments", "segments" }, { "One bar with dividers", "bar" } } end,
+        function() return R().class.look == "bar" and "bar" or "segments" end, Set("class", "look"), 200), ClassOn, nil,
+        { default = Def("class", "look"), help = "Draws one cell per point, or a single bar with thin dividers between the points." })
     f:Note(function()
         local _, class = UnitClass("player")
         if class == "DEATHKNIGHT" then return "Runes always use segments: each rune recharges in its own cell." end
         return ""
     end, 18)
     f:Row("Divider width", Slider(1, 6, 1, function() return R().class.dividerWidth or 1 end, Set("class", "dividerWidth")),
-        function() return ClassOn() and OneBar() end)
+        function() return ClassOn() and OneBar() end, nil, { default = Def("class", "dividerWidth") })
     f:Row("Divider color", Swatch(function() return R().class.dividerColor or { 0, 0, 0, 1 } end, Set("class", "dividerColor"), true),
-        function() return ClassOn() and OneBar() end)
+        function() return ClassOn() and OneBar() end, nil, { default = Def("class", "dividerColor") })
     f:Row("Gap between segments", Slider(0, 12, 1, Get("class", "gap"), Set("class", "gap")),
-        function() return ClassOn() and not OneBar() end)
-    f:Row("Show the count", Toggle(function() return R().class.showText == true end, Set("class", "showText")), ClassOn)
+        function() return ClassOn() and not OneBar() end, nil, { default = Def("class", "gap") })
+    BarTexture(f, "class", ClassOn)
+    f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn, nil,
+        { default = Def("class", "colorByType"), help = "Uses the usual colour of your resource instead of one colour of your own." })
+    f:Row("Bar color", Swatch(Get("class", "color"), Set("class", "color"), true),
+        function() return ClassOn() and not R().class.colorByType end, nil, { default = Def("class", "color") })
+    f:Row("Show the count", Toggle(function() return R().class.showText == true end, Set("class", "showText")), ClassOn, nil,
+        { default = Def("class", "showText"), help = "Writes the number of points you have on the bar." })
     local function ClassText() return ClassOn() and R().class.showText == true end
     f:Row("Count position", Drop(ResClassPos,
-        function() return R().class.textPos or "CENTER" end, Set("class", "textPos"), 180), ClassText)
-    f:Row("Count X offset", Slider(-60, 60, 1, function() return R().class.textX or 0 end, Set("class", "textX")), ClassText)
-    f:Row("Count Y offset", Slider(-60, 60, 1, function() return R().class.textY or 0 end, Set("class", "textY")), ClassText)
-    f:Row("Count size", Slider(6, 32, 1, function() return R().class.fontSize or R().fontSize end, Set("class", "fontSize")), ClassText)
-    f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn)
-    f:Row("Color", Swatch(Get("class", "color"), Set("class", "color"), true), function() return ClassOn() and not R().class.colorByType end)
-    BarTexture(f, "class", ClassOn)
+        function() return R().class.textPos or "CENTER" end, Set("class", "textPos"), 180), ClassText, nil, { default = Def("class", "textPos") })
+    f:Row("Count X offset", Slider(-60, 60, 1, function() return R().class.textX or 0 end, Set("class", "textX")), ClassText, nil,
+        { default = Def("class", "textX"), help = "Nudges the count sideways from its position." })
+    f:Row("Count Y offset", Slider(-60, 60, 1, function() return R().class.textY or 0 end, Set("class", "textY")), ClassText, nil,
+        { default = Def("class", "textY"), help = "Nudges the count up or down from its position." })
+    f:Row("Count size", Slider(6, 32, 1, function() return R().class.fontSize or R().fontSize end, Set("class", "fontSize")), ClassText, nil,
+        { help = "The count's own font size. Until you change it, it follows the shared font size under Look." })
 
     f:Section("Per spec")
     f:Note(function() return "Turn either bar off for some specs. The switches above turn it off for all of them." end)
@@ -137,7 +189,7 @@ local function BuildPowerPage()
     f:Section("Look (both bars)")
     f:Row("Texture (all bars)", function(cell)
         return UI.MediaPicker(cell, 300, "statusbar", GetA("texture"), SetA("texture"), function() return R().power.color end)
-    end, nil, true)
+    end, nil, true, { default = Def("texture"), help = "The fill texture every bar uses, unless a bar has its own under its settings." })
     -- T-300: shown only while some bar has a texture of its own (power, class, mana, stagger, souls, salvo,
     -- Doom Winds, Dominion): one click puts them all back under the shared texture
     local BAR_KEYS = { "power", "class", "mana", "stagger", "souls", "salvo", "doomwinds", "dominion" }
@@ -164,22 +216,26 @@ local function BuildPowerPage()
     end)
     f:Row("Background texture", function(cell)
         return UI.MediaPicker(cell, 300, "statusbar", GetA("bgTexture"), SetA("bgTexture"), function() return { 0.55, 0.57, 0.62 } end)
-    end, nil, true)
-    f:Row("Background color", Swatch(GetA("bgColor"), SetA("bgColor"), true))
-    f:Row("Border", Toggle(GetA("border"), SetA("border")))
-    f:Row("Border color", Swatch(GetA("borderColor"), SetA("borderColor"), true), function() return R().border end)
-    f:Row("Border size", Slider(1, 6, 1, GetA("borderSize"), SetA("borderSize")), function() return R().border end)
-    f:Row("Ease big changes (spending, gaining)", Toggle(GetA("smooth"), SetA("smooth")))
+    end, nil, true, { default = Def("bgTexture") })
+    f:Row("Background color", Swatch(GetA("bgColor"), SetA("bgColor"), true), nil, nil, { default = Def("bgColor") })
+    f:Row("Border", Toggle(GetA("border"), SetA("border")), nil, nil, { default = Def("border") })
+    f:Row("Border color", Swatch(GetA("borderColor"), SetA("borderColor"), true), function() return R().border end, nil,
+        { default = Def("borderColor") })
+    f:Row("Border size", Slider(1, 6, 1, GetA("borderSize"), SetA("borderSize")), function() return R().border end, nil,
+        { default = Def("borderSize") })
+    f:Row("Ease big changes (spending, gaining)", Toggle(GetA("smooth"), SetA("smooth")), nil, nil,
+        { default = Def("smooth"), help = "The fill slides to its new level instead of jumping when you spend or gain a lot at once." })
     f:Row("Font", function(cell)
         return UI.MediaPicker(cell, 300, "font", GetA("font"), SetA("font"))
-    end, nil, true)
-    f:Row("Font size", Slider(6, 32, 1, GetA("fontSize"), SetA("fontSize")))
-    f:Row("Outline", Drop(OUTLINES, GetA("outline"), SetA("outline")))
+    end, nil, true, { default = Def("font") })
+    f:Row("Font size", Slider(6, 32, 1, GetA("fontSize"), SetA("fontSize")), nil, nil, { default = Def("fontSize") })
+    f:Row("Outline", Drop(OUTLINES, GetA("outline"), SetA("outline")), nil, nil, { default = Def("outline") })
 
     f:Section("When to show")
-    f:Row("Show", Drop(function()
+    f:Row("Show the bars", Drop(function()
         return { { "Always", "always" }, { "In combat", "combat" }, { "In combat or with an enemy targeted", "combatOrTarget" } }
-    end, GetA("visibility"), SetA("visibility"), 260))
+    end, GetA("visibility"), SetA("visibility"), 260), nil, nil,
+        { default = Def("visibility"), help = "Hide the bars while you are idle and show them only when they matter." })
     f:Note(function()
         return "While this window is open or the groups are unlocked, both bars stay visible so you can place them. Move them in unlock mode; groups can anchor to them there. Frame names for other addons: NairodCDM_PowerBar, NairodCDM_ClassResource."
     end, 30)
@@ -194,7 +250,6 @@ local function BuildPowerPage()
     -- Doom Winds (Enhancement shaman with Ascendance and Feral Spirit or Rolling Thunder): a
     -- block at the very end of the page, so showing or hiding it moves nothing above it. It
     -- is a form of its own in a holder; the page grows by its height while the spec has the bar.
-    f:NewLine()
     local baseH = -f.y + 12
     local blocks = {}
     local curExtra = 0      -- the shown extra block's height (the editors of T-200 sit under it)
@@ -245,14 +300,17 @@ local function BuildPowerPage()
         local R_ = NS.Resources
         return R_ ~= nil and R_.HasDoomWinds ~= nil and R_.HasDoomWinds() == true
     end, function(g, Get, Set, On)
-        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
-        g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On)
-        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
-        g:Row("Color when due", Swatch(Get("colorDue"), Set("colorDue"), true), On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On, nil, { default = Def("doomwinds", "width") })
+        g:Row("Height", Slider(2, 60, 1, Get("height"), Set("height")), On, nil, { default = Def("doomwinds", "height") })
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On, nil, { default = Def("doomwinds", "color") })
+        g:Row("Color when due", Swatch(Get("colorDue"), Set("colorDue"), true), On, nil,
+            { default = Def("doomwinds", "colorDue"), help = "The bar's colour while a proc is due." })
         BarTexture(g, "doomwinds", On)
         -- T-253: the numbers' nudge (also dragged in the sample at the top)
-        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On)
-        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On)
+        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On, nil,
+            { default = Def("doomwinds", "textX"), help = "Nudges the numbers sideways. You can also drag them in the sample." })
+        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On, nil,
+            { default = Def("doomwinds", "textY"), help = "Nudges the numbers up or down. You can also drag them in the sample." })
         g:Note(function()
             return "On 12.2 the percentage is an estimate from a measured sample (Blizzard hasn't published the rule). A \"?\" means the count isn't certain yet."
         end, 30)
@@ -270,19 +328,25 @@ local function BuildPowerPage()
         local function SetTall(key) return QueuedSet(Set, key) end
         g:Row("Display", Drop(function()
             return { { "Demons and portal timer", "demons" }, { "Portal timer only", "timer" } }
-        end, function() return Get("display")() or "demons" end, SetTall("display"), 220), On)
+        end, function() return Get("display")() or "demons" end, SetTall("display"), 220), On, nil,
+            { default = Def("dominion", "display"),
+                help = "Shows the five demon segments with a portal strip under them, or just one bar with the portal's time." })
         g:Row("Number", Drop(function()
             return { { "Active / summoned", "both" }, { "Active", "active" }, { "Summoned", "summoned" }, { "None", "none" } }
-        end, function() return Get("count")() or "both" end, Set("count"), 180), Demons)
-        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
-        g:Row("Height", Slider(2, 60, 1, Get("height"), SetTall("height")), On)
-        g:Row("Gap between segments", Slider(0, 12, 1, Get("gap"), Set("gap")), Demons)
-        g:Row("Portal timer height", Slider(2, 20, 1, Get("timerHeight"), SetTall("timerHeight")), Demons)
-        g:Row("Color", Swatch(Get("color"), Set("color"), true), Demons)
+        end, function() return Get("count")() or "both" end, Set("count"), 180), Demons, nil,
+            { default = Def("dominion", "count"), help = "Which demon count to write on the bar." })
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On, nil, { default = Def("dominion", "width") })
+        g:Row("Height", Slider(2, 60, 1, Get("height"), SetTall("height")), On, nil, { default = Def("dominion", "height") })
+        g:Row("Gap between segments", Slider(0, 12, 1, Get("gap"), Set("gap")), Demons, nil, { default = Def("dominion", "gap") })
+        g:Row("Portal timer height", Slider(2, 20, 1, Get("timerHeight"), SetTall("timerHeight")), Demons, nil,
+            { default = Def("dominion", "timerHeight"), help = "How tall the strip under the segments is; it drains with the portal." })
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), Demons, nil, { default = Def("dominion", "color") })
         -- T-253: the number's nudge (also dragged in the sample at the top)
-        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On)
-        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On)
-        g:Row("Portal timer color", Swatch(Get("colorTimer"), Set("colorTimer"), true), On)
+        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), On, nil,
+            { default = Def("dominion", "textX"), help = "Nudges the number sideways. You can also drag it in the sample." })
+        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), On, nil,
+            { default = Def("dominion", "textY"), help = "Nudges the number up or down. You can also drag it in the sample." })
+        g:Row("Portal timer color", Swatch(Get("colorTimer"), Set("colorTimer"), true), On, nil, { default = Def("dominion", "colorTimer") })
         BarTexture(g, "dominion", On)
         g:Note(function()
             return "Summoned = all the demons that came since your last Tyrant, active = those still out. \"Portal timer only\" shows one bar: the portal's seconds on the left, the demons summoned on the right."
@@ -296,18 +360,23 @@ local function BuildPowerPage()
         local R_ = NS.Resources
         return R_ ~= nil and R_.HasSouls ~= nil and R_.HasSouls() == true
     end, function(g, Get, Set, On)
-        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
-        g:Row("Height", Slider(2, 60, 1, Get("height"), QueuedSet(Set, "height")), On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On, nil, { default = Def("souls", "width") })
+        g:Row("Height", Slider(2, 60, 1, Get("height"), QueuedSet(Set, "height")), On, nil, { default = Def("souls", "height") })
         g:Row("Text", Drop(function()
             return { { "Current / needed", "full" }, { "Current", "value" }, { "None", "none" } }
-        end, function() return Get("text")() or "full" end, Set("text"), 180), On)
+        end, function() return Get("text")() or "full" end, Set("text"), 180), On, nil, { default = Def("souls", "text") })
         -- T-253: the text's nudge (also dragged in the sample at the top)
         local function HasText() return On() and (Get("text")() or "full") ~= "none" end
-        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), HasText)
-        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), HasText)
-        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
-        g:Row("Color when ready", Swatch(Get("colorReady"), Set("colorReady"), true), On)
-        g:Row("Color for Collapsing Star", Swatch(Get("colorStar"), Set("colorStar"), true), On)
+        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), HasText, nil,
+            { default = Def("souls", "textX"), help = "Nudges the text sideways. You can also drag it in the sample." })
+        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), HasText, nil,
+            { default = Def("souls", "textY"), help = "Nudges the text up or down. You can also drag it in the sample." })
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On, nil, { default = Def("souls", "color") })
+        g:Row("Color when ready", Swatch(Get("colorReady"), Set("colorReady"), true), On, nil,
+            { default = Def("souls", "colorReady"),
+                help = "The bar's colour once you have enough fragments for Void Metamorphosis (or Collapsing Star)." })
+        g:Row("Color for Collapsing Star", Swatch(Get("colorStar"), Set("colorStar"), true), On, nil,
+            { default = Def("souls", "colorStar"), help = "The bar's colour while you are in Void Metamorphosis." })
         BarTexture(g, "souls", On)
         g:Note(function()
             return "The bar fills until Void Metamorphosis can be used. During Metamorphosis it shows the souls towards Collapsing Star."
@@ -319,16 +388,19 @@ local function BuildPowerPage()
         local R_ = NS.Resources
         return R_ ~= nil and R_.HasSalvo ~= nil and R_.HasSalvo() == true
     end, function(g, Get, Set, On)
-        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On)
-        g:Row("Height", Slider(2, 60, 1, Get("height"), QueuedSet(Set, "height")), On)
+        g:Row("Width", Slider(40, 800, 1, Get("width"), Set("width")), On, nil, { default = Def("salvo", "width") })
+        g:Row("Height", Slider(2, 60, 1, Get("height"), QueuedSet(Set, "height")), On, nil, { default = Def("salvo", "height") })
         g:Row("Text", Drop(function()
             return { { "Current / maximum", "full" }, { "Current", "value" }, { "None", "none" } }
-        end, function() return Get("text")() or "full" end, Set("text"), 180), On)
+        end, function() return Get("text")() or "full" end, Set("text"), 180), On, nil, { default = Def("salvo", "text") })
         local function HasText() return On() and (Get("text")() or "full") ~= "none" end
-        g:Row("Text position", Drop(ResPowerPos, function() return Get("textPos")() or "CENTER" end, Set("textPos"), 180), HasText)
-        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), HasText)
-        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), HasText)
-        g:Row("Color", Swatch(Get("color"), Set("color"), true), On)
+        g:Row("Text position", Drop(ResPowerPos, function() return Get("textPos")() or "CENTER" end, Set("textPos"), 180), HasText, nil,
+            { default = Def("salvo", "textPos") })
+        g:Row("Text X offset", Slider(-60, 60, 1, function() return Get("textX")() or 0 end, Set("textX")), HasText, nil,
+            { default = Def("salvo", "textX"), help = "Nudges the text sideways. You can also drag it in the sample." })
+        g:Row("Text Y offset", Slider(-60, 60, 1, function() return Get("textY")() or 0 end, Set("textY")), HasText, nil,
+            { default = Def("salvo", "textY"), help = "Nudges the text up or down. You can also drag it in the sample." })
+        g:Row("Color", Swatch(Get("color"), Set("color"), true), On, nil, { default = Def("salvo", "color") })
         BarTexture(g, "salvo", On)
         g:Note(function()
             local R_ = NS.Resources

@@ -27,7 +27,25 @@ UI.Text = Kit.Text
 UI.Outline = Kit.Outline
 UI.Hair = Kit.Hair                      -- (T-668) a one-screen-pixel line: UI.Hair(texture [, vertical])
 UI.HoverPlate = Kit.HoverPlate          -- (T-673) the hover of a button or row: a lighter plate with a thin black edge
-UI.Button = Kit.Button
+-- (E6, plan T-689 §5.2 D4) EllesmereUI repaints some of our widgets while the account chose it (optUI.euiSkin) and its skinning for
+-- us is on: the bridge then keeps its skin object in NS.EUI.skin (nil otherwise: every call below is a no-op and the Block look is
+-- unchanged). The documented primitive for the kind is called on a frame WE made, under pcall; nothing of theirs is touched. Our own
+-- widgets with no matching primitive (toggle pills, sliders, colour swatches, dropdown plates, icon buttons, the sidebar) stay ours.
+local function Skin(kind, frame, ...)
+    local S = NS.EUI and NS.EUI.skin
+    if S and frame and type(S[kind]) == "function" then
+        local ok, err = pcall(S[kind], frame, ...)
+        if not ok and NS.Error then NS.Error("EllesmereUI skin " .. kind, err) end
+    end
+end
+UI.Skin = Skin
+
+-- a plain button is skinned (S.Button); the accent and danger ones keep their colour: that is their meaning
+function UI.Button(parent, text, w, h, onClick, style)
+    local b = Kit.Button(parent, text, w, h, onClick, style)
+    if style == nil then Skin("Button", b, { "label" }) end
+    return b
+end
 
 -- Every widget is a frame with :Refresh() (show the current value) and
 -- :Enable(on); the form calls both.
@@ -110,6 +128,7 @@ end
 function UI.Toggle(parent, get, set)
     local t = CreateFrame("Button", nil, parent)
     t:SetSize(36, 18)
+    t.get, t.set = get, set          -- (T-691) read by Form:Row (changed marker, reset)
     local parts = {}
     parts[1] = UI.Tex(t, "BACKGROUND", C.off)
     parts[1]:SetAllPoints()
@@ -162,6 +181,7 @@ function UI.Field(parent, w, h)
     local eb = CreateFrame("EditBox", nil, f)
     eb:SetPoint("TOPLEFT", 7, 0)
     eb:SetPoint("BOTTOMRIGHT", -7, 0)
+    Skin("EditBox", eb, { noBorder = true })        -- (E6) our field keeps its own edge (accent while focused); no second border
     UI.SetFont(eb, 12)
     eb:SetTextColor(unpack(C.text))
     eb:SetAutoFocus(false)
@@ -175,6 +195,7 @@ function UI.Slider(parent, lo, hi, step, get, set, width)
     local w = width or 150
     local f = CreateFrame("Frame", nil, parent)
     f:SetSize(w + 52, 20)
+    f.get, f.set = get, set          -- (T-691)
     local s = CreateFrame("Slider", nil, f)
     s:SetPoint("LEFT")
     s:SetSize(w, 16)
@@ -211,6 +232,7 @@ function UI.Slider(parent, lo, hi, step, get, set, width)
         v = Snap(math.max(lo, math.min(hi, v)), step)
         box.eb:SetText(ShowNum(v, step))
         set(v)
+        if f.changed then f.changed() end       -- (T-691) the row's changed marker
     end
     s:SetScript("OnValueChanged", function(_, v) if not busy then Apply(v) end end)
     local enabled = true
@@ -229,6 +251,13 @@ function UI.Slider(parent, lo, hi, step, get, set, width)
         e:ClearFocus()
     end)
     box.eb:SetScript("OnEscapePressed", function(e) e:ClearFocus(); f:Refresh() end)
+    -- (T-691) a unit suffix after the value ("%", "px"): the frame grows by its width
+    function f.SetUnit(u)
+        if f.unitText or type(u) ~= "string" then return end
+        f.unitText = UI.Text(f, u, 11, C.dim)
+        f.unitText:SetPoint("LEFT", box, "RIGHT", 3, 0)
+        f:SetWidth(f:GetWidth() + 5 + 7 * #u)
+    end
     function f:Refresh()
         local v = get() or lo
         busy = true
@@ -267,6 +296,13 @@ end
 function UI.Dropdown(parent, width, items, get, set)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(width or 170, 22)
+    b.get, b.set = get, set          -- (T-691)
+    -- the text the menu shows for a stored value (a "Default: x" tooltip)
+    function b.NameOf(v)
+        for _, it in ipairs(items()) do
+            if it[2] == v then return it[1] end
+        end
+    end
     b.bg = UI.Tex(b, "BACKGROUND", C.field)
     b.bg:SetAllPoints()
     b.outline = UI.Outline(b, C.edge)
@@ -512,6 +548,7 @@ end
 function UI.MediaPicker(parent, width, kind, get, set, tint, none)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(width or 220, 26)
+    b.get, b.set = get, set          -- (T-691)
     b.bg = UI.Tex(b, "BACKGROUND", C.field)
     b.bg:SetAllPoints()
     b.outline = UI.Outline(b, C.edge)
@@ -560,6 +597,7 @@ end
 function UI.Swatch(parent, get, set, hasAlpha)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(22, 22)
+    b.get, b.set = get, set          -- (T-691)
     local swOutline = UI.Outline(b, C.edge)
     b:SetScript("OnEnter", function() swOutline(C.accent) end)
     b:SetScript("OnLeave", function() swOutline(C.edge) end)
@@ -578,11 +616,16 @@ function UI.Swatch(parent, get, set, hasAlpha)
             local nr, ng, nb = ColorPickerFrame:GetColorRGB()
             set({ nr, ng, nb, hasAlpha and ColorPickerFrame:GetColorAlpha() or 1 })
             b:Refresh()
+            if b.changed then b.changed() end
         end
         ColorPickerFrame:SetupColorPickerAndShow({
             r = r, g = g, b = bl, opacity = a, hasOpacity = hasAlpha,
             swatchFunc = Take, opacityFunc = Take,
-            cancelFunc = function() set({ r, g, bl, a }); b:Refresh() end,
+            cancelFunc = function()
+                set({ r, g, bl, a })
+                b:Refresh()
+                if b.changed then b.changed() end
+            end,
         })
     end)
     return b
@@ -591,6 +634,7 @@ end
 -- an edit box committing on Enter / leaving it
 function UI.Edit(parent, width, get, set, numeric)
     local f = UI.Field(parent, width or 170, 22)
+    f.get, f.set = get, set          -- (T-691)
     if numeric then f.eb:SetNumeric(true) end
     local function Commit()
         set(f.eb:GetText())
@@ -612,8 +656,25 @@ UI.refreshers = {}
 UI.index = {}        -- { label, page, tab, form, cell }
 UI.sections = {}     -- the same, for the section titles (not searched; O.GoTo jumps to them)
 
+-- (T-691) Rows marked `reload` (Form:Row opts): UI.reloadNeeded is true while any of them holds another value than
+-- it had when the window first showed it. Re-evaluated by UI.RefreshAll and by a row's own change; when it flips,
+-- UI.onReload(flag) is called (the window header reads it).
+UI.reloadNeeded = false
+local reloadRows = {}
+function UI.EvalReload()
+    local need = false
+    for _, r in ipairs(reloadRows) do
+        if r.dirty then need = true break end
+    end
+    if need ~= UI.reloadNeeded then
+        UI.reloadNeeded = need
+        if UI.onReload then UI.onReload(need) end
+    end
+end
+
 function UI.RefreshAll()
     for _, fn in ipairs(UI.refreshers) do fn() end
+    UI.EvalReload()
     if UI.onRefresh then UI.onRefresh() end
 end
 
@@ -621,53 +682,285 @@ end
 -- Form: settings in two columns of cards, under small section labels
 ----------------------------------------------------------------------------
 
+-- (T-734) The form keeps its items (section title, row card, note, buttons, block) in build order, each with the height it takes,
+-- and Form:Relayout puts them again from the top: a folded section's items and a note with no text take no room, and the
+-- scroll child's height follows. The running y is self.cy (the form's own); a page that reads or writes `form.y` (a frame of its
+-- own under the form, a holder lower on the page: AddPage, GeneralPage, PowerPage, ProfilesPage) makes the form `rigid`: it is
+-- laid out once as before (no fold, no collapsing note), because what the page put by hand would not move with it.
 local Form = {}
-Form.__index = Form
+Form.__index = function(t, k)
+    local v = Form[k]
+    if v ~= nil then return v end
+    if k == "y" then
+        rawset(t, "rigid", true)
+        return rawget(t, "cy")
+    end
+end
+Form.__newindex = function(t, k, v)
+    if k == "y" then
+        rawset(t, "cy", v)
+        rawset(t, "rigid", true)
+    else
+        if k == "offset" then rawset(t, "rigid", true) end     -- (a form drawn in a holder lower on the page)
+        rawset(t, k, v)
+    end
+end
 
--- scroll: the ScrollFrame holding `parent` (for search jumps)
-function UI.Form(parent, width, page, tab, scroll)
-    return setmetatable({ parent = parent, width = width, y = -6, col = 0, page = page, tab = tab, scroll = scroll }, Form)
+-- (T-691) one setting per row: the columns a form has unless its page asks for 2 (o.cols)
+local FORM_COLS = 1
+
+-- scroll: the ScrollFrame holding `parent` (for search jumps); o.cols: 1 (default) or 2 (two half-width cards per line)
+function UI.Form(parent, width, page, tab, scroll, o)
+    local cols = o and o.cols == 2 and 2 or FORM_COLS
+    return setmetatable({ parent = parent, width = width, cy = -6, col = 0, page = page, tab = tab, scroll = scroll,
+        cols = cols, items = {}, byCell = {}, rigid = cols == 2 or nil }, Form)
 end
 
 local ROW_H, GAP = 40, 8
 
 function Form:NewLine()
-    if self.col == 1 then
-        self.y = self.y - ROW_H - 2
+    if self.cols == 2 and self.col == 1 then
+        self.cy = self.cy - ROW_H - 2
         self.col = 0
     end
 end
 
--- a section title: an accent tick, the title, a hairline to the edge
-function Form:Section(title)
+-- (T-734) one item: top = where it starts, h = the room it takes, objs = every frame / region of it (hidden together),
+-- place(top) anchors them all (the first build calls it too), cell = the row card the search can jump to
+function Form:Track(h, objs, place, cell)
+    local it = { top = self.cy, h = h, objs = objs, place = place, sec = self.sec }
+    self.items[#self.items + 1] = it
+    if cell then self.byCell[cell] = it end
+    place(it.top)
+    return it
+end
+
+-- the chevron of a section title: two lines, pointing down while open and right while folded (as the sidebar's)
+function Form.Arrow(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetSize(12, 12)
+    local a, b = UI.Tex(f, "ARTWORK", C.dim), UI.Tex(f, "ARTWORK", C.dim)
+    a:SetSize(7, 1.5)
+    b:SetSize(7, 1.5)
+    a:SetRotation(math.rad(-45))
+    b:SetRotation(math.rad(45))
+    function f:Set(open)
+        a:ClearAllPoints()
+        b:ClearAllPoints()
+        if open then
+            a:SetPoint("CENTER", f, "CENTER", -2, 0)
+            b:SetPoint("CENTER", f, "CENTER", 2, 0)
+        else
+            a:SetPoint("CENTER", f, "CENTER", -1, 2)
+            b:SetPoint("CENTER", f, "CENTER", -1, -2)
+        end
+    end
+    function f:Tint(c)
+        a:SetVertexColor(unpack(c))
+        b:SetVertexColor(unpack(c))
+    end
+    f:Set(true)
+    return f
+end
+
+-- is the section's switch on (a section with no switch is always on)? Rows read it to dim themselves
+function Form.SecOn(sec)
+    return not (sec and sec.switch) or sec.switch.get() == true
+end
+
+-- (T-739) the rows of a section that a Reset would put back: changed, enabled, and not hidden by the page itself (a fold hides
+-- a row too, but the link must show on a folded section: the item's own shown flag tells the two apart). The link follows.
+function Form.SecCount(sec)
+    if not (sec and sec.rows) then return end
+    local n = 0
+    for _, r in ipairs(sec.rows) do
+        local it = r.form.byCell[r.cell]
+        local visible = (it and it.shown == false) or r.cell:IsShown()
+        r.active = (r.changed and r.on and visible) and true or false
+        if r.active then n = n + 1 end
+    end
+    sec.nActive = n
+    sec.rb:SetShown(n > 0)
+end
+
+-- the saved fold of a section key: true (folded), false (opened by hand), nil (never touched). NS.acct.optUI.secFold[key]
+function Form.SavedFold(key)
+    local ui = NS.acct and NS.acct.optUI
+    local sf = type(ui) == "table" and ui.secFold
+    if type(sf) == "table" then return sf[key] end
+end
+
+-- Put every item again from the top. Skips the hidden ones (a folded section's, a note with no text), sets the scroll child's
+-- height. Not while the form is rigid or not finished.
+function Form:Relayout()
+    if self.rigid or not self.finished then return end
+    local y = -6
+    for _, it in ipairs(self.items) do
+        local sec = it.sec
+        local hide = it.empty == true or (sec ~= nil and sec.folded and not it.header)
+        if hide then
+            if it.shown ~= false then
+                for _, o in ipairs(it.objs) do o:Hide() end
+                it.shown = false
+            end
+        else
+            if it.shown == false then
+                for _, o in ipairs(it.objs) do o:Show() end
+                it.shown = nil
+            end
+            it.top = y
+            it.place(y)
+            if it.header then sec.chev:Set(not sec.folded) end
+            y = y - it.h
+        end
+    end
+    self.cy = y
+    self.parent:SetHeight(-y + 12)
+end
+
+-- fold or unfold a section by hand: saved through NS.Set (optUI and secFold are created on the first write), then the form is
+-- laid out again and every page refreshed (the rows a page hides itself come back right)
+function Form:SetFold(sec, folded)
+    sec.folded = folded
+    local acct = NS.acct
+    if acct then
+        if type(acct.optUI) ~= "table" then NS.Set(acct, "optUI", {}, "none") end
+        local ui = acct.optUI
+        if type(ui) == "table" then
+            if type(ui.secFold) ~= "table" then NS.Set(ui, "secFold", {}, "none") end
+            if type(ui.secFold) == "table" then
+                NS.Set(ui.secFold, sec.key, folded and true or (sec.defFold and false) or nil, "none")
+            end
+        end
+    end
+    self:Relayout()
+    UI.RefreshAll()
+end
+
+-- a search jump to a row inside a folded section opens the section first; true when it did (the caller scrolls a frame later,
+-- once the scroll child has its new height)
+function Form:UnfoldFor(cell)
+    local it = self.byCell[cell]
+    if not (it and it.sec and it.sec.folded) or self.rigid or not self.finished then return false end
+    self:SetFold(it.sec, false)
+    return true
+end
+
+-- a section title: an accent tick, a chevron, the title, a hairline to the edge. Every titled section can be folded (click the
+-- title; starts open, saved per section). opts (optional): key = the saved key (default: the form's page id .. ":" .. title),
+-- fold = true starts it folded while nothing is saved, switch = { get = fn, set = fn } a switch at the right of the title (the
+-- section's rows read as disabled while it is off), reset = fn a "Reset" button behind a confirm (fn puts the section back).
+function Form:Section(title, opts)
+    opts = opts or {}
     self:NewLine()
-    self.y = self.y - 14
+    local parent, width = self.parent, self.width
+    local sw = type(opts.switch) == "table" and type(opts.switch.get) == "function" and type(opts.switch.set) == "function"
+        and opts.switch or nil
+    local sec = { title = title, key = opts.key or ((self.page or "") .. ":" .. title), switch = sw, titleX = 12,
+        defFold = opts.fold == true }
+    local saved = Form.SavedFold(sec.key)
+    if saved == nil then saved = sec.defFold end
+    sec.folded = saved == true
+    self.sec = sec
     -- T-224: a section can be jumped to (the interactive preview, O.GoTo), like a setting row:
     -- a cell at the section's place with a flash. Not in UI.index, so the search ignores it.
-    local cell = CreateFrame("Frame", nil, self.parent)
-    cell:SetPoint("TOPLEFT", 0, self.y + 4)
-    cell:SetSize(self.width, 24)
+    local cell = CreateFrame("Frame", nil, parent)
+    cell:SetSize(width, 24)
     cell.flash = UI.Tex(cell, "BORDER", C.accentSoft)
     cell.flash:SetAllPoints()
     cell.flash:Hide()
-    cell.y = self.y
     UI.sections[#UI.sections + 1] = { label = title, page = self.page, tab = self.tab, form = self, cell = cell }
-    local tick = UI.Tex(self.parent, "ARTWORK", C.accent)
+    local tick = UI.Tex(parent, "ARTWORK", C.accent)
     tick:SetSize(3, 11)
-    tick:SetPoint("TOPLEFT", 2, self.y - 1)
-    local fs = UI.Text(self.parent, title:upper(), 11, C.dim)
-    fs:SetPoint("TOPLEFT", 12, self.y)
-    local rule = UI.Tex(self.parent, "ARTWORK", C.line)
+    local strip = CreateFrame("Button", nil, parent)         -- the click area of the title (foldable forms only)
+    strip:SetSize(width, 22)
+    local chev = Form.Arrow(parent)
+    local fs = UI.Text(parent, title:upper(), 11, C.dim)
+    local rule = UI.Tex(parent, "ARTWORK", C.line)
     UI.Hair(rule)
-    rule:SetPoint("LEFT", fs, "RIGHT", 10, 0)
-    rule:SetPoint("RIGHT", self.parent, "LEFT", self.width, 0)
-    self.y = self.y - 22
+    sec.chev, sec.strip = chev, strip
+    local objs = { cell, tick, strip, chev, fs, rule }
+    local right = 0                                          -- the room the controls at the right take
+    local sww, rb
+    if sw then
+        sww = UI.Toggle(parent, sw.get, sw.set)
+        sww:SetFrameLevel(strip:GetFrameLevel() + 2)
+        UI.refreshers[#UI.refreshers + 1] = function() if parent:IsVisible() then sww:Refresh() end end
+        objs[#objs + 1] = sww
+        right = right + 44
+    end
+    -- (T-738) the Reset link: with opts.reset = fn it is always there and runs the page's fn; without, it is automatic: it shows
+    -- while one of the section's rows that has a default is changed and enabled (sec.nActive, kept by Form:Row's Update, no
+    -- polling) and puts those rows back through each row's own reset (sec.rows)
+    local custom = type(opts.reset) == "function"
+    rb = CreateFrame("Button", nil, parent)
+    rb:SetSize(46, 18)
+    rb:SetFrameLevel(strip:GetFrameLevel() + 2)
+    local label = UI.Text(rb, "Reset", 11, C.dim, "CENTER")
+    label:SetPoint("CENTER")
+    rb:SetScript("OnEnter", function() label:SetTextColor(unpack(C.accent)) end)
+    rb:SetScript("OnLeave", function() label:SetTextColor(unpack(C.dim)) end)
+    if custom then
+        rb:SetScript("OnClick", function()
+            UI.Confirm("Reset " .. title, "Put every setting in this section back to its default?", opts.reset, "Reset")
+        end)
+    else
+        sec.rows, sec.nActive, sec.rb = {}, 0, rb
+        rb:Hide()
+        rb:SetScript("OnClick", function()
+            if InCombatLockdown() then return end
+            UI.Confirm("Reset " .. title, "Put the changed settings in this section back to their defaults?", function()
+                local todo = {}                          -- (the rows to reset, taken before the first one is written)
+                for _, r in ipairs(sec.rows) do
+                    if r.active then todo[#todo + 1] = r end
+                end
+                for _, r in ipairs(todo) do r.apply() end
+                UI.RefreshAll()
+            end, "Reset")
+        end)
+    end
+    objs[#objs + 1] = rb
+    -- (T-739) the link's room in the title line is kept only where a Reset can show: a page's own fn, or a section with a row
+    -- that has a default (known when the form is laid out; Finish places the titles again)
+    self.secs = self.secs or {}
+    self.secs[#self.secs + 1] = sec
+    strip:SetScript("OnEnter", function() if self.finished and not self.rigid then fs:SetTextColor(unpack(C.text)); chev:Tint(C.text) end end)
+    strip:SetScript("OnLeave", function() fs:SetTextColor(unpack(C.dim)); chev:Tint(C.dim) end)
+    strip:SetScript("OnClick", function()
+        if self.finished and not self.rigid then self:SetFold(sec, not sec.folded) end
+    end)
+    chev:Hide()                                              -- (shown at Finish, when the form is known to be foldable)
+    strip:Hide()
+    local it = self:Track(36, objs, function(t)
+        local y = t - 14
+        cell:ClearAllPoints()
+        cell:SetPoint("TOPLEFT", 0, y + 4)
+        cell.y = y
+        tick:ClearAllPoints()
+        tick:SetPoint("TOPLEFT", 2, y - 1)
+        strip:ClearAllPoints()
+        strip:SetPoint("TOPLEFT", 0, y + 3)
+        chev:ClearAllPoints()
+        chev:SetPoint("TOPLEFT", 7, y + 0.5)
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", sec.titleX, y)
+        if sww then sww:ClearAllPoints(); sww:SetPoint("TOPRIGHT", parent, "TOPLEFT", width - 6, y + 2) end
+        if rb then rb:ClearAllPoints(); rb:SetPoint("TOPRIGHT", parent, "TOPLEFT", width - 6 - (sww and 44 or 0), y + 1) end
+        rule:ClearAllPoints()
+        rule:SetPoint("LEFT", fs, "RIGHT", 10, 0)
+        local room = right + ((custom or (sec.rows and #sec.rows > 0)) and 54 or 0)
+        rule:SetWidth(math.max(8, width - (room > 0 and room + 6 or 0) - sec.titleX - fs:GetStringWidth() - 10))
+    end)
+    it.header = true
+    self.byCell[cell] = it                                   -- (T-739) a jump to the title opens the section: UnfoldFor
+    self.cy = self.cy - 36
 end
 
 -- a card cell, half or full width; returns the cell and its width
 function Form:Cell(full)
     local half = (self.width - GAP) / 2
     local x, w
+    full = full or self.cols == 1
     if full then
         self:NewLine()
         x, w = 0, self.width
@@ -676,7 +969,6 @@ function Form:Cell(full)
         w = half
     end
     local cell = CreateFrame("Frame", nil, self.parent)
-    cell:SetPoint("TOPLEFT", x, self.y)
     cell:SetSize(w, ROW_H)
     cell.bg = UI.Tex(cell, "BACKGROUND", C.card)
     cell.bg:SetAllPoints()
@@ -684,41 +976,205 @@ function Form:Cell(full)
     cell.flash = UI.Tex(cell, "BORDER", C.accentSoft)
     cell.flash:SetAllPoints()
     cell.flash:Hide()
-    cell.y = self.y
+    self:Track(ROW_H + 2, { cell }, function(t)
+        cell:ClearAllPoints()
+        cell:SetPoint("TOPLEFT", x, t)
+        cell.y = t
+    end, cell)
     if full then
-        self.y = self.y - ROW_H - 2
+        self.cy = self.cy - ROW_H - 2
     elseif self.col == 0 then
         self.col = 1
     else
         self.col = 0
-        self.y = self.y - ROW_H - 2
+        self.cy = self.cy - ROW_H - 2
     end
     return cell, w
 end
 
+-- (T-691) saved values are plain (never secret): numbers within 1e-4, colour tables field by field (alpha 1 when absent)
+local function SameVal(a, b)
+    if type(a) == "table" and type(b) == "table" then
+        for i = 1, 4 do
+            local x, y = a[i], b[i]
+            if i == 4 then x, y = x or 1, y or 1 end
+            if x ~= y and not (type(x) == "number" and type(y) == "number" and math.abs(x - y) < 1e-4) then return false end
+        end
+        return true
+    end
+    if type(a) == "number" and type(b) == "number" then return math.abs(a - b) < 1e-4 end
+    return a == b
+end
+
+local function CopyVal(v)
+    if type(v) == "table" then return { v[1], v[2], v[3], v[4] } end
+    return v
+end
+
+-- a value as the "Default: x" tooltip shows it
+local function ShowVal(widget, v, unit)
+    local name = widget.NameOf and widget.NameOf(v)
+    if name then return name end
+    if v == nil then return "none" end
+    if type(v) == "boolean" then return v and "on" or "off" end
+    if type(v) == "number" then return ("%g"):format(v) .. (unit or "") end
+    if type(v) == "table" then
+        local function B(x) return math.floor(math.max(0, math.min(1, tonumber(x) or 0)) * 255 + 0.5) end
+        return ("#%02X%02X%02X"):format(B(v[1]), B(v[2]), B(v[3]))
+    end
+    return tostring(v)
+end
+
+local function Tip(owner, text)
+    GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+    GameTooltip:SetText(text, 1, 1, 1, 1, true)
+    GameTooltip:Show()
+end
+
 -- label: text, or function returning it. build(cell, width) -> widget
--- placed at the cell's right. enabled(): optional. full: span both columns.
-function Form:Row(label, build, enabled, full)
+-- placed at the cell's right. enabled(): optional. full: span both columns (always, in a one-column form).
+-- opts (T-691, optional): { help = "text" (a "?" after the label), default = value | function (the label takes the
+-- accent while the value differs, its tooltip says "Default: x", a reset puts it back through the widget's own
+-- setter), alias = "search words", reload = true (a mark; UI.reloadNeeded, see UI.EvalReload), unit = "%" }
+function Form:Row(label, build, enabled, full, opts)
     local cell, w = self:Cell(full)
+    local sec = self.sec                -- (the section this row sits in: its switch dims the row while it is off)
+    local o = opts or {}
     local fs = UI.Text(cell, type(label) == "function" and "" or label, 12, C.text)
     fs:SetPoint("LEFT", 12, 0)
     local widget = build(cell, w)
+    local hasDef = o.default ~= nil
+    local mark, reset, help
     if widget then
-        widget:SetPoint("RIGHT", cell, "RIGHT", -10, 0)
-        fs:SetPoint("RIGHT", widget, "LEFT", -8, 0)
+        widget:SetPoint("RIGHT", cell, "RIGHT", hasDef and -30 or -10, 0)
+        if o.unit and widget.SetUnit then widget.SetUnit(o.unit) end
+        local left = widget
+        if o.reload then
+            mark = CreateFrame("Frame", nil, cell)
+            mark:SetSize(12, 12)
+            mark:SetPoint("RIGHT", widget, "LEFT", -6, 0)
+            UI.Outline(mark, C.accent)
+            UI.Text(mark, "R", 11, C.accent, "CENTER", true):SetPoint("CENTER")
+            mark:EnableMouse(true)
+            mark:SetScript("OnEnter", function() Tip(mark, "Needs a /reload to take effect.") end)
+            mark:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            left = mark
+        end
+        fs:SetPoint("RIGHT", left, "LEFT", o.help and -26 or -8, 0)
+        if hasDef then
+            reset = CreateFrame("Button", nil, cell)
+            reset:SetSize(16, 16)
+            reset:SetPoint("RIGHT", cell, "RIGHT", -8, 0)
+            local bars = {}
+            for i, a in ipairs({ 45, -45 }) do
+                bars[i] = UI.Tex(reset, "ARTWORK", C.dim)
+                bars[i]:SetSize(9, 1.5)
+                bars[i]:SetRotation(math.rad(a))
+                bars[i]:SetPoint("CENTER")
+            end
+            local function Tint(c) for _, b in ipairs(bars) do b:SetVertexColor(unpack(c)) end end
+            reset:SetScript("OnLeave", function() Tint(C.dim); GameTooltip:Hide() end)
+            reset:Hide()
+            reset.tint = Tint
+        end
+    end
+    -- the "?" stands right after the label text (or at the end of the room the label has)
+    if o.help then
+        help = CreateFrame("Button", nil, cell)
+        help:SetSize(14, 14)
+        local q = UI.Text(help, "?", 11, C.faint, "CENTER", true)
+        q:SetPoint("CENTER")
+        help:SetScript("OnEnter", function() q:SetTextColor(unpack(C.accent)); Tip(help, o.help) end)
+        help:SetScript("OnLeave", function() q:SetTextColor(unpack(C.faint)); GameTooltip:Hide() end)
+    end
+    local function PlaceHelp()
+        if not help then return end
+        local room = w - 12 - 8 - 18 - (hasDef and 30 or 10) - (widget and widget:GetWidth() or 0) - (mark and 18 or 0)
+        help:ClearAllPoints()
+        help:SetPoint("LEFT", cell, "LEFT", 12 + math.max(0, math.min(fs:GetStringWidth(), room)) + 4, 0)
+    end
+    PlaceHelp()
+
+    local reloadRow, base, baseSet = o.reload and { dirty = false }, nil, false
+    if reloadRow then reloadRows[#reloadRows + 1] = reloadRow end
+    local changed = false
+    local function DefaultValue()
+        local d = o.default
+        if type(d) == "function" then d = d() end
+        return d
+    end
+    -- (T-738) a row with a default and a getter, under a section with the automatic Reset link, is listed in it
+    local secRow
+    if hasDef and widget and sec and sec.rows then
+        secRow = { active = false, cell = cell, form = self, apply = function()
+            local d = DefaultValue()
+            if d ~= nil and widget.set then widget.set(CopyVal(d)) end
+        end }
+        sec.rows[#sec.rows + 1] = secRow
+    end
+    -- the changed marker (accent label, reset) and the reload state: from the widget's own getter, no polling
+    local function Update(on)
+        if not widget then return end
+        if on == nil then on = (not enabled or enabled()) and Form.SecOn(sec) end
+        on = on and true or false       -- (an enabled() may answer any truthy value)
+        local cur = widget.get and widget.get()
+        if hasDef and widget.get then
+            local d = DefaultValue()
+            if type(d) == "boolean" then cur = cur == true end
+            changed = d ~= nil and not SameVal(cur, d)
+        else
+            changed = false
+        end
+        fs:SetTextColor(unpack(not on and C.dim or changed and C.accent or C.text))
+        if reset then reset:SetShown(changed and on) end      -- (a disabled row never shows its reset x)
+        -- (T-738) the section's automatic Reset link follows the count of rows that are changed and enabled
+        if secRow then
+            secRow.changed, secRow.on = changed, on
+            Form.SecCount(sec)
+        end
+        if reloadRow and widget.get then
+            if not baseSet then base, baseSet = CopyVal(cur), true end
+            reloadRow.dirty = not SameVal(cur, base)
+        end
+    end
+    if widget then widget.changed = function() Update(); UI.EvalReload() end end
+    if reset then
+        reset:SetScript("OnClick", function()
+            local d = DefaultValue()
+            if d == nil or not widget.set then return end
+            widget.set(CopyVal(d))
+            UI.RefreshAll()
+        end)
+        reset:SetScript("OnEnter", function()
+            reset.tint(C.accent)
+            Tip(reset, "Reset to default: " .. ShowVal(widget, DefaultValue(), o.unit))
+        end)
+        -- the label's own tooltip while the value differs
+        local hit = CreateFrame("Frame", nil, cell)
+        hit:SetPoint("LEFT", fs, "LEFT")
+        hit:SetPoint("RIGHT", fs, "RIGHT")
+        hit:SetHeight(18)
+        hit:EnableMouse(true)
+        hit:SetScript("OnEnter", function()
+            if changed then Tip(hit, "Default: " .. ShowVal(widget, DefaultValue(), o.unit)) end
+        end)
+        hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        if help then help:SetFrameLevel(hit:GetFrameLevel() + 1) end
     end
     UI.refreshers[#UI.refreshers + 1] = function()
         if not self.parent:IsVisible() then return end
-        if type(label) == "function" then fs:SetText(label()) end
-        local on = not enabled or enabled()
+        if type(label) == "function" then fs:SetText(label()); PlaceHelp() end
+        local on = (not enabled or enabled()) and Form.SecOn(sec)
         fs:SetTextColor(unpack(on and C.text or C.dim))
         if widget then
             widget:Refresh()
             widget:Enable(on)
+            Update(on)
         end
     end
     if type(label) == "string" then
-        UI.index[#UI.index + 1] = { label = label, page = self.page, tab = self.tab, form = self, cell = cell }
+        UI.index[#UI.index + 1] = { label = label, page = self.page, tab = self.tab, form = self, cell = cell,
+            alias = type(o.alias) == "string" and o.alias:lower() or nil }
     end
     return widget, cell
 end
@@ -727,33 +1183,51 @@ end
 function Form:Note(fn, height)
     self:NewLine()
     local fs = UI.Text(self.parent, "", 11, C.dim)
-    fs:SetPoint("TOPLEFT", 4, self.y - 2)
-    fs:SetPoint("RIGHT", self.parent, "RIGHT", -4, 0)
     fs:SetWordWrap(true)
+    local parent = self.parent
+    local it = self:Track(height or 22, { fs }, function(t)
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", 4, t - 2)
+        fs:SetPoint("RIGHT", parent, "RIGHT", -4, 0)
+    end)
+    -- (T-734) a text that comes back empty takes no room (the form lays out again); when it returns, the room comes back
     UI.refreshers[#UI.refreshers + 1] = function()
-        if self.parent:IsVisible() then fs:SetText(fn() or "") end
+        if not parent:IsVisible() then return end
+        local text = fn() or ""
+        fs:SetText(text)
+        local empty = text == ""
+        if empty ~= (it.empty == true) then
+            it.empty = empty
+            self:Relayout()
+        end
     end
-    self.y = self.y - (height or 22)
+    self.cy = self.cy - (height or 22)
 end
 
 -- buttons in a row: { { text, onClick, enabled, width, style }, ... }
 function Form:Buttons(list)
     self:NewLine()
-    local x = 0
+    local x, objs, xs = 0, {}, {}
     for _, def in ipairs(list) do
         local b
         b = UI.Button(self.parent, def[1], def[4] or 130, 24, function()
             def[2](b)       -- the button, for a menu to open from
             UI.RefreshAll()
         end, def[5])
-        b:SetPoint("TOPLEFT", x, self.y)
+        objs[#objs + 1], xs[#xs + 1] = b, x
         local enabled = def[3]
         UI.refreshers[#UI.refreshers + 1] = function()
             if self.parent:IsVisible() then b:Enable(not enabled or enabled()) end
         end
         x = x + (def[4] or 130) + 6
     end
-    self.y = self.y - 30
+    self:Track(30, objs, function(t)
+        for i, b in ipairs(objs) do
+            b:ClearAllPoints()
+            b:SetPoint("TOPLEFT", xs[i], t)
+        end
+    end)
+    self.cy = self.cy - 30
 end
 
 -- a free block across the form: build(frame, width) fills it; height may be
@@ -761,10 +1235,13 @@ end
 function Form:Block(height, build)
     self:NewLine()
     local fr = CreateFrame("Frame", nil, self.parent)
-    fr:SetPoint("TOPLEFT", 0, self.y)
     fr:SetSize(self.width, height)
+    self:Track(height + 6, { fr }, function(t)
+        fr:ClearAllPoints()
+        fr:SetPoint("TOPLEFT", 0, t)
+    end)
     build(fr, self.width)
-    self.y = self.y - height - 6
+    self.cy = self.cy - height - 6
     return fr
 end
 
@@ -778,6 +1255,7 @@ function UI.TextArea(parent, width, height, placeholder)
     local sf = CreateFrame("ScrollFrame", nil, area, "ScrollFrameTemplate")
     sf:SetPoint("TOPLEFT", 8, -8)
     sf:SetPoint("BOTTOMRIGHT", -26, 8)
+    Skin("ScrollBar", sf.ScrollBar)                 -- (E6) the template's own bar (nil-safe: Skin tests the frame)
     local eb = CreateFrame("EditBox", nil, sf)
     eb:SetMultiLine(true)
     eb:SetAutoFocus(false)
@@ -799,7 +1277,28 @@ end
 
 function Form:Finish()
     self:NewLine()
-    self.parent:SetHeight(-self.y + 12)
+    self.finished = true
+    -- (T-739) the pages' own refreshers (a row they hide) are registered before this one: count the Reset rows after them
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if not self.parent:IsVisible() then return end
+        for _, sec in ipairs(self.secs or {}) do Form.SecCount(sec) end
+    end
+    if self.rigid then
+        -- (a page placed something by hand: laid out once, as before; no chevrons, no fold)
+        for _, it in ipairs(self.items) do
+            if it.header then it.place(it.top) end        -- (the title lines know now which sections keep room for a Reset)
+        end
+        self.parent:SetHeight(-self.cy + 12)
+        return
+    end
+    for _, it in ipairs(self.items) do
+        if it.header then
+            it.sec.titleX = 22
+            it.sec.chev:Show()
+            it.sec.strip:Show()
+        end
+    end
+    self:Relayout()
 end
 
 -- (T-365) A list of radio choices in a UI.Menu: list = { { label, value }, ... } (NS.ANCHOR_POINTS,
@@ -855,22 +1354,30 @@ end
 -- scroll the form to a cell and flash it
 function UI.Reveal(entry)
     local cell = entry.cell
-    if entry.form.scroll then
-        local max = entry.form.scroll:GetVerticalScrollRange()
-        -- (form.offset: a form drawn inside a holder lower on the page, cell.y is measured in the holder)
-        entry.form.scroll:SetVerticalScroll(math.max(0, math.min(max, -cell.y - 20 + (entry.form.offset or 0))))
-    end
-    cell.flash:Show()
-    cell.flash:SetAlpha(1)
-    local t = 0
-    cell:SetScript("OnUpdate", function(_, dt)
-        t = t + dt
-        cell.flash:SetAlpha(math.max(0, 1 - t / 1.4))
-        if t > 1.4 then
-            cell.flash:Hide()
-            cell:SetScript("OnUpdate", nil)
+    local function Go()
+        if entry.form.scroll then
+            local max = entry.form.scroll:GetVerticalScrollRange()
+            -- (form.offset: a form drawn inside a holder lower on the page, cell.y is measured in the holder)
+            entry.form.scroll:SetVerticalScroll(math.max(0, math.min(max, -cell.y - 20 + (entry.form.offset or 0))))
         end
-    end)
+        cell.flash:Show()
+        cell.flash:SetAlpha(1)
+        local t = 0
+        cell:SetScript("OnUpdate", function(_, dt)
+            t = t + dt
+            cell.flash:SetAlpha(math.max(0, 1 - t / 1.4))
+            if t > 1.4 then
+                cell.flash:Hide()
+                cell:SetScript("OnUpdate", nil)
+            end
+        end)
+    end
+    -- (T-734) a row inside a folded section: open the section first, then scroll a frame later, once the page has its new height
+    if entry.form.UnfoldFor and entry.form:UnfoldFor(cell) then
+        C_Timer.After(0, Go)
+    else
+        Go()
+    end
 end
 
 ----------------------------------------------------------------------------
@@ -879,6 +1386,7 @@ end
 
 function UI.ScrollBody(parent, width)
     local sf = CreateFrame("ScrollFrame", nil, parent, "ScrollFrameTemplate")
+    Skin("ScrollBar", sf.ScrollBar)                 -- (E6) the template's own bar
     local content = CreateFrame("Frame", nil, sf)
     content:SetSize(width, 1)
     sf:SetScrollChild(content)

@@ -18,6 +18,10 @@ local WIN_W, WIN_H = 1120, 720
 local SIDE_W = 260
 local MAIN_W = WIN_W - SIDE_W
 local FORM_W = MAIN_W - 40 - 30
+-- (T-697) the group and aura pages carry the group / aura tree as a column of their own on the left
+local TREE_W = 230
+local FORM_W_TREE = MAIN_W - TREE_W - 40 - 30
+local TREE_PAGES = { bars = true, icons = true, resources = true, aura = true }
 local PREVIEW_H = 130
 
 O.selected = nil        -- the aura being edited (index in the spec's list)
@@ -259,6 +263,8 @@ function O.ShowPage(id)
     O.page = id
     EnsurePage(id)
     for pid, pg in pairs(pages) do pg.frame:SetShown(pid == id) end
+    -- (T-697) the sidebar marks the open page (a group page marks the group: O.group)
+    if S.sidebar then S.sidebar:Select(id) end
     UI.RefreshAll()
 end
 
@@ -387,7 +393,12 @@ end
 -- title / subtitle: strings or functions
 local function NewPage(id, title, subtitle)
     local p = CreateFrame("Frame", nil, S.body)
-    p:SetAllPoints()
+    if TREE_PAGES[id] then
+        p:SetPoint("TOPLEFT", TREE_W, 0)           -- (the tree column sits left of it, S.treeCol)
+        p:SetPoint("BOTTOMRIGHT")
+    else
+        p:SetAllPoints()
+    end
     p:Hide()
     pages[id] = { frame = p, title = title, subtitle = subtitle }
     return p
@@ -600,6 +611,7 @@ local OUTLINES = function() return { { "None", "" }, { "Outline", "OUTLINE" }, {
 
 S.WIN_W, S.WIN_H, S.SIDE_W, S.MAIN_W, S.FORM_W, S.PREVIEW_H = WIN_W, WIN_H, SIDE_W, MAIN_W, FORM_W, PREVIEW_H
 S.SCALE_MIN, S.SCALE_MAX, S.SCALE_STEP = SCALE_MIN, SCALE_MAX, SCALE_STEP
+S.TREE_W, S.FORM_W_TREE, S.TREE_PAGES = TREE_W, FORM_W_TREE, TREE_PAGES
 S.pages, S.tabSets, S.builders, S.pageBuilders, S.header = pages, tabSets, builders, pageBuilders, header
 S.Spec, S.CurrentGroup, S.Style, S.IsGroupPage, S.KindOf, S.GroupsOfKind = Spec, CurrentGroup, Style, IsGroupPage, KindOf, GroupsOfKind
 S.EditTargets, S.OneGroup, S.StyleGet, S.StyleSet, S.Sel, S.HasSel = EditTargets, OneGroup, StyleGet, StyleSet, Sel, HasSel

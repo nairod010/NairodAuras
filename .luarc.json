@@ -59,6 +59,7 @@
         "C_Timer",
         "C_TradeSkillUI",
         "C_Traits",
+        "C_UI",
         "C_UnitAuras",
         "Constants",
         "CurveConstants",
