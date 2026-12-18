@@ -120,11 +120,11 @@ local function DrawGrid()
         if vertical then
             t:SetPoint("TOP", overlay, "TOP", offset, 0)
             t:SetPoint("BOTTOM", overlay, "BOTTOM", offset, 0)
-            t:SetWidth(centre and 2 or 1)
+            t:SetWidth((centre and 2 or 1) * NS.PixelSize(overlay))      -- (T-668) whole screen pixels
         else
             t:SetPoint("LEFT", overlay, "LEFT", 0, offset)
             t:SetPoint("RIGHT", overlay, "RIGHT", 0, offset)
-            t:SetHeight(centre and 2 or 1)
+            t:SetHeight((centre and 2 or 1) * NS.PixelSize(overlay))
         end
         if centre then
             t:SetVertexColor(C.accent[1], C.accent[2], C.accent[3], alpha * 3)
@@ -150,11 +150,11 @@ local function Guide(i, vertical, at)
     if vertical then
         t:SetPoint("TOP", overlay, "TOPLEFT", at, 0)
         t:SetPoint("BOTTOM", overlay, "BOTTOMLEFT", at, 0)
-        t:SetWidth(1)
+        UI.Hair(t, true)                -- (T-668) one screen pixel wide
     else
         t:SetPoint("LEFT", overlay, "BOTTOMLEFT", 0, at)
         t:SetPoint("RIGHT", overlay, "BOTTOMRIGHT", 0, at)
-        t:SetHeight(1)
+        UI.Hair(t)
     end
     t:Show()
 end

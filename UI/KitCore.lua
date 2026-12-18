@@ -57,14 +57,39 @@ function Kit.Text(parent, text, size, color, justify)
     return fs
 end
 
+-- (T-668) A one-pixel line is ONE SCREEN PIXEL thick, not one UI unit: the options window has its own scale
+-- (the zoom, UI.FitWindow) and the player's UI scale differs, so "1" is a fraction or a multiple of a pixel and
+-- the line blurs or doubles. Kit.Hair sets a texture's thickness (its height, or its width when `vertical`) to
+-- NS.PixelSize of its frame, and remembers it (weakly) so Kit.Resnap can redo every line when a scale changes:
+-- the window's zoom, UI_SCALE_CHANGED and DISPLAY_SIZE_CHANGED. Nothing runs per frame.
+local hairs = setmetatable({}, { __mode = "k" })
+local function HairApply(tex, vertical)
+    local f = tex:GetParent()
+    local px = f and NS.PixelSize(f) or 1
+    if not (px and px > 0) then px = 1 end
+    if vertical then tex:SetWidth(px) else tex:SetHeight(px) end
+end
+function Kit.Hair(tex, vertical)
+    hairs[tex] = vertical and true or false
+    HairApply(tex, vertical)
+    return tex
+end
+function Kit.Resnap()
+    for tex, vertical in pairs(hairs) do HairApply(tex, vertical) end
+end
+local scaleWatch = CreateFrame("Frame")
+scaleWatch:RegisterEvent("UI_SCALE_CHANGED")
+scaleWatch:RegisterEvent("DISPLAY_SIZE_CHANGED")
+scaleWatch:SetScript("OnEvent", function() Kit.Resnap() end)
+
 -- a 1px outline; returns a setter for its colour
 function Kit.Outline(frame, color)
     local t = {}
     for i = 1, 4 do t[i] = Kit.Tex(frame, "BORDER", color) end
-    t[1]:SetPoint("TOPLEFT"); t[1]:SetPoint("TOPRIGHT"); t[1]:SetHeight(1)
-    t[2]:SetPoint("BOTTOMLEFT"); t[2]:SetPoint("BOTTOMRIGHT"); t[2]:SetHeight(1)
-    t[3]:SetPoint("TOPLEFT"); t[3]:SetPoint("BOTTOMLEFT"); t[3]:SetWidth(1)
-    t[4]:SetPoint("TOPRIGHT"); t[4]:SetPoint("BOTTOMRIGHT"); t[4]:SetWidth(1)
+    t[1]:SetPoint("TOPLEFT"); t[1]:SetPoint("TOPRIGHT"); Kit.Hair(t[1])
+    t[2]:SetPoint("BOTTOMLEFT"); t[2]:SetPoint("BOTTOMRIGHT"); Kit.Hair(t[2])
+    t[3]:SetPoint("TOPLEFT"); t[3]:SetPoint("BOTTOMLEFT"); Kit.Hair(t[3], true)
+    t[4]:SetPoint("TOPRIGHT"); t[4]:SetPoint("BOTTOMRIGHT"); Kit.Hair(t[4], true)
     return function(c) for i = 1, 4 do t[i]:SetVertexColor(unpack(c)) end end
 end
 

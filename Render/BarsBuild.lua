@@ -892,7 +892,8 @@ function D.IconCell(s, slot, total, gid)
         local h = right and "LEFT" or "RIGHT"
         if s.growV == "CENTER" then
             local inCol = math.min(per, (total or per) - line * per)
-            return x, -(k - (inCol - 1) / 2) * stepY, h
+            -- (T-668) a centred line's start is a whole number of screen pixels (half a step may be a half pixel)
+            return x, NS.SnapPx((inCol - 1) / 2 * stepY, NS.PixelSize(UIParent)) - k * stepY, h
         end
         local down = s.growV ~= "UP"
         return x, (down and -1 or 1) * k * stepY, (down and "TOP" or "BOTTOM") .. h
@@ -906,7 +907,7 @@ function D.IconCell(s, slot, total, gid)
     local v = down and "TOP" or "BOTTOM"
     if s.growH == "CENTER" then
         local inRow = math.min(per, (total or per) - row * per)
-        return (col - (inRow - 1) / 2) * stepX, y, v
+        return col * stepX - NS.SnapPx((inRow - 1) / 2 * stepX, NS.PixelSize(UIParent)), y, v
     end
     local right = s.growH ~= "LEFT"
     return (right and 1 or -1) * col * stepX, y, v .. (right and "LEFT" or "RIGHT")

@@ -325,7 +325,7 @@ function STYLE.buffswipe(button, p, e)
         p.border:Hide()
     else
         p.border:Show()
-        p.border:SetThickness(1)
+        p.border:SetThickness(NS.PixelSize(button))      -- (T-668) one screen pixel, not one UI unit
         p.border:SetVertexColor(unpack(K.BUFF_BORDER_COLOR))
     end
     -- the time text, in the group's own icon time style (Bars.lua StyleIcon): font, size,

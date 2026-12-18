@@ -493,7 +493,7 @@ local function TabbedPage(id, title, subtitle, tabsDef, stateKey, topPad)
     local line = UI.Tex(bar, "ARTWORK", C.line)
     line:SetPoint("BOTTOMLEFT")
     line:SetPoint("BOTTOMRIGHT")
-    line:SetHeight(1)
+    UI.Hair(line)
 
     local set = { tabs = {}, holders = {}, preview = preview, stateKey = stateKey, bar = bar }
     local x = 0

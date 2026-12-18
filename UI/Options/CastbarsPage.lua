@@ -32,7 +32,7 @@ local function BuildCastbarsPage()
     local line = UI.Tex(bar, "ARTWORK", C.line)
     line:SetPoint("BOTTOMLEFT")
     line:SetPoint("BOTTOMRIGHT")
-    line:SetHeight(1)
+    UI.Hair(line)
     local tabs, holders, x = {}, {}, 0
     for _, t in ipairs({ { "cast", "Player cast bar" }, { "gcd", "GCD bar" } }) do
         local b = CreateFrame("Button", nil, bar)
