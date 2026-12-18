@@ -312,14 +312,15 @@ NS.previewWanted = false
 -- Groups (each with its own position and look) are shared by every spec; the bar list is per spec, because the
 -- Tracked Bars (and their cooldown IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 14,
+    version = 15,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},
     locked = true,
     hideBlizzard = true,
-    -- T-690: "ncdm" = we draw the tracked-bar groups (as ever); "eui" = EllesmereUI's CDM does, only while it is loaded (Data.lua)
-    trackedBy = "ncdm",
+    -- T-690 / T-713: who draws the tracked-bar groups while EllesmereUI's CDM is loaded: "eui" (default) = it does,
+    -- "ncdm" = we do (the opt-in). Without that module we always draw them (Data.lua IsLiveGroup, Mirror.lua WantHidden).
+    trackedBy = "eui",
     -- (T-481) the cooldown time text follows the cooldown rate (modRate) like the action buttons; the fill and
     -- the swipe stay on real time. Merge fills the key into older profiles, so no migration.
     cdRateText = true,
@@ -750,6 +751,12 @@ local function Prepare(p)
     -- T-656 (version 14): the packed strings' new tag, done at the top of Prepare (RetagProfile) before any unpack.
     if (p.version or 0) < 14 then
         p.version = 14
+    end
+    -- T-713 (version 15): EllesmereUI's CDM draws the tracked bars by default (user decision 10). Until now "ncdm" could only
+    -- be the old default (Merge wrote it; the chooser was only in one test build), so it becomes "eui". Before the defaults merge.
+    if (p.version or 0) < 15 then
+        if p.trackedBy == "ncdm" then p.trackedBy = "eui" end
+        p.version = 15
     end
     Merge(p, NS.DEFAULTS)
     NS.DataInit(p)
