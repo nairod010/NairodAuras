@@ -4,7 +4,7 @@
 ## Version: 2.0.0
 ## Category: NairodCDM
 ## SavedVariables: NairodCDMDB
-## OptionalDeps: LibSharedMedia-3.0, SharedMedia
+## OptionalDeps: LibSharedMedia-3.0, SharedMedia, EllesmereUI
 ## AllowAddOnTableAccess: 1
 ## X-Module-Options: NairodCDM_Options, LoadOnDemand
 ## X-Module-Diag: NairodCDM_Diag, LoadOnDemand
@@ -61,6 +61,8 @@ UI\KitCore.lua
 UI\SetupPrompt.lua
 # Settings page, compartment, minimap button
 UI\Launcher.lua
+# The one place we talk to EllesmereUI (NS.EUI; does nothing without it)
+UI\EllesmereBridge.lua
 # The setup's build steps, export / import and the resource list (the guide, a style's apply, a quiet build of
 # a new spec, the options): its own addon in a build (LoadOnDemand), loaded before the options part
 #@module Setup
