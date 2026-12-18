@@ -321,7 +321,8 @@ local function LayoutCastObj(o, s, real)
     o.iconBorder:Hide()
     o.sb:ClearAllPoints()
     local right = s.iconRight == true
-    local ix, iy = s.iconX or 0, s.iconY or 0
+    -- (T-669) the nudges land on whole screen pixels (a setting of 3 at a pixel of 0.75 UI units blurred the edges)
+    local ix, iy = NS.SnapPx(s.iconX or 0, px), NS.SnapPx(s.iconY or 0, px)
     if iconIn then
         local x0
         if right then
@@ -351,6 +352,9 @@ local function LayoutCastObj(o, s, real)
         if iconOut then
             local size = Snap(s.iconSize, px)
             o.icon:SetSize(size - 2 * b, size - 2 * b)
+            -- (T-669) centred on the bar's middle line: when bar and icon differ by an odd number of pixels the
+            -- middle is a half pixel, so move the icon half a pixel up to keep every edge on a whole pixel
+            if math.floor((H - (size - 2 * b)) / px + 0.5) % 2 == 1 then iy = iy + px / 2 end
             local x0
             if right then
                 o.icon:SetPoint("LEFT", a, "RIGHT", b + px + ix, iy)
@@ -543,7 +547,8 @@ local function DrawLatency(o, s, d)
     o.latency:Hide()
     o.lat:SetText("")
     if not (s.latency and d.plain and d.lag and d.total > 0) then return end
-    local w = math.min(1, d.lag / d.total) * o.barW
+    -- (T-669) whole screen pixels (the sample and the real bar both set o.px in LayoutCastObj)
+    local w = NS.SnapPx(math.min(1, d.lag / d.total) * o.barW, o.px or 1)
     if w < (o.px or 1) then return end
     o.latency:ClearAllPoints()
     -- the part of the bar the server already counts: its end (casts), its start (channels)
