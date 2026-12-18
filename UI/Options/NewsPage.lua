@@ -222,8 +222,12 @@ local function BuildNewsPage()
     f:Finish()
     content:SetHeight(TOP + list:GetHeight() + 12)      -- (Finish sized it for the empty list)
 
-    -- showing the page is "seeing" the news: the sidebar's dot clears
-    p:SetScript("OnShow", MarkSeen)
+    -- showing the page is "seeing" the news: the sidebar's dot clears. Lay out again first: the page was built hidden,
+    -- and a hidden text may report a height of 0 on the first layout (T-706)
+    p:SetScript("OnShow", function()
+        p.Layout()
+        MarkSeen()
+    end)
 end
 
 S.pageBuilders.news = BuildNewsPage
