@@ -126,12 +126,16 @@ local function BuildWindowPage()
         f:Section("EllesmereUI")
         f:Row("Accent source", Drop(function() return { { "Our colour", "ncdm" }, { "Follow EllesmereUI", "eui" } } end,
             function() return Opt().accentFrom == "eui" and "eui" or "ncdm" end,
-            function(v) OptSet("accentFrom", v == "eui" and "eui" or "ncdm") end, 170), nil, nil,
-            { help = "Our colour: the accent picked above. Follow EllesmereUI: its accent colour." .. SAVED_ONLY })
+            function(v)
+                OptSet("accentFrom", v == "eui" and "eui" or "ncdm")
+                NS.Kit.ApplyAccent()            -- (T-707) the windows take the chosen accent at once
+                UI.RefreshAll()
+            end, 170), nil, nil,
+            { help = "Our colour: the accent picked above. Follow EllesmereUI: its accent colour, and it changes with it." })
         f:Row("Font source", Drop(function() return { { "Our font", "ncdm" }, { "Follow EllesmereUI", "eui" } } end,
             function() return Opt().fontFrom == "eui" and "eui" or "ncdm" end,
             function(v) OptSet("fontFrom", v == "eui" and "eui" or "ncdm") end, 170), nil, nil,
-            { help = "Our font: the window font picked above. Follow EllesmereUI: its font." .. SAVED_ONLY })
+            { reload = true, help = "Our font: the window font picked above. Follow EllesmereUI: its font (shows after a /reload)." })
         f:Row("Let EllesmereUI repaint this window", Toggle(function() return Opt().euiSkin == true end,
             function(v) OptSet("euiSkin", v == true) end), nil, nil,
             { reload = true, help = "EllesmereUI draws this window's frame and buttons in its own style (needs a /reload)." .. SAVED_ONLY })

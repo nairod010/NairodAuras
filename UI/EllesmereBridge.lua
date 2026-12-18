@@ -56,10 +56,25 @@ function EUI.fontPath()
     if type(p) == "string" and p ~= "" then return p end
 end
 
+-- (T-707) follow its accent live: the documented accent callback (PLUGINS_API.md "Colors" per the brief:
+-- RegAccent{ type = "callback", fn = fn(r, g, b) }), registered ONCE at load. Only while the account follows its accent do we
+-- recolour; Kit.ApplyAccent touches our own textures and text only, so this is fine in combat. It re-reads the colour, not `r, g, b`.
+if type(E.RegAccent) == "function" then
+    local ok, err = pcall(E.RegAccent, {
+        type = "callback",
+        fn = function()
+            if NS.Kit and NS.Kit.FollowsEUI and NS.Kit.FollowsEUI("accentFrom") then NS.Kit.ApplyAccent() end
+        end,
+    })
+    if not ok and NS.Error then NS.Error("EllesmereUI RegAccent", err) end
+end
+
 -- (an anonymous frame, as the other core files: no global name)
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:SetScript("OnEvent", function(self)
     self:UnregisterAllEvents()
     cdm = CdmLoaded()
+    -- a saved "follow EllesmereUI" choice applies now that its accent can be read
+    if NS.Kit and NS.Kit.FollowsEUI and NS.Kit.FollowsEUI("accentFrom") then NS.Kit.ApplyAccent() end
 end)
