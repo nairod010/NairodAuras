@@ -182,7 +182,8 @@ end
 
 -- (T-681) A font used by NAME only (its file is not ours: Expressway is a commercial font that other addons
 -- may register on LibSharedMedia). Where it is missing the named stand-in is drawn, never the plain game font.
-M.FALLBACK = { ["Expressway"] = "Saira Condensed" }
+-- (T-685) The stand-in is the bundled look-alike Saira Semi Condensed (Bold, SIL OFL).
+M.FALLBACK = { ["Expressway"] = "Saira Semi Condensed" }
 
 -- the path of `name` among our own, the built-in, other addons' and LibSharedMedia media, or nil. LibSharedMedia
 -- spells names in many ways, so a name that is not valid as written is also looked for ignoring case.
