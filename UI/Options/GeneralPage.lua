@@ -256,6 +256,56 @@ local function BuildGeneralPage()
     f:Row("Show minimap button", Toggle(function() return not NS.acct.minimap.hide end, function(v)
         if NS.Launcher then NS.Launcher.SetShown(v) end
     end), function() return NS.Launcher ~= nil end)
+    -- (T-673) the one accent colour of every window of the addon: a bar per palette, your class colour, or a colour
+    -- of your own. Saved account-wide (NS.acct.uiAccent: nil = Ice); the Kit recolours what is on screen at once.
+    f:Row("Accent colour", function(cell)
+        local K, C = NS.Kit, UI.C
+        local fr = CreateFrame("Frame", nil, cell)
+        local items, n = {}, 0
+        local function Pick(spec)
+            NS.Set(NS.acct, "uiAccent", spec, "none")
+            K.ApplyAccent()
+            UI.RefreshAll()
+        end
+        local function Cur() return NS.acct.uiAccent and NS.acct.uiAccent.id or "ice" end
+        local function Bar(id, name, rgb, spec)
+            local b = CreateFrame("Button", nil, fr)
+            b:SetSize(28, 18)
+            b:SetPoint("LEFT", n * 32, 0)
+            n = n + 1
+            b.fill = UI.Tex(b, "ARTWORK", { rgb[1], rgb[2], rgb[3], 1 })
+            b.fill:SetPoint("TOPLEFT", 2, -2)
+            b.fill:SetPoint("BOTTOMRIGHT", -2, 2)
+            b.line = UI.Outline(b, C.edge)
+            b.id = id
+            b:SetScript("OnClick", function() Pick(spec) end)
+            b:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                GameTooltip:SetText(name, 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            items[#items + 1] = b
+            return b
+        end
+        for _, a in ipairs(K.ACCENTS) do Bar(a.id, a.name, a.c, { id = a.id }) end
+        local cr, cg, cb = K.AccentRGB({ id = "class" })
+        Bar("class", "Your class colour", { cr, cg, cb }, { id = "class" })
+        -- a colour of your own (the game's colour picker)
+        local sw = UI.Swatch(fr, function()
+            local a = NS.acct.uiAccent
+            return (a and a.id == "custom" and a.c) or { C.accent[1], C.accent[2], C.accent[3], 1 }
+        end, function(c) Pick({ id = "custom", c = { c[1], c[2], c[3] } }) end)
+        sw:SetPoint("LEFT", n * 32, 0)
+        fr:SetSize(n * 32 + 24, 24)
+        function fr:Refresh()
+            local cur = Cur()
+            for _, b in ipairs(items) do b.line(b.id == cur and { 1, 1, 1, 1 } or C.edge) end
+            sw:Refresh()
+        end
+        function fr:Enable() end
+        return fr
+    end)
     f:Row("Window scale", Slider(SCALE_MIN, SCALE_MAX, SCALE_STEP, function() return S.win and S.win:GetScale() or NS.acct.optScale or 1 end,
         function(v) O.SetScale(v) end))
     f:Row("Window font", function(cell)

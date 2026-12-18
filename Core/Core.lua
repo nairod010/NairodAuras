@@ -603,7 +603,7 @@ end
 -- no longer used and is cleared at load; it stays in this list so that an old
 -- save without a profiles table does not move it into the profile. Whether the
 -- welcome window is due now comes from the profile: NS.WelcomeDue, below.
-local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
+local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, uiAccent = true, customMedia = true, unlock = true, probe = true, profiles = true, chars = true,
     welcome = true,
     -- T-267 (UI/Styles.lua): the saved styles, the name of the default one, and the version of that data
     styles = true, defaultStyle = true, styleVersion = true,
