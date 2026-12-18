@@ -1178,12 +1178,14 @@ function Lay:Set(o)
             b.stk:SetTextColor(1, 1, 1, 1)
         end
         SetFont(b.stk, st.font, st.stackSize or 13, st.outline)
-        b.stk:SetText("3")
+        -- (T-666) "after the name": the count hangs from the name's text end, in brackets, as a real bar draws it
+        local after = type(L.stacks) == "table" and L.stacks.pos == "AFTERNAME"
+        b.stk:SetText(after and "(3)" or "3")
         b.stk:Show()
         local D_ = NS.Display
         if type(L.name) == "table" then D_.PlaceText(b.left, b, L.name) end
         if type(L.time) == "table" then D_.PlaceText(b.right, b, L.time) end
-        if type(L.stacks) == "table" then D_.PlaceText(b.stk, b, L.stacks) end
+        if type(L.stacks) == "table" then D_.PlaceText(b.stk, after and b.left or b, L.stacks) end
     end
     local function Icon(e, w, h, x, y, slot, aura, gsi, gM)
         if TLY then
@@ -1757,7 +1759,15 @@ function Lay:Set(o)
                 local fs, ss = s.st.fontSize or 12, s.st.stackSize or 13
                 if type(TLY.bars.name) == "table" then Add(row, "bars", "name", TLY.bars.name, s, fs * 5, fs + 2) end
                 if type(TLY.bars.time) == "table" then Add(row, "bars", "time", TLY.bars.time, s, fs * 3, fs + 2) end
-                if type(TLY.bars.stacks) == "table" then Add(row, "bars", "stacks", TLY.bars.stacks, s, ss * 0.8 + 2, ss + 2) end
+                if type(TLY.bars.stacks) == "table" then
+                    local se = TLY.bars.stacks
+                    if se.pos == "AFTERNAME" then
+                        -- (T-666) after the name: about where it stands at the name's hit width (fs * 5)
+                        local ne = type(TLY.bars.name) == "table" and TLY.bars.name or nil
+                        se = { pos = "LEFT", x = (ne and ne.x or 4) + fs * 5 + 3 + (se.x or 0), y = se.y or 0 }
+                    end
+                    Add(row, "bars", "stacks", se, s, ss * 0.8 + 2, ss + 2)
+                end
             end
         end
     end

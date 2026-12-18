@@ -252,7 +252,11 @@ function STYLE.stacks(button, p, e)
         -- icon (T-153): on the outer frame, so the count is exactly where Bars.lua puts it
         local e2, above = NS.db.textLayout.bars.stacks, false
         if s.display == "icons" then e2, above = NS.StackEntry(o.gid) end    -- (not an aura group: the corner inside)
-        NS.Display.PlaceText(p.stk, above and o.f or p.text, e2)
+        -- (T-666) "after the name" (bars): hangs from our name text, where the idle bar draws it. The count
+        -- here is the game's own text (SetApplicationCount), so it has no brackets in combat
+        local region = above and o.f or p.text
+        if e2.pos == "AFTERNAME" and s.display ~= "icons" then region = o.name end
+        NS.Display.PlaceText(p.stk, region, e2)
     end
 end
 -- the live aura exactly over our greyed copy

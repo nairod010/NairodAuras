@@ -978,6 +978,9 @@ function Bar:FeedTimes(duration, expires)
     self:Tick()
 end
 
+-- (T-666) the count formats the stack feeds use, with brackets (a literal table: no string made per feed)
+local BRACKETS = { ["%d"] = "(%d)", ["%s"] = "(%s)" }
+
 -- kind: "name" | "time" | "stack"; formatted: SetFormattedText arguments
 function Bar:FeedText(kind, formatted, ...)
     local fs
@@ -993,9 +996,22 @@ function Bar:FeedText(kind, formatted, ...)
         self.stkEmpty = false                    -- (T-436) the count may now show: FeedIdle clears it (nothing is compared)
     end
     if formatted then
-        if not pcall(fs.SetFormattedText, fs, ...) then NS.Miss("bar text") end
+        if kind == "stack" and self.stkWrap then
+            -- (T-666) "(%d)": the brackets are in the format string, the count stays an argument of
+            -- SetFormattedText (secret or not), never joined to anything in Lua
+            if not pcall(fs.SetFormattedText, fs, BRACKETS[(...)] or (...), select(2, ...)) then NS.Miss("bar text") end
+        elseif not pcall(fs.SetFormattedText, fs, ...) then
+            NS.Miss("bar text")
+        end
     else
-        fs:SetText((...))
+        local text = (...)
+        -- (T-666) a plain count gets its brackets, an empty one (no stacks, or 1) stays empty: no "()". A secret
+        -- text (the game's display count, "" below 2) cannot be told from empty, so it is written as it is
+        if kind == "stack" and self.stkWrap and not issecret(text) and type(text) == "string" and text ~= "" then
+            fs:SetFormattedText("(%s)", text)
+        else
+            fs:SetText(text)
+        end
     end
 end
 
@@ -1106,12 +1122,18 @@ local function WidthOf88(fs)
     return w
 end
 
+-- (T-666) pos "AFTERNAME" (a bar's stack count): the text starts right after the end of the name's text, a
+-- few pixels on. `region` is then the name FontString (a bar's name is sized to its text, Bar:FitName), so no
+-- width is read here and nothing about the count is needed to place it.
 function D.PlaceText(fs, region, entry)
     local pos, x, y = entry.pos or "CENTER", entry.x or 0, entry.y or 0
     pos = pos:gsub("^ICON:", "")
     fs:ClearAllPoints()
     local above, below = pos:match("^ABOVE(.*)$"), pos:match("^BELOW(.*)$")
-    if above and entry.center and (above == "RIGHT" or above == "LEFT") then
+    if pos == "AFTERNAME" then
+        fs:SetPoint("LEFT", region, "RIGHT", x + 3, y)
+        fs:SetJustifyH("LEFT")
+    elseif above and entry.center and (above == "RIGHT" or above == "LEFT") then
         -- an aura icon's count above the corner grows from its centre: the centre is where a
         -- two-digit count's is (the text's far edge at the corner nudge), so "88" looks as it
         -- always did and one digit sits centred under the same spot
@@ -1340,6 +1362,7 @@ function Bar:StyleResource(s)
     self.name:SetShown(s.resShowName == true)
     if cfg.label and cfg.label ~= "" then self.name:SetText(cfg.label) end
     SetFont(self.stk, NS.StackSize(s, "bars"), s)
+    self.stkWrap, self.nameRoom = false, nil     -- (T-666) a resource count is never in brackets; no stale name fit
     self.stk:ClearAllPoints()
     local cp = s.resCountPos or "RIGHT"
     if cp == "OUTRIGHT" then

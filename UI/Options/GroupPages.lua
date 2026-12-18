@@ -36,6 +36,12 @@ local BAR_POS = function()
     for _, e in ipairs(Points("ICON:", "On the icon: ")) do out[#out + 1] = e end
     return out
 end
+-- (T-666) the bar's stack count may also stand right after the name, as "Name (2)"
+local BAR_POS_STACKS = function()
+    local out = BAR_POS()
+    out[#out + 1] = { "After the name, in brackets", "AFTERNAME" }
+    return out
+end
 local ICON_POS = function()
     local out = Outside(Points("", "On the icon: "), " the icon")
     out[#out + 1] = { "Left of the icon", "OUTLEFT" }
@@ -634,7 +640,7 @@ local function BuildDisplayPage(kind)
         f:Note(function() return "One layout for every bar group." end)
         TextRows(f, "bars", "name", "Name", BAR_POS)
         TextRows(f, "bars", "time", "Duration", BAR_POS)
-        TextRows(f, "bars", "stacks", "Stacks", BAR_POS)
+        TextRows(f, "bars", "stacks", "Stacks", BAR_POS_STACKS)
     else
         f:Section("Where the texts sit")
         f:Note(function() return "One layout for every icon group." end)
