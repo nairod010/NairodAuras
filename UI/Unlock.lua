@@ -1031,7 +1031,8 @@ local function BuildToolbar()
         end
         local note = ""
         if info then
-            if info.wLocked then note = "width follows its anchor (Match its width)"
+            if info.wFollows then note = "width follows the main icon row"
+            elseif info.wLocked then note = "width follows its anchor (Match its width)"
             elseif info.kind == "icons" then note = info.square and "icon size, width = height" or "icon width x height"
             elseif info.kind == "extra" then note = "bar width x height"
             else note = "bar width x height" end

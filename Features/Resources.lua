@@ -1608,7 +1608,10 @@ local function LayoutPowerOn(F, s, w, h)
     SetFont(F.text, s, s.fontSize)
     -- (T-667) the value's colour: a plain colour setting (the value itself only goes to SetText / SetFormattedText)
     local tc = s.power.textColor
-    if type(tc) == "table" then F.text:SetTextColor(tc[1] or 1, tc[2] or 1, tc[3] or 1, tc[4] or 1) end
+    -- (T-677) an imported style may carry strings: every channel is a number or 1
+    if type(tc) == "table" then
+        F.text:SetTextColor(tonumber(tc[1]) or 1, tonumber(tc[2]) or 1, tonumber(tc[3]) or 1, tonumber(tc[4]) or 1)
+    end
     F.text:ClearAllPoints()
     local tp = s.power.textPos or "CENTER"
     local tdx, tdy = TextOffset(s.power)
