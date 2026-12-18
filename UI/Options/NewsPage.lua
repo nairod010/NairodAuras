@@ -6,6 +6,9 @@
 -- Registers S.pageBuilders.news (Build copies it into the window's builders) and S.PAGE_RANK.news.
 -- Fold state of the cards is this session's only (a local table, never saved): the newest card starts open, the older ones folded.
 -- Saved (account): optUI.lastSeen = the .toc Version, written while the page is shown (Sidebar.lua shows its dot while it differs).
+--   This page is the ONE writer of lastSeen (the sidebar only reads it; Launcher.lua sets it quietly for a new player at login).
+--   The write happens in the page's OnShow, inside O.ShowPage's page loop; ShowPage then calls UI.RefreshAll, whose sidebar refresher
+--   reads the new value, so no redraw is asked for here.
 local ADDON, NS = ...
 
 local O = NS.Options
@@ -37,7 +40,6 @@ local function MarkSeen()
     end
     local v = Version()
     if type(ui) == "table" and ui.lastSeen ~= v then NS.Set(ui, "lastSeen", v, "none") end
-    if S.sidebar and S.sidebar.Refresh then S.sidebar:Refresh() end
 end
 
 -- a small chevron: points right when folded, down when open (as the sidebar's)

@@ -161,8 +161,12 @@ local function Build()
         b:SetPoint("TOPLEFT", 0, -(i - 1) * 5)
         b:SetAlpha(1 - (i - 1) * 0.28)
     end
-    local logo = UI.Text(head, "|cff4fc3f7Nairod|rCDM", 13, C.text)
+    -- (T-727) "Nairod" in the accent: a FontString coloured with C.accent is on the Kit's accent registry (UI.Text), so it is
+    -- recoloured in place on a live accent change exactly like the mark's bars; "CDM" is the plain text colour
+    local logo = UI.Text(head, "Nairod", 13, C.accent)
     logo:SetPoint("LEFT", mark, "RIGHT", 8, 0)
+    local logoRest = UI.Text(head, "CDM", 13, C.text)
+    logoRest:SetPoint("LEFT", logo, "RIGHT", 0, 0)
     header.title = UI.Text(head, "", 22, C.text)
     header.title:SetPoint("TOPLEFT", 24, -32)
     header.subtitle = UI.Text(head, "", 12, C.dim)
