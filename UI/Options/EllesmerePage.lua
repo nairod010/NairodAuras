@@ -1,0 +1,79 @@
+-- Options/EllesmerePage: the "Integration" page of the EllesmereUI area of the /ncdm window (T-708, plan T-689 step E5a, §5.3):
+--   what the link found, who draws the tracked bars, and whether our groups join EllesmereUI's Unlock Mode.
+-- Owner: Stylist (UI). Load: part Options, after UI\Options\NewsPage.lua, before UI\Options\Window.lua.
+-- Must not: call EllesmereUI (only NS.EUI from UI\EllesmereBridge.lua is read), write NairodCDMDB except through NS.Set / SetEach / Edit,
+--   run protected calls in combat, read secret values.
+-- Saved: NS.db.trackedBy = "ncdm" | "eui" (default "ncdm"; the groups' source, applied by Data.lua and Mirror.lua);
+--   account optUI.euiUnlock (nil counts as ON; the Unlock Mode registration comes in a later step and reads it after a /reload).
+-- Without EllesmereUI (NS.EUI.present false) the page shows one note and the sidebar hides the area.
+local _, NS = ...
+
+local O = NS.Options
+local S = O.Shared
+
+local FORM_W = S.FORM_W
+local NewPage, FormIn, Toggle, Drop = S.NewPage, S.FormIn, S.Toggle, S.Drop
+
+S.PAGE_RANK.eui = 13
+
+local function Present() return NS.EUI ~= nil and NS.EUI.present == true end
+
+local function Opt() return NS.acct and NS.acct.optUI or {} end
+
+-- the first write creates optUI; every write goes through NS.Set (as Sidebar.lua's OptSet)
+local function OptSet(key, value)
+    if not NS.acct then return end
+    local ui = NS.acct.optUI
+    if type(ui) ~= "table" then
+        NS.Set(NS.acct, "optUI", {}, "none")
+        ui = NS.acct.optUI
+    end
+    if type(ui) == "table" then NS.Set(ui, key, value, "none") end
+end
+
+local function TrackedBy() return NS.db.trackedBy == "eui" and "eui" or "ncdm" end
+
+local function BuildEllesmerePage()
+    local p = NewPage("eui", "EllesmereUI", "How this addon works next to EllesmereUI.")
+    local f = FormIn(p, "eui", nil, 10, 20, FORM_W)
+
+    if not Present() then
+        f:Note(function() return "EllesmereUI is not loaded. Nothing to set here." end, 22)
+        f:Finish()
+        return
+    end
+
+    local cdmOn = NS.EUI.cdmActive() == true
+
+    f:Section("Status")
+    f:Note(function()
+        local v = NS.EUI.apiVersion
+        return "EllesmereUI found" .. ((type(v) == "number" and v > 0) and (" (plugin API " .. v .. ")") or "") .. "."
+    end, 20)
+    f:Note(function() return "Its Cooldown Manager: " .. (cdmOn and "on" or "off") .. "." end, 20)
+
+    f:Section("Tracked bars")
+    if cdmOn then
+        f:Row("Tracked bars drawn by", Drop(function() return { { "EllesmereUI", "eui" }, { "NairodCDM", "ncdm" } } end,
+            TrackedBy, function(v) NS.Set(NS.db, "trackedBy", v == "eui" and "eui" or "ncdm", "rebuild") end, 170), nil, nil,
+            { alias = "tracked bars cooldown manager who draws",
+              help = "Which addon draws the bars of your tracked buffs. Only the tracked-bar groups change." })
+        f:Note(function()
+            if TrackedBy() == "eui" then
+                return "EllesmereUI's Cooldown Manager draws your tracked bars. Your other groups are not affected."
+            end
+            return "NairodCDM draws your tracked bars. Turn off the tracked bars in EllesmereUI's Cooldown Manager, or both will show."
+        end, 34)
+    else
+        f:Note(function() return "This applies only while EllesmereUI's Cooldown Manager is on." end, 22)
+    end
+
+    f:Section("Unlock Mode")
+    f:Row("Show our groups in EllesmereUI's Unlock Mode", Toggle(function() return Opt().euiUnlock ~= false end,
+        function(v) OptSet("euiUnlock", v == true) end), nil, nil,
+        { reload = true, alias = "move positions unlock",
+          help = "Lets you move our groups from EllesmereUI's Unlock Mode too. Applies after a /reload." })
+    f:Finish()
+end
+
+S.pageBuilders.eui = BuildEllesmerePage

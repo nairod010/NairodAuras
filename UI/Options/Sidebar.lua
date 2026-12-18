@@ -84,7 +84,7 @@ local function CastOn()
 end
 
 local function EUILoaded()
-    return C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("EllesmereUI") == true
+    return NS.EUI ~= nil and NS.EUI.present == true         -- (T-708) the bridge's answer, UI\EllesmereBridge.lua
 end
 
 -- the groups of the edited spec, in order, as items of the GROUPS area
