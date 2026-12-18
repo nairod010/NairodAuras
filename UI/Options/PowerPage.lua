@@ -32,7 +32,7 @@ local function BuildPowerPage()
     -- first entry, "Same as all bars", is nil. It is saved in NS.db.resources[key].texture and redraws
     -- the bars like the shared one does (Resources.TextureOf, where there is one, reads it).
     local function BarTexture(g, key, on)
-        g:Row("Texture", function(cell)
+        g:Row("Bar texture", function(cell)
             return UI.MediaPicker(cell, 300, "statusbar",
                 function() local t = R()[key]; return type(t) == "table" and t.texture or nil end,
                 function(v) local t = R()[key]; if type(t) == "table" then NS.Set(t, "texture", v, "res") end end,
@@ -72,7 +72,11 @@ local function BuildPowerPage()
     FollowRow("power", PowerOn)
     MatchRows("power", PowerOn)
     f:Row("Height", Slider(2, 60, 1, Get("power", "height"), Set("power", "height")), PowerOn)
-    f:Row("Text", Drop(function()
+    -- (T-692) one column: size, then texture, then the colours, then the value text
+    BarTexture(f, "power", PowerOn)
+    f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
+    f:Row("Bar color", Swatch(Get("power", "color"), Set("power", "color"), true), function() return PowerOn() and not R().power.colorByType end)
+    f:Row("Power text", Drop(function()
         return { { "Auto (mana in %, others as a number)", "auto" }, { "Number", "value" }, { "Percent", "percent" },
             { "Number and percent", "both" }, { "None", "none" } }
     end, Get("power", "text"), Set("power", "text"), 240), PowerOn)
@@ -82,9 +86,6 @@ local function BuildPowerPage()
     f:Row("Text color", Swatch(Get("power", "textColor"), Set("power", "textColor"), true), PowerText)
     f:Row("Text X offset", Slider(-60, 60, 1, function() return R().power.textX or 0 end, Set("power", "textX")), PowerText)
     f:Row("Text Y offset", Slider(-60, 60, 1, function() return R().power.textY or 0 end, Set("power", "textY")), PowerText)
-    f:Row("Color by power type", Toggle(Get("power", "colorByType"), Set("power", "colorByType")), PowerOn)
-    f:Row("Color", Swatch(Get("power", "color"), Set("power", "color"), true), function() return PowerOn() and not R().power.colorByType end)
-    BarTexture(f, "power", PowerOn)
 
     f:Section("Class resource")
     f:Row("Show the class resource", Toggle(Get("class", "enabled"), Set("class", "enabled")))
@@ -99,7 +100,7 @@ local function BuildPowerPage()
     f:Row("Height", Slider(2, 60, 1, Get("class", "height"), Set("class", "height")), ClassOn)
     -- T-200: "segments" (one cell per point) or "bar" (one bar, divider lines between the points)
     local function OneBar() return R().class.look == "bar" end
-    f:Row("Look", Drop(function() return { { "Segments", "segments" }, { "One bar with dividers", "bar" } } end,
+    f:Row("Class resource look", Drop(function() return { { "Segments", "segments" }, { "One bar with dividers", "bar" } } end,
         function() return R().class.look == "bar" and "bar" or "segments" end, Set("class", "look"), 200), ClassOn)
     f:Note(function()
         local _, class = UnitClass("player")
@@ -112,6 +113,9 @@ local function BuildPowerPage()
         function() return ClassOn() and OneBar() end)
     f:Row("Gap between segments", Slider(0, 12, 1, Get("class", "gap"), Set("class", "gap")),
         function() return ClassOn() and not OneBar() end)
+    BarTexture(f, "class", ClassOn)
+    f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn)
+    f:Row("Bar color", Swatch(Get("class", "color"), Set("class", "color"), true), function() return ClassOn() and not R().class.colorByType end)
     f:Row("Show the count", Toggle(function() return R().class.showText == true end, Set("class", "showText")), ClassOn)
     local function ClassText() return ClassOn() and R().class.showText == true end
     f:Row("Count position", Drop(ResClassPos,
@@ -119,9 +123,6 @@ local function BuildPowerPage()
     f:Row("Count X offset", Slider(-60, 60, 1, function() return R().class.textX or 0 end, Set("class", "textX")), ClassText)
     f:Row("Count Y offset", Slider(-60, 60, 1, function() return R().class.textY or 0 end, Set("class", "textY")), ClassText)
     f:Row("Count size", Slider(6, 32, 1, function() return R().class.fontSize or R().fontSize end, Set("class", "fontSize")), ClassText)
-    f:Row("Color by resource", Toggle(Get("class", "colorByType"), Set("class", "colorByType")), ClassOn)
-    f:Row("Color", Swatch(Get("class", "color"), Set("class", "color"), true), function() return ClassOn() and not R().class.colorByType end)
-    BarTexture(f, "class", ClassOn)
 
     f:Section("Per spec")
     f:Note(function() return "Turn either bar off for some specs. The switches above turn it off for all of them." end)
@@ -177,7 +178,7 @@ local function BuildPowerPage()
     f:Row("Outline", Drop(OUTLINES, GetA("outline"), SetA("outline")))
 
     f:Section("When to show")
-    f:Row("Show", Drop(function()
+    f:Row("Show the bars", Drop(function()
         return { { "Always", "always" }, { "In combat", "combat" }, { "In combat or with an enemy targeted", "combatOrTarget" } }
     end, GetA("visibility"), SetA("visibility"), 260))
     f:Note(function()
@@ -194,7 +195,6 @@ local function BuildPowerPage()
     -- Doom Winds (Enhancement shaman with Ascendance and Feral Spirit or Rolling Thunder): a
     -- block at the very end of the page, so showing or hiding it moves nothing above it. It
     -- is a form of its own in a holder; the page grows by its height while the spec has the bar.
-    f:NewLine()
     local baseH = -f.y + 12
     local blocks = {}
     local curExtra = 0      -- the shown extra block's height (the editors of T-200 sit under it)

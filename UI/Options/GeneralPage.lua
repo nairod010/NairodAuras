@@ -57,7 +57,7 @@ local function BuildStyleSection(f)
     end, 30)
     -- T-308: with a default style set, a spec with no bars yet is set up with it by itself (a small message
     -- with Undo / Change...), instead of asking first
-    f:Row("Set up new specs with it by themselves", Toggle(function() return NS.acct.styleAutoBuild ~= false end,
+    f:Row("Set up new specs with this style automatically", Toggle(function() return NS.acct.styleAutoBuild ~= false end,
         function(v) NS.Set(NS.acct, "styleAutoBuild", v and nil or false, "none") end), function() return S.HasDefault() end)
 
     f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end))
@@ -115,7 +115,6 @@ local function BuildStyleSection(f)
     end
     local picker
     if NS.LookPicker then
-        f:NewLine()
         picker = NS.LookPicker.New(f.parent, {
             cols = 3, rows = 2, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = "block",
             onSelect = function(key)
@@ -328,7 +327,7 @@ local function BuildGeneralPage()
     O.addKind = O.addKind or "statusbar"
     O.addName, O.addPath = O.addName or "", O.addPath or ""
     O.addMsg = O.addMsg or ""
-    f:Row("Kind", Drop(function() return { { "Bar texture", "statusbar" }, { "Font", "font" } } end,
+    f:Row("Kind of file to add", Drop(function() return { { "Bar texture", "statusbar" }, { "Font", "font" } } end,
         function() return O.addKind end, function(v) O.addKind = v end))
     f:Row("Name in the menus", function(cell)
         return UI.Edit(cell, 220, function() return O.addName end, function(v) O.addName = v or "" end)
