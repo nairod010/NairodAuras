@@ -10,7 +10,7 @@ local S = O.Shared
 local UI = NS.UI
 local C = UI.C
 
-local FORM_W = S.FORM_W
+local FORM_W = S.FORM_W_TREE        -- (T-697: the pages sit right of the 230 px tree column)
 local Spec, CurrentGroup, Style, KindOf, GroupsOfKind = S.Spec, S.CurrentGroup, S.Style, S.KindOf, S.GroupsOfKind
 local EditTargets, OneGroup, StyleGet, StyleSet = S.EditTargets, S.OneGroup, S.StyleGet, S.StyleSet
 local GroupName, AuraName, Icon, Confirm = S.GroupName, S.AuraName, S.Icon, S.Confirm

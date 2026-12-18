@@ -206,7 +206,7 @@ local function Rank(entry, q)
         if label:sub(at - 1, at - 1):find("[^%w]") then return 2, at end
         return 3, at
     end
-    if entry.alias and entry.alias:find(q, 1, true) then return 4 end
+    if type(entry.alias) == "string" and entry.alias:lower():find(q, 1, true) then return 4 end
 end
 
 local function Hex(c) return ("|cff%02x%02x%02x"):format(c[1] * 255 + 0.5, c[2] * 255 + 0.5, c[3] * 255 + 0.5) end
@@ -493,7 +493,19 @@ function O.BuildSidebar(parent, width, height)
     end
 
     function sb:Select(pageId, itemId)
-        sb.page, sb.itemId = pageId, itemId
+        sb.page = pageId
+        if itemId ~= nil then
+            sb.itemId = itemId
+        elseif sb.itemId then
+            -- (T-697) O.ShowPage calls this after a sidebar click: keep the clicked item while it is on that page
+            local keep
+            for _, a in ipairs(sb.areas or {}) do
+                for _, it in ipairs(a.items) do
+                    if it.id == sb.itemId and it.page == pageId then keep = true end
+                end
+            end
+            if not keep then sb.itemId = nil end
+        end
         sb:Refresh()
     end
 

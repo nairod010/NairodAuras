@@ -9,7 +9,7 @@ local S = O.Shared
 local UI = NS.UI
 local C = UI.C
 
-local FORM_W = S.FORM_W
+local FORM_W = S.FORM_W_TREE        -- (T-697: the page sits right of the 230 px tree column)
 local Spec, Sel, HasSel, GroupItems, GroupName = S.Spec, S.Sel, S.HasSel, S.GroupItems, S.GroupName
 local SOURCE_TEXT, ParseIDs, Icon, AuraName = S.SOURCE_TEXT, S.ParseIDs, S.Icon, S.AuraName
 local FormIn, TabbedPage, OwnLookRows = S.FormIn, S.TabbedPage, S.OwnLookRows
