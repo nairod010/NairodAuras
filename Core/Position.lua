@@ -633,7 +633,42 @@ function U.TargetWidth(gid)
     return w + ((g.match and g.match.adjust) or 0)
 end
 
+-- (T-667) A bar (cast, power, class) with widthFrom = "essential" takes the width of the main icon row (the
+-- Essential group, else Utility), kept in U.live[id] and never written over the bar's own saved width: a
+-- switch back to "manual" finds it as it was. Plain numbers from U.Extent (icon sizes and counts), no secret.
+U.live = {}
+function U.MainRowWidth()
+    local Ly = NS.Layouts
+    if not (Ly and Ly.CdmGroup) then return nil end
+    local tag = NS.SpecKey()
+    local gid = Ly.CdmGroup("essential", tag) or Ly.CdmGroup("utility", tag)
+    if not (gid and Live(gid)) then return nil end
+    local w = U.Extent(gid)
+    if type(w) ~= "number" or issecret(w) or w < 10 then return nil end
+    return math.max(20, math.min(2000, math.floor(w + 0.5)))
+end
+
+-- the width a bar lays out at: the main row's while it follows it, else its own
+function U.WidthFor(id, cfg)
+    if cfg.widthFrom == "essential" and U.live[id] then return U.live[id] end
+    return cfg.width
+end
+
+local function SyncFollow(id, rec)
+    local from = rec.widthFrom()
+    local w = from == "essential" and U.MainRowWidth() or nil
+    if U.live[id] == w then return false end
+    U.live[id] = w
+    if rec.relayout then rec.relayout() end
+    return true
+end
+
 local function SyncOne(gid)
+    local rec0 = U.extra[gid]
+    if rec0 and rec0.widthFrom then
+        if SyncFollow(gid, rec0) then return true end
+        if rec0.widthFrom() == "essential" then return false end
+    end
     local g = Grp(gid)
     if not (g and g.match and g.match.width) then return false end
     local w = U.TargetWidth(gid)
