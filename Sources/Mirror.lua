@@ -33,6 +33,13 @@ end
 -- would create a phantom "spec 0", see D.Rebuild): the setting alone decides.
 function Mx.WantHidden()
     if not NS.db or not NS.db.hideBlizzard then return false end
+    -- (T-710) EllesmereUI's Cooldown Manager may draw the viewer's own items on its bars: our alpha 0 would blank
+    -- them. NS.EUI (UI/EllesmereBridge.lua) loads later: read at call time only, under pcall.
+    if NS.db.trackedBy == "eui" and NS.EUI and NS.EUI.cdmActive then
+        local ok, active = pcall(NS.EUI.cdmActive)
+        if not ok then NS.Error("hide blizzard eui check", active)
+        elseif active then return false end
+    end
     if not NS.SpecReady() then return true end
     local ok, ids = pcall(NS.GroupIDs)
     if not ok then NS.Error("hide blizzard group ids", ids) end    -- (T-638)
