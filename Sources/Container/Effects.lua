@@ -410,7 +410,9 @@ end
 local function StyleEffect(e, look, c, t, w, h, level, lines, length, lap, track)
     if level then e.root:SetFrameLevel(level) end
     look = look or "border"
-    t = math.max(1, t or 2)
+    -- (T-668) the thickness is a whole number of screen pixels (not UI units, which are a fraction of a pixel
+    -- or more at another UI scale): every edge, dash and line of a glow is then a crisp pixel row
+    t = math.max(1, math.floor((t or 2) + 0.5)) * NS.PixelSize(e.root)
     -- the heavy looks are made on first use; not ready: draw the border when it
     -- can't be made at all, else nothing until the next out-of-combat restyle
     local ready, why = true, nil

@@ -27,6 +27,7 @@ UI.Tex = Kit.Tex
 UI.SetFont = Kit.SetFont
 UI.Text = Kit.Text
 UI.Outline = Kit.Outline
+UI.Hair = Kit.Hair                      -- (T-668) a one-screen-pixel line: UI.Hair(texture [, vertical])
 UI.Button = Kit.Button
 
 local function Round(t, parent)
@@ -683,7 +684,7 @@ function Form:Section(title)
     local fs = UI.Text(self.parent, title:upper(), 11, C.dim)
     fs:SetPoint("TOPLEFT", 12, self.y)
     local rule = UI.Tex(self.parent, "ARTWORK", C.line)
-    rule:SetHeight(1)
+    UI.Hair(rule)
     rule:SetPoint("LEFT", fs, "RIGHT", 10, 0)
     rule:SetPoint("RIGHT", self.parent, "LEFT", self.width, 0)
     self.y = self.y - 22
@@ -862,7 +863,10 @@ function UI.FitWindow(frame, want, o)
     local s = UI.FitScale(o.w or frame:GetWidth(), o.h or frame:GetHeight(), want, o.marginW, o.marginH, o.step)
     local old = frame:GetScale()
     local cx, cy = frame:GetCenter()
-    if math.abs(old - s) > 0.001 then frame:SetScale(s) end
+    if math.abs(old - s) > 0.001 then
+        frame:SetScale(s)
+        Kit.Resnap()                    -- (T-668) the window's lines are one screen pixel at the new scale
+    end
     if o.keepOnScreen and cx and cy and old and old > 0 then
         local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
         local hw, hh = frame:GetWidth() * s / 2, frame:GetHeight() * s / 2
@@ -960,7 +964,7 @@ local function BuildDialog()
     local rule = UI.Tex(D, "ARTWORK", C.line)
     rule:SetPoint("TOPLEFT", DLG_PAD, -(DLG_PAD + 24))
     rule:SetPoint("TOPRIGHT", -DLG_PAD, -(DLG_PAD + 24))
-    rule:SetHeight(1)
+    UI.Hair(rule)
 
     D.body = UI.Text(D, "", 12, C.text)
     D.body:SetWordWrap(true)
@@ -1045,6 +1049,7 @@ function UI.Dialog(opts)
     local scale = opts.owner and opts.owner.GetEffectiveScale
         and opts.owner:GetEffectiveScale() / UIParent:GetEffectiveScale() or 1
     D:SetScale(scale > 0 and scale or 1)
+    Kit.Resnap()                        -- (T-668)
 
     D.outline(opts.danger and C.danger or C.accent)
     D.bar:SetVertexColor(unpack(opts.danger and C.danger or C.accent))
@@ -1210,7 +1215,7 @@ local function BuildLine(M, P)
     L.rule = UI.Tex(L, "ARTWORK", C.line)
     L.rule:SetPoint("LEFT", 6, 0)
     L.rule:SetPoint("RIGHT", -6, 0)
-    L.rule:SetHeight(1)
+    UI.Hair(L.rule)
     L.text = UI.Text(L, "", 12, C.text)
     -- the check box and its tick
     L.box = CreateFrame("Frame", nil, L)
@@ -1323,7 +1328,10 @@ local function BuildMenu()
             P = BuildPanel(self, depth)
             self.panels[depth] = P
         end
-        P:SetScale(self.scale)
+        if math.abs(P:GetScale() - self.scale) > 0.001 then
+            P:SetScale(self.scale)
+            Kit.Resnap()                -- (T-668)
+        end
         return P
     end
 

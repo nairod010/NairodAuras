@@ -496,16 +496,20 @@ function NS.IconTopLeft(s, L, slot, n)
     local per = L.per
     local line, k = math.floor(slot / per), slot % per
     local inLine = math.min(per, n - line * per)
+    -- (T-668) a centred line starts half the free room in: a half pixel when that room is an odd number of
+    -- pixels, which would put every icon's edges between two screen pixels. Whole pixels, the same for every icon
+    -- of the line (so the step between icons stays exact).
+    local px = NS.PixelSize(UIParent)
     if L.col then
         local x = s.growH == "LEFT" and (L.W - L.iw - line * L.sx) or line * L.sx
         local y
-        if s.growV == "CENTER" then y = (L.H - (inLine * L.sy - L.gapV)) / 2 + k * L.sy
+        if s.growV == "CENTER" then y = NS.SnapPx((L.H - (inLine * L.sy - L.gapV)) / 2, px) + k * L.sy
         elseif s.growV == "UP" then y = L.H - L.ih - k * L.sy
         else y = k * L.sy end
         return x, y
     end
     local x
-    if s.growH == "CENTER" then x = (L.W - (inLine * L.sx - L.gap)) / 2 + k * L.sx
+    if s.growH == "CENTER" then x = NS.SnapPx((L.W - (inLine * L.sx - L.gap)) / 2, px) + k * L.sx
     elseif s.growH == "LEFT" then x = L.W - L.iw - k * L.sx
     else x = k * L.sx end
     local y = s.growV == "UP" and (L.H - L.ih - line * L.sy) or line * L.sy

@@ -1912,7 +1912,7 @@ local function BuildWindow()
     local line = UI.Tex(head, "ARTWORK", C.line)
     line:SetPoint("BOTTOMLEFT")
     line:SetPoint("BOTTOMRIGHT")
-    line:SetHeight(1)
+    UI.Hair(line)
     local mark = CreateFrame("Frame", nil, head)
     mark:SetSize(30, 30)
     mark:SetPoint("TOPLEFT", 16, -11)
@@ -1973,6 +1973,7 @@ end
 
 local function Place0()
     F:SetScale(NS.acct and NS.acct.optScale or 1)
+    NS.Kit.Resnap()                              -- (T-668) the window's lines are one screen pixel at this scale
     -- near the top: the default layout sits at the centre bottom of the screen
     F:ClearAllPoints()
     F:SetPoint("TOP", UIParent, "TOP", 0, -70)
