@@ -43,30 +43,29 @@ local function BuildEllesmerePage()
         return
     end
 
-    local cdmOn = NS.EUI.cdmActive() == true
+    -- (T-712) read on every refresh, not once per build: its Cooldown Manager may load after the login (the bridge notices)
+    local function CdmOn() return NS.EUI.cdmActive() == true end
 
     f:Section("Status")
     f:Note(function()
         local v = NS.EUI.apiVersion
         return "EllesmereUI found" .. ((type(v) == "number" and v > 0) and (" (plugin API " .. v .. ")") or "") .. "."
     end, 20)
-    f:Note(function() return "Its Cooldown Manager: " .. (cdmOn and "on" or "off") .. "." end, 20)
+    f:Note(function() return "Its Cooldown Manager: " .. (CdmOn() and "on" or "off") .. "." end, 20)
 
+    -- (the Form cannot hide a row: the row is always built and greyed out while its Cooldown Manager is off; the note says why)
     f:Section("Tracked bars")
-    if cdmOn then
-        f:Row("Tracked bars drawn by", Drop(function() return { { "EllesmereUI", "eui" }, { "NairodCDM", "ncdm" } } end,
-            TrackedBy, function(v) NS.Set(NS.db, "trackedBy", v == "eui" and "eui" or "ncdm", "rebuild") end, 170), nil, nil,
-            { alias = "tracked bars cooldown manager who draws",
-              help = "Which addon draws the bars of your tracked buffs. Only the tracked-bar groups change." })
-        f:Note(function()
-            if TrackedBy() == "eui" then
-                return "EllesmereUI's Cooldown Manager draws your tracked bars. Your other groups are not affected."
-            end
-            return "NairodCDM draws your tracked bars. Turn off the tracked bars in EllesmereUI's Cooldown Manager, or both will show."
-        end, 34)
-    else
-        f:Note(function() return "This applies only while EllesmereUI's Cooldown Manager is on." end, 22)
-    end
+    f:Row("Tracked bars drawn by", Drop(function() return { { "EllesmereUI", "eui" }, { "NairodCDM", "ncdm" } } end,
+        TrackedBy, function(v) NS.Set(NS.db, "trackedBy", v == "eui" and "eui" or "ncdm", "rebuild") end, 170), CdmOn, nil,
+        { alias = "tracked bars cooldown manager who draws",
+          help = "Which addon draws the bars of your tracked buffs. Only the tracked-bar groups change." })
+    f:Note(function()
+        if not CdmOn() then return "This applies only while EllesmereUI's Cooldown Manager is on." end
+        if TrackedBy() == "eui" then
+            return "EllesmereUI's Cooldown Manager draws your tracked bars. Your other groups are not affected."
+        end
+        return "NairodCDM draws your tracked bars. Turn off the tracked bars in EllesmereUI's Cooldown Manager, or both will show."
+    end, 34)
 
     f:Section("Unlock Mode")
     f:Row("Show our groups in EllesmereUI's Unlock Mode", Toggle(function() return Opt().euiUnlock ~= false end,
