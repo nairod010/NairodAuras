@@ -92,7 +92,8 @@ local function BuildSearch(parent)
             if n >= #buttons then break end
             -- (a form with an `available` function, such as the Doom Winds block, only shows while it says true)
             local avail = entry.form and entry.form.available
-            if (not avail or avail()) and entry.label:lower():find(q, 1, true) then
+            if (not avail or avail()) and (entry.label:lower():find(q, 1, true)
+                or (entry.alias and entry.alias:find(q, 1, true))) then
                 n = n + 1
                 local b = buttons[n]
                 b.entry = entry
