@@ -1,22 +1,20 @@
 -- UIKit: the options window's look and the widgets its pages are built from (UI.*).
 -- Owner: Stylist (UI). Load: part Options, after UI\Samples.lua.
 -- Must not: write NairodCDMDB, call protected API in combat, or know any page's settings.
--- A deep slate theme with one accent
--- colour: surfaces, lines and text are white at some alpha, so they sit on
--- any shade of the background. The widgets the pages are built from:
--- buttons, animated pill toggles, thin sliders with a value box, flat
+-- (T-673) A dark silver see-through theme (UI\KitCore.lua owns the palette) with black one-pixel edges and ONE
+-- accent colour the player picks (NS.Kit.SetAccent / ApplyAccent). The widgets the pages are built from:
+-- flat buttons with a plate hover, flat square toggles, thin sliders with a value box, flat
 -- dropdowns and menus (our own, UI.Menu), a dialog (UI.Dialog), colour
 -- swatches, edit boxes, and a two-column form builder whose settings can be
 -- found with the search box.
 -- The font is the one picked for the options window (NS.Media.UIFont).
--- Only Blizzard's plain white texture and a circle mask are used.
+-- Only Blizzard's plain white texture is used.
 local ADDON, NS = ...
 
 local UI = {}
 NS.UI = UI
 
 local WHITE = "Interface\\Buttons\\WHITE8X8"
-local CIRCLE = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 
 -- (T-646) the colours, the font, texture, text, outline, dim and button helpers are core (UI\KitCore.lua,
 -- NS.Kit), one owner: the prompt of a spec change uses them without this part. Same tables and functions here.
@@ -28,14 +26,8 @@ UI.SetFont = Kit.SetFont
 UI.Text = Kit.Text
 UI.Outline = Kit.Outline
 UI.Hair = Kit.Hair                      -- (T-668) a one-screen-pixel line: UI.Hair(texture [, vertical])
+UI.HoverPlate = Kit.HoverPlate          -- (T-673) the hover of a button or row: a lighter plate with a thin black edge
 UI.Button = Kit.Button
-
-local function Round(t, parent)
-    local m = parent:CreateMaskTexture()
-    m:SetTexture(CIRCLE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-    m:SetAllPoints(t)
-    t:AddMaskTexture(m)
-end
 
 -- Every widget is a frame with :Refresh() (show the current value) and
 -- :Enable(on); the form calls both.
@@ -53,22 +45,23 @@ local Dim = Kit.Dim
 function UI.Choice(parent, text, w, h, onClick)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(w or 110, h or 28)
-    b.bg = UI.Tex(b, "BACKGROUND", { 1, 1, 1, 0.05 })
+    b.bg = UI.Tex(b, "BACKGROUND", C.plate)
     b.bg:SetAllPoints()
     b.outline = UI.Outline(b, C.edge)
-    b.label = UI.Text(b, text, 12, { 1, 1, 1, 0.78 }, "CENTER")
+    b.label = UI.Text(b, text, 12, C.text, "CENTER")
     b.label:SetPoint("LEFT", 6, 0)
     b.label:SetPoint("RIGHT", -6, 0)
     local selected, over = false, false
+    -- (T-673) flat: a plate and a black edge; the picked one is an accent plate, the hover a lighter plate
     local function Paint()
         if selected then
-            b.bg:SetVertexColor(unpack(over and { 0.31, 0.76, 0.97, 0.28 } or C.accentSoft))
-            b.outline(C.accentMid)
+            b.bg:SetVertexColor(unpack(over and C.accentHover or C.accentSoft))
+            b.outline(C.edge)
             b.label:SetTextColor(unpack(C.accent))
         else
-            b.bg:SetVertexColor(unpack(over and { 1, 1, 1, 0.10 } or { 1, 1, 1, 0.05 }))
-            b.outline(over and C.accent or C.edge)
-            b.label:SetTextColor(unpack(over and { 1, 1, 1, 1 } or { 1, 1, 1, 0.78 }))
+            b.bg:SetVertexColor(unpack(over and C.plateHi or C.plate))
+            b.outline(C.edge)
+            b.label:SetTextColor(unpack(over and { 1, 1, 1, 1 } or C.text))
         end
     end
     b:SetScript("OnEnter", function() over = true; Paint() end)
@@ -89,17 +82,17 @@ end
 -- chip:Set(text, tone) with tone "accent", "ok", "danger" or "dim"; chip.width
 -- is the width it needs (set the frame's width from it).
 local CHIP_TONES = {
-    accent = { { 0.31, 0.76, 0.97, 0.15 }, { 0.31, 0.76, 0.97, 0.55 }, { 0.31, 0.76, 0.97, 1 } },
+    accent = { C.accentSoft, C.accentMid, C.accent },      -- (T-673: the accent tables, so a new accent shows)
     ok = { { 0.35, 0.80, 0.45, 0.14 }, { 0.35, 0.80, 0.45, 0.55 }, { 0.45, 0.88, 0.55, 1 } },
     danger = { { 0.94, 0.38, 0.38, 0.12 }, { 0.94, 0.38, 0.38, 0.55 }, { 0.94, 0.38, 0.38, 1 } },
-    dim = { { 1, 1, 1, 0.04 }, { 1, 1, 1, 0.13 }, { 1, 1, 1, 0.50 } },
+    dim = { C.plate, C.edge, C.dim },
 }
 function UI.Chip(parent)
     local f = CreateFrame("Frame", nil, parent)
     f.bg = UI.Tex(f, "BACKGROUND", C.field)
     f.bg:SetAllPoints()
     f.outline = UI.Outline(f, C.edge)
-    f.label = UI.Text(f, "", 10, C.dim, "CENTER")
+    f.label = UI.Text(f, "", 11, C.dim, "CENTER")
     f.label:SetPoint("CENTER", 0, 0)
     function f:Set(text, tone)
         local t = CHIP_TONES[tone] or CHIP_TONES.dim
@@ -113,33 +106,17 @@ function UI.Chip(parent)
     return f
 end
 
--- a pill switch; its knob slides
+-- a flat square switch (T-673): a track with a black edge, an accent fill when on; its square knob slides
 function UI.Toggle(parent, get, set)
     local t = CreateFrame("Button", nil, parent)
     t:SetSize(36, 18)
-    -- the pill: a bar between two half-circle ends. The pieces must not
-    -- overlap: they're see-through, and an overlap shows as a darker patch.
     local parts = {}
-    local mid = UI.Tex(t, "BACKGROUND", C.off)
-    mid:SetPoint("TOPLEFT", 9, 0)
-    mid:SetPoint("BOTTOMRIGHT", -9, 0)
-    parts[1] = mid
-    for i, side in ipairs({ "LEFT", "RIGHT" }) do
-        local cap = UI.Tex(t, "BACKGROUND", C.off)
-        cap:SetSize(9, 18)
-        cap:SetPoint(side)
-        -- a full circle's mask over the half: only its outer half is drawn
-        local m = t:CreateMaskTexture()
-        m:SetTexture(CIRCLE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-        m:SetSize(18, 18)
-        m:SetPoint(side)
-        cap:AddMaskTexture(m)
-        parts[i + 1] = cap
-    end
+    parts[1] = UI.Tex(t, "BACKGROUND", C.off)
+    parts[1]:SetAllPoints()
+    UI.Outline(t, C.edge)
     t.knob = UI.Tex(t, "ARTWORK", { 1, 1, 1, 1 })
-    t.knob:SetSize(14, 14)
-    Round(t.knob, t)
-    local x, goal = 2, 2
+    t.knob:SetSize(12, 12)
+    local x, goal = 3, 3
     local function Place() t.knob:SetPoint("LEFT", t, "LEFT", x, 0) end
     local function Slide(_, dt)
         x = x + (goal - x) * math.min(1, dt * 18)
@@ -150,7 +127,7 @@ function UI.Toggle(parent, get, set)
         local on = get() == true
         for _, p in ipairs(parts) do p:SetVertexColor(unpack(on and C.accent or C.off)) end
         t.knob:SetVertexColor(1, 1, 1, on and 1 or 0.6)
-        local want = on and 20 or 2
+        local want = on and 21 or 3
         if want ~= goal then
             goal = want
             if t:IsVisible() then t:SetScript("OnUpdate", Slide) else x = goal end
@@ -209,22 +186,19 @@ function UI.Slider(parent, lo, hi, step, get, set, width)
     track:SetPoint("LEFT")
     track:SetPoint("RIGHT")
     track:SetHeight(4)
+    -- (T-673) a flat square thumb with a black edge; it takes the accent while the mouse is on the slider
     local thumb = s:CreateTexture(nil, "OVERLAY")
     thumb:SetTexture(WHITE)
     thumb:SetVertexColor(1, 1, 1, 1)
-    thumb:SetSize(13, 13)
-    Round(thumb, s)
+    thumb:SetSize(8, 14)
     s:SetThumbTexture(thumb)
-    -- an accent ring around the knob while the mouse is on the slider
-    local ring = s:CreateTexture(nil, "ARTWORK")
-    ring:SetTexture(WHITE)
-    ring:SetVertexColor(unpack(C.accentMid))
-    ring:SetSize(19, 19)
-    ring:SetPoint("CENTER", thumb, "CENTER")
-    Round(ring, s)
-    ring:Hide()
-    s:SetScript("OnEnter", function() ring:Show() end)
-    s:SetScript("OnLeave", function() ring:Hide() end)
+    local rim = s:CreateTexture(nil, "ARTWORK")
+    rim:SetTexture(WHITE)
+    rim:SetVertexColor(unpack(C.edge))
+    rim:SetPoint("TOPLEFT", thumb, "TOPLEFT", -1, 1)
+    rim:SetPoint("BOTTOMRIGHT", thumb, "BOTTOMRIGHT", 1, -1)
+    s:SetScript("OnEnter", function() thumb:SetVertexColor(unpack(C.accent)) end)
+    s:SetScript("OnLeave", function() thumb:SetVertexColor(1, 1, 1, 1) end)
     local fill = UI.Tex(s, "ARTWORK", C.accent)
     fill:SetPoint("LEFT", track, "LEFT")
     fill:SetPoint("RIGHT", thumb, "CENTER")
@@ -378,7 +352,7 @@ local function MediaLine(parent, h, withSource)
     if withSource then
         -- where it comes from, right-aligned (searchable too)
         line.src = line:CreateFontString(nil, "OVERLAY")
-        UI.SetFont(line.src, 10, "OUTLINE")
+        UI.SetFont(line.src, 11, "OUTLINE")
         line.src:SetTextColor(unpack(C.dim))
         line.src:SetPoint("RIGHT", -10, 0)
         line.src:SetJustifyH("RIGHT")
@@ -433,7 +407,7 @@ local function BuildPicker()
         line.cur:SetPoint("TOPLEFT")
         line.cur:SetPoint("BOTTOMLEFT")
         line.cur:SetWidth(3)
-        UI.Tex(line, "HIGHLIGHT", { 1, 1, 1, 0.06 }):SetAllPoints()
+        UI.HoverPlate(line)
         line:SetScript("OnClick", function(self) P:Choose(self.index) end)
         line:SetScript("OnEnter", function(self) P.cursor = self.index; P:Paint() end)
         P.lines[i] = line
@@ -1211,7 +1185,7 @@ local function BuildLine(M, P)
     L.cur:SetPoint("TOPLEFT")
     L.cur:SetPoint("BOTTOMLEFT")
     L.cur:SetWidth(3)
-    UI.Tex(L, "HIGHLIGHT", { 1, 1, 1, 0.06 }):SetAllPoints()
+    UI.HoverPlate(L)
     L.rule = UI.Tex(L, "ARTWORK", C.line)
     L.rule:SetPoint("LEFT", 6, 0)
     L.rule:SetPoint("RIGHT", -6, 0)

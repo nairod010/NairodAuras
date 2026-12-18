@@ -6,6 +6,12 @@
 -- font, a texture, a text, an outline and a button. These are the one owner of those helpers: UI\UIKit.lua
 -- (Options part) uses them as UI.C, UI.Tex, UI.SetFont, UI.Text, UI.Outline and UI.Button, so the options
 -- window looks the same. NS.Kit is a core table: core files may use it (NS.UI is a part table and may not).
+-- (T-673) The theme: dark silver see-through panels, pure black one-pixel edges, cool white text, and ONE accent
+-- colour (C.accent / accentMid / accentSoft / accentHover, derived from one RGB). The player picks it
+-- (NS.acct.uiAccent, set on the General page); Kit.ApplyAccent reads it. The accent tables are changed IN PLACE,
+-- so a widget that keeps a reference or reads C.accent when it paints follows; a texture or text made with
+-- one of the accent tables is also remembered (weakly) and recoloured at once; Kit.OnAccent(fn) is for the
+-- few things that hold a colour of their own (a gradient). Nothing runs per frame.
 local _, NS = ...
 
 local Kit = {}
@@ -14,29 +20,107 @@ NS.Kit = Kit
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 
 Kit.C = {
-    bg = { 0.063, 0.068, 0.080, 0.985 },     -- the window
-    side = { 0.047, 0.051, 0.060, 1 },       -- the sidebar, opaque popups
-    raised = { 0.085, 0.091, 0.106, 1 },     -- opaque, a step above the window
-    card = { 1, 1, 1, 0.035 },               -- a setting's card (on the window)
-    cardHi = { 1, 1, 1, 0.075 },
-    field = { 0, 0, 0, 0.32 },               -- inputs, sunk into the card
-    line = { 1, 1, 1, 0.075 },
-    edge = { 1, 1, 1, 0.13 },                -- a widget's outline
-    text = { 1, 1, 1, 0.93 },
-    dim = { 1, 1, 1, 0.50 },
-    faint = { 1, 1, 1, 0.30 },
-    off = { 1, 1, 1, 0.16 },
-    accent = { 0.31, 0.76, 0.97, 1 },
+    bg = { 0.070, 0.074, 0.084, 0.94 },      -- the window: dark silver, a little see-through
+    side = { 0.050, 0.053, 0.061, 0.97 },    -- the sidebar (a step darker), popups
+    raised = { 0.092, 0.097, 0.110, 0.98 },  -- a step above the window
+    card = { 0.80, 0.85, 0.95, 0.040 },      -- a setting's card: a faint lighter wash
+    cardHi = { 0.80, 0.85, 0.95, 0.085 },
+    field = { 0, 0, 0, 0.38 },               -- inputs, sunk into the card
+    line = { 0, 0, 0, 0.70 },                -- rules and dividers: black
+    edge = { 0, 0, 0, 1 },                   -- a widget's outline: pure black, one pixel
+    plate = { 0.80, 0.85, 0.95, 0.075 },     -- a button / row at rest: a flat plate
+    plateHi = { 0.80, 0.85, 0.95, 0.170 },   -- hovered: a lighter plate (the black edge stays)
+    text = { 0.90, 0.93, 0.98, 1 },          -- cool white
+    dim = { 0.62, 0.66, 0.73, 1 },           -- silver
+    faint = { 0.44, 0.47, 0.54, 1 },
+    off = { 0.24, 0.26, 0.31, 1 },           -- a switch that is off
+    accent = { 0.31, 0.76, 0.97, 1 },        -- (the four accent tables are set by Kit.SetAccent; Ice is today's blue)
     accentMid = { 0.31, 0.76, 0.97, 0.55 },
     accentSoft = { 0.31, 0.76, 0.97, 0.15 },
+    accentHover = { 0.31, 0.76, 0.97, 0.28 },
     danger = { 0.94, 0.38, 0.38, 1 },
 }
 local C = Kit.C
 
+----------------------------------------------------------------------------
+-- The accent: one colour for every highlight
+----------------------------------------------------------------------------
+
+-- named palettes of our own; the account's choice is NS.acct.uiAccent = { id = "<id>" } | { id = "class" } |
+-- { id = "custom", c = { r, g, b } }; nil = Ice (the blue of before)
+Kit.ACCENTS = {
+    { id = "ice", name = "Ice", c = { 0.31, 0.76, 0.97 } },
+    { id = "jade", name = "Jade", c = { 0.30, 0.80, 0.58 } },
+    { id = "ember", name = "Ember", c = { 0.96, 0.52, 0.24 } },
+    { id = "violet", name = "Violet", c = { 0.66, 0.50, 0.95 } },
+    { id = "gold", name = "Gold", c = { 0.92, 0.76, 0.28 } },
+    { id = "silver", name = "Silver", c = { 0.78, 0.82, 0.88 } },
+}
+local ICE = Kit.ACCENTS[1].c
+
+local function Chan(v, d)
+    if type(v) ~= "number" or v ~= v then return d end
+    return math.max(0, math.min(1, v))
+end
+
+-- r, g, b of an uiAccent choice (nil / unknown: Ice)
+function Kit.AccentRGB(spec)
+    if type(spec) == "table" then
+        if spec.id == "class" then
+            local _, class = UnitClass("player")
+            local col = class and ((C_ClassColor and C_ClassColor.GetClassColor and C_ClassColor.GetClassColor(class))
+                or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]))
+            if col then return Chan(col.r, ICE[1]), Chan(col.g, ICE[2]), Chan(col.b, ICE[3]) end
+        elseif spec.id == "custom" and type(spec.c) == "table" then
+            return Chan(spec.c[1], ICE[1]), Chan(spec.c[2], ICE[2]), Chan(spec.c[3], ICE[3])
+        else
+            for _, a in ipairs(Kit.ACCENTS) do
+                if a.id == spec.id then return a.c[1], a.c[2], a.c[3] end
+            end
+        end
+    end
+    return ICE[1], ICE[2], ICE[3]
+end
+
+local accentTex, accentText = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
+local ROLE = { [C.accent] = "accent", [C.accentMid] = "accentMid", [C.accentSoft] = "accentSoft", [C.accentHover] = "accentHover" }
+local listeners = {}
+
+-- a function run after the accent changed (a gradient or a colour of its own to set again)
+function Kit.OnAccent(fn) listeners[#listeners + 1] = fn end
+
+function Kit.SetAccent(r, g, b)
+    r, g, b = Chan(r, ICE[1]), Chan(g, ICE[2]), Chan(b, ICE[3])
+    local a = C.accent
+    if a[1] == r and a[2] == g and a[3] == b then return end
+    for _, name in pairs(ROLE) do
+        local t = C[name]
+        t[1], t[2], t[3] = r, g, b
+    end
+    for tex, name in pairs(accentTex) do tex:SetVertexColor(unpack(C[name])) end
+    for fs, name in pairs(accentText) do fs:SetTextColor(unpack(C[name])) end
+    for _, fn in ipairs(listeners) do
+        local ok, err = pcall(fn, r, g, b)
+        if not ok and NS.Error then NS.Error("kit accent", err) end
+    end
+end
+
+-- the account's choice, applied (nil = Ice). Called when the choice changes and once, lazily, before the first
+-- widget is drawn (the account is not loaded when this file is)
+local applied = false
+function Kit.ApplyAccent()
+    if not NS.acct then return end
+    applied = true
+    Kit.SetAccent(Kit.AccentRGB(NS.acct.uiAccent))
+end
+
 function Kit.Tex(parent, layer, color, sub)
+    if not applied then Kit.ApplyAccent() end
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, sub)
     t:SetTexture(WHITE)
     t:SetVertexColor(unpack(color))
+    local role = ROLE[color]
+    if role then accentTex[t] = role end
     return t
 end
 
@@ -47,10 +131,18 @@ function Kit.SetFont(fs, size, flags)
     if not fs:GetFont() then fs:SetFont(STANDARD_TEXT_FONT, size or 12, flags or "") end
 end
 
-function Kit.Text(parent, text, size, color, justify)
+-- (T-673) no window text under 11: a smaller size asked for is drawn at 11, unless `small` (a label in a
+-- box that has no room: Unlock's mover tags)
+Kit.MIN_TEXT = 11
+function Kit.Text(parent, text, size, color, justify, small)
     local fs = parent:CreateFontString(nil, "OVERLAY")
-    Kit.SetFont(fs, size or 12)
-    fs:SetTextColor(unpack(color or C.text))
+    size = size or 12
+    if size < Kit.MIN_TEXT and not small then size = Kit.MIN_TEXT end
+    Kit.SetFont(fs, size)
+    color = color or C.text
+    fs:SetTextColor(unpack(color))
+    local role = ROLE[color]
+    if role then accentText[fs] = role end
     fs:SetJustifyH(justify or "LEFT")
     fs:SetWordWrap(false)
     if text then fs:SetText(text) end
@@ -93,6 +185,20 @@ function Kit.Outline(frame, color)
     return function(c) for i = 1, 4 do t[i]:SetVertexColor(unpack(c)) end end
 end
 
+-- (T-673) The hover of a button or a row: a lighter flat plate with a thin black edge, drawn in the frame's
+-- HIGHLIGHT layer (the game shows it while the mouse is over it). Inside the widget's own border.
+function Kit.HoverPlate(frame, color)
+    local plate = Kit.Tex(frame, "HIGHLIGHT", color or C.plateHi)
+    plate:SetAllPoints()
+    local e = {}
+    for i = 1, 4 do e[i] = Kit.Tex(frame, "HIGHLIGHT", C.edge, 1) end
+    e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT"); Kit.Hair(e[1])
+    e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT"); Kit.Hair(e[2])
+    e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT"); Kit.Hair(e[3], true)
+    e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT"); Kit.Hair(e[4], true)
+    return plate
+end
+
 -- Every widget is a frame with :Refresh() (show the current value) and
 -- :Enable(on); the form calls both.
 function Kit.Dim(frame, on)
@@ -102,17 +208,18 @@ end
 
 -- style: "accent" (the accent colour, for the main action), "danger" (the
 -- same in red, for an action that deletes or replaces something) or nil (plain)
+-- (T-673) flat: a plate and a black edge; the hover is a lighter plate, the edge stays black
 function Kit.Button(parent, text, w, h, onClick, style)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(w or 110, h or 24)
     local accent, danger = style == "accent", style == "danger"
-    local bg, bgHi = { 1, 1, 1, 0.05 }, { 1, 1, 1, 0.10 }
-    local edge, edgeHi = C.edge, C.accent
-    local txt, txtHi = { 1, 1, 1, 0.78 }, { 1, 1, 1, 1 }
+    local bg, bgHi = C.plate, C.plateHi
+    local edge, edgeHi = C.edge, C.edge
+    local txt, txtHi = C.text, { 1, 1, 1, 1 }
     if accent then
-        bg, bgHi, edge, txt = C.accentSoft, { 0.31, 0.76, 0.97, 0.28 }, C.accentMid, C.accent
+        bg, bgHi, txt, txtHi = C.accentSoft, C.accentHover, C.accent, C.accent
     elseif danger then
-        bg, bgHi, edge, edgeHi, txt = { 0.94, 0.38, 0.38, 0.15 }, { 0.94, 0.38, 0.38, 0.28 }, { 0.94, 0.38, 0.38, 0.55 }, C.danger, C.danger
+        bg, bgHi, txt, txtHi = { 0.94, 0.38, 0.38, 0.15 }, { 0.94, 0.38, 0.38, 0.28 }, C.danger, C.danger
     end
     b.bg = Kit.Tex(b, "BACKGROUND", bg)
     b.bg:SetAllPoints()
