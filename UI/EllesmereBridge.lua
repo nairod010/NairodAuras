@@ -8,8 +8,10 @@
 --   * no EllesmereUI names in our labels (our section is "NairodCDM")
 --   * nothing here runs in combat that could be protected; getters are plain reads
 -- Without EllesmereUI (or with EUI_CLIENT_BLOCKED set) NS.EUI = { present = false } and nothing else in this file runs.
--- Readers today: none. Sidebar.lua / WindowPage.lua still ask C_AddOns.IsAddOnLoaded("EllesmereUI"); a later step
--- switches them to NS.EUI.present.
+-- Readers (all at call time; NS.EUI may be { present = false } with no functions, so they test each field first):
+--   present: Sidebar.lua, WindowPage.lua, EllesmerePage.lua, KitCore.lua (Kit.FollowsEUI); accent / fontPath: KitCore.lua;
+--   cdmActive: Core/Data.lua NS.IsLiveGroup and Sources/Mirror.lua WantHidden (with NS.db.trackedBy), EllesmerePage.lua;
+--   resActive: Features/Resources.lua (with NS.db.resourcesBy) and EllesmerePage.lua (T-714).
 local ADDON, NS = ...
 
 -- (rawget on _G: no EllesmereUI names in the global lists of .luacheckrc / .luarc.json, and LuaLS doesn't flag it)
@@ -31,6 +33,17 @@ end
 function EUI.cdmActive()
     if cdm == nil then return CdmLoaded() end      -- (before PLAYER_LOGIN: ask, don't cache)
     return cdm
+end
+
+-- (T-714) its Resource Bars module: while it is loaded it draws the power and class resource bars unless the profile
+-- picks ours (NS.db.resourcesBy, read by Features/Resources.lua). Same caching as cdmActive.
+local res
+local function ResLoaded()
+    return C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("EllesmereUIResourceBars") == true
+end
+function EUI.resActive()
+    if res == nil then return ResLoaded() end
+    return res
 end
 
 -- a documented getter, called protected: an error in it goes to /ncdm debug, never into our code
@@ -73,8 +86,11 @@ end
 -- (T-712) its Cooldown Manager loading after the login (load on demand, or turned on later): the cached state flips,
 -- and the same path a trackedBy change takes runs: a rebuild (Data.lua NS.IsLiveGroup empties or fills the tracked-bar
 -- groups; the rebuild ends with NS.Mirror.ApplyHide, which reads cdmActive), then the options window redraws if open.
--- Out of combat only: in combat it waits for PLAYER_REGEN_ENABLED, once.
+-- (T-714) its Resource Bars module the same way: the resource layout runs again (R.QueueLayout, coalesced; it reads
+-- resActive), then the options window redraws if open.
+-- Out of combat only: in combat it waits for PLAYER_REGEN_ENABLED, once (pendCdm / pendRes say what is owed).
 local ev = CreateFrame("Frame")          -- (an anonymous frame, as the other core files: no global name)
+local pendCdm, pendRes = false, false
 local function CdmChanged()
     local D = NS.Display
     if D and D.Rebuild then
@@ -82,23 +98,47 @@ local function CdmChanged()
         local ok, err = pcall(D.Rebuild)
         if not ok and NS.Error then NS.Error("EllesmereUI cdm rebuild", err) end
     end
-    if NS.optionsShown then NS.Fire("refresh") end
+end
+local function ResChanged()
+    local R = NS.Resources
+    local fn = R and (R.QueueLayout or R.Layout)
+    if fn then
+        local ok, err = pcall(fn)
+        if not ok and NS.Error then NS.Error("EllesmereUI resource layout", err) end
+    end
+end
+local function RunOwed()
+    local c, r = pendCdm, pendRes
+    pendCdm, pendRes = false, false
+    if c then CdmChanged() end
+    if r then ResChanged() end
+    if (c or r) and NS.optionsShown then NS.Fire("refresh") end
 end
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("ADDON_LOADED")
 ev:SetScript("OnEvent", function(self, event, name)
     if event == "ADDON_LOADED" then
-        if name ~= "EllesmereUICooldownManager" or cdm == nil then return end   -- (before the login: PLAYER_LOGIN reads it)
-        local now = CdmLoaded()
-        if now == cdm then return end
-        cdm = now
-        if InCombatLockdown() then self:RegisterEvent("PLAYER_REGEN_ENABLED") else CdmChanged() end
+        -- (cheap: the name first; before the login PLAYER_LOGIN reads both)
+        if name == "EllesmereUICooldownManager" then
+            if cdm == nil then return end
+            local now = CdmLoaded()
+            if now == cdm then return end
+            cdm, pendCdm = now, true
+        elseif name == "EllesmereUIResourceBars" then
+            if res == nil then return end
+            local now = ResLoaded()
+            if now == res then return end
+            res, pendRes = now, true
+        else
+            return
+        end
+        if InCombatLockdown() then self:RegisterEvent("PLAYER_REGEN_ENABLED") else RunOwed() end
     elseif event == "PLAYER_REGEN_ENABLED" then
         self:UnregisterEvent("PLAYER_REGEN_ENABLED")      -- (no InCombatLockdown test here: lesson regen-disabled-lockdown)
-        CdmChanged()
+        RunOwed()
     elseif event == "PLAYER_LOGIN" then
         self:UnregisterEvent("PLAYER_LOGIN")
-        cdm = CdmLoaded()
+        cdm, res = CdmLoaded(), ResLoaded()
         -- a saved "follow EllesmereUI" choice applies now that its accent can be read
         if NS.Kit and NS.Kit.FollowsEUI and NS.Kit.FollowsEUI("accentFrom") then NS.Kit.ApplyAccent() end
     end
