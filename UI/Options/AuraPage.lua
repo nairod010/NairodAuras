@@ -71,11 +71,11 @@ local function BuildAuraPage()
             local c = Sel()
             if c and c.label ~= v then NS.Set(c, "label", v, "rebuild") end
         end)
-    end, HasSel)
+    end, HasSel, nil, { help = "The name shown for this aura instead of the spell's name. Leave it empty to use the spell's name." })
     f:Row("All specs (shared)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and NS.IsShared(c) end,
             function(v) if O.selected then NS.SetShared(O.selected, Spec(), v) end end)
-    end, HasSel)
+    end, HasSel, nil, { help = "Uses this one aura in every spec instead of a separate copy per spec, so a change here applies everywhere." })
     local function CanFollow()
         local c = Sel()
         return c ~= nil and (c.source == "cooldown" or c.source == "totem" or c.source == "player" or c.source == "target"
@@ -84,7 +84,7 @@ local function BuildAuraPage()
     f:Row("Follow the spell's current icon", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and not c.fixedIcon end,
             function(v) local c = Sel(); if c then NS.Set(c, "fixedIcon", (not v) or nil, "rebuild") end end)
-    end, CanFollow)
+    end, CanFollow, nil, { default = true })
     f:Note(function()
         if not CanFollow() then return "Item bars show the item's own icon." end
         return "When a talent, proc or pet turns the spell into another one, the bar shows the new icon. Off: always the icon picked when it was added."
@@ -108,13 +108,14 @@ local function BuildAuraPage()
                 NS.Set(c, "maxStacks", v, "rebuild")
             end
         end, 130)
-    end, SegmentsOK)
+    end, SegmentsOK, nil,
+        { help = "How many segments the bar has: one per stack the aura can reach. Set it by hand when the game doesn't report the maximum." })
     f:Row("Use the game's maximum", function(cell)
         return UI.Button(cell, "Reset", 80, 22, function()
             local c = Sel()
             if c then NS.Edit(c, function(w) w.maxStacks, w.autoMax = nil, nil end, "rebuild") end
         end)
-    end, SegmentsOK)
+    end, SegmentsOK, nil, { help = "Drops the number you set and goes back to the stack maximum the game reports for this aura." })
     f:Note(function()
         if not InResources() then return "" end
         local c = Sel()
@@ -149,7 +150,8 @@ local function BuildAuraPage()
                     UI.RefreshAll()
                 end
             end)
-    end, function() return HasSel() and not Charges() end, true)
+    end, function() return HasSel() and not Charges() end, true,
+        { help = "Where this bar gets its data: an aura on you or on your target, a cooldown, an item or a summon." })
     f:Row("Spell IDs to look for", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
@@ -161,11 +163,11 @@ local function BuildAuraPage()
                 NS.Set(c, "spellIDs", ids, "rebuild")
             end
         end)
-    end, AuraSource)
+    end, AuraSource, nil, { help = "The aura's spell IDs, separated by commas. List several when the same aura has more than one ID." })
     f:Row("Only mine", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.mineOnly end,
             function(v) local c = Sel(); if c then NS.Set(c, "mineOnly", v, "rebuild") end end)
-    end, AuraSource)
+    end, AuraSource, nil, { help = "Counts only the aura you applied yourself. Turn it off to also count the same aura from other players." })
     -- whether the game lets addons see this debuff in combat (Auras.VisibleInCombat: nil = unknown)
     f:Note(function()
         local c = Sel()
@@ -199,7 +201,8 @@ local function BuildAuraPage()
                 w.cdIDs = #extra > 0 and extra or nil
             end, changed and "rebuild" or "none")
         end)
-    end, function() local c = Sel(); return c ~= nil and not c.charges and (c.source == "cooldown" or c.source == "totem") end)
+    end, function() local c = Sel(); return c ~= nil and not c.charges and (c.source == "cooldown" or c.source == "totem") end, nil,
+        { help = "The spell whose cooldown this bar shows. Extra IDs after the first, separated by commas, are checked as well." })
     f:Row("Item ID", function(cell)
         return UI.Edit(cell, 120, function()
             local c = Sel()
@@ -227,7 +230,8 @@ local function BuildAuraPage()
                 if w.slot then w.name = NS.Items.SLOTS[w.slot] end
             end, "rebuild")
         end)
-    end, function() local c = Sel(); return c ~= nil and c.source == "item" end)
+    end, function() local c = Sel(); return c ~= nil and c.source == "item" end, nil,
+        { default = 0, help = "Follows whatever trinket is in the slot, so the bar stays right when you swap trinkets." })
     f:Row("Summon length (s, 0 = learn it)", function(cell)
         return UI.Edit(cell, 80, function()
             local c = Sel()
@@ -238,7 +242,8 @@ local function BuildAuraPage()
             local n = tonumber(v)
             NS.Set(c, "totemDur", (n and n > 0) and n or nil, "none")
         end)
-    end, function() local c = Sel(); return c ~= nil and c.source == "totem" end)
+    end, function() local c = Sel(); return c ~= nil and c.source == "totem" end, nil,
+        { help = "How long the summon lasts, in seconds. At 0 the addon learns the length from your first cast." })
     f:Section("Copy")
     f:Row("Copy this aura to", function(cell)
         return UI.MenuButton(cell, 170, "Pick a spec...", function(root)
@@ -258,7 +263,7 @@ local function BuildAuraPage()
                 for _, s in ipairs(others) do NS.CopyBarTo(c, Spec(), s.tag) end
             end)
         end)
-    end, HasSel)
+    end, HasSel, nil, { help = "Adds a copy of this aura to another spec's list. Not needed for an aura shared by all specs." })
     f:Finish()
 
     -- Load
@@ -301,7 +306,7 @@ local function BuildAuraPage()
                 end)
             end
         end)
-    end, HasSel, true)
+    end, HasSel, true, { help = "The aura loads only while you have this talent. Pick \"No condition\" to load it always." })
     f:Row("Talent spell ID", function(cell)
         return UI.Edit(cell, 120, function()
             local c = Sel()
@@ -317,7 +322,7 @@ local function BuildAuraPage()
                 end, "rebuild")
             end
         end)
-    end, HasSel)
+    end, HasSel, nil, { help = "Type a talent's spell ID when it isn't in the list, for example for a spec you aren't playing right now." })
 
     -- greyed out while a condition isn't met (Bars.lua D.GREY_IF)
     f:Section("Grey out the icon when")
@@ -412,7 +417,8 @@ local function BuildAuraPage()
     f:Row("Show while missing (greyed)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.showMissing end,
             function(v) local c = Sel(); if c then NS.Set(c, "showMissing", v or nil, "rebuild") end end)
-    end, MissingAllowed)
+    end, MissingAllowed, nil, { default = false,
+        help = "Keeps the bar on screen, greyed out, while the aura is down. Only for buffs on you and debuffs on your target." })
     -- T-261: the selected aura's group shows icons (the gold swipe's pandemic is for icons only;
     -- rows are checked on every refresh, so they follow a change of the group's display)
     local function InIconGroup()
@@ -422,7 +428,8 @@ local function BuildAuraPage()
     f:Row("Pandemic effect", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.pandemic end,
             function(v) local c = Sel(); if c then NS.Set(c, "pandemic", v, "style") end end)
-    end, AuraSource)
+    end, AuraSource, nil, { default = false,
+        help = "Plays the pandemic look during the last part of the debuff, when recasting adds the remaining time." })
     -- the same own-look picker serves a cooldown icon whose debuff swipe plays the pandemic (T-189)
     OwnLookRows(f, "pandemic", "Pandemic", function()
         local c = Sel()
@@ -457,7 +464,7 @@ local function BuildAuraPage()
                 end
             end
         end)
-    end, HasSel, true)
+    end, HasSel, true, { help = "Takes this bar's stack count from another aura, for example a buff that counts up your stacks." })
     f:Row("Stacking aura's spell IDs", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
@@ -470,7 +477,7 @@ local function BuildAuraPage()
             NS.Set(c, "stackAura", (#ids > 0) and { ids = ids, unit = c.stackAura and c.stackAura.unit or "player" } or nil,
                 before ~= table.concat(ids, ",") and "rebuild" or "none")
         end)
-    end, HasSel)
+    end, HasSel, nil, { help = "The spell IDs of that aura, separated by commas. Clearing the box removes the stacking aura." })
     f:Row("Stacking aura is on", function(cell)
         return UI.Dropdown(cell, 150, function() return { { "Me (a buff)", "player" }, { "My target", "target" } } end,
             function() local c = Sel(); return c and c.stackAura and c.stackAura.unit or "player" end,
@@ -480,14 +487,16 @@ local function BuildAuraPage()
                     NS.Set(c.stackAura, "unit", v, "rebuild")
                 end
             end)
-    end, function() local c = Sel(); return c ~= nil and c.stackAura ~= nil end)
+    end, function() local c = Sel(); return c ~= nil and c.stackAura ~= nil end, nil,
+        { default = "player", help = "Whether that aura is on you (a buff) or on your target (a debuff)." })
     f:Row("Big stack number (icons)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.bigStacks end,
             function(v) local c = Sel(); if c then NS.Set(c, "bigStacks", v or nil, "style") end end)
     end, function()
         local c = Sel()
         return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "icons"
-    end)
+    end, nil, { default = false,
+        help = "Puts the stack count large in the middle of the icon and the time small in the corner. Use it when the stacks matter most." })
 
     -- the gold buff-up swipe on a cooldown icon (cfg.buffSwipe = { ids = {...} }, nil = off)
     local function SwipeAllowed()
@@ -554,14 +563,16 @@ local function BuildAuraPage()
     f:Row("Show the debuff's time", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.showTime ~= false end,
             function(v) SetSwipeField("showTime", (not v) and false or nil) end)
-    end, function() return SwipeOn() and OnTarget() end)
+    end, function() return SwipeOn() and OnTarget() end, nil, {
+        -- (the getter reads nil while there is no gold swipe: that is the row's value then, so no reset mark on a disabled row)
+        default = function() local c = Sel(); return c ~= nil and c.buffSwipe ~= nil end })
     f:Note(function() return "The debuff's remaining time on the icon while it is up." end, 20)
     -- opt-in: bs.pandemic = true (Container/Buttons.lua plays the Pandemic tab's look); nil = off
     -- T-261: icons only: the row and its note are hidden (the saved bs.pandemic stays) for a bar group
     local _, pandCell = f:Row("Show the refresh window (pandemic)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.pandemic == true end,
             function(v) SetSwipeField("pandemic", v or nil) end)
-    end, function() return SwipeOn() and OnTarget() end)
+    end, function() return SwipeOn() and OnTarget() end, nil, { default = false })
     f:Note(function()
         if not InIconGroup() then return "" end
         return "Plays your pandemic look during the last part of the debuff, when recasting adds the remaining time. The look is the one set on the Pandemic tab; \"Own pandemic look\" under While missing changes it for this icon only."
@@ -576,7 +587,7 @@ local function BuildAuraPage()
         if Replacing() then return true end
         local d = DebuffInfo(Sel())
         return d ~= nil and d.cooldown ~= false     -- only a spell with a real cooldown
-    end)
+    end, nil, { default = false })
     f:Note(function() return "On: the icon shows only your debuff (grey while missing). Off: gold while the debuff is up, then the spell's cooldown." end, 34)
     -- replace implies grey (Bars.lua staticGrey): shown on and locked while replacing
     f:Row("Grey while the debuff is missing", function(cell)
@@ -584,7 +595,10 @@ local function BuildAuraPage()
             local c = Sel()
             return c ~= nil and c.buffSwipe ~= nil and (c.buffSwipe.grey == true or c.buffSwipe.replace == true)
         end, function(v) SetSwipeField("grey", v or nil) end)
-    end, function() return SwipeOn() and OnTarget() and not Replacing() end)
+    end, function() return SwipeOn() and OnTarget() and not Replacing() end, nil,
+        -- (default: on while the debuff replaces the cooldown, as the getter forces it; the row is disabled then)
+        { default = function() return Replacing() end,
+            help = "Keeps the icon grey whenever your debuff isn't on the target. It is always on while the debuff replaces the cooldown." })
     f:Row("Buff's spell IDs", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
@@ -598,7 +612,7 @@ local function BuildAuraPage()
                 NS.Set(c.buffSwipe, "ids", ids, "rebuild")
             end
         end)
-    end, SwipeOn)
+    end, SwipeOn, nil, { help = "The buff or debuff that triggers the swipe, as spell IDs separated by commas. Leave it empty to use the automatic ones." })
     f:Note(function()
         if not SwipeAllowed() then return "For a spell cooldown icon." end
         local c = Sel()
@@ -647,7 +661,7 @@ local function BuildAuraPage()
                 end
             end
         end)
-    end, GlowAllowed, true)
+    end, GlowAllowed, true, { help = "Makes this bar glow while another aura, picked here, is up. Pick \"None\" to turn the glow off." })
     local function GlowOn() return GlowAllowed() and Glow() ~= nil end
     f:Row("Glow aura's spell IDs", function(cell)
         return UI.Edit(cell, 160, function()
@@ -661,12 +675,12 @@ local function BuildAuraPage()
             local hint = before ~= table.concat(ids, ",") and "rebuild" or "none"
             if #ids == 0 then NS.Set(c, "glowAura", nil, hint) else SetGlow({ ids = ids }, hint) end
         end)
-    end, GlowAllowed)
+    end, GlowAllowed, nil, { help = "The spell IDs of that aura, separated by commas. Clearing the box turns the glow off." })
     f:Row("Glow aura is on", function(cell)
         return UI.Dropdown(cell, 150, function() return { { "Me (a buff)", "player" }, { "My target", "target" } } end,
             function() local g = Glow(); return g and g.unit or "player" end,
             function(v) SetGlow({ unit = v }) end)
-    end, GlowOn)
+    end, GlowOn, nil, { default = "player", help = "Whether that aura is on you (a buff) or on your target (a debuff)." })
     -- glowAura.swapOnly: only while the game shows another spell in this one's place
     -- (cooldown auras only). SetGlow merges fields, so a new trigger, other spell IDs
     -- or "It is on" keep it; "None" / empty IDs drop the whole glowAura with it.
@@ -681,7 +695,7 @@ local function BuildAuraPage()
                 if not (c and c.glowAura) then return end
                 NS.Set(c.glowAura, "swapOnly", v and true or nil, "rebuild")
             end)
-    end, SwapGlowOn)
+    end, SwapGlowOn, nil, { default = false })
     f:Note(function()
         local c = Sel()
         if c and c.source ~= "cooldown" then
@@ -698,7 +712,7 @@ local function BuildAuraPage()
             O.groupTab = "procs"
             O.ShowPage("group")
         end)
-    end)
+    end, nil, nil, { help = "The glow's colour and style are set once for the whole group, on its Procs tab. This opens that tab." })
     f:Note(function()
         return "A buff or debuff drawn by Blizzard's container can glow once \"Show while missing\" gives it a fixed place."
     end, 26)
@@ -710,7 +724,7 @@ local function BuildAuraPage()
     f:Row("Use an own bar color", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.customColor end,
             function(v) local c = Sel(); if c then NS.Set(c, "customColor", v, "style") end end)
-    end, HasSel)
+    end, HasSel, nil, { default = false, help = "Colours this aura's bar differently from the rest of the group. Off uses the group's colour." })
     f:Row("Bar color", function(cell)
         return UI.Swatch(cell, function() local c = Sel(); return c and c.color or { 1, 1, 1, 1 } end,
             function(v) local c = Sel(); if c then NS.Set(c, "color", v, "style") end end, false)
