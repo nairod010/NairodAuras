@@ -723,20 +723,27 @@ function U.SyncWidths()
     end
     syncing = true
     local changed = false
+    -- (T-677) SyncOne can run a bar's relayout / setWidth (R.Layout, CB.Layout): an error there must not leave
+    -- `syncing` set, or width sync would stop for the session. Each step is pcalled; errors go to NS.Error.
+    local function Step(fn, ...)
+        local ok, r = pcall(fn, ...)
+        if not ok then NS.Error("sync", r); return false end
+        return r
+    end
     -- a group may match a group that matches a frame: settle in a few passes
     for _ = 1, 3 do
         local any = false
         for _, gid in ipairs(NS.GroupIDs()) do
-            Watch(gid)
-            if SyncOne(gid) then any = true end
+            Step(Watch, gid)
+            if Step(SyncOne, gid) then any = true end
         end
         for id in pairs(U.extra) do
-            Watch(id)
-            if SyncOne(id) then any = true end
+            Step(Watch, id)
+            if Step(SyncOne, id) then any = true end
         end
         if not any then break end
         changed = true
-        NS.Display.StyleAll()
+        Step(NS.Display.StyleAll)
     end
     syncing = false
     if changed and U.active then U.Refresh() end
@@ -824,8 +831,12 @@ function U.SizeInfo(gid)
         local t, rk = ExtraSizeTable(gid)
         if not (t and type(t.width) == "number" and type(t.height) == "number") then return nil end
         local r = SIZE_RANGE[rk]
+        -- (T-677) a cast / power / class bar that follows the main icon row (widthFrom "essential", the source
+        -- U.WidthFor / SyncFollow read) has its width set by that row: the box and the drag would edit a saved
+        -- width with no visible effect
+        local follows = rec.widthFrom ~= nil and rec.widthFrom() == "essential" and U.live[gid] ~= nil
         return { kind = "extra", t = t, w = t.width, h = t.height, wMin = r[1], wMax = r[2], hMin = r[3], hMax = r[4],
-            wLocked = U.Matching(gid) }
+            wLocked = U.Matching(gid) or follows, wFollows = follows }
     end
     local g = NS.Group(gid)
     local s = g and g.style
