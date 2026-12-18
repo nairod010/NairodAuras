@@ -321,6 +321,9 @@ NS.DEFAULTS = {
     -- T-690 / T-713: who draws the tracked-bar groups while EllesmereUI's CDM is loaded: "eui" (default) = it does,
     -- "ncdm" = we do (the opt-in). Without that module we always draw them (Data.lua IsLiveGroup, Mirror.lua WantHidden).
     trackedBy = "eui",
+    -- T-714: the power and class resource bars the same way: "eui" = EllesmereUI's Resource Bars draw them while that
+    -- module is loaded, "ncdm" = we do. Without it we always draw them (Features/Resources.lua). New key: Merge fills it.
+    resourcesBy = "eui",
     -- (T-481) the cooldown time text follows the cooldown rate (modRate) like the action buttons; the fill and
     -- the swipe stay on real time. Merge fills the key into older profiles, so no migration.
     cdRateText = true,

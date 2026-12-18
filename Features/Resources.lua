@@ -1505,8 +1505,25 @@ end
 
 R.forceShow = false   -- options window / unlock mode: show even when the rules say hide
 
+-- (T-717) EllesmereUI's Resource Bars draw the resources while that module is loaded, unless the player chose
+-- ours (NS.db.resourcesBy "ncdm"; nil counts as "eui"). euiDraws is worked out here, at the start of R.Layout and
+-- R.ApplyShown and at R.Init (cold: the setting's "res" hint runs R.Layout), and read by Wanted / IsOn / the event
+-- handler, so nothing asks NS.EUI per event. NS.EUI is read at call time only (UI/EllesmereBridge.lua loads later).
+local euiDraws = false
+local function RefreshEuiDraws()
+    local on = false
+    local e = NS.EUI
+    if e and e.resActive and NS.db and NS.db.resourcesBy ~= "ncdm" then
+        local ok, active = pcall(e.resActive)
+        if not ok then NS.Error("resources eui check", active) end
+        on = ok and active == true
+    end
+    euiDraws = on
+end
+
 local function Wanted()
     local s = DB()
+    if euiDraws then return false end         -- (T-717) before forceShow: the preview must not show them either
     if R.forceShow then return true end
     if UnitHasVehicleUI and UnitHasVehicleUI("player") then return false end
     if s.visibility == "combat" then return InCombatLockdown() == true end
@@ -1526,6 +1543,7 @@ local ORDER = { "power", "class", "souls", "salvo", "mana", "stagger", "doomwind
 -- The rules of the moment (combat, vehicle) are not part of it.
 local function IsOn(key)
     local s = DB()
+    if euiDraws then return false end         -- (T-717)
     if not (s[key] and s[key].enabled and R.SpecOn(key)) then return false end
     if key == "class" then return R.ClassPower() ~= nil end
     if key == "souls" then return R.HasSouls() end
@@ -1761,6 +1779,7 @@ local shownQueued = false      -- T-389: a deferred R.ApplyShown is waiting (a f
 function R.Layout()
     if not NS.db then return end
     shownQueued = false        -- this layout shows and hides everything itself
+    RefreshEuiDraws()          -- (T-717)
     local s = DB()
     local show = Wanted()
 
@@ -1874,13 +1893,15 @@ function R.Layout()
     ShowTints("classpt", cOn and true or false)
 
     R.ApplyPositions()
-    R.UpdatePower()
-    R.UpdateClass()
-    R.UpdateMana()
-    R.UpdateStagger()
-    UpdateRes("souls")
-    UpdateRes("doomwinds")
-    R.UpdateDominion()
+    if not euiDraws then       -- (T-717) every bar is hidden then: nothing to feed
+        R.UpdatePower()
+        R.UpdateClass()
+        R.UpdateMana()
+        R.UpdateStagger()
+        UpdateRes("souls")
+        UpdateRes("doomwinds")
+        R.UpdateDominion()
+    end
     R.SyncPoll()    -- (T-426) the 30 Hz ticker follows what is shown
     if NS.Unlock.active then NS.Unlock.Refresh() end
 end
@@ -1892,6 +1913,7 @@ end
 -- (QueueShown below): InCombatLockdown() is still false inside PLAYER_REGEN_DISABLED.
 function R.ApplyShown()
     if not NS.db then return end
+    RefreshEuiDraws()          -- (T-717)
     local s = DB()
     local show = Wanted()
     local P, F = R.frames.power, R.frames.class
@@ -1903,7 +1925,8 @@ function R.ApplyShown()
     for _, key in ipairs(ORDER) do
         if key ~= "power" and key ~= "class" then
             local E = R.frames[key]
-            if E and IsOn(key) then E.anchor:SetShown(show) end
+            if E and IsOn(key) then E.anchor:SetShown(show)
+            elseif E and euiDraws then E.anchor:Hide() end     -- (T-717) R.Layout hides the bars that are off
         end
     end
     ShowTints("power", pOn)
@@ -1912,13 +1935,15 @@ function R.ApplyShown()
     ShowTints("class", cOn)
     ShowTints("classpt", cOn)
     -- a bar that was hidden has not been fed: the same updates as the end of R.Layout
-    R.UpdatePower()
-    R.UpdateClass()
-    R.UpdateMana()
-    R.UpdateStagger()
-    UpdateRes("souls")
-    UpdateRes("doomwinds")
-    R.UpdateDominion()
+    if not euiDraws then       -- (T-717)
+        R.UpdatePower()
+        R.UpdateClass()
+        R.UpdateMana()
+        R.UpdateStagger()
+        UpdateRes("souls")
+        UpdateRes("doomwinds")
+        R.UpdateDominion()
+    end
     R.SyncPoll()    -- (T-426)
 end
 
@@ -1983,6 +2008,11 @@ local tokenPt, tokenOfPt = nil, nil     -- the class pt the cached token belongs
 
 -- (T-426) the handler is R.OnEvent, looked up at each event, so /ncdm perf can time it (Debug/Probe.lua)
 function R.OnEvent(_, event, unit, powerToken)
+    -- (T-717) EllesmereUI draws the resources: every bar is hidden, so no event feeds them. The few events
+    -- that can change who draws (login, scale) still queue a layout, which asks again and hides or shows.
+    if euiDraws and event ~= "PLAYER_ENTERING_WORLD" and event ~= "UI_SCALE_CHANGED" and event ~= "DISPLAY_SIZE_CHANGED" then
+        return
+    end
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
         -- T-404: the class points are whole numbers that change only with this event, so they
         -- are fed here and no longer every frame; any other power asks the poll for a fill now
@@ -2106,6 +2136,7 @@ function R.Init()
     -- new buff-colour slots start empty: fed once the container has configured them (T-203)
     if NS.Containers then
         NS.Containers.onTintsApplied = function()
+            if euiDraws then return end       -- (T-717)
             R.UpdatePower()
             R.UpdateMana()
             R.UpdateClass()
