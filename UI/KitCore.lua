@@ -117,9 +117,25 @@ end
 -- the account's choice, applied (nil = Ice). Called when the choice changes and once, lazily, before the first
 -- widget is drawn (the account is not loaded when this file is)
 local applied = false
+
+-- (T-707) "Follow EllesmereUI": true while the account chose it for `key` (optUI.accentFrom / fontFrom = "eui") and
+-- EllesmereUI is loaded. Read at each use; nothing is cached. Every EllesmereUI call is in EllesmereBridge.lua (NS.EUI).
+local function Follows(key)
+    local ui = NS.acct and NS.acct.optUI
+    return type(ui) == "table" and ui[key] == "eui" and NS.EUI ~= nil and NS.EUI.present == true
+end
+function Kit.FollowsEUI(key) return Follows(key) end
+
 function Kit.ApplyAccent()
     if not NS.acct then return end
     applied = true
+    if Follows("accentFrom") then
+        local r, g, b = NS.EUI.accent()
+        if type(r) == "number" and type(g) == "number" and type(b) == "number" then
+            Kit.SetAccent(r, g, b)
+            return
+        end
+    end
     Kit.SetAccent(Kit.AccentRGB(NS.acct.uiAccent))
 end
 
@@ -135,6 +151,13 @@ end
 
 -- the options window's font, falling back to the game's if the file won't load
 function Kit.SetFont(fs, size, flags)
+    -- (T-707) EllesmereUI's font when chosen on This window; if its file won't load, ours as before
+    if Follows("fontFrom") and NS.EUI.fontPath then
+        local eui = NS.EUI.fontPath()
+        if eui then
+            if fs:SetFont(eui, size or 12, flags or "") then return end      -- (false: the file would not load)
+        end
+    end
     local path = NS.Media and NS.Media.UIFont() or STANDARD_TEXT_FONT
     fs:SetFont(path, size or 12, flags or "")
     if not fs:GetFont() then fs:SetFont(STANDARD_TEXT_FONT, size or 12, flags or "") end
