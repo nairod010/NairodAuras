@@ -66,6 +66,130 @@ local function IconButton(parent, tip, draw, onClick)
     return b
 end
 
+-- (T-737) the jump strip: one line under the header with the open page's (and open tab's) section titles as small links, for the
+-- long pages. A link is UI.Reveal(entry): it unfolds a folded section, scrolls to it and flashes it, as a search hit does. Shown
+-- only with 4 sections or more; when they do not fit on the line the rest go behind a "More..." link that opens a small menu.
+-- The body starts STRIP_H lower while the strip shows: its anchor is moved when the strip shows or hides (a change of state,
+-- never per frame). The links are a pool of buttons made when first needed; the line is rebuilt only when what it lists changed.
+-- Returns the refresh function (the window calls it at the end of UI.onRefresh, after the pages and tabs have been shown).
+local STRIP_H, STRIP_MIN, STRIP_GAP = 24, 4, 20
+local function JumpStrip(head, body)
+    local win = body:GetParent()
+    local strip = CreateFrame("Frame", nil, head)
+    strip:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -2)
+    strip:SetPoint("TOPRIGHT", head, "BOTTOMRIGHT", 0, -2)
+    strip:SetHeight(STRIP_H)
+    strip:Hide()
+    local avail = WIN_W - SIDE_W - 48
+    local pool, more, shown, sig = {}, nil, false, nil
+    local overflow = {}                                         -- the entries behind "More...", as of the last rebuild
+
+    local function NewLink()
+        local b = CreateFrame("Button", nil, strip)
+        b:SetHeight(20)
+        b.fs = UI.Text(b, "", 12, C.dim)
+        b.fs:SetPoint("LEFT")
+        b.dot = UI.Tex(b, "ARTWORK", C.faint)                   -- the faint dot before it (not on the first)
+        b.dot:SetSize(2, 2)
+        b.dot:SetPoint("RIGHT", b, "LEFT", -STRIP_GAP / 2 + 1, 0)
+        b:SetScript("OnEnter", function(self) self.fs:SetTextColor(unpack(C.accent)) end)
+        b:SetScript("OnLeave", function(self) self.fs:SetTextColor(unpack(C.dim)) end)
+        b:SetScript("OnClick", function(self) if self.entry then UI.Reveal(self.entry) end end)
+        return b
+    end
+    local function Link(i)
+        if not pool[i] then pool[i] = NewLink() end
+        return pool[i]
+    end
+    local function Label(b, text, entry)
+        b.entry = entry
+        b.fs:SetText(text)
+        b.fs:SetTextColor(unpack(C.dim))
+        b:SetWidth(math.max(8, b.fs:GetStringWidth() + 1))
+    end
+    local function MoreLink()
+        if more then return more end
+        more = NewLink()
+        more:SetScript("OnClick", function(self)
+            UI.Menu(self, function(root)
+                for _, e in ipairs(overflow) do
+                    root:CreateButton(e.label, function() UI.Reveal(e) end)
+                end
+            end)
+        end)
+        return more
+    end
+
+    local function SetShown(on)
+        if on == shown then return end
+        shown = on
+        strip:SetShown(on)
+        -- the body's top edge moves with it (its other corner is the window's)
+        body:ClearAllPoints()
+        body:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -2 - (on and STRIP_H or 0))
+        body:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", 0, 0)
+    end
+
+    return function()
+        -- the open page's sections that are on screen now (a hidden tab, a hidden sub-form or an unbuilt page lists none)
+        local list, seen = {}, {}
+        local set = S.tabSets[O.page]
+        local tab = set and O[set.stateKey] or nil
+        for _, e in ipairs(UI.sections) do
+            if e.page == O.page and (e.tab == nil or tab == nil or e.tab == tab) and not seen[e.label]
+                and e.cell and e.cell:IsVisible() then
+                seen[e.label] = true
+                list[#list + 1] = e
+            end
+        end
+        if #list < STRIP_MIN then
+            sig = nil
+            SetShown(false)
+            return
+        end
+        local key = { O.page, tab }
+        for _, e in ipairs(list) do key[#key + 1] = e.label end
+        local s = table.concat(key, "\1")
+        SetShown(true)
+        if s == sig then return end
+        sig = s
+        -- measure every label, then put as many as fit on the line, "More..." behind the rest
+        local widths, total = {}, 0
+        for i, e in ipairs(list) do
+            local b = Link(i)
+            Label(b, e.label, e)
+            widths[i] = b:GetWidth()
+            total = total + widths[i] + (i > 1 and STRIP_GAP or 0)
+        end
+        local mb = MoreLink()
+        Label(mb, "More...", nil)
+        local room = total <= avail and avail or (avail - mb:GetWidth() - STRIP_GAP)
+        local x, fit = 0, 0
+        for i = 1, #list do
+            local need = widths[i] + (i > 1 and STRIP_GAP or 0)
+            if x + need > room then break end
+            local b = pool[i]
+            b:ClearAllPoints()
+            b:SetPoint("LEFT", strip, "LEFT", 24 + x + (i > 1 and STRIP_GAP or 0), 0)
+            b.dot:SetShown(i > 1)
+            b:Show()
+            x = x + need
+            fit = i
+        end
+        for i = fit + 1, #pool do pool[i]:Hide() end
+        overflow = {}
+        for i = fit + 1, #list do overflow[#overflow + 1] = list[i] end
+        if #overflow > 0 then
+            mb:ClearAllPoints()
+            mb:SetPoint("LEFT", strip, "LEFT", 24 + x + (fit > 0 and STRIP_GAP or 0), 0)
+            mb.dot:SetShown(fit > 0)
+            mb:Show()
+        else
+            mb:Hide()
+        end
+    end
+end
+
 local function Build()
     local win = CreateFrame("Frame", "NairodCDMOptions", UIParent)
     S.win = win
@@ -233,6 +357,7 @@ local function Build()
     S.body = body
     body:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -2)
     body:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", 0, 0)
+    S.RefreshJump = JumpStrip(head, body)       -- (T-737) the section links under the header; UI.onRefresh calls it
 
     -- (T-733) the resize grip in the bottom-right corner. The rule: the window's top-left corner stays where it was, and the scale
     -- is the one that brings its bottom-right corner nearest to the cursor along the window's diagonal (the cursor, minus where
@@ -403,6 +528,7 @@ local function Build()
         specDD:Refresh()
         status:SetText(NS.IsCurrentSpec(Spec()) and "" or ("|cffffd100Editing " .. NS.SpecName(Spec()) .. "|r: changes show when you play it."))
         RefreshTree()
+        S.RefreshJump()
     end
 
     -- the import / export button of older versions opens the Profiles page
