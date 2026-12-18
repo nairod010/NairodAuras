@@ -318,6 +318,8 @@ NS.DEFAULTS = {
     roomSpecs = {},
     locked = true,
     hideBlizzard = true,
+    -- T-690: "ncdm" = we draw the tracked-bar groups (as ever); "eui" = EllesmereUI's CDM does, only while it is loaded (Data.lua)
+    trackedBy = "ncdm",
     -- (T-481) the cooldown time text follows the cooldown rate (modRate) like the action buttons; the fill and
     -- the swipe stay on real time. Merge fills the key into older profiles, so no migration.
     cdRateText = true,
@@ -619,7 +621,9 @@ local ACCOUNT_KEYS = { optScale = true, minimap = true, uiFont = true, uiAccent 
     -- ({ [name] = { s, users, v[, staged] } }); packed strings set aside by the conflict rule ({ [name] = { s, at } })
     packVersion = true, packedProfiles = true, packedKept = true,
     -- T-550: one plain line, what the last logout's spec sweep did (shown by /ncdm perf mem; nothing decides on it)
-    packLastLogout = true }
+    packLastLogout = true,
+    -- T-690 window prefs {fold,onlyOn,sideFolded,lastSeen,newsAuto,accentFrom,fontFrom,euiSkin,euiUnlock}: missing = default; read (optUI or {}).x
+    optUI = true }
 
 local function CharKey()
     return (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
