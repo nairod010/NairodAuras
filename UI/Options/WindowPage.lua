@@ -99,13 +99,12 @@ local function BuildWindowPage()
     f:Row("Accent colour", AccentRow, nil, nil, { alias = "color colour theme" })
     f:Row("Window font", function(cell)
         return UI.MediaPicker(cell, 220, "font", function() return NS.acct.uiFont or NS.Media.UI_FONT_DEFAULT end,
-            function(v) NS.Set(NS.acct, "uiFont", v, "media"); O.fontChanged = true end)
-    end, nil, nil, { reload = true })
+            function(v) NS.Set(NS.acct, "uiFont", v, "media") end)
+    end, nil, nil, { reload = true })              -- (the R mark and the header's Reload pill are the one hint, T-727)
     f:Row("Window scale", Slider(SCALE_MIN, SCALE_MAX, SCALE_STEP, function() return S.win and S.win:GetScale() or NS.acct.optScale or 1 end,
         function(v) O.SetScale(v) end), nil, nil, { alias = "size zoom" })
     f:Note(function()
-        return O.fontChanged and "|cffffd100The new window font shows after a /reload.|r"
-            or "Bar fonts and textures are set per group. Add your own in the addon's Media folder (see Media\\README.txt)."
+        return "Bar fonts and textures are set per group. Add your own in the addon's Media folder (see Media\\README.txt)."
     end, 26)
 
     f:Section("Sidebar")

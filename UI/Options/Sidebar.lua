@@ -11,6 +11,8 @@
 --   sb.search                    the search box (a UI.Field), sb.results the settings result list
 -- Areas and items come from ONE list (Areas, below): { id, label, items = { { id, label, page | action, isOn, sign } } }.
 -- Saved (account): optUI = { fold = { [areaId] = true }, onlyOn = bool, lastSeen = "x.y.z" }; readers use (NS.acct.optUI or {}).x.
+--   This file writes fold and onlyOn only. lastSeen is READ here (the footer dot); NewsPage.lua is its one writer (while the page shows),
+--   and it runs before the redraw that O.ShowPage triggers, so the dot clears with the click on "What's new".
 local ADDON, NS = ...
 
 local O = NS.Options
@@ -314,12 +316,8 @@ function O.BuildSidebar(parent, width, height)
         b:SetScript("OnClick", onClick)
         return b
     end
-    local function SeeNews()
-        OptSet("lastSeen", Version())
-        Go("news")
-        sb:Refresh()
-    end
-    local news = Link("What's new", SeeNews)
+    -- (T-727) showing the page marks it seen (NewsPage.lua is the one writer of lastSeen) and ShowPage redraws the sidebar once
+    local news = Link("What's new", function() Go("news") end)
     news:SetPoint("BOTTOMLEFT", PAD + 10, 10)
     local newsDot = UI.Tex(sb, "OVERLAY", C.accent)
     newsDot:SetSize(6, 6)
@@ -365,17 +363,20 @@ function O.BuildSidebar(parent, width, height)
                 end
                 return
             end
+            -- (T-727) ONE redraw per click: the item and page are set first, then a page or group goes through O.ShowPage, which
+            -- redraws once (UI.RefreshAll runs this sidebar's refresher; sb:Select only marks). An action may or may not redraw
+            -- by itself: sb.drawn counts the redraws, and one is added only when the action made none.
             sb.itemId = d.id
+            sb.page = d.page or sb.page
+            local before = sb.drawn
             if d.gid then
                 O.SelectGroup(d.gid)
             elseif d.action then
                 d.action()
             elseif d.page then
-                if d.page == "news" then OptSet("lastSeen", Version()) end
                 Go(d.page)
             end
-            sb.page = d.page or sb.page
-            sb:Refresh()
+            if sb.drawn == before then sb:Refresh() end
         end)
         pool[used] = r
         return r
@@ -411,6 +412,7 @@ function O.BuildSidebar(parent, width, height)
     end
 
     function sb:Refresh()
+        sb.drawn = (sb.drawn or 0) + 1                 -- (T-727) redraws so far: the row click adds one only when nothing drew
         local q = (box.eb:GetText() or ""):lower()
         sb.query = q
         local onlyOn = Opt().onlyOn == true
@@ -506,7 +508,7 @@ function O.BuildSidebar(parent, width, height)
             end
             if not keep then sb.itemId = nil end
         end
-        sb:Refresh()
+        -- (T-727) no redraw here: O.ShowPage calls UI.RefreshAll right after, which redraws once through the refresher
     end
 
     -- fold or unfold every area (saved per area)
