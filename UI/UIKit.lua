@@ -27,7 +27,25 @@ UI.Text = Kit.Text
 UI.Outline = Kit.Outline
 UI.Hair = Kit.Hair                      -- (T-668) a one-screen-pixel line: UI.Hair(texture [, vertical])
 UI.HoverPlate = Kit.HoverPlate          -- (T-673) the hover of a button or row: a lighter plate with a thin black edge
-UI.Button = Kit.Button
+-- (E6, plan T-689 §5.2 D4) EllesmereUI repaints some of our widgets while the account chose it (optUI.euiSkin) and its skinning for
+-- us is on: the bridge then keeps its skin object in NS.EUI.skin (nil otherwise: every call below is a no-op and the Block look is
+-- unchanged). The documented primitive for the kind is called on a frame WE made, under pcall; nothing of theirs is touched. Our own
+-- widgets with no matching primitive (toggle pills, sliders, colour swatches, dropdown plates, icon buttons, the sidebar) stay ours.
+local function Skin(kind, frame, ...)
+    local S = NS.EUI and NS.EUI.skin
+    if S and frame and type(S[kind]) == "function" then
+        local ok, err = pcall(S[kind], frame, ...)
+        if not ok and NS.Error then NS.Error("EllesmereUI skin " .. kind, err) end
+    end
+end
+UI.Skin = Skin
+
+-- a plain button is skinned (S.Button); the accent and danger ones keep their colour: that is their meaning
+function UI.Button(parent, text, w, h, onClick, style)
+    local b = Kit.Button(parent, text, w, h, onClick, style)
+    if style == nil then Skin("Button", b, { "label" }) end
+    return b
+end
 
 -- Every widget is a frame with :Refresh() (show the current value) and
 -- :Enable(on); the form calls both.
@@ -163,6 +181,7 @@ function UI.Field(parent, w, h)
     local eb = CreateFrame("EditBox", nil, f)
     eb:SetPoint("TOPLEFT", 7, 0)
     eb:SetPoint("BOTTOMRIGHT", -7, 0)
+    Skin("EditBox", eb, { noBorder = true })        -- (E6) our field keeps its own edge (accent while focused); no second border
     UI.SetFont(eb, 12)
     eb:SetTextColor(unpack(C.text))
     eb:SetAutoFocus(false)
@@ -970,6 +989,7 @@ function UI.TextArea(parent, width, height, placeholder)
     local sf = CreateFrame("ScrollFrame", nil, area, "ScrollFrameTemplate")
     sf:SetPoint("TOPLEFT", 8, -8)
     sf:SetPoint("BOTTOMRIGHT", -26, 8)
+    Skin("ScrollBar", sf.ScrollBar)                 -- (E6) the template's own bar (nil-safe: Skin tests the frame)
     local eb = CreateFrame("EditBox", nil, sf)
     eb:SetMultiLine(true)
     eb:SetAutoFocus(false)
@@ -1071,6 +1091,7 @@ end
 
 function UI.ScrollBody(parent, width)
     local sf = CreateFrame("ScrollFrame", nil, parent, "ScrollFrameTemplate")
+    Skin("ScrollBar", sf.ScrollBar)                 -- (E6) the template's own bar
     local content = CreateFrame("Frame", nil, sf)
     content:SetSize(width, 1)
     sf:SetScrollChild(content)

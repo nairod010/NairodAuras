@@ -6,6 +6,8 @@
 --     (and E.PLUGIN_API_VERSION where the docs give the call a version)
 --   * no hooks, no writes to its tables or frames, no reads or writes of its `_` fields
 --   * no EllesmereUI names in our labels (our section is "NairodCDM"; "EllesmereUI" only as a dropdown choice)
+--   * (E6) RegisterSkin("NairodCDM"): its skin object S is kept in NS.EUI.skin only while optUI.euiSkin == true; read by
+--     UI/UIKit.lua (UI.Skin: button, edit box, scroll bar) and UI/Options/Window.lua (S.Shell). nil = our own look, untouched
 --   * (E7b) our groups and extras as movers in its Unlock Mode (MakeUnlockElement, RegisterUnlockElements, a mode listener,
 --     NotifyElementResized), registered once at PLAYER_LOGIN unless optUI.euiUnlock == false; saves go through our own setters
 --   * (E3) our slim section in its options panel: RegisterPlugin("NairodCDM") with one module and one page "Main", the main
@@ -225,6 +227,28 @@ local function RefreshPanel()
     if not ok and NS.Error then NS.Error("EllesmereUI refresh", err) end
 end
 if NS.On then NS.On("settingsChanged", RefreshPanel) end
+
+-- (E6, plan T-689 §5.2 D4) let EllesmereUI repaint our options window: SKINNING_API.md "Quick start" (lines 19-27): RegisterSkin(name,
+-- function(S) ... end), registered at load. The callback runs once per session (at PLAYER_LOGIN, or at once when registered later)
+-- and only while the player has its skinning on for us ("When your callback runs", lines 37-45). We keep S in NS.EUI.skin ONLY when optUI.euiSkin == true; UIKit.lua
+-- (UI.Skin) and Options/Window.lua then call its primitives on frames we made; nil = no-op, our Block look as is. The toggle needs a /reload,
+-- so nothing is un-skinned live. S.OnLooksChanged is not used: skinned frames follow by themselves (lines 118-135, 137-148) and our own
+-- accent follows through RegAccent above.
+local pendingSkin           -- S, kept until the account is readable (NS.acct is read lazily)
+local function ResolveSkin()
+    if not pendingSkin or not NS.acct then return end
+    local ui = NS.acct.optUI
+    if type(ui) == "table" and ui.euiSkin == true then EUI.skin = pendingSkin end
+    pendingSkin = nil
+end
+if type(E.RegisterSkin) == "function" then
+    local ok, err = pcall(E.RegisterSkin, "NairodCDM", function(S)
+        if type(S) ~= "table" then return end
+        pendingSkin = S
+        ResolveSkin()
+    end)
+    if not ok and NS.Error then NS.Error("EllesmereUI RegisterSkin", err) end
+end
 
 -- (E7b, plan T-689 §5.2 D7, decision 11) our groups and extras (resource bars, cast bar, GCD bar) as movers in its Unlock Mode,
 -- registered once at PLAYER_LOGIN (below) when optUI.euiUnlock ~= false (nil = on; read here, so a change needs a /reload).
@@ -465,6 +489,7 @@ ev:SetScript("OnEvent", function(self, event, name)
     elseif event == "PLAYER_LOGIN" then
         self:UnregisterEvent("PLAYER_LOGIN")
         cdm, res = CdmLoaded(), ResLoaded()
+        ResolveSkin()                                   -- (E6) its callback may have come before the account was readable
         -- (E7b) the groups and extras exist as data now (LoadStore, Resources.Init and Castbars.Init ran at ADDON_LOADED)
         local okM, errM = pcall(RegisterMovers)
         if not okM and NS.Error then NS.Error("EllesmereUI movers", errM) end
