@@ -3,7 +3,7 @@
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\NewsPage.lua, before UI\Options\Window.lua.
 -- Must not: call EllesmereUI (only NS.EUI from UI\EllesmereBridge.lua is read), write NairodCDMDB except through NS.Set / SetEach / Edit,
 --   run protected calls in combat, read secret values.
--- Saved: NS.db.trackedBy = "ncdm" | "eui" (default "ncdm"; the groups' source, applied by Data.lua and Mirror.lua);
+-- Saved: NS.db.trackedBy = "eui" | "ncdm" (default "eui", T-713; the groups' source, applied by Data.lua and Mirror.lua);
 --   account optUI.euiUnlock (nil counts as ON; the Unlock Mode registration comes in a later step and reads it after a /reload).
 -- Without EllesmereUI (NS.EUI.present false) the page shows one note and the sidebar hides the area.
 local _, NS = ...
@@ -31,7 +31,8 @@ local function OptSet(key, value)
     if type(ui) == "table" then NS.Set(ui, key, value, "none") end
 end
 
-local function TrackedBy() return NS.db.trackedBy == "eui" and "eui" or "ncdm" end
+-- (T-713) "ncdm" is the opt-in; nil or anything else counts as the default "eui"
+local function TrackedBy() return NS.db.trackedBy == "ncdm" and "ncdm" or "eui" end
 
 local function BuildEllesmerePage()
     local p = NewPage("eui", "EllesmereUI", "How this addon works next to EllesmereUI.")
@@ -55,10 +56,11 @@ local function BuildEllesmerePage()
 
     -- (the Form cannot hide a row: the row is always built and greyed out while its Cooldown Manager is off; the note says why)
     f:Section("Tracked bars")
-    f:Row("Tracked bars drawn by", Drop(function() return { { "EllesmereUI", "eui" }, { "NairodCDM", "ncdm" } } end,
-        TrackedBy, function(v) NS.Set(NS.db, "trackedBy", v == "eui" and "eui" or "ncdm", "rebuild") end, 170), CdmOn, nil,
-        { alias = "tracked bars cooldown manager who draws",
-          help = "Which addon draws the bars of your tracked buffs. Only the tracked-bar groups change." })
+    f:Row("Tracked bars drawn by", Drop(function() return { { "EllesmereUI (default)", "eui" }, { "NairodCDM", "ncdm" } } end,
+        TrackedBy, function(v) NS.Set(NS.db, "trackedBy", v == "ncdm" and "ncdm" or "eui", "rebuild") end, 170), CdmOn, nil,
+        { alias = "tracked bars cooldown manager who draws", default = "eui",
+          help = "While EllesmereUI's Cooldown Manager is on, it draws the bars of your tracked buffs. Pick NairodCDM to use ours"
+              .. " instead. Only the tracked-bar groups change." })
     f:Note(function()
         if not CdmOn() then return "This applies only while EllesmereUI's Cooldown Manager is on." end
         if TrackedBy() == "eui" then
