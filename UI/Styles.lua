@@ -9,7 +9,7 @@
 --
 --   style = {
 --     name,                         -- the saved name ("Clean" / "Compact" for the presets)
---     from,                         -- "clean" | "compact" | "blank" | "capture"
+--     from,                         -- "block" | "clean" | "compact" | "blank" | "capture"
 --     slots = { slot, ... },        -- see below
 --     res  = { [key] = value },     -- the keys of Looks KEYS.res  (a dot is a step: "power.height"), and the
 --                                   -- heights of the extra bars ("souls.height", "salvo.", "mana.", "stagger.",
@@ -61,7 +61,9 @@
 --                          styles existed. Default() itself still answers Clean for Apply and the UI.
 --   S.SetDefault(name)     "clean", "compact" or a saved name: that style is the default from now on.
 --                          nil, "" or "none": no default (the builds of before styles); true, or false and why
---   S.PRESETS              { clean = style, compact = style } built from Looks.lua, never saved
+--   S.PRESETS              { block, clean, compact = style } built from Looks.lua, never saved
+--                          (T-671: Block's preset also carries keys the look list does not: icon timer / darken,
+--                          res["power.widthFrom"], res["power.textColor"], cast.widthFrom ...; Apply writes them)
 --   S.Preset(id)           a copy of a preset, or nil
 --   S.Capture(tag)         a style of the spec's groups now (tag nil: the spec being played) and the
 --                          profile's resource / cast / GCD bars and looks: sizes back at k = 1
@@ -175,9 +177,14 @@ local function PresetFrom(lookId, name, tweak)
     if not look then return nil end                -- (the look was taken out of Looks.LIST: no such preset)
     local d = look.data
     local icons, bars = Copy(d.icons), Copy(d.bars)
-    if tweak then tweak(icons, bars) end
-    local row = { growH = "CENTER", growV = "DOWN", perRow = 8, timeFormat = "mmss" }
-    local up = { growH = "CENTER", growV = "UP", timeFormat = "mmss" }
+    local res, cast, gcd = Copy(d.res), Copy(d.cast), Copy(d.gcd)
+    -- (T-671) tweak may also set keys the look list does not carry: the icon / bar slots' own style keys, and the
+    -- res / cast values (flat, a dot is a step: "power.widthFrom"). They belong to the preset only: Looks.KEYS stays as it
+    -- is, so no other look resets them. S.Apply writes every key of style.res / style.cast it has.
+    if tweak then tweak(icons, bars, res, cast, gcd) end
+    local tf = icons.timeFormat or "mmss"          -- (the icon groups count the way the game does unless the preset says)
+    local row = { growH = "CENTER", growV = "DOWN", perRow = 8, timeFormat = tf }
+    local up = { growH = "CENTER", growV = "UP", timeFormat = tf }
     return {
         name = name, from = lookId,
         slots = {
@@ -186,7 +193,7 @@ local function PresetFrom(lookId, name, tweak)
             Slot("buffs", "icons", Merged(icons, up), "buffs"),
             Slot("bars", "bars", Merged(bars, { grow = "UP" })),
         },
-        res = ExtraHeights(Copy(d.res)), cast = Copy(d.cast), gcd = Copy(d.gcd),
+        res = ExtraHeights(res), cast = cast, gcd = gcd,
     }
 end
 
@@ -196,6 +203,20 @@ end
 -- nil) answers nil without building. The result is cached with rawset, so every reader gets the same table
 -- as before; PRESETS only holds what was asked for (nothing iterates it: all readers index by id).
 local PRESET_MAKE = {
+    -- (T-671) Block: the look's flat dark values, plus what only a preset sets (the extras the look list does not
+    -- carry): the icons' timer is 40 % of the icon in the short format (52, 1:50, 3m), a cooldown icon is grey and
+    -- half dark; the bar timers keep one decimal; the power and class bars and the cast bar are as wide as the main
+    -- icon row (widthFrom "essential"), and the power value is gold. The text layout stays the player's (it is global).
+    block = function()
+        return PresetFrom("block", "Block", function(icons, bars, res, cast)
+            icons.iconTimerAuto, icons.iconTimerPct, icons.timeFormat = true, 40, "short"
+            icons.iconDesaturate, icons.iconDarken = true, 50
+            bars.timeFormat = "dec1"
+            res["power.widthFrom"], res["class.widthFrom"] = "essential", "essential"
+            res["power.textColor"] = { 1, 0.82, 0.2, 1 }
+            cast.widthFrom = "essential"
+        end)
+    end,
     clean = function() return PresetFrom("clean", "Clean") end,
     -- Compact: the look's small sizes, and the gaps closed (Looks.lua Compact has 1)
     compact = function()
@@ -259,7 +280,7 @@ end
 
 function S.List()
     local out = {}
-    for _, id in ipairs({ "clean", "compact" }) do
+    for _, id in ipairs({ "block", "clean", "compact" }) do
         if S.PRESETS[id] then out[#out + 1] = { name = id, preset = true, from = id } end
     end
     local a = Store()

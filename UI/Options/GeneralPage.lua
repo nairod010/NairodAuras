@@ -33,7 +33,7 @@ local function BuildStyleSection(f)
         if e.preset then return e.name:sub(1, 1):upper() .. e.name:sub(2) .. " (built-in)" end
         return e.name
     end
-    local sel                                   -- the style picked in the "Style" row (nil: Clean)
+    local sel                                   -- the style picked in the "Style" row (nil: the first, Block)
     local function Sel()
         for _, e in ipairs(S.List()) do if e.name == sel then return e end end
         sel = nil
@@ -110,14 +110,14 @@ local function BuildStyleSection(f)
     -- buttons below act on. The old "Ready-made looks" cards are gone; this is the one place.
     local function CardKey()
         local e = Sel()
-        if not e then return "clean" end
+        if not e then return "block" end                  -- (T-671: the first card, as S.List()[1] answers)
         return e.preset and e.name or ("s:" .. e.name)
     end
     local picker
     if NS.LookPicker then
         f:NewLine()
         picker = NS.LookPicker.New(f.parent, {
-            cols = 3, rows = 2, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = "clean",
+            cols = 3, rows = 2, gap = 12, cardW = math.floor((FORM_W - 24) / 3), previewH = 110, selected = "block",
             onSelect = function(key)
                 sel = key:match("^s:(.+)$") or key
                 O.styleMsg = ""
