@@ -458,7 +458,7 @@ local function BuildAuraPage()
             end
         end)
     end, HasSel, true)
-    f:Row("Its spell IDs", function(cell)
+    f:Row("Stacking aura's spell IDs", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
             return c and c.stackAura and table.concat(c.stackAura.ids or {}, ", ") or ""
@@ -471,7 +471,7 @@ local function BuildAuraPage()
                 before ~= table.concat(ids, ",") and "rebuild" or "none")
         end)
     end, HasSel)
-    f:Row("It is on", function(cell)
+    f:Row("Stacking aura is on", function(cell)
         return UI.Dropdown(cell, 150, function() return { { "Me (a buff)", "player" }, { "My target", "target" } } end,
             function() local c = Sel(); return c and c.stackAura and c.stackAura.unit or "player" end,
             function(v)
@@ -585,7 +585,7 @@ local function BuildAuraPage()
             return c ~= nil and c.buffSwipe ~= nil and (c.buffSwipe.grey == true or c.buffSwipe.replace == true)
         end, function(v) SetSwipeField("grey", v or nil) end)
     end, function() return SwipeOn() and OnTarget() and not Replacing() end)
-    f:Row("Its spell IDs", function(cell)
+    f:Row("Buff's spell IDs", function(cell)
         return UI.Edit(cell, 160, function()
             local c = Sel()
             return c and c.buffSwipe and table.concat(c.buffSwipe.ids or {}, ", ") or ""
@@ -649,7 +649,7 @@ local function BuildAuraPage()
         end)
     end, GlowAllowed, true)
     local function GlowOn() return GlowAllowed() and Glow() ~= nil end
-    f:Row("Its spell IDs ", function(cell)
+    f:Row("Glow aura's spell IDs", function(cell)
         return UI.Edit(cell, 160, function()
             local g = Glow()
             return g and table.concat(g.ids or {}, ", ") or ""
@@ -662,7 +662,7 @@ local function BuildAuraPage()
             if #ids == 0 then NS.Set(c, "glowAura", nil, hint) else SetGlow({ ids = ids }, hint) end
         end)
     end, GlowAllowed)
-    f:Row("It is on ", function(cell)
+    f:Row("Glow aura is on", function(cell)
         return UI.Dropdown(cell, 150, function() return { { "Me (a buff)", "player" }, { "My target", "target" } } end,
             function() local g = Glow(); return g and g.unit or "player" end,
             function(v) SetGlow({ unit = v }) end)
@@ -707,11 +707,11 @@ local function BuildAuraPage()
     -- Look
     f = FormIn(H.look, "aura", "look", 6, 20, FORM_W)
     f:Section("Colour")
-    f:Row("Own bar color", function(cell)
+    f:Row("Use an own bar color", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.customColor end,
             function(v) local c = Sel(); if c then NS.Set(c, "customColor", v, "style") end end)
     end, HasSel)
-    f:Row("Color", function(cell)
+    f:Row("Bar color", function(cell)
         return UI.Swatch(cell, function() local c = Sel(); return c and c.color or { 1, 1, 1, 1 } end,
             function(v) local c = Sel(); if c then NS.Set(c, "color", v, "style") end end, false)
     end, function() local c = Sel(); return c ~= nil and c.customColor end)
