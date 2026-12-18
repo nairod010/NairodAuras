@@ -103,6 +103,7 @@ UI\Options\Sidebar.lua
 UI\Options\HomePage.lua
 UI\Options\NewsData.lua
 UI\Options\NewsPage.lua
+UI\Options\EllesmerePage.lua
 UI\Options\Window.lua
 UI\Welcome.lua
 UI\Profiles.lua
