@@ -73,11 +73,8 @@ local function BuildHomePage()
     f:Buttons({
         { "Profiles", function() O.ShowPage("profiles") end, nil, 150 },
         { "What's new", function() O.ShowPage("news") end, function() return S.pageBuilders.news ~= nil end, 150 },
-        { "Reload the UI", OutOfCombat(function()
-            -- (ReloadUI is read through _G: the lint's global list is not touched by this file)
-            local reload = rawget(_G, "ReloadUI")
-            if reload then reload() end
-        end), nil, 150 },
+        -- (the same reload call as the header's Reload pill, Window.lua)
+        { "Reload the UI", OutOfCombat(function() C_UI.Reload() end), nil, 150 },
     })
 
     -- 3. switches (each row is the setter of the page that owns the setting)
