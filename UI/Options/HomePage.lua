@@ -95,6 +95,14 @@ local function BuildHomePage()
         function(v) if NS.Launcher then NS.Launcher.SetShown(v) end end), function() return NS.Launcher ~= nil end, nil,
         { help = "The small button on the minimap that opens this window." })
 
+    -- (T-725) the update notice: the chat line stays, this only stops What's new opening by itself (optUI.newsAuto, nil = on)
+    f:Row("Show What's new after an update", Toggle(function() return (NS.acct.optUI or {}).newsAuto ~= false end,
+        function(v)
+            if type(NS.acct.optUI) ~= "table" then NS.Set(NS.acct, "optUI", {}, "none") end
+            NS.Set(NS.acct.optUI, "newsAuto", v == true, "none")
+        end), nil, nil,
+        { help = "After the addon updates, opens this window on What's new once. The chat line about the update is shown either way." })
+
     -- 4. help
     f:Section("Help")
     f:Note(function() return "Type /ncdm to open this window, /ncdm welcome for the setup guide, /ncdm unlock to move your groups." end, 20)
