@@ -22,7 +22,8 @@ local function BuildProfilesPage()
         local out = {}
         for _, name in ipairs(NS.ProfileList()) do out[#out + 1] = { name, name } end
         return out
-    end, function() return NS.ProfileName() end, function(v) NS.SetProfile(v) end, 200), nil, true)
+    end, function() return NS.ProfileName() end, function(v) NS.SetProfile(v) end, 200), nil, true,
+        { help = "The profile this character uses. Several characters can share one; picking another here switches this character only." })
     f:Note(function()
         local users = NS.ProfileUsers(NS.ProfileName())
         return ("Used by: %s"):format(#users > 0 and table.concat(users, ", ") or "-")
@@ -52,7 +53,8 @@ local function BuildProfilesPage()
             end
             if not any then root:CreateTitle("No other profiles") end
         end)
-    end)
+    end, nil, nil,
+        { help = "Replaces everything in the current profile (groups, auras and looks) with a copy of another profile. You are asked first." })
     f:Row("Delete a profile", function(cell)
         return UI.MenuButton(cell, 180, "Pick a profile...", function(root)
             local any = false
@@ -67,7 +69,7 @@ local function BuildProfilesPage()
             end
             if not any then root:CreateTitle("No other profiles (the active one can't be deleted)") end
         end)
-    end)
+    end, nil, nil, { help = "Deletes another profile for good. Characters that use it go back to Default. The profile in use can't be deleted." })
     f:Section("Copy between specs")
     f:Row("Copy all of this spec's auras to", function(cell)
         return UI.MenuButton(cell, 180, "Pick a spec...", function(root)
@@ -80,7 +82,7 @@ local function BuildProfilesPage()
                 end
             end
         end)
-    end, nil, true)
+    end, nil, true, { help = "Adds copies of this spec's auras to another spec of yours." })
     ------------------------------------------------------------------------
     -- Share: export / import, one at a time
     ------------------------------------------------------------------------
@@ -158,7 +160,7 @@ local function BuildProfilesPage()
                 { "A style (no spells: works on every class)", "style" },
             }
         end, function() return share.what end, function(v) share.what = v; exInfo = ""; exArea.eb:SetText("") end)
-    end, nil, true)
+    end, nil, true, { help = "How much goes into the export string. A spec, class or profile string only suits the same class; a style works on every class." })
     -- T-274: which style: my current setup, a saved style, or a copy of a built-in one
     ef:Row("Which style", function(cell)
         return UI.Dropdown(cell, 280, function()
@@ -173,7 +175,8 @@ local function BuildProfilesPage()
     end, function() return share.what == "style" end, true)
     ef:Row("Include the shared looks (text layout, glows)", Toggle(function() return share.what == "profile" or share.looks end,
         function(v) share.looks = v; exInfo = ""; exArea.eb:SetText("") end),
-        function() return share.what ~= "profile" and share.what ~= "style" end, true)
+        function() return share.what ~= "profile" and share.what ~= "style" end, true,
+        { help = "Adds the text layout and glow looks shared by all your groups, so the string looks the same for whoever imports it." })
     -- T-274: the General page's "Share..." sends a style here
     UI.refreshers[#UI.refreshers + 1] = function()
         local want = O.pendingShare
@@ -267,7 +270,7 @@ local function BuildProfilesPage()
         return UI.Edit(cell, 220, function() return imp.name end, function(v) imp.name = v or "" end)
     end, IsStyle, true)
     imf:Row("Use it for new groups", Toggle(function() return imp.default end, function(v) imp.default = v == true end),
-        IsStyle, true)
+        IsStyle, true, { help = "Makes the imported style the one new groups start from." })
     imf:Row("Import into", function(cell)
         return UI.Dropdown(cell, 300, function()
             local out = { { "A new profile (safest: nothing of yours changes)", "new" } }
@@ -277,7 +280,9 @@ local function BuildProfilesPage()
             out[#out + 1] = { "This profile: replace what it covers", "replace" }
             return out
         end, function() return imp.target end, function(v) imp.target = v end)
-    end, function() return Ready() and not IsStyle() end, true)
+    end, function() return Ready() and not IsStyle() end, true,
+        { help = "A new profile changes nothing of yours. \"Add\" puts the groups next to yours."
+            .. " \"Replace\" overwrites what the string covers in this profile." })
     imf:Row("New profile's name", function(cell)
         return UI.Edit(cell, 220, function() return imp.name end, function(v) imp.name = v or "" end)
     end, function() return Ready() and not IsStyle() and imp.target == "new" end, true)
@@ -287,10 +292,12 @@ local function BuildProfilesPage()
             for _, s in ipairs(NS.SpecList()) do out[#out + 1] = { s.name, s.tag } end
             return out
         end, function() return imp.tag or Spec() end, function(v) imp.tag = v end)
-    end, function() return Ready() and parsed.kind == "spec" end, true)
+    end, function() return Ready() and parsed.kind == "spec" end, true,
+        { help = "Which of your specs receives the imported groups and auras." })
     imf:Row("Also take its shared looks (text layout, glows)", Toggle(function() return imp.looks end,
         function(v) imp.looks = v end),
-        function() return Ready() and parsed.kind ~= "profile" and type(parsed.looks) == "table" end, true)
+        function() return Ready() and parsed.kind ~= "profile" and type(parsed.looks) == "table" end, true,
+        { help = "Also brings in the text layout and glow looks from the string. They are shared by all your groups." })
     imf:Note(function()
         if not parsed then return "" end
         if parsed.kind == "style" then
