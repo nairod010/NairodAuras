@@ -234,6 +234,90 @@ local function Build()
     body:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -2)
     body:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", 0, 0)
 
+    -- (T-733) the resize grip in the bottom-right corner. The rule: the window's top-left corner stays where it was, and the scale
+    -- is the one that brings its bottom-right corner nearest to the cursor along the window's diagonal (the cursor, minus where
+    -- it grabbed the grip, projected on the diagonal: s = ((x - L) * W + (T - y) * H) / (W * W + H * H), L / T = the top-left
+    -- in screen units, W / H = the window's size at scale 1). Live: win:SetScale only, no saved write; on mouse-up
+    -- O.SetScale(v) saves once, keeps the window on screen and refreshes (the "Window scale" slider follows). The OnUpdate exists
+    -- only while the left button is held. A right-click sets 100%. Nothing happens in combat (the window closes then anyway).
+    local grip = CreateFrame("Button", nil, win)
+    grip:SetSize(16, 16)
+    grip:SetPoint("BOTTOMRIGHT", -3, 3)
+    grip:SetFrameLevel(win:GetFrameLevel() + 1000)      -- above the pages, the sidebar and EllesmereUI's skin frames
+    local gripBars = {}
+    for _, d in ipairs({ { 12, -3.2 }, { 8, 0 }, { 4, 3.2 } }) do
+        local t = UI.Tex(grip, "OVERLAY", C.dim)
+        t:SetSize(d[1], 1.5)
+        t:SetRotation(math.rad(45))
+        t:SetPoint("CENTER", d[2], -d[2])
+        gripBars[#gripBars + 1] = t
+    end
+    local function GripTint(c) for _, t in ipairs(gripBars) do t:SetVertexColor(unpack(c)) end end
+    local gs                                            -- the drag: { L, T, ox, oy, cur }; nil when not dragging
+    local function Cursor()
+        local x, y = GetCursorPosition()
+        local k = UIParent:GetEffectiveScale()
+        return x / k, y / k
+    end
+    local function GripDrag()
+        if not gs or InCombatLockdown() then
+            -- (combat: the window is about to close; drop the drag and put the saved scale back)
+            grip:SetScript("OnUpdate", nil)
+            if gs then gs = nil; O.SetScale(NS.acct.optScale or 1, true) end
+            return
+        end
+        local cx, cy = Cursor()
+        local tx, ty = cx - gs.ox, cy - gs.oy
+        local s = ((tx - gs.L) * WIN_W + (gs.T - ty) * WIN_H) / (WIN_W * WIN_W + WIN_H * WIN_H)
+        s = math.max(S.SCALE_MIN, math.min(S.SCALE_MAX, math.floor(s * 20 + 0.5) / 20))
+        s = UI.FitScale(WIN_W, WIN_H, s, 0, 0, S.SCALE_STEP)            -- (never bigger than the screen holds)
+        if math.abs(s - gs.cur) > 0.001 then
+            gs.cur = s
+            win:SetScale(s)
+            if NS.Kit and NS.Kit.Resnap then NS.Kit.Resnap() end      -- (the window's lines are one screen pixel at the new scale)
+            win:ClearAllPoints()
+            win:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", gs.L / s, gs.T / s)
+        end
+    end
+    grip:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" or InCombatLockdown() then return end
+        local s0 = win:GetScale()
+        local L, T = win:GetLeft(), win:GetTop()
+        if not (L and T) then return end
+        L, T = L * s0, T * s0
+        local cx, cy = Cursor()
+        gs = { L = L, T = T, ox = cx - (L + WIN_W * s0), oy = cy - (T - WIN_H * s0), cur = s0 }
+        GripTint(C.accent)
+        grip:SetScript("OnUpdate", GripDrag)
+    end)
+    grip:SetScript("OnMouseUp", function(self, button)
+        if InCombatLockdown() then return end
+        if button == "RightButton" then
+            O.SetScale(1)
+        elseif button == "LeftButton" and gs then
+            local v = gs.cur
+            gs = nil
+            self:SetScript("OnUpdate", nil)
+            O.SetScale(v)
+        end
+        if not self:IsMouseOver() then GripTint(C.dim) end
+    end)
+    grip:SetScript("OnEnter", function(self)
+        GripTint(C.accent)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText("Drag to resize. Right-click: 100%", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    grip:SetScript("OnLeave", function(self)
+        if not gs then GripTint(C.dim) end
+        if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+    end)
+    grip:SetScript("OnHide", function(self)
+        self:SetScript("OnUpdate", nil)
+        GripTint(C.dim)
+        if gs then gs = nil; O.SetScale(NS.acct.optScale or 1, true) end      -- (closed mid-drag: back to the saved scale)
+    end)
+
     -- the tree column of the group and aura pages (T-697): spec picker, + New group / + Add aura, the "Editing" line, the tree
     local col = CreateFrame("Frame", nil, body)
     S.treeCol = col
