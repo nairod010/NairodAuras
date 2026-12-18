@@ -363,7 +363,7 @@ local function BuildNew()
     -- look (a different one was picked meanwhile), so the whole spec gets it
     local again = state.partial
     -- (T-307) the picked style: its groups, places and extras (Layouts' opts.style), then the style on the
-    -- bars below. A style that is gone since (deleted meanwhile) builds as Clean.
+    -- bars below. A style that is gone since (deleted meanwhile) builds as the default look (Block).
     local styleName = ST.Name()
     if styleName and not NS.Styles.Get(styleName) then state.look = NS.Looks.DEFAULT; styleName = ST.Name() end
     -- (the core's styled build: the lists, NS.Styles.Apply (the groups, the resource, cast and GCD bars, and

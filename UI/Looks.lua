@@ -7,7 +7,7 @@
 -- bars styled with it exactly as they are.
 --   NS.Looks.LIST            { { id, name, desc [, hidden] }, ... } every look (T-306: four are hidden)
 --   NS.Looks.SHOWN           the same without the hidden ones: what a picker lists
---   NS.Looks.DEFAULT         "clean"
+--   NS.Looks.DEFAULT         "block" (T-671: the look a new or empty profile starts on)
 --   NS.Looks.Get(id)         the look (its values), or nil
 --   NS.Looks.ForBuild(id)    opts.look for NS.Layouts.Build / Make
 --   NS.Looks.StyleFor(id, display)  a complete group style, for preview cards
@@ -32,7 +32,10 @@ if NS.LoadMark then NS.LoadMark("loaded: Dominion.lua + Castbars.lua") end    --
 local L = {}
 NS.Looks = L
 
-L.DEFAULT = "clean"
+-- (T-671) the look a NEW or empty profile starts on (the setup guide preselects it). A profile that already has
+-- groups is never touched by it: the guide starts those on "Keep my own look", S.HasDefault stays false until a
+-- default is set, and Styles.Default() still answers Clean for Apply and the pickers' fallbacks.
+L.DEFAULT = "block"
 
 ----------------------------------------------------------------------------
 -- The keys a look sets: ONE list per kind of thing, and every look must give
@@ -67,6 +70,8 @@ local SEGMENT_KEYS = { "texture", "bgTexture", "fillColor", "bgColor", "classCol
 ----------------------------------------------------------------------------
 
 L.LIST = {
+    -- (T-671) Block: flat, square and dark; the default for a new profile (L.DEFAULT)
+    { id = "block", name = "Block", desc = "Flat dark blocks with thin black lines, no gaps and a muted palette." },
     { id = "clean", name = "Clean", desc = "Smooth bars in your class colour, a thin black edge." },
     -- (T-306) the four hidden looks are kept (Get / StyleFor / Apply still know them) but nothing lists them:
     -- the pickers show styles now (Clean, Compact, saved ones)
@@ -97,7 +102,29 @@ end
 
 BuildData = function()
 local BLACK = { 0, 0, 0, 1 }
+local DARK = { 0.055, 0.055, 0.04, 0.88 }           -- (T-671) Block's background: near-black, 88 % opaque
 local DATA = {
+    -- (T-671) Block: flat fills, 1 px black lines, no gaps, one condensed bold font, a muted palette. The bars
+    -- have one fixed muted red instead of the class colour (the shots use fixed dark-mode colours; the class
+    -- colours would break the palette: tick "class colour" on a group to get them back). The cast bar is a muted
+    -- lavender blue so a cast stands apart. The icons' timer size, short time format and darkening are set by the
+    -- Block preset (UI/Styles.lua), which also takes the bar widths from the icon row and gives the power value gold.
+    block = {
+        bars = { texture = "Flat", bgTexture = "Flat", fillColor = { 0.60, 0.11, 0.12, 1 }, bgColor = DARK,
+            classColor = false, spark = false, border = true, borderSize = 1, borderColor = BLACK,
+            font = "Saira Condensed", outline = "OUTLINE", fontSize = 11, stackSize = 11,
+            width = 207, height = 17, spacing = 0, iconZoom = 9 },
+        icons = { border = true, borderSize = 1, borderColor = BLACK, font = "Saira Condensed", outline = "OUTLINE",
+            iconFontSize = 14, iconStackSize = 10, iconSize = 36, iconZoom = 9, iconSpacing = 0 },
+        res = { texture = "Flat", bgTexture = "Flat", bgColor = DARK, border = true, borderSize = 1,
+            borderColor = BLACK, font = "Saira Condensed", fontSize = 12, outline = "OUTLINE",
+            ["power.height"] = 10, ["class.height"] = 10, ["class.gap"] = 1 },
+        cast = { texture = "Flat", bgTexture = "Flat", bgColor = DARK, classColor = false,
+            color = { 0.43, 0.47, 0.82, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK,
+            font = "Saira Condensed", outline = "OUTLINE", height = 16, nameSize = 11, timerSize = 11 },
+        gcd = { texture = "Flat", bgTexture = "Flat", bgColor = DARK, classColor = false,
+            color = { 0.55, 0.58, 0.88, 1 }, spark = false, border = true, borderSize = 1, borderColor = BLACK, height = 3 },
+    },
     clean = {
         bars = { texture = "NCDM Smooth", bgTexture = "Flat", fillColor = { 0.30, 0.65, 1.00, 1 }, bgColor = { 0, 0, 0, 0.55 },
             classColor = true, spark = true, border = true, borderSize = 1, borderColor = BLACK,
