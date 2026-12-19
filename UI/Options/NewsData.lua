@@ -21,6 +21,8 @@ S.news = {
         date = "",
         new = {
             "One click: \"Add Bloodlust group\" shows an icon whenever any Bloodlust, Heroism, Time Warp, Primal Rage, Fury of the Aspects or drums buff is on you.",
+            "Kick voice: says \"Kick\" (or your own word) when your focus starts casting and your interrupt is ready. Settings on the General page.",
+            "Focus cast icon: shows what your focus is casting, with a shield when the cast can't be interrupted. Move it in unlock mode.",
         },
     },
     {
