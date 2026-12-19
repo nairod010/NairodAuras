@@ -165,6 +165,61 @@ hooksecurefunc(Bar, "RunClock", function(self) if self.withinCurve then JoinWith
 hooksecurefunc(Bar, "StopClock", function(self) if self.withinIdx then LeaveWithin(self) end end)
 
 ----------------------------------------------------------------------------
+-- The name's width and the centred block (T-765)
+-- Bar:FitName (Render/BarsBuild.lua) calls Bar:FitTextName for a text line whenever the name's text is set (bind, rebind, restyle).
+-- The name takes its text's width up to nameRoom (what the line leaves after the icon, the custom text, the time and the gaps),
+-- so nothing is cut while everything fits and only the name is shortened (ellipsis) when it does not. No OnUpdate, no polling.
+----------------------------------------------------------------------------
+-- CENTER: icon (at its side), name / time in order, the custom text between: one block, centred on the line, chained left to
+-- right. Every part has a plain width of ours (the name's fitted width, the custom text's, the time's fixed box, the icon's
+-- size); nothing here reads a live game text. A hidden part keeps an anchor (o.time must always be anchored: the cooldown
+-- widget copies its anchors) and takes no room.
+function Bar:PlaceCenter(nameW)
+    local t, f = self.tl, self.f
+    local order = {}
+    local A, B = self.name, self.time
+    if not t.nameIsA then A, B = self.time, self.name end
+    local aW, bW = nameW, t.timeW
+    local aShown, bShown = t.showName, t.showTime
+    if not t.nameIsA then aW, bW, aShown, bShown = t.timeW, nameW, t.showTime, t.showName end
+    if t.showIcon and t.left then order[#order + 1] = { self.icon, t.isz, true } end
+    order[#order + 1] = { A, aW, aShown }
+    if t.midW > 0 then order[#order + 1] = { t.mid, t.midW, true } end
+    order[#order + 1] = { B, bW, bShown }
+    if t.showIcon and not t.left then order[#order + 1] = { self.icon, t.isz, true } end
+    local total, n = 0, 0
+    for _, it in ipairs(order) do
+        if it[3] then
+            total = total + it[2] + (n > 0 and t.gap or 0)
+            n = n + 1
+        end
+    end
+    local x0 = math.max(0, NS.SnapPx((t.W - total) / 2, t.px))
+    local prev
+    for _, it in ipairs(order) do
+        local o = it[1]
+        o:ClearAllPoints()
+        if not prev then
+            o:SetPoint("LEFT", f, "LEFT", x0, 0)
+        else
+            o:SetPoint("LEFT", prev, "RIGHT", it[3] and t.gap or 0, 0)
+        end
+        if it[3] then prev = o end
+    end
+end
+
+function Bar:FitTextName()
+    local t, room = self.tl, self.nameRoom
+    if not (t and room) then return end
+    local fs = self.name
+    local w = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
+    local nameW = room
+    if not issecret(w) and type(w) == "number" and w == w and w > 0 then nameW = math.min(room, math.ceil(w) + 1) end
+    fs:SetWidth(nameW)
+    if t.align == "CENTER" then self:PlaceCenter(t.showName and nameW or 0) end
+end
+
+----------------------------------------------------------------------------
 -- Bar:StyleText
 ----------------------------------------------------------------------------
 function Bar:StyleText(s)
@@ -243,7 +298,10 @@ function Bar:StyleText(s)
         mid:SetWordWrap(false)
         mid:SetMaxLines(1)
         mid:SetText(midStr)
-        midW = math.min(math.ceil(TextWidth(mid, midStr)) + px, math.max(4 * px, math.floor(RW / 2)))
+        -- whole while it fits: at most what is left after the time, the gaps and a minimum name (T-765)
+        local timeBox = s.showTime ~= false and timeW or 0
+        local minName = s.showName ~= false and NS.SnapPx(30, px, px) or 0
+        midW = math.min(math.ceil(TextWidth(mid, midStr)) + px, math.max(4 * px, RW - timeBox - 2 * gap - minName))
     elseif mid then
         mid:SetText("")
         mid:Hide()
@@ -266,6 +324,12 @@ function Bar:StyleText(s)
         mid:SetWidth(midW)
         mid:Show()
     end
+    -- what Bar:FitTextName needs when the name's text changes (the name takes its text's width up to nameRoom, nothing is cut
+    -- while it fits; in CENTER the whole block is placed again from the name's width)
+    self.nameRoom = roomName
+    self.tl = { W = W, px = px, gap = gap, left = left, showIcon = s.showIcon and true or false,
+        isz = s.showIcon and (span - gap) or 0, timeW = timeW, midW = midW, mid = mid, nameIsA = nameIsA,
+        showName = s.showName ~= false, showTime = s.showTime ~= false, align = align }
     if align == "LEFT" then
         A:SetPoint("LEFT", f, "LEFT", xl, 0)
         if midW > 0 then
@@ -277,7 +341,6 @@ function Bar:StyleText(s)
         end
         A:SetJustifyH("LEFT")
         B:SetJustifyH("LEFT")
-        if nameIsA then self.nameRoom = roomName else self.name:SetWidth(roomName) end
     elseif align == "RIGHT" then
         B:SetPoint("RIGHT", f, "RIGHT", -xr, 0)
         if midW > 0 then
@@ -289,25 +352,13 @@ function Bar:StyleText(s)
         end
         A:SetJustifyH("RIGHT")
         B:SetJustifyH("RIGHT")
-        if nameIsA then self.name:SetWidth(roomName) else self.nameRoom = roomName end
     else
-        local cx = NS.SnapPx((xl - xr) / 2, px)
-        if midW > 0 then
-            -- the mid text sits at the middle of the room: the first ends one gap before it, the second starts one gap after it
-            mid:SetPoint("CENTER", f, "CENTER", cx, 0)
-            mid:SetJustifyH("CENTER")
-            A:SetPoint("RIGHT", mid, "LEFT", -gap, 0)
-            B:SetPoint("LEFT", mid, "RIGHT", gap, 0)
-            self.name:SetWidth(math.max(4 * px, NS.SnapPx((RW - midW - 2 * gap) / 2, px)))
-        else
-            -- the pair meets at the middle of the room: the first ends there, the second starts there
-            local gh = NS.SnapPx(gap / 2, px, px)
-            A:SetPoint("RIGHT", f, "CENTER", cx - gh, 0)
-            B:SetPoint("LEFT", f, "CENTER", cx + gh, 0)
-            self.name:SetWidth(math.max(4 * px, NS.SnapPx((RW - gap) / 2, px)))
-        end
-        A:SetJustifyH("RIGHT")
-        B:SetJustifyH("LEFT")
+        -- CENTER: icon, A, custom text, B are one block centred in the line (Bar:PlaceCenter, at the end of Bar:FitTextName).
+        -- The time keeps its fixed box so the block does not move as the digits change.
+        self.time:SetWidth(timeW)
+        self.time:SetJustifyH(nameIsA and "LEFT" or "RIGHT")
+        self.name:SetJustifyH("LEFT")
+        if midW > 0 then mid:SetJustifyH("CENTER") end
     end
 
     if cfg and cfg.label and cfg.label ~= "" then
@@ -330,6 +381,7 @@ end
 -- the rest themselves (sizes, textures, text layout, the fill, the stack count).
 function Bar:UnstyleText()
     self.textStyled = nil
+    self.tl = nil
     LeaveWithin(self)
     self.withinN, self.withinCurve = nil, nil
     self.nameRoom = nil

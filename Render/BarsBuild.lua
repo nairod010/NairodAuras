@@ -472,6 +472,7 @@ end
 -- the count anchored to its right edge starts where the text ends. The name is always a plain string of ours
 -- (the aura's label or name, never a game value), so its width is a plain number; guarded all the same.
 function Bar:FitName()
+    if self.textStyled and self.tl then return self:FitTextName() end   -- (T-765) a text line: Render/BarsText.lua
     local room = self.nameRoom
     if not room then return end
     local fs = self.name
