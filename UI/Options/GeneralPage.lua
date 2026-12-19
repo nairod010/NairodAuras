@@ -287,6 +287,36 @@ local function BuildGeneralPage()
         if id then return "Interrupt found: " .. tostring(name or id) end
         return "No interrupt known for this character (the voice stays quiet)."
     end, 20)
+    -- (T-805) the Doom counter (Render/DebuffCountFrame.lua, engine Features/DebuffCount.lua): NS.db.debuffCount
+    local DF = NS.DoomFrame
+    local function DoomSet(k, v)
+        if not NS.db then return end
+        if type(NS.db.debuffCount) ~= "table" then NS.Set(NS.db, "debuffCount", {}, "none") end
+        NS.Set(NS.db.debuffCount, k, v, "none")
+        if k == "enabled" and NS.DebuffCount and NS.DebuffCount.Refresh then NS.DebuffCount.Refresh() end
+        if DF then DF.Sync() end
+    end
+    local function DoomSize(label, key, help)
+        local sz = DF and DF.SIZES[key] or { 36, 8, 96 }
+        f:Row(label, Slider(sz[2], sz[3], 1, function() return DF and DF.Size(key) or sz[1] end,
+            function(v) DoomSet(key, v) end), function() return DF ~= nil end, nil, { default = sz[1], help = help })
+    end
+    f:Section("Enemy debuff counter")
+    f:Row("Show the Doom counter (Demonology)", Toggle(
+        function() return not (NS.db and type(NS.db.debuffCount) == "table" and NS.db.debuffCount.enabled == false) end,
+        function(v) DoomSet("enabled", v == true) end), function() return DF ~= nil end, nil,
+        { default = true, help = "The Doom icon with the number of enemies in combat above it, and one mark for each enemy that has your Doom. Move it in unlock mode (/ncdm unlock)." })
+    DoomSize("Doom icon size", "iconSize")
+    DoomSize("Number size", "numberSize")
+    DoomSize("Mark size", "markSize")
+    f:Note(function()
+        if not DF or not NS.DebuffCount then return "The Doom counter is not loaded." end
+        if not DF.HasEntry() then return "Not available for this spec." end
+        return "Enemies in combat: " .. tostring(NS.DebuffCount.Count() or 0)
+    end, 20)
+    f:Note(function()
+        return "The number counts enemies in combat that have a nameplate shown, so enemy nameplates must be on. The marks show one Doom for each enemy that has yours: the game draws them, the addon cannot count them in combat. Target dummies never count as in combat."
+    end, 44)
     -- (T-699) the accent colour, window font and scale moved to the "This window" page (UI/Options/WindowPage.lua)
     f:Section("Guide and minimap")
     f:Row("Welcome guide", function(cell)
