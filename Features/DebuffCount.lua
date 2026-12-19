@@ -31,7 +31,9 @@
 -- Saved data (profile; the keys have defaults below, the entries never do): NS.db.debuffCounters[NS.SpecKey()] = { entry, ... }
 -- with entry = { uid "dc<n>", spellIDs {n..}, icon, enabled, iconSize, numberSize, pos, showTotal, font, textAnchor, textX, textY }
 -- (the last four, T-842: the number's font name, its place against the icon "TOP" (default) | "BOTTOM" | "LEFT" | "RIGHT" | "CENTER",
--- and an offset of -60..60 px; all optional, see K.TEXT) (migrated from the old
+-- and an offset of -60..60 px; all optional, see K.TEXT), attach (T-853, optional) = { gid = "<tracked bar/icon group id>" (plain
+-- string, 1..24), spell = id }: show the count on that tracked bar/icon instead of an own icon (nil = own icon; no migration; the
+-- export carries it; spell need not be in spellIDs, the frame code checks the match) (migrated from the old
 -- debuffCount by Core\Data.lua, v16). NS.SpecKey is the spec TAG ("92" = Demonology), never a specID. K.List sanitises what an
 -- import carries (plain positive integer ids, sizes clamped to K.SIZES, a valid pos, a unique "dc" uid) and caches it; a missing
 -- or duplicate uid is written back out of combat in Refresh (until then the entry carries a provisional "dcx<n>" uid).
@@ -205,6 +207,15 @@ local function CleanPos(pos)
     return pos
 end
 
+-- attach (T-853): { gid = "<tracked bar/icon group id>", spell = <plain spell id> } or nil. A FRESH table is returned, never the
+-- input; spell need not be one of the entry's spellIDs (the frame code checks the match).
+local function CleanAttach(a)
+    if type(a) ~= "table" or issecret(a) then return nil end
+    local gid, spell = a.gid, CleanID(a.spell)
+    if type(gid) ~= "string" or issecret(gid) or #gid < 1 or #gid > 24 or not spell then return nil end
+    return { gid = gid, spell = spell }
+end
+
 local function ValidUID(uid, used)
     return type(uid) == "string" and not issecret(uid) and #uid <= 24 and uid:sub(1, 2) == "dc" and not used[uid]
 end
@@ -228,6 +239,7 @@ local function Sanitise(raw, used, idx)
     if raw.showTotal == true or raw.showTotal == false then e.showTotal = raw.showTotal end
     e.font, e.textAnchor, e.textX, e.textY = CleanFont(raw.font), CleanAnchor(raw.textAnchor), CleanOffset(raw.textX),
         CleanOffset(raw.textY)
+    e.attach = CleanAttach(raw.attach)
     if ValidUID(raw.uid, used) then
         e.uid = raw.uid
     else
@@ -757,15 +769,15 @@ local function LightRefresh()
 end
 
 local FIELDS = { enabled = true, iconSize = true, numberSize = true, pos = true, icon = true,
-    font = true, textAnchor = true, textX = true, textY = true }
+    font = true, textAnchor = true, textX = true, textY = true, attach = true }
 
 -- keys that change only how a frame LOOKS or where it stands: no chain, no assignment, no filter depends on them, so they skip
 -- Refresh (FixUIDs / Assign / UpdateAllAuras / recount) and only tell the frames (K.OnRefresh listeners) to re-sync. The sizes
 -- stay on the full path: the cell (and so the chain's anchors) depends on numberSize, the frames re-attach on that signal.
-local LOOKS = { font = true, textAnchor = true, textX = true, textY = true, pos = true, icon = true }
+local LOOKS = { font = true, textAnchor = true, textX = true, textY = true, pos = true, icon = true, attach = true }
 
--- key: enabled | iconSize | numberSize | pos | icon | font | textAnchor | textX | textY; a nil value resets the field to its
--- default
+-- key: enabled | iconSize | numberSize | pos | icon | font | textAnchor | textX | textY | attach; a nil value resets the field to
+-- its default. attach takes a KEYED table { gid = "<id>", spell = <id> } (not an array); a fresh copy is stored.
 function K.SetField(uid, key, value)
     if not FIELDS[key] then return false, "bad key" end
     local e = K.Entry(uid)
@@ -792,6 +804,11 @@ function K.SetField(uid, key, value)
     elseif key == "textAnchor" then
         if value ~= nil then
             v = CleanAnchor(value)
+            if not v then return false, "bad value" end
+        end
+    elseif key == "attach" then
+        if value ~= nil then
+            v = CleanAttach(value)
             if not v then return false, "bad value" end
         end
     elseif key == "textX" or key == "textY" then
