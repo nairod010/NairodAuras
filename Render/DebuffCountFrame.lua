@@ -1,18 +1,26 @@
--- DebuffCountFrame: the Doom counter on screen: the spec's icon, the number of enemies in combat above it and, to the right,
--- one game-drawn mark for each enemy that carries your Doom (T-805).
+-- DebuffCountFrame: the Doom counter on screen: the spec's icon with "Doomed / in combat" (e.g. 3/5) above it (T-805, T-826).
 -- Owner: Stylist (Bars & options UI). Load: core, after Features\DebuffCount.lua (the engine, NS.DebuffCount).
--- Must not: read an enemy's aura (the marks are drawn by the game's aura containers, the engine makes them), use a secret
---   value (the count is a plain number), call a protected function, attach or re-lay out the marks in combat, write saved
---   settings except through NS.Set.
+-- Must not: read an enemy's aura or a secret size / position, use a secret value, call a protected function, show / hide /
+--   move / resize / re-parent anything that touches the game's aura containers in combat, write saved settings except
+--   through NS.Set.
 --
--- What it shows: a spec that has an entry in NS.DEBUFF_COUNT (Demonology), the feature on (NS.db.debuffCount.enabled ~= false),
--- and either combat or a count above 0. The game's aura containers hang under this frame (container.alpha-gate), so in combat
--- the frame is never shown, hidden, moved or resized: it is set up and shown out of combat and in combat only the number text
--- and the frame's alpha (live 1 / idle 0) change. The marks are handed to the engine out of combat only
--- (NS.DebuffCount.Attach(host, { size, gap, grow })): at login, after a spec, size or settings change, and when combat ends.
--- Unlock mode: registered as "doom:counter" (U.Register, like the cast bar); while unlocked it shows with the number 3.
--- Settings: NS.db.debuffCount = { enabled, iconSize (36), numberSize (18), markSize (16), pos }. Defaults are added at file
--- load below (merged by Core at ADDON_LOADED; a new key needs no migration), read with nil guards, written with NS.Set.
+-- The number "Doomed" is never read. The engine chains one game-drawn aura container per nameplate (one is a cell long when its
+-- enemy carries your Doom, nothing otherwise) and the game lays the chain out, so the far end of the chain sits count * cell
+-- above where it starts. Here that chain (the "mark host", alpha 0: the marks are invisible) is only a ruler:
+--   * a clip window (SetClipsChildren) sits where the chain starts, one cell tall;
+--   * inside it a strip (created with DisableUntrustedLayoutScriptsTemplate, because it is anchored to a game container) hangs
+--     from the chain's far end; the digits "0".."20" are plain FontStrings one cell apart, going down from the strip's bottom,
+--     so the window shows exactly the digit for the number of Doomed enemies (see the brief, section 2d);
+--   * a plain "/N" FontString beside it shows the enemies in combat (the engine's plain count).
+-- The strip and window are NOT children of the mark host (alpha 0 would hide them); they are children of root.
+-- In combat (container.alpha-gate, lessons.stylist.container-ancestors-alpha-only): only "/N":SetText and root:SetAlpha run.
+-- Everything else (build, layout, place, attach, anchoring the strip) runs out of combat and only when something changed.
+-- If anchoring the strip to the chain's end is refused, or the chain is not ready, the frame falls back to the plain enemies-in-
+-- combat number alone (F.state says which: "strip", "fallback: ..." or "pending").
+-- Unlock mode: registered as "doom:counter"; only root is measured or moved (the strip's place is secret and never read).
+-- Settings: NS.db.debuffCount = { enabled, iconSize (36), numberSize (18), pos }. Defaults are added at file load below
+-- (merged by Core at ADDON_LOADED; a new key needs no migration), read with nil guards, written with NS.Set. An old saved
+-- markSize is simply unused.
 local _, NS = ...
 
 local F = {}
@@ -25,7 +33,6 @@ local DEFAULT_ICON = 136122          -- the Doom spell icon, for the unlock prev
 local SIZES = {                      -- key -> { default, min, max }
     iconSize = { 36, 16, 96 },
     numberSize = { 18, 8, 48 },
-    markSize = { 16, 8, 48 },
 }
 F.SIZES = SIZES
 
@@ -35,8 +42,9 @@ for k, v in pairs(SIZES) do D[k] = v[1] end
 D.pos = { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -120 }
 
 local ID = "doom:counter"
-local GAP = 2                        -- between marks
-local ICON_GAP = 6                   -- between the icon and the first mark
+local TOP_GAP = 2                    -- between the icon and the number line
+
+F.state = "pending"                  -- what the number line is built from: "strip", "pending" or "fallback: <why>"
 
 local function Cfg()
     local c = NS.db and NS.db.debuffCount
@@ -67,13 +75,21 @@ local function SpecEntry()
 end
 F.HasEntry = function() return SpecEntry() ~= nil end
 
+-- the digit cell: the number's size plus a little room; the width holds "20"
+local function Cell() return F.Size("numberSize") + 2 end
+local function DigitWidth() return math.ceil(F.Size("numberSize") * 1.4) end
+
 ----------------------------------------------------------------------------
 -- The frame
 ----------------------------------------------------------------------------
 
-local root, icon, number, markHost
+local root, icon, number, previewNum, markHost, window, strip
+local digits = {}
+local stripOK = false                -- the strip hangs from the chain's end (set out of combat only)
+local stripFailed = false            -- anchoring was refused: stay on the fallback
+local tries = 0
 local preview = false
-local attachedSize, attachedHost    -- what the engine was last given (out of combat)
+local attachedCell, attachedHost    -- what the engine was last given (out of combat)
 
 local function Build()
     if root then return end
@@ -86,26 +102,63 @@ local function Build()
     icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     root.edge = edge
     edge:SetColorTexture(0, 0, 0, 1)
+    -- the plain "/N" (or the whole number on the fallback)
     number = root:CreateFontString(nil, "OVERLAY")
+    -- the sample number the unlock preview shows in the window's place
+    previewNum = root:CreateFontString(nil, "OVERLAY")
+    -- the chain's ruler: invisible, children of root, the engine puts the game's containers under it
     markHost = CreateFrame("Frame", nil, root)
+    markHost:SetAlpha(0)
+    -- the clip window and the strip: children of root, never of the mark host
+    window = CreateFrame("Frame", nil, root)
+    window:SetClipsChildren(true)
+    strip = CreateFrame("Frame", nil, window, "DisableUntrustedLayoutScriptsTemplate")
+    for k = 0, (DC and DC.CAP) or 20 do
+        local fs = strip:CreateFontString(nil, "OVERLAY")
+        fs:SetText(tostring(k))
+        digits[k] = fs
+    end
     root:Hide()
 end
 
 local function Layout()
     if not root then return end
-    local s, n, m = F.Size("iconSize"), F.Size("numberSize"), F.Size("markSize")
-    root:SetSize(s, s + n + 4)
+    local s, n = F.Size("iconSize"), F.Size("numberSize")
+    local c, w = Cell(), DigitWidth()
+    root:SetSize(s, s + c + TOP_GAP)
     root.edge:ClearAllPoints()
     root.edge:SetPoint("BOTTOMLEFT")
     root.edge:SetSize(s, s)
     icon:SetSize(s - 2, s - 2)
+    -- the number line sits above the icon: [window w] / N, the slash at the icon's centre
+    window:ClearAllPoints()
+    window:SetPoint("BOTTOMRIGHT", root, "BOTTOM", 0, s + TOP_GAP)
+    window:SetSize(w, c)
     NS.Media.SetFont(number, nil, n, "OUTLINE")
     number:ClearAllPoints()
-    number:SetPoint("BOTTOM", root, "BOTTOM", 0, s + 2)
-    number:SetJustifyH("CENTER")
+    number:SetPoint("BOTTOMLEFT", root, "BOTTOM", 0, s + TOP_GAP)
+    number:SetHeight(c)
+    number:SetJustifyH("LEFT")
+    number:SetJustifyV("MIDDLE")
+    NS.Media.SetFont(previewNum, nil, n, "OUTLINE")
+    previewNum:ClearAllPoints()
+    previewNum:SetPoint("BOTTOMRIGHT", root, "BOTTOM", 0, s + TOP_GAP)
+    previewNum:SetSize(w, c)
+    previewNum:SetJustifyH("RIGHT")
+    previewNum:SetJustifyV("MIDDLE")
+    -- the chain starts at the window's bottom (its first container sits on this frame's BOTTOMLEFT)
     markHost:ClearAllPoints()
-    markHost:SetPoint("LEFT", root.edge, "RIGHT", ICON_GAP, 0)
-    markHost:SetSize(((DC and DC.CAP) or 20) * (m + GAP), m)
+    markHost:SetPoint("BOTTOMLEFT", window, "BOTTOMLEFT")
+    markHost:SetSize(c, c)
+    strip:SetSize(w, c)
+    for k, fs in pairs(digits) do
+        NS.Media.SetFont(fs, nil, n, "OUTLINE")
+        fs:SetSize(w, c)
+        fs:SetJustifyH("RIGHT")
+        fs:SetJustifyV("MIDDLE")
+        fs:ClearAllPoints()
+        fs:SetPoint("BOTTOMRIGHT", strip, "BOTTOMRIGHT", 0, -k * c)      -- digit k: bottom = strip bottom - k cells
+    end
 end
 
 local function Place()
@@ -116,34 +169,61 @@ local function Place()
     NS.Unlock.ApplyPos(root, pos)
 end
 
--- what the engine's Attach(host, opts) reads: the marks in a closed row to the right
-local function MakeOpts(size)
-    return { size = size, gap = GAP, grow = "RIGHT" }
-end
-
--- hand the marks to the engine: out of combat only (it refuses in combat); owed until then
+-- hand the chain to the engine: out of combat only (it refuses in combat)
 local function AttachMarks()
     if not (DC and DC.Attach) or not markHost then return end
-    if InCombatLockdown() then return end      -- (the end of combat syncs again and the size check below finds it)
-    local size = F.Size("markSize")
-    if attachedSize == size and attachedHost == markHost then return end
-    local ok, err = pcall(DC.Attach, markHost, MakeOpts(size))
+    if InCombatLockdown() then return end      -- (the end of combat syncs again and the check below finds it)
+    local cell = Cell()
+    if attachedCell == cell and attachedHost == markHost then return end
+    local ok, err = pcall(DC.Attach, markHost, { size = cell, gap = 0, grow = "UP" })
     if not ok then NS.Error("doom counter attach", tostring(err)) return end
-    attachedSize, attachedHost = size, markHost
+    attachedCell, attachedHost = cell, markHost
+    stripOK = false                             -- (the cell changed: hang the strip again)
 end
 
--- the one place that decides what the frame shows
--- Rule (container.alpha-gate): the engine puts the game's aura containers under markHost, so root and markHost are their
--- ancestors. In combat they may only get SetAlpha: no Show / Hide, no move, no resize, no re-parent. So the frame is set up
--- and shown OUT of combat (whenever the spec has an entry and the feature is on) and in combat Sync only changes the number
--- and root's alpha (1 = live, 0 = idle). `combat` is passed by the PLAYER_REGEN_DISABLED handler, where InCombatLockdown()
--- is still false.
+-- hang the strip from the chain's far end: its BOTTOM-left at the end's TOP-left, one unit down (the end's top edge is the
+-- host's bottom + count * cell + 1, so the strip's bottom = host bottom + count * cell). Out of combat only.
+local function HangStrip()
+    if stripOK or stripFailed or InCombatLockdown() then return end
+    if not (DC and DC.ChainEnd) or attachedHost ~= markHost then F.state = "pending" return end
+    local endBox = DC.ChainEnd()
+    if not endBox then F.state = "pending" return end
+    local ok, err = pcall(function()
+        strip:ClearAllPoints()
+        strip:SetPoint("BOTTOMLEFT", endBox, "TOPLEFT", 0, -1)
+    end)
+    if not ok then
+        stripFailed = true
+        F.state = "fallback: anchor refused"
+        NS.Error("doom counter strip", tostring(err))
+        strip:ClearAllPoints()
+        return
+    end
+    stripOK = true
+    F.state = "strip"
+end
+
 local sig                        -- the last size / icon / place root was set up for (out of combat)
+local lastSamples, lastSplit    -- the last preview / number-line mode applied (out of combat)
 
 local function PosSig(pos)
     return table.concat({ tostring(pos.point), tostring(pos.relTo), tostring(pos.relPoint), tostring(pos.x), tostring(pos.y) }, ":")
 end
 
+local retry
+local function Retry()
+    -- the chain may not be made yet (the engine builds it a little after login): try again out of combat a few times
+    if stripOK or stripFailed or retry or tries >= 10 then return end
+    tries = tries + 1
+    retry = true
+    C_Timer.After(1, function()
+        retry = false
+        if not InCombatLockdown() then F.Sync() end
+    end)
+end
+
+-- the one place that decides what the frame shows. In combat only number:SetText and root:SetAlpha run (`combat` is passed by the
+-- PLAYER_REGEN_DISABLED handler, where InCombatLockdown() is still false).
 function F.Sync(combat)
     if not NS.db or not DC then return end
     combat = combat or InCombatLockdown()
@@ -161,21 +241,44 @@ function F.Sync(combat)
         local c = Cfg()
         local pos = c and type(c.pos) == "table" and c.pos or D.pos
         local tex = (entry and entry.icon) or DEFAULT_ICON
-        local now = table.concat({ F.Size("iconSize"), F.Size("numberSize"), F.Size("markSize"), tostring(tex), PosSig(pos) }, "|")
+        local now = table.concat({ F.Size("iconSize"), F.Size("numberSize"), tostring(tex), PosSig(pos) }, "|")
         if now ~= sig then
             sig = now
+            lastSamples, lastSplit = nil, nil       -- (Layout puts the number at its split place again)
             Layout()
             Place()
             icon:SetTexture(tex)
         end
         if not root:IsShown() then root:Show() end
-        if entry then AttachMarks() end
+        if entry then
+            AttachMarks()
+            HangStrip()
+            Retry()
+        end
+        -- the preview shows a sample number in the window's place (the strip has no chain to hang from there)
+        local samples = preview and not live
+        local split = stripOK or samples            -- "[window] /N" or, on the fallback, the plain number centred
+        if samples ~= lastSamples or split ~= lastSplit then
+            lastSamples, lastSplit = samples, split
+            previewNum:SetShown(samples)
+            window:SetShown(not samples)
+            if samples then previewNum:SetText("3") end
+            local s = F.Size("iconSize")
+            number:ClearAllPoints()
+            if split then
+                number:SetPoint("BOTTOMLEFT", root, "BOTTOM", 0, s + TOP_GAP)
+            else
+                number:SetPoint("BOTTOM", root, "BOTTOM", 0, s + TOP_GAP)
+            end
+        end
     elseif not root or not root:IsShown() then
         return                    -- (never set up: nothing to change in combat)
     end
     local n = DC.Count()
-    if preview and not live then n = 3 end
-    number:SetText(tostring(type(n) == "number" and n or 0))
+    n = type(n) == "number" and n or 0
+    if preview and not live then n = 5 end
+    -- the plain "/N" (or the whole number alone while the strip is not in place)
+    number:SetText(stripOK and ("/" .. n) or (preview and not live and ("/" .. n)) or tostring(n))
     root:SetAlpha((live or (preview and on)) and 1 or 0)
 end
 
@@ -192,7 +295,7 @@ end
 
 if DC and DC.OnChange then DC.OnChange(function() F.Sync() end) end
 
-NS.On("profileChanged", function() attachedSize = nil; F.Sync() end)
+NS.On("profileChanged", function() attachedCell = nil; stripOK = false; stripFailed = false; tries = 0; F.Sync() end)
 NS.On("refresh", function() SetPreview(NS.Unlock and NS.Unlock.active == true) end)
 if NS.Unlock and NS.Unlock.OnExit then NS.Unlock.OnExit(function() SetPreview(false) end) end
 
@@ -202,7 +305,7 @@ for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_SPECIALIZATION_CHANGED", "
 end
 ev:SetScript("OnEvent", function(_, event) F.Sync(event == "PLAYER_REGEN_DISABLED") end)
 
--- unlock mode: dragged and saved like the cast bar. The record's place is NS.db.debuffCount.pos.
+-- unlock mode: dragged and saved like the cast bar. The record's place is NS.db.debuffCount.pos. Only root is measured.
 NS.Unlock.Register(ID, {
     name = "Doom counter",
     anchor = function()
@@ -215,7 +318,7 @@ NS.Unlock.Register(ID, {
         if c then NS.Set(c, "pos", p, "none") end
     end,
     defaultPos = function() return NS.CopyTable(D.pos) end,
-    extent = function() local s = F.Size("iconSize"); return s, s + F.Size("numberSize") + 4, "CENTER" end,
+    extent = function() local s = F.Size("iconSize"); return s, s + Cell() + TOP_GAP, "CENTER" end,
     -- (asked when unlock mode opens and refreshes: the preview follows it)
     shown = function()
         SetPreview(NS.Unlock.active == true)

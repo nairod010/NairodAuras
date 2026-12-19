@@ -384,17 +384,16 @@ local function BuildGeneralPage()
     f:Row("Show the Doom counter (Demonology)", Toggle(
         function() return not (NS.db and type(NS.db.debuffCount) == "table" and NS.db.debuffCount.enabled == false) end,
         function(v) DoomSet("enabled", v == true) end), function() return DF ~= nil end, nil,
-        { default = true, help = "The Doom icon with the number of enemies in combat above it, and one mark for each enemy that has your Doom. Move it in unlock mode (/ncdm unlock)." })
+        { default = true, help = "The Doom icon with \"Doomed / in combat\" above it, for example 3/5: 3 enemies carry your Doom out of 5 in combat with you. Move it in unlock mode (/ncdm unlock)." })
     DoomSize("Doom icon size", "iconSize")
     DoomSize("Number size", "numberSize")
-    DoomSize("Mark size", "markSize")
     f:Note(function()
         if not DF or not NS.DebuffCount then return "The Doom counter is not loaded." end
         if not DF.HasEntry() then return "Not available for this spec." end
         return "Enemies in combat: " .. tostring(NS.DebuffCount.Count() or 0)
     end, 20)
     f:Note(function()
-        return "The number counts enemies in combat that have a nameplate shown, so enemy nameplates must be on. The marks show one Doom for each enemy that has yours: the game draws them, the addon cannot count them in combat. Target dummies never count as in combat."
+        return "The right number counts enemies in combat that have a nameplate shown, so enemy nameplates must be on (up to 20). The left number is how many of them carry your Doom: the game counts them, the addon never reads it. It shows 0/5 when none do. Target dummies never count as in combat."
     end, 44)
     -- (T-699) the accent colour, window font and scale moved to the "This window" page (UI/Options/WindowPage.lua)
     f:Section("Guide and minimap")
