@@ -26,7 +26,8 @@ local function db() return NS.db end
 do
     local TEXT_STYLE = { textAlign = "LEFT", textOrder = "NAME_TIME", textReady = false,
         textNameColor = { 1, 1, 1, 1 }, textTimeColor = { 1, 0.82, 0, 1 }, textWithin = 0,
-        textCustom = "", textCustomColor = { 1, 1, 1, 1 } }
+        textCustom = "", textCustomColor = { 1, 1, 1, 1 },
+        textOverflow = "BELOW" }
     local ds = NS.DEFAULTS and NS.DEFAULTS.style
     if ds then
         for k, v in pairs(TEXT_STYLE) do
@@ -963,12 +964,16 @@ end
 -- default UIParent). Border and spacing count in pixels, so a spacing of
 -- minus the border makes neighbours share one exact line.
 -- Returns width, height, spacing, border (UI units) and the pixel size.
+-- (T-767) NS.TextTall[style] (runtime only, set by Render/BarsText.lua): a text group whose lines put the custom text on a
+-- second row is two rows high, so every caller of BarMetrics (stacking, group box, Unlock) sees the taller line.
+NS.TextTall = setmetatable({}, { __mode = "k" })
 function NS.BarMetrics(s, f)
     local px = NS.PixelSize(f or UIParent)
     local b = s.border and math.max(0, math.floor((s.borderSize or 1) + 0.5)) * px or 0
     local W = math.max(1, math.floor((s.width or 200) / px + 0.5)) * px
     local H = math.max(1, math.floor((s.height or 20) / px + 0.5)) * px
     if H < 2 * b + px then H = 2 * b + px end
+    if NS.TextTall[s] and s.display == "text" then H = H * 2 end
     local gap = math.floor((s.spacing or 0) + 0.5) * px
     return W, H, gap, b, px
 end

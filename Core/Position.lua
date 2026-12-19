@@ -994,6 +994,8 @@ local function SetElementSize(gid, which, v)
             local _, _, gap = NS.BarMetrics(info.s)
             local n = LoadedCount(gid)
             target = (v - (n - 1) * gap) / n
+            -- (T-767) a tall text group's line is two rows high (NS.BarMetrics); s.height is one row
+            if info.s.display == "text" and NS.TextTall[info.s] then target = target / 2 end
         end
     end
     if type(target) ~= "number" or target ~= target then return false end

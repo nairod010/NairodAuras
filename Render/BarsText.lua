@@ -58,7 +58,7 @@ local function TextWidth(fs, str)
     meas:SetText(str)
     w = meas:GetStringWidth()
     if type(w) ~= "number" or w ~= w then return 0 end
-    measured[key] = w
+    if w > 0 then measured[key] = w end          -- (T-767: a 0 is not kept: the next restyle measures again)
     return w
 end
 
@@ -165,6 +165,48 @@ hooksecurefunc(Bar, "RunClock", function(self) if self.withinCurve then JoinWith
 hooksecurefunc(Bar, "StopClock", function(self) if self.withinIdx then LeaveWithin(self) end end)
 
 ----------------------------------------------------------------------------
+-- The group's row count (T-767): restyle the group's lines once after NS.TextTall changed
+----------------------------------------------------------------------------
+local pendingRestyle, regenFrame = {}, nil
+local function RestyleGroup(gid, s)
+    if NS.StyleOf(gid) ~= s then return end
+    local G = D.groups[gid]
+    if G and G.anchor then
+        local W, H = NS.BarMetrics(s, G.anchor)
+        G.anchor:SetSize(W, H)
+    end
+    for _, o in ipairs(D.objs) do
+        if o.gid == gid and o.textStyled then o:Style() end
+    end
+    D.Layout()
+end
+local function QueueRestyle(gid, s)
+    if pendingRestyle[gid] then return end
+    pendingRestyle[gid] = s
+    local function Run()
+        local st = pendingRestyle[gid]
+        pendingRestyle[gid] = nil
+        if st then RestyleGroup(gid, st) end
+    end
+    if InCombatLockdown() then
+        -- no layout work in combat: after it
+        if not regenFrame then
+            regenFrame = CreateFrame("Frame")
+            regenFrame:SetScript("OnEvent", function(fr)
+                fr:UnregisterEvent("PLAYER_REGEN_ENABLED")
+                for g, st in pairs(pendingRestyle) do
+                    pendingRestyle[g] = nil
+                    RestyleGroup(g, st)
+                end
+            end)
+        end
+        regenFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    else
+        C_Timer.After(0, Run)
+    end
+end
+
+----------------------------------------------------------------------------
 -- The name's width and the centred block (T-765)
 -- Bar:FitName (Render/BarsBuild.lua) calls Bar:FitTextName for a text line whenever the name's text is set (bind, rebind, restyle).
 -- The name takes its text's width up to nameRoom (what the line leaves after the icon, the custom text, the time and the gaps),
@@ -200,11 +242,25 @@ function Bar:PlaceCenter(nameW)
         local o = it[1]
         o:ClearAllPoints()
         if not prev then
-            o:SetPoint("LEFT", f, "LEFT", x0, 0)
+            o:SetPoint("LEFT", f, "LEFT", x0, t.yo or 0)
         else
             o:SetPoint("LEFT", prev, "RIGHT", it[3] and t.gap or 0, 0)
         end
         if it[3] then prev = o end
+    end
+end
+
+-- does any loaded line of this group need a second row? Then the group is tall (NS.TextTall); a change restyles the group once.
+-- A preview bar reads the flag but never sets it.
+function Bar:UpdateTall(s, tall)
+    if self.preview or s ~= NS.StyleOf(self.gid) then return end
+    local want = false
+    for _, o in ipairs(D.objs) do
+        if o.gid == self.gid and o.textStyled and o.loaded and o.tlNeed then want = true break end
+    end
+    if want ~= tall then
+        NS.TextTall[s] = want or nil
+        QueueRestyle(self.gid, s)
     end
 end
 
@@ -214,7 +270,25 @@ function Bar:FitTextName()
     local fs = self.name
     local w = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
     local nameW = room
-    if not issecret(w) and type(w) == "number" and w == w and w > 0 then nameW = math.min(room, math.ceil(w) + 1) end
+    local plain = not issecret(w) and type(w) == "number" and w == w and w > 0
+    if plain then nameW = math.min(room, math.ceil(w) + 1) end
+    -- (T-767) below / above: the name arrived (or changed) after the layout and the one row would cut it: the custom text
+    -- goes to the second row. Once only: the restyle sees the name from the start, and its main row has the whole room.
+    -- Only when StyleText could not measure the name (t.nameNat nil: it decided from nothing) but could measure the custom text
+    -- and the name is shown. A name StyleText measured was judged there, so the two rules cannot disagree. The restyle is
+    -- deferred one frame and guarded (once per layout record), so nothing recurses.
+    if plain and t.rowMode and t.showName and t.nameNat == nil and t.midNat ~= nil and t.midW > 0 and not t.lateFit
+        and math.ceil(w) + 1 > room then
+        t.lateFit = true
+        self.tlNeed = true
+        self:UpdateTall(t.s, t.tall)
+        if t.tall then
+            C_Timer.After(0, function()
+                if self.textStyled and self.tl == t and not InCombatLockdown() then self:Style() end
+            end)
+        end
+        return
+    end
     fs:SetWidth(nameW)
     if t.align == "CENTER" then self:PlaceCenter(t.showName and nameW or 0) end
 end
@@ -226,7 +300,13 @@ function Bar:StyleText(s)
     local f = self.f
     self.textStyled = true
     self.stkWrap = false
-    local W, h, _, _, px = NS.BarMetrics(s, f)
+    local W, hAll, _, _, px = NS.BarMetrics(s, f)
+    -- (T-767) tall: some line of the group puts its custom text on a second row, so every line is two rows high (NS.TextTall,
+    -- read by NS.BarMetrics: the stacking, the group box and Unlock all follow). h is one row.
+    local tall = s.display == "text" and NS.TextTall[s] == true
+    local h = tall and hAll / 2 or hAll
+    local overflow = s.textOverflow == "SHORTEN" and "SHORTEN" or (s.textOverflow == "ABOVE" and "ABOVE" or "BELOW")
+    local yo = tall and (overflow == "ABOVE" and -h / 2 or h / 2) or 0     -- (where the main row's middle is, from the line's middle)
     -- what a line does not draw
     self:HidePips()
     self.fill:Hide()
@@ -240,7 +320,7 @@ function Bar:StyleText(s)
     self.time:SetAlpha(1)
 
     local parent = f:GetParent()
-    f:SetSize(W, h)
+    f:SetSize(W, hAll)
     if parent then f:SetFrameLevel(parent:GetFrameLevel() + 1) end
     self.fill:SetFrameLevel(f:GetFrameLevel() + 1)
     self.text:SetFrameLevel(f:GetFrameLevel() + 3)
@@ -254,7 +334,7 @@ function Bar:StyleText(s)
         local isz = NS.SnapPx(math.max(px, h - 2 * px), px, px)
         self.icon:SetSize(isz, isz)
         self.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-        self.icon:SetPoint(left and "LEFT" or "RIGHT", f, left and "LEFT" or "RIGHT", 0, 0)
+        self.icon:SetPoint(left and "LEFT" or "RIGHT", f, left and "LEFT" or "RIGHT", 0, yo)
         self.icon:Show()
         span = isz + gap
     else
@@ -281,6 +361,17 @@ function Bar:StyleText(s)
     if s.textReady == true then timeW = math.max(timeW, TextWidth(self.time, "Ready")) end
     timeW = math.ceil(timeW) + px
     local cfg = self.cfg
+    -- (T-767) the name's text is set before the layout, so its width is known here (Bind sets the same text again afterwards:
+    -- it styles first). Plain strings of ours: the label, the aura button's own name, the entry's name.
+    local nameStr = cfg and cfg.label
+    if type(nameStr) ~= "string" or nameStr == "" then nameStr = self.ownName end
+    if (type(nameStr) ~= "string" or nameStr == "") and cfg then nameStr = cfg.name end
+    local nameNat
+    if type(nameStr) == "string" and not issecret(nameStr) and nameStr ~= "" then
+        self.name:SetText(nameStr)
+        local nw = self.name.GetUnboundedStringWidth and self.name:GetUnboundedStringWidth() or self.name:GetStringWidth()
+        if not issecret(nw) and type(nw) == "number" and nw == nw and nw > 0 then nameNat = math.ceil(nw) + 1 end
+    end
     -- the custom text between name and time (T-761): the entry's own when it has one, else the group's. A plain string of ours;
     -- it is measured on its own text only (never with the name or the time), and drawn by its own FontString (self.textMid).
     local midStr = cfg and cfg.textCustom
@@ -288,6 +379,10 @@ function Bar:StyleText(s)
     if type(midStr) ~= "string" then midStr = "" end
     local mid = self.textMid
     local midW = 0
+    local extra = false                          -- (T-767) the custom text is on its own row (below / above)
+    local need = false                           -- this line does not fit on one row, and the group says "put it on a row"
+    local unknown = false
+    local midNat                                 -- (the custom text's measured width, nil when it could not be measured)
     if midStr ~= "" then
         if not mid then
             mid = self.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -297,11 +392,43 @@ function Bar:StyleText(s)
         mid:SetTextColor(Color(s.textCustomColor, DEF_NAME))
         mid:SetWordWrap(false)
         mid:SetMaxLines(1)
+        mid:SetWidth(0)
         mid:SetText(midStr)
-        -- whole while it fits: at most what is left after the time, the gaps and a minimum name (T-765)
+        -- (T-767) the custom text is a plain string of ours: measured on this very FontString, in its own font and scale (the
+        -- shared hidden one used to cache a bad first width, so the text got "..." with room to spare)
+        local w = mid.GetUnboundedStringWidth and mid:GetUnboundedStringWidth() or mid:GetStringWidth()
+        local natural
+        if not issecret(w) and type(w) == "number" and w == w and w > 0 then
+            natural = math.ceil(w) + 1
+        else
+            unknown = true
+        end
+        midNat = natural
+        -- one row: at most what is left after the time, the gaps and a minimum name
         local timeBox = s.showTime ~= false and timeW or 0
         local minName = s.showName ~= false and NS.SnapPx(30, px, px) or 0
-        midW = math.min(math.ceil(TextWidth(mid, midStr)) + px, math.max(4 * px, RW - timeBox - 2 * gap - minName))
+        local avail = math.max(4 * px, RW - timeBox - 2 * gap - minName)
+        if overflow ~= "SHORTEN" and natural and nameNat and s.showName ~= false then
+            -- below / above: the second row is used as soon as the one row would cut the name OR the custom text
+            local nameTerm = nameNat + gap
+            local timeTerm = timeW + gap            -- (the name's room always leaves the time's box: roomName below)
+            if natural + nameTerm + timeTerm <= RW then
+                midW = natural
+            else
+                midW = avail
+                need = true
+                if tall then extra = true end
+            end
+        elseif natural and natural <= avail then
+            midW = natural
+        else
+            midW = avail                         -- (shortened: the name is at its minimum, then this gets "...")
+            if natural and overflow ~= "SHORTEN" then
+                need = true
+                if tall then extra = true end
+            end
+        end
+        if extra then midW = 0 end
     elseif mid then
         mid:SetText("")
         mid:Hide()
@@ -319,8 +446,8 @@ function Bar:StyleText(s)
     self.time:SetWidth(0)
     self.nameRoom = nil                          -- (set below when the name takes only its text's width: Bar:FitName)
     local align = s.textAlign == "CENTER" and "CENTER" or (s.textAlign == "RIGHT" and "RIGHT" or "LEFT")
+    if mid then mid:ClearAllPoints() end
     if midW > 0 then
-        mid:ClearAllPoints()
         mid:SetWidth(midW)
         mid:Show()
     end
@@ -329,9 +456,10 @@ function Bar:StyleText(s)
     self.nameRoom = roomName
     self.tl = { W = W, px = px, gap = gap, left = left, showIcon = s.showIcon and true or false,
         isz = s.showIcon and (span - gap) or 0, timeW = timeW, midW = midW, mid = mid, nameIsA = nameIsA,
-        showName = s.showName ~= false, showTime = s.showTime ~= false, align = align }
+        showName = s.showName ~= false, showTime = s.showTime ~= false, align = align, yo = yo,
+        s = s, tall = tall, rowMode = overflow ~= "SHORTEN", nameNat = nameNat, midNat = midNat }
     if align == "LEFT" then
-        A:SetPoint("LEFT", f, "LEFT", xl, 0)
+        A:SetPoint("LEFT", f, "LEFT", xl, yo)
         if midW > 0 then
             mid:SetPoint("LEFT", A, "RIGHT", gap, 0)
             mid:SetJustifyH("LEFT")
@@ -342,7 +470,7 @@ function Bar:StyleText(s)
         A:SetJustifyH("LEFT")
         B:SetJustifyH("LEFT")
     elseif align == "RIGHT" then
-        B:SetPoint("RIGHT", f, "RIGHT", -xr, 0)
+        B:SetPoint("RIGHT", f, "RIGHT", -xr, yo)
         if midW > 0 then
             mid:SetPoint("RIGHT", B, "LEFT", -gap, 0)
             mid:SetJustifyH("RIGHT")
@@ -360,12 +488,37 @@ function Bar:StyleText(s)
         self.name:SetJustifyH("LEFT")
         if midW > 0 then mid:SetJustifyH("CENTER") end
     end
-
-    if cfg and cfg.label and cfg.label ~= "" then
-        self.name:SetText(cfg.label)
-    elseif self.ownName then
-        self.name:SetText(self.ownName)
+    -- (T-767) the custom text on its own row: under or over the main row, in the line's alignment, past the icon
+    if extra then
+        local y2 = -yo
+        mid:SetWidth(RW)
+        if align == "LEFT" then
+            mid:SetPoint("LEFT", f, "LEFT", xl, y2)
+            mid:SetJustifyH("LEFT")
+        elseif align == "RIGHT" then
+            mid:SetPoint("RIGHT", f, "RIGHT", -xr, y2)
+            mid:SetJustifyH("RIGHT")
+        else
+            mid:SetPoint("CENTER", f, "CENTER", NS.SnapPx((xl - xr) / 2, px), y2)
+            mid:SetJustifyH("CENTER")
+        end
+        mid:Show()
     end
+    -- (T-767) the group is two rows high while any of its lines needs a second row (NS.TextTall); a change restyles the group
+    -- once (not per frame). A preview bar reads the flag but never sets it.
+    self.tlNeed = need
+    self:UpdateTall(s, tall)
+    -- the text could not be measured yet (a font that is not ready): one more style on the next frame, never a loop
+    if unknown and not self.tlRetried then
+        self.tlRetried = true
+        local tl = self.tl
+        C_Timer.After(0.2, function()
+            if self.textStyled and self.tl == tl and not InCombatLockdown() then self:Style() end
+        end)
+    elseif not unknown then
+        self.tlRetried = nil
+    end
+
     self:FitName()
     if self.ready then
         if self.textBound then self:UnbindText() end
@@ -381,7 +534,7 @@ end
 -- the rest themselves (sizes, textures, text layout, the fill, the stack count).
 function Bar:UnstyleText()
     self.textStyled = nil
-    self.tl = nil
+    self.tl, self.tlNeed, self.tlRetried = nil, nil, nil
     LeaveWithin(self)
     self.withinN, self.withinCurve = nil, nil
     self.nameRoom = nil
