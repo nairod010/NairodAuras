@@ -23,6 +23,8 @@
 --     no room; one with a mark is size + gap long. No size is read and nothing is moved by Lua after setup.
 -- Cost: a container is a few tens of KB and a few ms to make, once. N = 20 plates covers a dungeon pull and most raid pulls;
 -- Blizzard shows up to 40 plates, tokens above K.CAP are counted but get no mark (K.skips.nocontainer).
+-- Odometer (T-825): K.ChainEnd() (the last container) and K.Cell() (size + gap) let the display hang a digit strip on the chain's
+-- far edge, which the game slides one cell per Doomed enemy (formula at K.ChainEnd). Nothing secret is read.
 -- Display API (for the Stylist): K.Count(), K.OnChange(fn), K.Attach(host, { size, gap, grow = "RIGHT"|"LEFT"|"UP"|"DOWN" })
 -- (out of combat: parents the containers to host, anchors the first one to host's matching corner, chains the rest, applies
 -- size and gap; calling it again re-applies), K.Marks() (the containers, in plate order). Centred rows are NOT done: the start
@@ -232,6 +234,21 @@ function K.Marks()
     return list
 end
 
+-- The plain length one Doomed enemy adds to the chain: the mark size + the gap (the exact step the far edge moves per mark).
+function K.Cell() return cur.size + cur.gap end
+
+-- The LAST container of the chain (#K.CAP), a plain frame reference; nil until all of them are made and Attach has run. Its far
+-- edge moves by one K.Cell() per Doomed enemy, with no read by us (the game resizes the chain). Geometry (T-825), a container
+-- is 1 unit long when empty and Cell + 1 with a mark, and each link takes 1 unit back (GROW.dx / dy), so for grow = "UP":
+--   top edge of ChainEnd() = host BOTTOM + count * K.Cell() + 1      (count = enemies with your Doom; 0 -> host BOTTOM + 1)
+-- (container 1 sits on the host's BOTTOMLEFT, y offset 0; the sum of the container lengths minus the K - 1 units taken back).
+-- The same holds along the other directions from the host's matching edge. Never read its size or position: they are secret.
+function K.ChainEnd()
+    if attached == nil or made < K.CAP then return nil end
+    local b = boxes[K.CAP]
+    return b and b.box or nil
+end
+
 local function ShowMarks(on)
     on = on and attached ~= nil
     for _, b in pairs(boxes) do
@@ -374,10 +391,14 @@ function K.Command()
     NS.Print("doom counter: " .. (Enabled() and "on" or "off") .. ", spec " .. tostring(specID) .. ", entry " ..
         (specEntry and ("icon " .. specEntry.icon .. " ids " .. ids) or "none (idle)") .. ", enemies in combat " .. count)
     NS.Print("doom plates seen " .. nPlates .. ", containers " .. made .. "/" .. K.CAP .. ", attached " ..
-        tostring(attached ~= nil) .. ", plate events " .. tostring(platesOn))
+        tostring(attached ~= nil) .. ", plate events " .. tostring(platesOn) .. ", cell " .. K.Cell() .. " (" .. cur.grow ..
+        "), chain end " .. (K.ChainEnd() and "yes" or "no"))
     local parts = {}
     for reason, n in pairs(K.skips) do parts[#parts + 1] = reason .. " " .. n end
     table.sort(parts)
+    -- the display's own state (Render\DebuffCountFrame.lua, loaded after this file: read now, at command time)
+    local st = NS.DoomFrame and NS.DoomFrame.state
+    NS.Print("doom display: " .. ((type(st) == "string" and not issecret(st)) and st or "not loaded"))
     NS.Print("doom skips: " .. (#parts > 0 and table.concat(parts, ", ") or "none"))
 end
 
