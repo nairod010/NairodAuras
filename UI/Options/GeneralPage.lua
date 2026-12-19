@@ -11,7 +11,7 @@ local UI = NS.UI
 
 local FORM_W = S.FORM_W
 local Spec, Confirm, CtrlWheel, NewPage, FormIn = S.Spec, S.Confirm, S.CtrlWheel, S.NewPage, S.FormIn
-local Toggle, Drop, Slider = S.Toggle, S.Drop, S.Slider
+local Toggle, Drop = S.Toggle, S.Drop
 
 -- "My style" (T-270): the account's saved styles (UI/Styles.lua, NS.Styles). Which style new groups
 -- start from, save this spec's setup as a style, and apply / undo / delete one. Out of combat only.
@@ -366,35 +366,11 @@ local function BuildGeneralPage()
         end
         return ""
     end, 34)
-    -- (T-805) the Doom counter (Render/DebuffCountFrame.lua, engine Features/DebuffCount.lua): NS.db.debuffCount
-    local DF = NS.DoomFrame
-    local function DoomSet(k, v)
-        if not NS.db then return end
-        if type(NS.db.debuffCount) ~= "table" then NS.Set(NS.db, "debuffCount", {}, "none") end
-        NS.Set(NS.db.debuffCount, k, v, "none")
-        if k == "enabled" and NS.DebuffCount and NS.DebuffCount.Refresh then NS.DebuffCount.Refresh() end
-        if DF then DF.Sync() end
-    end
-    local function DoomSize(label, key, help)
-        local sz = DF and DF.SIZES[key] or { 36, 8, 96 }
-        f:Row(label, Slider(sz[2], sz[3], 1, function() return DF and DF.Size(key) or sz[1] end,
-            function(v) DoomSet(key, v) end), function() return DF ~= nil end, nil, { default = sz[1], help = help })
-    end
-    f:Section("Enemy debuff counter")
-    f:Row("Show the Doom counter (Demonology)", Toggle(
-        function() return not (NS.db and type(NS.db.debuffCount) == "table" and NS.db.debuffCount.enabled == false) end,
-        function(v) DoomSet("enabled", v == true) end), function() return DF ~= nil end, nil,
-        { default = true, help = "The Doom icon with \"Doomed / in combat\" above it, for example 3/5: 3 enemies carry your Doom out of 5 in combat with you. Move it in unlock mode (/ncdm unlock)." })
-    DoomSize("Doom icon size", "iconSize")
-    DoomSize("Number size", "numberSize")
-    f:Note(function()
-        if not DF or not NS.DebuffCount then return "The Doom counter is not loaded." end
-        if not DF.HasEntry() then return "Not available for this spec." end
-        return "Enemies in combat: " .. tostring(NS.DebuffCount.Count() or 0)
-    end, 20)
-    f:Note(function()
-        return "The right number counts enemies in combat that have a nameplate shown, so enemy nameplates must be on (up to 20). The left number is how many of them carry your Doom: the game counts them, the addon never reads it. It shows 0/5 when none do. Target dummies never count as in combat."
-    end, 44)
+    -- (T-836) the Doom counter moved to its own page: Debuff counters
+    f:Section("Debuff counters")
+    f:Row("Debuff counters moved to their own page", function(cell)
+        return UI.Button(cell, "Open", 80, 22, function() O.ShowPage("debuffcounters") end)
+    end)
     -- (T-699) the accent colour, window font and scale moved to the "This window" page (UI/Options/WindowPage.lua)
     f:Section("Guide and minimap")
     f:Row("Welcome guide", function(cell)

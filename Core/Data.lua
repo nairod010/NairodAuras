@@ -1647,6 +1647,14 @@ function NS.NewUID()
     return uid
 end
 
+-- (T-834, design T-833 §1.4) The only allocator of debuff counter uids ("dc" so one never equals a bar's "b" uid).
+-- nextUID is the next free number, shared with the bars: take it, then move it on. d = the profile (NS.db).
+function NS.NewCounterUID(d)
+    local uid = "dc" .. d.nextUID
+    d.nextUID = d.nextUID + 1
+    return uid
+end
+
 -- the shared bars of the class, in order
 function NS.SharedBars(tag) return ClassData(tag).bars end
 
@@ -1654,11 +1662,50 @@ function NS.SharedBars(tag) return ClassData(tag).bars end
 -- Setup
 ----------------------------------------------------------------------------
 
+-- (T-834, design T-833 §1.4) version 16: the single Doom counter (d.debuffCount) becomes entry 1 of Demonology's
+-- debuff counter list, d.debuffCounters["92"]. The key is the spec TAG (NS.SpecKey: Warlock 9 * 10 + spec 2), like
+-- every spec-keyed part of the profile, never the specID 266. Prepare (Core.lua) runs every profile, fresh ones too,
+-- through the steps up to 15 before Merge and this, so Merge can't write 16 first and a fresh profile is seeded here
+-- once. Idempotent: the seed only fills an empty list, so a deleted Doom entry stays deleted once the version is 16.
+-- Merge wrote the old defaults into every saved debuffCount (iconSize 36, numberSize 18, pos CENTER 0,-120), so a
+-- value is copied only when it differs from them: nil keeps meaning "the default". Spell IDs as in Catalog.lua
+-- NS.DEBUFF_COUNT[266] (a literal: the Catalog may not be loaded when Prepare runs).
+local OLD_ICON_SIZE, OLD_NUMBER_SIZE = 36, 18
+
+-- the old default pos, a KEYED table { point, relTo, relPoint, x, y } (DebuffCountFrame D.pos); a non-table is the default
+local function OldDefaultPos(pos)
+    if type(pos) ~= "table" then return true end
+    return pos.point == "CENTER" and pos.relPoint == "CENTER" and pos.x == 0 and pos.y == -120
+        and (pos.relTo == nil or pos.relTo == "UIParent")
+end
+
+local function MigrateDebuffCounters(d)
+    if (d.version or 0) >= 16 then return end
+    local old = type(d.debuffCount) == "table" and d.debuffCount or {}
+    if type(d.debuffCounters) ~= "table" then d.debuffCounters = {} end
+    local list = d.debuffCounters["92"]
+    if type(list) ~= "table" then
+        list = {}
+        d.debuffCounters["92"] = list
+    end
+    if #list == 0 then
+        local e = { uid = NS.NewCounterUID(d), spellIDs = { 460553, 603, 460551 }, icon = 136122,
+            enabled = old.enabled ~= false }
+        if type(old.iconSize) == "number" and old.iconSize ~= OLD_ICON_SIZE then e.iconSize = old.iconSize end
+        if type(old.numberSize) == "number" and old.numberSize ~= OLD_NUMBER_SIZE then e.numberSize = old.numberSize end
+        if not OldDefaultPos(old.pos) then e.pos = NS.CopyTable(old.pos) end
+        list[1] = e
+    end
+    d.debuffCount = nil
+    d.version = 16
+end
+
 -- 0.4-0.7 kept one set of groups for every spec: it becomes the template
 -- (the first spec to load claims those very groups, the others copy them).
 function NS.DataInit(d)
     d.classes = d.classes or {}
     d.nextUID = d.nextUID or 1
+    MigrateDebuffCounters(d)
     if d.groupOrder and #d.groupOrder > 0 and not d.template then
         local t = { groups = {} }
         for _, id in ipairs(d.groupOrder) do

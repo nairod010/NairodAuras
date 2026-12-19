@@ -104,6 +104,7 @@ UI\Options\PowerPage.lua
 UI\Options\CastbarsPage.lua
 UI\Options\ProfilesPage.lua
 UI\Options\GeneralPage.lua
+UI\Options\DebuffCountersPage.lua
 UI\Options\WindowPage.lua
 UI\Options\Sidebar.lua
 UI\Options\HomePage.lua
