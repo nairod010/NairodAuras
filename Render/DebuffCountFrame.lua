@@ -91,34 +91,58 @@ local tries = 0
 local preview = false
 local attachedCell, attachedHost    -- what the engine was last given (out of combat)
 
+-- a FontString with its font set at once: SetText on a FontString with no font raises "Font not set"
+local function NewText(parent)
+    local fs = parent:CreateFontString(nil, "OVERLAY")
+    NS.Media.SetFont(fs, nil, F.Size("numberSize"), "OUTLINE")
+    return fs
+end
+
+-- Built in one piece: everything is made into locals and the upvalues are set only when the whole build worked, so an error
+-- leaves nothing half-made (the next call builds again). A failed build hides what it made and goes to NS.Error.
+local function MakeFrames()
+    local r = CreateFrame("Frame", nil, UIParent)
+    local ok, err = pcall(function()
+        r:SetFrameStrata("MEDIUM")
+        r:SetClampedToScreen(true)
+        local edge = r:CreateTexture(nil, "BACKGROUND")      -- the black 1 px edge, like the addon's icons
+        local ic = r:CreateTexture(nil, "ARTWORK")
+        ic:SetPoint("BOTTOMLEFT", 1, 1)
+        ic:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        r.edge = edge
+        edge:SetColorTexture(0, 0, 0, 1)
+        -- the plain "/N" (or the whole number on the fallback)
+        local num = NewText(r)
+        -- the sample number the unlock preview shows in the window's place
+        local prev = NewText(r)
+        -- the chain's ruler: invisible, children of root, the engine puts the game's containers under it
+        local host = CreateFrame("Frame", nil, r)
+        host:SetAlpha(0)
+        -- the clip window and the strip: children of root, never of the mark host
+        local win = CreateFrame("Frame", nil, r)
+        win:SetClipsChildren(true)
+        local st = CreateFrame("Frame", nil, win, "DisableUntrustedLayoutScriptsTemplate")
+        local ds = {}
+        for k = 0, (DC and DC.CAP) or 20 do
+            local fs = NewText(st)
+            fs:SetText(tostring(k))
+            ds[k] = fs
+        end
+        r:Hide()
+        -- all made: now the upvalues
+        icon, number, previewNum, markHost, window, strip, digits = ic, num, prev, host, win, st, ds
+    end)
+    if not ok then
+        r:Hide()
+        NS.Error("doom counter build", tostring(err))
+        return nil
+    end
+    return r
+end
+
 local function Build()
     if root then return end
-    root = CreateFrame("Frame", nil, UIParent)
-    root:SetFrameStrata("MEDIUM")
-    root:SetClampedToScreen(true)
-    local edge = root:CreateTexture(nil, "BACKGROUND")      -- the black 1 px edge, like the addon's icons
-    icon = root:CreateTexture(nil, "ARTWORK")
-    icon:SetPoint("BOTTOMLEFT", 1, 1)
-    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-    root.edge = edge
-    edge:SetColorTexture(0, 0, 0, 1)
-    -- the plain "/N" (or the whole number on the fallback)
-    number = root:CreateFontString(nil, "OVERLAY")
-    -- the sample number the unlock preview shows in the window's place
-    previewNum = root:CreateFontString(nil, "OVERLAY")
-    -- the chain's ruler: invisible, children of root, the engine puts the game's containers under it
-    markHost = CreateFrame("Frame", nil, root)
-    markHost:SetAlpha(0)
-    -- the clip window and the strip: children of root, never of the mark host
-    window = CreateFrame("Frame", nil, root)
-    window:SetClipsChildren(true)
-    strip = CreateFrame("Frame", nil, window, "DisableUntrustedLayoutScriptsTemplate")
-    for k = 0, (DC and DC.CAP) or 20 do
-        local fs = strip:CreateFontString(nil, "OVERLAY")
-        fs:SetText(tostring(k))
-        digits[k] = fs
-    end
-    root:Hide()
+    root = MakeFrames()          -- (nil on an error: the next call tries again)
 end
 
 local function Layout()
@@ -238,16 +262,17 @@ function F.Sync(combat)
             return
         end
         Build()
+        if not root then return end                  -- (the build failed and was reported: try again at the next sync)
         local c = Cfg()
         local pos = c and type(c.pos) == "table" and c.pos or D.pos
         local tex = (entry and entry.icon) or DEFAULT_ICON
         local now = table.concat({ F.Size("iconSize"), F.Size("numberSize"), tostring(tex), PosSig(pos) }, "|")
         if now ~= sig then
-            sig = now
             lastSamples, lastSplit = nil, nil       -- (Layout puts the number at its split place again)
             Layout()
             Place()
             icon:SetTexture(tex)
+            sig = now                                -- (only after it all worked: an error retries at the next sync)
         end
         if not root:IsShown() then root:Show() end
         if entry then
