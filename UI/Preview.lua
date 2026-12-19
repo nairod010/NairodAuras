@@ -747,7 +747,9 @@ end
 
 function Panel:StartTextDrag(h, px, py)
     local kind, key = self:TextKind(), h.piece
-    local e = kind and NS.db and NS.db.textLayout and NS.db.textLayout[kind] and NS.db.textLayout[kind][key]
+    -- (T-776) the group's own copy when it has one, else the shared layout: what the owner's onTextMove edits too
+    local tlay = kind and NS.TextLayoutFor(self.style or NS.StyleOf(self.gid), kind)
+    local e = tlay and tlay[key]
     if not (e and self.onTextMove) then return end
     self:DragParts()
     local ox, oy = e.x or 0, e.y or 0
@@ -1298,6 +1300,8 @@ local function Base(si, f, tl)
     M.iw, M.ih = Snap(w), Snap(h)
     -- T-153: the stack count sits above its icon: the space the rows leave for it
     -- (the buff row's alone: the main and Utility counts are inside their icons, T-154)
+    -- (T-776) a style with its own text positions (s.textLayout, the group's own copy) draws them too
+    if tl == nil and type(si.textLayout) == "table" then tl = si.textLayout end
     M.tl = tl                           -- T-288: a text layout of its own (the style designer), else nil
     M.room = NS.StackRoom(si, f, true, tl)
     -- a look's sizes are the unscaled ones (5 px less for Utility); the

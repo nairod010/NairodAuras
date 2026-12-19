@@ -79,7 +79,7 @@ local function BarsLook(o, s, f)
     L.bgTex = NS.Media.Fetch("statusbar", s.bgTexture)
     L.font = NS.Media.Fetch("font", s.font)
     L.outline = (s.outline ~= "") and s.outline or nil
-    L.TL = NS.db.textLayout.bars
+    L.TL = NS.TextLayoutFor(s, "bars")            -- (T-776: the group's own layout, else the shared one)
     L.fr, L.fg, L.fb, L.fa = GroupFill(s)
     if keep then L.barsGen = lookGen end
     if keep and preKeys then                     -- (T-527) keys only while a pre-style is pending (ClearPre turns it off)
@@ -88,7 +88,7 @@ local function BarsLook(o, s, f)
         KP("tex", L.tex); KP("bgTex", L.bgTex); KP("font", L.font); KP("outline", L.outline)
         KColor("borderColor", s.borderColor); KColor("bgColor", s.bgColor)
         KP("showIcon", s.showIcon); KP("iconSide", s.iconSide); KP("reverseFill", s.reverseFill == true)
-        KP("fontSize", s.fontSize); KP("stackSize", s.stackSize); KP("width", s.width)
+        KP("fontSize", s.fontSize); KP("nameSize", s.nameSize); KP("stackSize", s.stackSize); KP("width", s.width)
         KP("showTime", s.showTime)
         KEntry("TL.time", L.TL.time); KEntry("TL.stacks", L.TL.stacks); KEntry("TL.name", L.TL.name)
         L.key = table.concat(keyBuf, "|", 1, keyN)
@@ -106,17 +106,18 @@ local function IconsLook(o, s, f)
     L.iw, L.ih = NS.IconDims(s)
     L.c1, L.c2, L.c3, L.c4 = NS.IconCoords(s, L.iw, L.ih)
     L.fsz = NS.TimerSize(s, L.ih)                -- (T-664: the time size: its own, or a share of the icon height)
+    L.nsz = NS.NameSize(s, "icons", L.fsz)       -- (T-776: the name's own size, else the time's)
     L.tsz, L.ssz = NS.IconTextSizes(s, o.gid, L.ih)
     L.entry, L.above = NS.StackEntry(o.gid)
     L.font = NS.Media.Fetch("font", s.font)
     L.outline = (s.outline ~= "") and s.outline or nil
-    L.TL = NS.db.textLayout.icons
+    L.TL = NS.TextLayoutFor(s, "icons")
     if keep then L.iconsGen = lookGen end
     if keep and preKeys then
         keyN = 0
         KP("display", "icons"); KP("b", L.b); KP("iw", L.iw); KP("ih", L.ih)
         KP("c1", L.c1); KP("c2", L.c2); KP("c3", L.c3); KP("c4", L.c4)
-        KP("fsz", L.fsz); KP("tsz", L.tsz); KP("ssz", L.ssz)
+        KP("fsz", L.fsz); KP("nsz", L.nsz); KP("tsz", L.tsz); KP("ssz", L.ssz)
         KP("above", L.above); KP("font", L.font); KP("outline", L.outline)
         KColor("borderColor", s.borderColor)
         KEntry("stackEntry", L.entry); KEntry("TL.time", L.TL.time); KEntry("TL.name", L.TL.name)
@@ -261,7 +262,7 @@ function Bar:StyleIcon(s)
     pcall(self.cd.SetReverse, self.cd, (aura and s.buffSwipeReverse ~= false) and true or false)
 
     local fsz, fpath, fout = L.fsz, L.font, L.outline
-    if not skipText then SetFontP(self.name, fpath, fsz, fout) end
+    if not skipText then SetFontP(self.name, fpath, L.nsz, fout) end
     local TL = L.TL
     if cfg and cfg.bigStacks then
         self.time:ClearAllPoints()
@@ -443,7 +444,7 @@ function Bar:StyleBarsGeometry(s, L)
     self.spark:SetSize(math.max(8, ih * 0.6), ih * 2.2)
     self.spark:SetPoint("CENTER", self.fill:GetStatusBarTexture(), s.reverseFill and "LEFT" or "RIGHT", 0, 0)
 
-    SetFontP(self.name, L.font, s.fontSize, L.outline)
+    SetFontP(self.name, L.font, NS.NameSize(s, "bars"), L.outline)
     SetFontP(self.time, L.font, s.fontSize, L.outline)
     SetFontP(self.stk, L.font, s.stackSize, L.outline)
 

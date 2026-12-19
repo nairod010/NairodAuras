@@ -319,22 +319,24 @@ function Bar:PlaceFlow(s, p)
     M:SetWordWrap(false)
     M:SetMaxLines(1)
     M:SetWidth(0)
-    SetFontP(M, p.font, p.size, p.outline)
     M:Show()
     local cache, failed = {}, false
-    local function Mw(str)
-        local w = cache[str]
+    local function KindSize(k) return k == "m" and p.midSize or p.nameSize end
+    local function Mw(str, k)
+        local key = k .. "|" .. str
+        local w = cache[key]
         if w then return w end
+        SetFontP(M, p.font, KindSize(k), p.outline)      -- (T-776: the name and the custom text may have their own sizes)
         M:SetText(str)
         local r = M.GetUnboundedStringWidth and M:GetUnboundedStringWidth() or M:GetStringWidth()
         if issecret(r) or type(r) ~= "number" or r ~= r or r <= 0 then failed = true return 0 end
         w = math.ceil(r) + 1
-        cache[str] = w
+        cache[key] = w
         return w
     end
     local function SegW(seg)
         if seg.k == "t" then return timeW end
-        local w = Mw(table.concat(seg.words, " "))
+        local w = Mw(table.concat(seg.words, " "), seg.k)
         if seg.cut and w > seg.limit then return seg.limit end
         return w
     end
@@ -458,7 +460,7 @@ function Bar:PlaceFlow(s, p)
                     fs = self.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
                     fsList[used] = fs
                 end
-                SetFontP(fs, p.font, p.size, p.outline)
+                SetFontP(fs, p.font, KindSize(seg.k), p.outline)
                 fs:SetWordWrap(false)
                 fs:SetMaxLines(1)
                 fs:SetJustifyH("LEFT")
@@ -566,7 +568,10 @@ function Bar:StyleText(s)
     local font = NS.Media.Fetch("font", s.font)
     local outline = (s.outline ~= "") and s.outline or nil
     local size = NS.FontSize(s, "text")
-    SetFontP(self.name, font, size, outline)
+    -- (T-776) the name has a size of its own (nameSize; none = the time's), and so has the custom text (textCustomSize; none = the name's)
+    local nameSize = NS.NameSize(s, "bars")
+    local midSize = tonumber(s.textCustomSize) or nameSize
+    SetFontP(self.name, font, nameSize, outline)
     SetFontP(self.time, font, size, outline)
     self.name:SetTextColor(Color(s.textNameColor, DEF_NAME))
     self.time:SetTextColor(Color(s.textTimeColor, DEF_TIME))
@@ -612,7 +617,7 @@ function Bar:StyleText(s)
             mid = self.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             self.textMid = mid
         end
-        SetFontP(mid, font, size, outline)
+        SetFontP(mid, font, midSize, outline)
         mid:SetTextColor(Color(s.textCustomColor, DEF_NAME))
         mid:SetWordWrap(false)
         mid:SetMaxLines(1)
@@ -689,7 +694,7 @@ function Bar:StyleText(s)
         showName = s.showName ~= false, showTime = s.showTime ~= false, align = align, yo = yo,
         s = s, tall = tall, rowMode = overflow ~= "SHORTEN", nameNat = nameNat, midNat = midNat, nameStr = nameStr }
     local flowed = extra and self:PlaceFlow(s, { W = W, px = px, gap = gap, xl = xl, xr = xr, RW = RW, yo = yo, timeW = timeW,
-        align = align, nameIsA = nameIsA, left = left, font = font, size = size, outline = outline,
+        align = align, nameIsA = nameIsA, left = left, font = font, nameSize = nameSize, midSize = midSize, outline = outline,
         nameStr = nameStr, midStr = midStr })
     if not flowed then self:HideFlow() end
     if flowed then

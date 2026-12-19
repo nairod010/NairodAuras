@@ -99,9 +99,20 @@ end
 -- T-233: a text dragged in the preview: the same write as the Text tab's rows (the entry's x, y, pos;
 -- Restyle; the stack room), then the sliders follow (RefreshAll, about 20 times a second at most;
 -- always when the drag is done)
+-- (T-776) the layout entry the Text tab's rows and a preview drag edit: the shown group's own copy (s.textLayout) when it has
+-- one, else the profile's shared layout. editAll (several groups at once) always edits the shared one.
+local function LayoutEntry(kind, key)
+    if OneGroup() then
+        local own = Style().textLayout
+        local t = type(own) == "table" and own[kind]
+        if type(t) == "table" and type(t[key]) == "table" then return t[key] end
+    end
+    local sh = NS.db and NS.db.textLayout and NS.db.textLayout[kind]
+    return sh and sh[key]
+end
+local function HasOwnLayout() return OneGroup() and type(Style().textLayout) == "table" end
 function O.PreviewTextMove(kind, key, x, y, pos, done)
-    local layout = NS.db and NS.db.textLayout and NS.db.textLayout[kind]
-    local e = layout and layout[key]
+    local e = LayoutEntry(kind, key)
     if not e then return end
     if not done and (e.x or 0) == x and (e.y or 0) == y and e.pos == pos then return end
     -- (per frame while dragging: plain Sets, no closure)
@@ -116,7 +127,7 @@ function O.PreviewTextMove(kind, key, x, y, pos, done)
     end
 end
 local function TextRows(f, kind, key, label, items)
-    local function E() return NS.db.textLayout[kind][key] end
+    local function E() return LayoutEntry(kind, key) end
     local function Set(field) return function(v) NS.Set(E(), field, v, RoomHint(kind, key)) end end
     f:Row(label .. " position", Drop(items, function() return E().pos end, Set("pos"), 210), nil, true)
     f:Row(label .. " X offset", Slider(-60, 60, 1, function() return E().x or 0 end, Set("x")))
@@ -692,9 +703,14 @@ local function BuildDisplayPage(kind)
     f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")), nil, nil, { default = Def("outline") })
     -- (T-664) an icon group's time text can follow the icon's height instead of the fixed size
     -- (the default is the bar groups' key only: an icon group's size lives under another key)
-    f:Row("Font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), kind) end, StyleSet(NS.FontSizeKey(kind))),
+    f:Row("Time font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), kind) end, StyleSet(NS.FontSizeKey(kind))),
         kind == "icons" and function() return Style().iconTimerAuto ~= true end or nil, nil,
-        { default = isBars and DefScaled("fontSize") or nil, help = isBars and "The size of the name and time text." or "The size of the time text on the icon." })
+        { default = isBars and DefScaled("fontSize") or nil, help = isBars and "The size of the time text. The name follows it until you give the name its own size." or "The size of the time text on the icon." })
+    f:Row("Name font size", Slider(6, 32, 1, function()
+        local st = Style()
+        return NS.NameSize(st, kind, kind == "icons" and NS.TimerSize(st) or nil)
+    end, StyleSet(NS.NameSizeKey(kind))), nil, nil,
+        { help = "The size of the name text. Leave it equal to the time size for one size for both." })
     if kind == "icons" then
         f:Row("Time size follows the icon", Toggle(StyleGet("iconTimerAuto"), StyleSet("iconTimerAuto")), nil, nil,
             { default = Def("iconTimerAuto"), help = "The time text is sized as a share of the icon height, so it grows and shrinks with the icon." })
@@ -741,27 +757,51 @@ local function BuildDisplayPage(kind)
         f:Row("Big stack number size (0 = auto)", Slider(0, 64, 1, StyleGet("bigStackSize"), StyleSet("bigStackSize")), nil, true,
             { default = Def("bigStackSize"), help = "The size of the large stack number some auras show on their icon. 0 picks half the icon size." })
     end
+    -- (T-776) the group's own text positions: a copy of the shared layout made when it is switched on
+    local function OwnToggle()
+        f:Row("This group has its own text positions", Toggle(HasOwnLayout, function(v)
+            local st = Style()
+            if v then
+                if type(st.textLayout) ~= "table" and NS.db and type(NS.db.textLayout) == "table" then
+                    NS.Set(st, "textLayout", NS.CopyTable(NS.db.textLayout), RoomHint(kind, "stacks"))
+                end
+            elseif st.textLayout ~= nil then
+                NS.Set(st, "textLayout", nil, RoomHint(kind, "stacks"))
+            end
+        end), OneGroup, nil, { default = false,
+            help = "On: this group keeps its own copy of where the texts sit, and the rows below change only this group. Off: it follows the layout every group without its own shares." })
+        f:Note(function()
+            if not OneGroup() then return "Editing every group at once changes the shared layout." end
+            if HasOwnLayout() then return "You are editing this group's own text positions." end
+            return "You are editing the shared layout, used by every " .. (isBars and "bar" or "icon") .. " group without its own."
+        end)
+    end
     if isBars then
         f:Section("Where the texts sit")
-        f:Note(function() return "One layout for every bar group." end)
+        OwnToggle()
         TextRows(f, "bars", "name", "Name", BAR_POS)
         TextRows(f, "bars", "time", "Duration", BAR_POS)
         TextRows(f, "bars", "stacks", "Stacks", BAR_POS_STACKS)
     else
         f:Section("Where the texts sit")
-        f:Note(function() return "One layout for every icon group." end)
-        f:Row("Show the name on icons", Toggle(function() return NS.db.textLayout.icons.name.show == true end,
-            function(v) NS.Set(NS.db.textLayout.icons.name, "show", v, "style") end), nil, true)
+        OwnToggle()
+        f:Row("Show the name on icons", Toggle(function() return LayoutEntry("icons", "name").show == true end,
+            function(v) NS.Set(LayoutEntry("icons", "name"), "show", v, "style") end), nil, true)
         TextRows(f, "icons", "name", "Name", ICON_POS)
         TextRows(f, "icons", "time", "Duration", ICON_POS)
         TextRows(f, "icons", "stacks", "Stacks", ICON_POS)
         f:Note(function()
-            return "Above the icon is for the aura groups (Buffs, your own aura icons): the count sits on the icon's top border, their time is drawn a little smaller, and room is left for it. The main, Utility and cooldown icons show the count inside the same top corner (a size that stays clear of the time), so the gaps between groups stay at one pixel."
+            return "Above the icon is for the aura groups (Buffs, your own aura icons): the count sits on the icon's top border, their time is drawn a little smaller, and room is left for it. The main, Utility and cooldown icons show the count inside the same top corner at exactly the size you set (a big count can overlap the time), so the gaps between groups stay at one pixel."
         end, 58)
     end
     f:Buttons({
         { "Reset text positions", function()
-            NS.Set(NS.db.textLayout, kind, NS.CopyTable(NS.DEFAULTS.textLayout[kind]), RoomHint(kind, "stacks"))
+            -- (T-776) with the group's own positions on: back to the shared layout's; else the shared layout to the defaults
+            if HasOwnLayout() and type(NS.db.textLayout) == "table" then
+                NS.Set(Style().textLayout, kind, NS.CopyTable(NS.db.textLayout[kind]), RoomHint(kind, "stacks"))
+            else
+                NS.Set(NS.db.textLayout, kind, NS.CopyTable(NS.DEFAULTS.textLayout[kind]), RoomHint(kind, "stacks"))
+            end
         end, nil, 170 },
     })
     f:Finish()
@@ -932,8 +972,10 @@ local function BuildTextGroupPage()
         return UI.MediaPicker(cell, 300, "font", StyleGet("font"), StyleSet("font"))
     end, nil, true, { default = Def("font") })
     f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")), nil, nil, { default = Def("outline") })
-    f:Row("Font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), "bars") end, StyleSet("fontSize")), nil, nil,
-        { default = DefScaled("fontSize"), help = "The size of the name and time text." })
+    f:Row("Time font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), "bars") end, StyleSet("fontSize")), nil, nil,
+        { default = DefScaled("fontSize"), help = "The size of the time text. The name follows it until you give the name its own size." })
+    f:Row("Name font size", Slider(6, 32, 1, function() return NS.NameSize(Style(), "bars") end, StyleSet("nameSize")), nil, nil,
+        { help = "The size of the name text. Leave it equal to the time size for one size for both." })
     f:Section("Name and time")
     f:Row("Show name", Toggle(StyleGet("showName"), StyleSet("showName")), nil, nil, { default = Def("showName") })
     f:Row("Show time", Toggle(StyleGet("showTime"), StyleSet("showTime")), nil, nil, { default = Def("showTime") })
@@ -954,6 +996,8 @@ local function BuildTextGroupPage()
         return { { "Shorten the name (…)", "SHORTEN" }, { "Wrap to a row below", "BELOW" }, { "Wrap to a row above", "ABOVE" } }
     end, StyleGet("textOverflow"), StyleSet("textOverflow"), 190), nil, nil,
         { default = Def("textOverflow"), help = "Too narrow for the name, your text and the time: the line wraps like a sentence onto a second row. Every line of the group then becomes two rows high." })
+    f:Row("Custom text size", Slider(6, 32, 1, function() return Style().textCustomSize or NS.NameSize(Style(), "bars") end,
+        StyleSet("textCustomSize")), nil, nil, { help = "The size of your text between the name and the time. Leave it equal to the name size for the same size." })
     f:Row("Custom text color", Swatch(StyleGet("textCustomColor"), StyleSet("textCustomColor"), true), nil, nil, { default = Def("textCustomColor") })
     f:Section("When lines show")
     f:Row("Only show in the last seconds", Slider(0, 60, 1, StyleGet("textWithin"), StyleSet("textWithin")), nil, nil,

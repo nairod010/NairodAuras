@@ -252,7 +252,8 @@ function STYLE.stacks(button, p, e)
     else
         -- the overlay already sits over the icon (or bar): the stacks spot there. Above the
         -- icon (T-153): on the outer frame, so the count is exactly where Bars.lua puts it
-        local e2, above = NS.db.textLayout.bars.stacks, false
+        -- (T-777) the group's own layout, else the shared one (NS.TextLayoutFor)
+        local e2, above = NS.TextLayoutFor(s, "bars").stacks, false
         if s.display == "icons" then e2, above = NS.StackEntry(o.gid) end    -- (not an aura group: the corner inside)
         -- (T-666) "after the name" (bars): hangs from our name text, where the idle bar draws it. The count
         -- here is the game's own text (SetApplicationCount), so it has no brackets in combat
@@ -357,7 +358,7 @@ function STYLE.buffswipe(button, p, e)
         if not p.time:SetFont(STANDARD_TEXT_FONT, size, outline) then p.time:SetFontObject("GameFontHighlightSmall") end
     end
     if not (e.cfg and e.cfg.bigStacks) then
-        local TL = NS.db and NS.db.textLayout and NS.db.textLayout.icons
+        local TL = NS.TextLayoutFor(s, "icons")      -- (T-777) the group's own layout, else the shared one
         if TL and TL.time then NS.Display.PlaceText(p.time, region, TL.time) end
     end
     -- the refresh-window effect (cfg.buffSwipe.pandemic == true), made and registered with the
