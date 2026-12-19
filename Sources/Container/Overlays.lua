@@ -242,7 +242,7 @@ function STYLE.stacks(button, p, e)
     button:SetFrameLevel(o.f:GetFrameLevel() + 10)
     local big = s.display == "icons" and o.cfg.bigStacks
     local size = big and ((s.bigStackSize and s.bigStackSize > 0) and s.bigStackSize or math.floor(math.min(NS.IconDims(s)) * 0.5 + 0.5))
-        or (s.display == "icons" and select(2, NS.IconTextSizes(s, o.gid))) or NS.StackSize(s)   -- (T-155: kept clear of the time)
+        or (s.display == "icons" and select(2, NS.IconTextSizes(s, o.gid))) or NS.StackSize(s)   -- (T-155 / T-771: the size set, never capped)
     local path = NS.Media.Fetch("font", s.font)
     local outline = s.outline ~= "" and s.outline or nil
     if not p.stk:SetFont(path, size, outline) then p.stk:SetFont(STANDARD_TEXT_FONT, size, outline) end

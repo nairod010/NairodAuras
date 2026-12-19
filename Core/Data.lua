@@ -759,10 +759,11 @@ end
 --     border), so the time is drawn at 85 % of its size, and no larger than keeps one unit
 --     between the count's box (as far below the icon's top edge as the Y nudge puts it) and
 --     the centred time box (T-158), at least 8;
---   any other icon group with an ABOVE* count (now inside the top corner): the count is
---     capped so that its box (its size tall from the icon's top edge) ends one unit above
---     the time box (centred, the time's size tall), at least 8;
+--   any other icon group with an ABOVE* count (now inside the top corner): both as they are;
 --   a position the player set that isn't ABOVE*: both as they are.
+-- The count is NEVER capped (T-771, the player's choice: "my size exactly, overlap is fine"):
+-- the stack size returned is always NS.StackSize(s, "icons"). (T-155 used to cap it so it
+-- stayed clear of the centred time; a big count may now overlap the time.)
 -- Returns the time size and the stack size.
 function NS.IconTextSizes(s, gid, ih, layout)
     local fsz, ssz = NS.TimerSize(s, ih), NS.StackSize(s, "icons")
@@ -779,7 +780,7 @@ function NS.IconTextSizes(s, gid, ih, layout)
         if inside > 0 then ts = math.min(ts, math.floor(ih - 2 * inside - 2)) end
         return math.max(8, ts), ssz
     end
-    return fsz, math.min(ssz, math.max(8, math.floor(ih / 2 - fsz / 2 - 1)))
+    return fsz, ssz
 end
 
 -- T-153: the height the stack count takes above an aura group's icons, in UI
