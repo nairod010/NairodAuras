@@ -949,6 +949,10 @@ local function BuildTextGroupPage()
             if (v or "") ~= (Style().textCustom or "") then ed(v or "") end
         end)
     end, nil, nil, { default = "", help = "Shown on every line of the group, between the spell name and the time. A spell can have its own (the spell's page). Empty: nothing." })
+    f:Row("When the custom text doesn't fit", Drop(function()
+        return { { "Shorten it (…)", "SHORTEN" }, { "Put it on a row below", "BELOW" }, { "Put it on a row above", "ABOVE" } }
+    end, StyleGet("textOverflow"), StyleSet("textOverflow"), 190), nil, nil,
+        { default = Def("textOverflow"), help = "When the line is too narrow for the name, your text and the time. A line that needs the second row makes every line of the group two rows high." })
     f:Row("Custom text color", Swatch(StyleGet("textCustomColor"), StyleSet("textCustomColor"), true), nil, nil, { default = Def("textCustomColor") })
     f:Section("When lines show")
     f:Row("Only show in the last seconds", Slider(0, 60, 1, StyleGet("textWithin"), StyleSet("textWithin")), nil, nil,
