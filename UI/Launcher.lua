@@ -5,7 +5,7 @@
 --     unlock mode, drag: move it round the ring)
 --   * an entry in the minimap's addon drop-down (AddonCompartmentFrame:RegisterAddon)
 --   * a "NairodCDM" page in Settings > AddOns (a canvas category)
---   * (T-725) after an update: at PLAYER_LOGIN, when the .toc version's x.y.z is NEWS_FOR (the version with a news entry; the release
+--   * (T-725) after an update: at PLAYER_LOGIN, when the .toc version's number part (without a "-<sha>" suffix) is NEWS_FOR (the version with a news entry; the release
 --     step bumps it) and optUI.lastSeen differs: one chat line, then What's new opens once (NS.OpenOptions("news"), out of combat,
 --     never over the guide, the spec prompt or a game window), unless optUI.newsAuto == false (the line stays). A new player (no
 --     lastSeen, empty profile) gets lastSeen set quietly. /ncdm whatsnew tries the flow out (wraps the core's slash handler).
@@ -202,15 +202,19 @@ end
 
 -- The version whose news entry is shipped (UI/Options/NewsData.lua). The core cannot read that file (it is in the options part),
 -- so the release step (N3) bumps this line together with the new entry. Nothing is said for any other version.
-local NEWS_FOR = "2.1.0"
+local NEWS_FOR = "0.2.1.0"
 
 local function Version()
     local v = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")
     return type(v) == "string" and v or nil
 end
--- test builds carry a "-<sha>" suffix ("2.0.0-f66b8ec"): the news is matched on the x.y.z part only; "seen" (optUI.lastSeen) is
--- the full string, as NewsPage.lua and Sidebar.lua compare it, so a new test build shows the dot and the line again
-local function BaseOf(v) return v and v:match("^(%d+%.%d+%.%d+)") or v end
+-- test builds carry a "-<sha>" suffix ("0.2.1.0-f66b8ec", "0.2.1.0-f66b8ec-dirty"): the news is matched on the leading number
+-- part only (any count of dot parts); "seen" (optUI.lastSeen) is the full string, as NewsPage.lua and Sidebar.lua compare it,
+-- so a new test build shows the dot and the line again
+local function BaseOf(v)
+    local base = v and v:match("^([%d%.]+)")
+    return base and (base:gsub("%.+$", "")) or v
+end
 
 local function OptUI() return NS.acct and type(NS.acct.optUI) == "table" and NS.acct.optUI or {} end
 

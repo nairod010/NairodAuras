@@ -9,7 +9,7 @@
 --   3. Fill new / changed / fixed with short plain lines, one thing per line, what the player sees (not how it was built).
 --      Leave a list out (or empty) when it has nothing. Keep each line under about 120 characters.
 --   4. Older entries stay as they are. Nothing else needs touching: the page lists every entry, the newest open.
--- The history before the entry for 2.1.0 is not listed on purpose: the page starts with that release.
+-- The history before the entry for 0.2.1.0 is not listed on purpose: the page starts with that release.
 local _, NS = ...
 
 local O = NS.Options
@@ -17,8 +17,8 @@ local S = O.Shared
 
 S.news = {
     {
-        version = "2.1.0",
-        date = "",
+        version = "0.2.1.0",
+        date = "2026-12-19",
         new = {
             "A new options window: a sidebar of feature areas (Start, Groups, Bars, Look, Setup, General) with on/off counts.",
             "Search the settings from the top of the sidebar; \"Show only what's on\" hides the items that are switched off.",
