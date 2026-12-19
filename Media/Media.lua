@@ -221,6 +221,42 @@ function M.SetFont(fs, name, size, outline)
     fs:SetFontObject("GameFontHighlightSmall")
 end
 
+-- (T-809) Alert sounds: { name, kind, value } entries. kind "kit" = a game sound kit ID (value a number: PlaySound), kind
+-- "file" = a sound file path or file data ID (PlaySoundFile; LibSharedMedia's "sound" entries, which need the lib).
+-- The kits are picked from Blizzard's SOUNDKIT table (Blizzard_SharedXML/SoundKitConstants.lua) for being short and
+-- clearly audible over combat: RAID_WARNING 8959 (the raid warning ping), READY_CHECK 8960 (the ready check bell),
+-- ALARM_CLOCK_WARNING_3 12889 (a clear alarm), UI_RAID_BOSS_WHISPER_WARNING 37666 (the boss whisper warning),
+-- MAP_PING 3175 (a short ping). Nothing is played here; the options part previews through NS.Kick.PlaySound.
+M.SOUNDS = {
+    { "Raid warning", "kit", 8959 },
+    { "Ready check", "kit", 8960 },
+    { "Alarm", "kit", 12889 },
+    { "Boss warning", "kit", 37666 },
+    { "Map ping", "kit", 3175 },
+}
+function M.Sounds()
+    local out = {}
+    for _, e in ipairs(M.SOUNDS) do out[#out + 1] = { e[1], e[2], e[3] } end
+    local lib = LSM()
+    if lib then
+        local taken = {}
+        for _, e in ipairs(out) do taken[e[1]] = true end
+        local ok, names = pcall(lib.List, lib, "sound")
+        if ok and type(names) == "table" then
+            for _, n in ipairs(names) do
+                if type(n) == "string" and n ~= "" and not taken[n] then
+                    local ok2, path = pcall(lib.Fetch, lib, "sound", n)
+                    -- LibSharedMedia's values are file paths or file data IDs, never sound kit IDs: always kind "file"
+                    if ok2 and (type(path) == "string" or type(path) == "number") then
+                        out[#out + 1] = { n, "file", path }
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
 -- sorted names: the game's and the addon's first, then other addons'
 function M.List(kind)
     local out, seen = {}, {}
