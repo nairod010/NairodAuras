@@ -39,7 +39,8 @@
 --
 -- API (Stylist, options): K.List(tag), K.Entry(uid), K.Add(spellIDs, icon), K.Remove(uid), K.Move(uid, dir), K.SetField(uid, key,
 -- value), K.Slots(), K.SlotEntry(slot), K.Attach(slot, host, { size, gap, grow }), K.ChainEnd(slot), K.Cell(slot), K.Count(),
--- K.OnChange(fn), K.Refresh(), K.SetCap(n), K.Cap(), K.SIZES, K.CAP (the maximum, 20), K.LIMIT (10 entries).
+-- K.OnChange(fn), K.OnRefresh(fn), K.Refresh(), K.SetCap(n), K.Cap(), K.Font() / K.SetAllFont(name) (one font for all counters,
+-- NS.db.debuffCounterFont; an entry's own font wins), K.TEXT, K.SIZES, K.CAP (the maximum, 20), K.LIMIT (10 entries).
 -- Command: /ncdm dc (alias /ncdm doom): state per slot; /ncdm dc build: what the staged build cost.
 local _, NS = ...
 
@@ -738,6 +739,23 @@ function K.Move(uid, dir)
     return true
 end
 
+-- The path of a change that is only about how a counter looks (T-846 fix): slotList holds sanitised COPIES made by the last
+-- Refresh, and the frames read them through K.SlotEntry, so it must be swapped for the fresh ones (the cache was marked dirty
+-- by the write) before the listeners run. It is only swapped when the slots are the same entries in the same order, which a
+-- looks key cannot change; anything else goes through a full Refresh. No chain, filter, assignment or UpdateAllAuras here.
+-- In combat nothing happens now: owed, and the REGEN_ENABLED Refresh swaps and tells the frames.
+local function LightRefresh()
+    if Locked() then owed = true return end
+    local c = Resolve()
+    local fresh = c and c.slots
+    if not fresh or #fresh ~= #slotList then Refresh() return end
+    for i = 1, #fresh do
+        if fresh[i].uid ~= slotList[i].uid then Refresh() return end
+    end
+    slotList = fresh
+    FireRefresh()
+end
+
 local FIELDS = { enabled = true, iconSize = true, numberSize = true, pos = true, icon = true,
     font = true, textAnchor = true, textX = true, textY = true }
 
@@ -791,10 +809,31 @@ function K.SetField(uid, key, value)
     if not ok then return false, why end
     Dirty()
     if LOOKS[key] then
-        if Locked() then owed = true else FireRefresh() end     -- an owed Refresh tells the frames after the fight
+        LightRefresh()
     else
         Refresh()
     end
+    return true
+end
+
+-- One font for every counter (T-846): NS.db.debuffCounterFont, a media font name or nil = the addon's default font. A counter's
+-- own entry.font wins; the frames use `entry.font or K.Font()`. No default is registered: nil cannot be one, a profile
+-- copy / export / import carries the whole profile table (unknown keys included) and a reset simply drops the key.
+function K.Font()
+    return NS.db and CleanFont(NS.db.debuffCounterFont) or nil
+end
+
+-- name = a font name, or nil to go back to the default; true, or false + a reason
+function K.SetAllFont(name)
+    if not NS.db then return false, "not ready" end
+    local v
+    if name ~= nil then
+        v = CleanFont(name)
+        if not v then return false, "bad value" end
+    end
+    local ok, why = NS.Set(NS.db, "debuffCounterFont", v, "none")
+    if not ok then return false, why end
+    LightRefresh()
     return true
 end
 

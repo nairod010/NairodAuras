@@ -77,10 +77,13 @@ local function AnchorItems()
     end
     return out
 end
-local function FontItems()
-    local out = { { "Default font", "" } }
-    for _, n in ipairs(NS.Media.List("font")) do out[#out + 1] = { n, n } end
-    return out
+-- the font menu: the first choice ("" = nil) is "Default font" for the shared setting, "Same as all counters" on a counter row
+local function FontItems(first)
+    return function()
+        local out = { { first, "" } }
+        for _, n in ipairs(NS.Media.List("font")) do out[#out + 1] = { n, n } end
+        return out
+    end
 end
 
 local function SpellName(id)
@@ -322,6 +325,19 @@ local function BuildPage()
         function(v) if Can("SetCap") then Try("cap", K().SetCap, v) end end),
         function() return Can("SetCap") end, nil,
         { default = 20, help = "How many enemy nameplates are counted. Fewer is cheaper in big pulls; the top number then reads N+ (for example 12+)." })
+    f:Row("Font for all counters", function(cell)
+        return UI.Dropdown(cell, 170, FontItems("Default font"),
+            function()
+                local v = Can("Font") and K().Font()
+                return type(v) == "string" and v or ""
+            end,
+            function(v)
+                if not Can("SetAllFont") then return end
+                local ok, done, why = Try("font for all", K().SetAllFont, v ~= "" and v or nil)
+                if ok and done == false then NS.Error("options", "Debuff counters font for all: " .. tostring(why)) end
+            end)
+    end, function() return Can("SetAllFont") end, nil,
+        { help = "The font of every counter's text. A counter can have its own font below; \"Same as all counters\" follows this one." })
     f:Row("Move counters", function(cell)
         return UI.Button(cell, "Unlock", 120, 22, function()
             if InCombatLockdown() then NS.Print("Groups can't be unlocked in combat.") return end
@@ -424,7 +440,7 @@ local function BuildPage()
             -- the text's font and place (T-844): saved per counter through K.SetField; nil = the default
             local lab3 = UI.Text(r, "Font", 12, C.dim)
             lab3:SetPoint("TOPLEFT", 36, -66)
-            r.font = UI.Dropdown(r, 170, FontItems,
+            r.font = UI.Dropdown(r, 170, FontItems("Same as all counters"),
                 function() local e = At(i); return e and e.font or "" end,
                 function(v) if v == "" then Set(i, "font", nil) else Set(i, "font", v) end end)
             r.font:SetPoint("TOPLEFT", 100, -63)
