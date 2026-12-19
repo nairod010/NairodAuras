@@ -950,6 +950,9 @@ local function BuildTextGroupPage()
         end)
     end, nil, nil, { default = "", help = "Shown on every line of the group, between the spell name and the time. A spell can have its own (the spell's page). Empty: nothing." })
     f:Row("Custom text color", Swatch(StyleGet("textCustomColor"), StyleSet("textCustomColor"), true), nil, nil, { default = Def("textCustomColor") })
+    f:Section("When lines show")
+    f:Row("Only show in the last seconds", Slider(0, 60, 1, StyleGet("textWithin"), StyleSet("textWithin")), nil, nil,
+        { default = Def("textWithin"), unit = "s", help = "A line appears only when its cooldown has this many seconds left. 0 shows it for the whole cooldown. Also on the Layout tab under Showing." })
     f:Finish()
 
     UI.refreshers[#UI.refreshers + 1] = function()
