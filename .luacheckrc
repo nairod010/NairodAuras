@@ -36,7 +36,7 @@ read_globals = {
     "IsControlKeyDown", "IsInInstance", "IsKeyDown", "IsLoggedIn", "IsMouseButtonDown", "IsPlayerSpell",
     "IsShiftKeyDown", "LoadAddOn", "SetCVar", "ShowUIPanel", "UnitAffectingCombat", "UnitCanAttack",
     "UnitCastingDuration", "UnitCastingInfo", "UnitChannelDuration", "UnitChannelInfo", "UnitClass",
-    "UnitEmpoweredChannelDuration", "UnitExists", "UnitHasVehicleUI", "UnitHealthMax", "UnitIsDead",
+    "UnitEmpoweredChannelDuration", "UnitExists", "UnitFactionGroup", "UnitHasVehicleUI", "UnitHealthMax", "UnitIsDead",
     "UnitIsDeadOrGhost", "UnitName", "UnitPartialPower", "UnitPower", "UnitPowerDisplayMod", "UnitPowerMax",
     "UnitPowerPercent", "UnitPowerType", "UnitStagger", "UpdateAddOnMemoryUsage",
     -- frames, tables and strings of the Blizzard UI

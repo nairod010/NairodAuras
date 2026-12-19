@@ -36,6 +36,69 @@ local function OutOfCombat(fn)
     end
 end
 
+-- (T-795) the "Add Bloodlust group" one-click preset (also on the Add an aura page: S.AddLustGroup). Out of combat only.
+-- An icon group "Bloodlust" (g.preset = "lust") in the current spec, hidden while idle, with ONE aura entry for every lust buff
+-- on you from anyone (the game shows the variant that is up, its own icon and name). With the option on, a second entry
+-- shows the Sated / Exhaustion debuffs: only the IDs the game's container can show in combat. A group that is there already
+-- is selected instead of making another.
+local function LustCooldownOn() return NS.acct ~= nil and type(NS.acct.optUI) == "table" and NS.acct.optUI.lustCooldown == true end
+local function SetLustCooldown(v)
+    if not NS.acct then return end
+    if type(NS.acct.optUI) ~= "table" then NS.Set(NS.acct, "optUI", {}, "none") end
+    NS.Set(NS.acct.optUI, "lustCooldown", v == true or nil, "none")
+end
+local function Copy(list) local out = {} for i, v in ipairs(list) do out[i] = v end return out end
+
+local function AddLustGroup()
+    if InCombatLockdown() then NS.Print("Not in combat: add the Bloodlust group after the fight.") return end
+    local tag = Spec()
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        local g = NS.Group(gid)
+        if g and g.preset == "lust" then
+            O.SelectGroup(gid)
+            NS.Print("You already have a Bloodlust group: it is selected.")
+            return
+        end
+    end
+    local main = NS.LustMainID()
+    local name
+    if C_Spell and C_Spell.GetSpellName then
+        local ok, n = pcall(C_Spell.GetSpellName, main)
+        if ok and type(n) == "string" then name = n end
+    end
+    NS.holdRebuild = true                      -- one rebuild at the end
+    local ok, gid = pcall(function()
+        local id = NS.NewGroup(tag, "icons")
+        if not id then return nil end
+        local g = NS.Group(id)
+        NS.Set(g, "name", "Bloodlust", "none")
+        NS.Set(g, "preset", "lust", "none")
+        local st = NS.StyleOf(id)
+        NS.Set(st, "hideIdle", true, "none")   -- only there while a lust is up
+        NS.Set(st, "collapse", true, "none")
+        local cfg = NS.AddBar({ name = name, spellID = main, spellIDs = Copy(NS.LUST_BUFFS) }, nil, id, tag,
+            { source = "player", again = true })
+        if cfg then NS.Set(cfg, "mineOnly", false, "none") end      -- any caster's lust, not only yours
+        if LustCooldownOn() then
+            local ids = {}
+            for _, sid in ipairs(NS.LUST_DEBUFFS) do
+                if NS.Auras and NS.Auras.VisibleInCombat(sid) then ids[#ids + 1] = sid end
+            end
+            if #ids == 0 then ids = Copy(NS.LUST_DEBUFFS) end      -- none can be told (or none pass): the full list
+            NS.AddBar({ spellID = ids[1], spellIDs = ids }, nil, id, tag, { source = "selfdebuff", again = true })
+        end
+        return id
+    end)
+    NS.holdRebuild = nil
+    NS.Display.Rebuild()
+    if not ok then
+        if NS.Error then NS.Error("lust group", tostring(gid)) else geterrorhandler()(gid) end
+        return
+    end
+    if gid then O.SelectGroup(gid) end
+end
+S.AddLustGroup, S.LustCooldownOn, S.SetLustCooldown = AddLustGroup, LustCooldownOn, SetLustCooldown
+
 local function BuildHomePage()
     local p = NewPage("home", "Home", "A quick start: shortcuts, the main switches and a little help.")
     local f = FormIn(p, "home", nil, 10, 20, FORM_W)
@@ -71,11 +134,15 @@ local function BuildHomePage()
         { "Setup guide", OutOfCombat(function() NS.OpenWelcome() end), nil, 150 },
     })
     f:Buttons({
+        { "Add Bloodlust group", AddLustGroup, nil, 150 },
         { "Profiles", function() O.ShowPage("profiles") end, nil, 150 },
         { "What's new", function() O.ShowPage("news") end, function() return S.pageBuilders.news ~= nil end, 150 },
         -- (the same reload call as the header's Reload pill, Window.lua)
         { "Reload the UI", OutOfCombat(function() C_UI.Reload() end), nil, 150 },
     })
+
+    f:Row("Bloodlust group: also show lust on cooldown", Toggle(LustCooldownOn, SetLustCooldown), nil, nil,
+        { help = "Used by \"Add Bloodlust group\": also adds an icon for Sated / Exhaustion, the debuff that says lust can't be used again. Off by default." })
 
     -- 3. switches (each row is the setter of the page that owns the setting)
     f:Section("Switches")

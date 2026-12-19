@@ -369,6 +369,14 @@ local function BuildAddPage()
     })
     f:Note(function() return cdmMsg end, 20)
 
+    -- (T-795) one click: an icon that shows while any Bloodlust / Heroism / Time Warp / drums buff is on you
+    f:Section("Bloodlust")
+    f:Buttons({
+        { "Add Bloodlust group", function() S.AddLustGroup() end, nil, 170 },
+    })
+    f:Row("Also show lust on cooldown", S.Toggle(S.LustCooldownOn, S.SetLustCooldown), nil, nil,
+        { help = "When on, \"Add Bloodlust group\" also adds an icon for Sated / Exhaustion (the debuff that says lust can't be used again). Off by default." })
+
     f:Section("Browse the Cooldown Manager by list")
     f:Row("Pick an entry", function(cell)
         return UI.MenuButton(cell, 260, "Cooldown Manager...", function(root)
