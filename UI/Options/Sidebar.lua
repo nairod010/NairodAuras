@@ -10,7 +10,7 @@
 --   sb:FoldAll(fold)             fold or unfold every area (the header's "fold all" button, saved per area)
 --   sb.search                    the search box (a UI.Field), sb.results the settings result list
 -- Areas and items come from ONE list (Areas, below): { id, label, items = { { id, label, page | action, isOn, sign } } }.
--- Saved (account): optUI = { fold = { [areaId] = true }, onlyOn = bool, lastSeen = "x.y.z" }; readers use (NS.acct.optUI or {}).x.
+-- Saved (account): optUI = { fold = { [areaId] = true }, onlyOn = bool, lastSeen = the .toc Version string }; readers use (NS.acct.optUI or {}).x.
 --   This file writes fold and onlyOn only. lastSeen is READ here (the footer dot); NewsPage.lua is its one writer (while the page shows),
 --   and it runs before the redraw that O.ShowPage triggers, so the dot clears with the click on "What's new".
 local ADDON, NS = ...
