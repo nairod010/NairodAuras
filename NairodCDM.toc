@@ -78,6 +78,7 @@ UI\LayoutsBuild.lua
 #@module Diag
 Debug\Probe.lua
 Debug\Report.lua
+Debug\Secrets.lua
 #@end
 # The options window: its own addon in a build (LoadOnDemand), the last files here
 #@module Options
