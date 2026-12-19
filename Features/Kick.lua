@@ -5,14 +5,17 @@
 --
 -- What the game lets an addon read (T-789 brief, Blizzard_APIDocumentationGenerated):
 --   * UNIT_SPELLCAST_START / CHANNEL_START / EMPOWER_START for "focus" fire, but their payload (castGUID, spellID) is secret
---     (SecretWhenUnitSpellCastRestricted) and so is UnitCastingInfo("focus").notInterruptible: we do NOT know whether the
---     cast can be interrupted. The word is said for any focus cast; a shield icon for uninterruptible ones is the options
---     part's job (it can use the secret boolean through SetAlphaFromBoolean, never for the decision to speak).
+--     (SecretWhenUnitSpellCastRestricted). UnitCastingInfo("focus") (8th return) / UnitChannelInfo (7th) notInterruptible is
+--     secret ONLY while the unit's casting is restricted (C_Secrets.ShouldUnitSpellCastingBeSecret); otherwise it is plain.
+--     (T-802) The decision is now "interruptible only, when readable": a plain false speaks, a plain true is silent
+--     (skip "not interruptible"), a secret one (skip "interruptible hidden") follows NS.db.kick.whenHidden: nil / "quiet" =
+--     silent, "speak" = speak as before. UNIT_SPELLCAST_INTERRUPTIBLE (plain payload) for the focus speaks once if the cast
+--     turned interruptible and START stayed silent; at most one word per cast (castSpoken, reset by START).
 --   * Your own interrupt is plain: C_Spell.GetSpellCooldown().isEnabled / isActive / isOnGCD are NeverSecret,
 --     C_Spell.IsSpellUsable and IsSpellInRange have no secrecy flag. Anything that still comes back secret means: don't speak.
 --   * C_VoiceChat.SpeakText has no restriction flag; voice, rate and volume are the game's text-to-speech settings
 --     (the same reads Blizzard_ChatFrame/TextToSpeechFrame.lua makes).
--- Settings: NS.db.kick = { enabled, text } (profile; defaults added below at file load, merged by Core at ADDON_LOADED).
+-- Settings: NS.db.kick = { enabled, text, whenHidden } (whenHidden: nil = "quiet" | "speak", no default; profile; defaults added below at file load, merged by Core at ADDON_LOADED).
 -- Command: /ncdm kick (state), /ncdm kick test (speak once). Hooks for the options part: NS.Kick.Interrupt(), NS.Kick.OnCast(fn).
 local _, NS = ...
 
@@ -233,6 +236,18 @@ local isStart, isStop = {}, {}
 for _, e in ipairs(START_EVENTS) do isStart[e] = true end
 for _, e in ipairs(STOP_EVENTS) do isStop[e] = true end
 
+local castSpoken = false   -- a word was said for the current cast (reset by every START)
+
+-- ok, notInterruptible of the focus cast: UnitCastingInfo (8th return) for a cast, UnitChannelInfo (7th) for a channel / empower.
+-- The value may be nil, a plain boolean or SECRET: the caller tests issecret first.
+local function ReadNotInterruptible(event)
+    local fn = G[event == "UNIT_SPELLCAST_START" and "UnitCastingInfo" or "UnitChannelInfo"]
+    if type(fn) ~= "function" then return false end
+    local idx = event == "UNIT_SPELLCAST_START" and 8 or 7
+    local ok, v = pcall(function() return (select(idx, fn("focus"))) end)
+    return ok, v
+end
+
 local function Handle(event, guid)
     -- once per cast: the same plain castGUID twice, or a start while the last cast has not ended
     if not issecret(guid) and type(guid) == "string" then
@@ -242,7 +257,15 @@ local function Handle(event, guid)
     -- (the START event fires once per cast; `active` only feeds the stop signal and never blocks a word: a cast whose STOP
     -- never arrives, for example a focus that left the client's view, must not silence the next one)
     active = true
+    castSpoken = false
     Signal("start", event)
+    K.Say(event)
+end
+
+-- The word for the current focus cast, at most once per cast (castSpoken is reset by every START). event = the START event,
+-- or "UNIT_SPELLCAST_INTERRUPTIBLE" for a cast that turned interruptible: that event is plain and says so by itself.
+function K.Say(event)
+    if castSpoken then return end
     local db = DB()
     if not (db and db.enabled == true) then return end
     local i = K.interrupt
@@ -255,18 +278,41 @@ local function Handle(event, guid)
     if not okA then Skip("focus error") return end
     if issecret(attack) then Skip("focus secret") return end
     if attack ~= true then Skip("focus friendly") return end
+    -- interruptible only, when readable: the secret answer is told apart BEFORE anything else is done with it
+    if event ~= "UNIT_SPELLCAST_INTERRUPTIBLE" then
+        local okN, ni = ReadNotInterruptible(event)
+        if not okN then Skip("no cast info") return end
+        if issecret(ni) then
+            Skip("interruptible hidden")
+            if db.whenHidden ~= "speak" then return end
+        elseif ni == true then
+            Skip("not interruptible")
+            return
+        elseif ni ~= false then
+            Skip("no cast info")
+            return
+        end
+    end
     local ready, why = ReadyState(i.id)
     if ready == nil then Skip(why or "unreadable") return end
     if ready == false then Skip(why or "not ready") return end
     local now = G.GetTime()
     if now - lastAt < MIN_GAP then Skip("throttled") return end
-    if K.Speak(Word()) then lastAt = now end
+    if K.Speak(Word()) then
+        lastAt = now
+        castSpoken = true
+    end
 end
 
 local function OnEvent(_, event, _, guid)
     if isStart[event] then
         local ok, err = pcall(Handle, event, guid)
         if not ok then NS.Error("kick cast", err) end
+    elseif event == "UNIT_SPELLCAST_INTERRUPTIBLE" then
+        if active then
+            local ok, err = pcall(K.Say, event)
+            if not ok then NS.Error("kick cast", err) end
+        end
     elseif isStop[event] then
         active = false
         Signal("stop", event)
@@ -287,6 +333,7 @@ f:SetScript("OnEvent", OnEvent)
 for _, e in ipairs(START_EVENTS) do pcall(f.RegisterUnitEvent, f, e, "focus") end    -- an event the game lacks is skipped
 for _, e in ipairs(STOP_EVENTS) do pcall(f.RegisterUnitEvent, f, e, "focus") end
 pcall(f.RegisterUnitEvent, f, "UNIT_PET", "player")
+pcall(f.RegisterUnitEvent, f, "UNIT_SPELLCAST_INTERRUPTIBLE", "focus")    -- plain payload (unitTarget): a cast turned interruptible
 for _, e in ipairs({ "PLAYER_FOCUS_CHANGED", "SPELLS_CHANGED", "PLAYER_SPECIALIZATION_CHANGED", "PLAYER_TALENT_UPDATE",
     "PLAYER_ENTERING_WORLD" }) do
     pcall(f.RegisterEvent, f, e)
@@ -309,6 +356,14 @@ function K.Command(arg)
     local parts = {}
     for reason, n in pairs(K.skips) do parts[#parts + 1] = reason .. " " .. n end
     table.sort(parts)
+    local hidden = "unknown"
+    local CS = G.C_Secrets
+    if type(CS) == "table" and type(CS.ShouldUnitSpellCastingBeSecret) == "function" then
+        local okH, h = pcall(CS.ShouldUnitSpellCastingBeSecret, "focus")
+        if okH and not issecret(h) and type(h) == "boolean" then hidden = h and "yes" or "no" end
+    end
+    NS.Print("kick: focus casting hidden now: " .. hidden .. ", when hidden: " ..
+        ((db and db.whenHidden == "speak") and "speak" or "quiet"))
     NS.Print("kick skips: " .. (#parts > 0 and table.concat(parts, ", ") or "none"))
 end
 
