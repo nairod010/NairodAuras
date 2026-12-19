@@ -1601,6 +1601,7 @@ local function ProbeFn(cmd)
     return (cmd == "probe" and NS.Probe) or (cmd == "perf" and NS.Perf) or (cmd == "perfstart" and NS.PerfStart)
         or (cmd == "perfnocontainers" and NS.PerfNoContainers) or (cmd == "perfmem" and NS.PerfMem)
         or (cmd == "perfload" and NS.PerfLoad)   -- (T-488)
+        or (cmd == "secrets" and NS.ProbeSecrets)   -- (T-793) Debug/Secrets.lua
         or (cmd == "docs" and NS.ProbeTool and NS.ProbeTool.SaveDocs)
 end
 function NS.RunProbe(cmd, arg)
@@ -2401,6 +2402,9 @@ SlashCmdList.NAIRODCDM = function(msg)
         NS.DebugCd()
     elseif msg == "probe" then
         NS.RunProbe("probe")
+    elseif msg == "probe secrets" then
+        -- (T-793) what the game hides from addons right now: focus cast, interrupt, nameplates, Doom (Debug/Secrets.lua)
+        NS.RunProbe("secrets")
     elseif msg == "perf" then
         -- times our rebuild and layout passes (out of combat); see Debug/Probe.lua
         NS.RunProbe("perf")
