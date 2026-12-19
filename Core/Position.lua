@@ -663,6 +663,14 @@ local function SyncFollow(id, rec)
     return true
 end
 
+-- (T-743) The icon size (UI units, whole screen pixels) at which n icons and their (n - 1) gaps of gapPx pixels
+-- cover `total`. Shared by SyncOne (a width that follows an anchor) and the outside Unlock Mode's setWidth /
+-- setHeight (U.ElementInfo), so the two cannot drift apart. Not clamped: each caller clamps to its own range.
+local function FitIconSize(total, n, gapPx)
+    local px = NS.PixelSize(UIParent)
+    return math.floor((math.floor(total / px + 0.5) - (n - 1) * gapPx) / n) * px
+end
+
 local function SyncOne(gid)
     local rec0 = U.extra[gid]
     if rec0 and rec0.widthFrom then
@@ -684,9 +692,8 @@ local function SyncOne(gid)
         local count = math.max(1, LoadedCount(gid))
         local n = NS.IconColumns(s) and math.ceil(count / per) or math.min(per, count)
         -- in whole screen pixels, so n icons and their gaps cover the width exactly
-        local px = NS.PixelSize(UIParent)
         local gp = math.floor((s.iconSpacing or 0) + 0.5)
-        local size = math.floor((math.floor(w / px + 0.5) - (n - 1) * gp) / n) * px
+        local size = FitIconSize(w, n, gp)
         size = math.max(8, math.min(200, size))
         -- the width follows the anchor; a square icon (no height of its own) stays square
         if (s.iconWidth or s.iconSize) ~= size then
@@ -942,10 +949,93 @@ function U.ElementGroups(withExtras)
     return out
 end
 
+-- (T-743) A size from the outside Unlock Mode: setWidth(w) / setHeight(h) take the size the WHOLE element should
+-- have, the same thing getSize / U.Extent reports, and turn it into the per-item size U.SetSize writes:
+--   * extras (cast, gcd, power, class...): the bar's own width / height (a Dominion bar's strip is not counted);
+--   * bar groups and resource-display groups: width = the bar width; the height covers the n loaded bars (n as
+--     U.Extent counts, at least 1) and their gaps: per bar = (H - (n - 1) * gap) / n, gap from NS.BarMetrics;
+--   * icon groups: FitIconSize (the math SyncOne uses for a width that follows an anchor) with the icons across
+--     the line for a width (rows) or down it (columns), and the other way for a height; the gap between lines is
+--     NS.IconLayout's gapV (it includes NS.StackRoom). A square icon (iconWidth and iconHeight both nil) keeps its
+--     one iconSize: U.SetSize sets it for either box, so a width and a height set one after the other end on the
+--     last one.
+-- Sizes are clamped to U.SizeInfo's slider ranges by U.SetSize. nil = "apply your stored size again": ApplyAll,
+-- no size change. In combat nothing is done. Return true when a size changed, else false.
+-- OWNER RULE: a size from the outside Unlock Mode wins. Before a width is set, our own "match the anchor's width"
+-- (U.Matching) is switched off (U.SetMatch(gid, false)) and an extra that follows the main icon row (widthFrom
+-- "essential") is switched to "manual" with the setter the options page uses (NS.Set, hints "res" / "cast"),
+-- because U.SetSize refuses a width while it is locked. A height has no match on our side. All of it runs under one
+-- Track, so one outside resize is one undo step in our own unlock session (widthFrom itself is not part of the
+-- undo snapshot: undoing the size does not bring the follow-the-row switch back).
+local function SetElementSize(gid, which, v)
+    local info = U.SizeInfo(gid)
+    if not info then return false end
+    local g = Grp(gid)
+    local changed = false
+    local target
+    if info.kind == "extra" then
+        target = v
+    elseif info.kind == "icons" then
+        local s = info.s
+        local count = LoadedCount(gid)
+        local L = NS.IconLayout(s, count, gid)
+        local px = NS.PixelSize(UIParent)
+        local col = NS.IconColumns(s)
+        local lines, inLine = math.ceil(count / L.per), math.min(L.per, count)
+        if which == "w" then
+            target = FitIconSize(v, col and lines or inLine, math.floor((s.iconSpacing or 0) + 0.5))
+        else
+            target = FitIconSize(v, col and inLine or lines, math.floor(L.gapV / px + 0.5))
+        end
+    else
+        if which == "w" then
+            target = v
+        else
+            local _, _, gap = NS.BarMetrics(info.s)
+            local n = LoadedCount(gid)
+            target = (v - (n - 1) * gap) / n
+        end
+    end
+    if type(target) ~= "number" or target ~= target then return false end
+    if which == "w" then
+        if g and g.match and g.match.width then
+            U.SetMatch(gid, false)
+            changed = true
+        end
+        local rec = U.extra[gid]
+        if rec and rec.widthFrom and rec.widthFrom() == "essential" then
+            local t, kind = ExtraSizeTable(gid)
+            if t then
+                NS.Set(t, "widthFrom", "manual", kind == "cast" and "cast" or "res")
+                U.live[gid] = nil            -- the lock reads this; the hint's layout would clear it a frame later
+                changed = true
+            end
+        end
+    end
+    local infoBefore = U.SizeInfo(gid)
+    local was = infoBefore and infoBefore[which]
+    local set = U.SetSize(gid, which, target)
+    if set ~= nil and set ~= was then changed = true end
+    return changed
+end
+
+local function SetElementAxis(gid, which, v)
+    if InCombatLockdown() then return false end
+    if v == nil then
+        ApplyAll()
+        return false
+    end
+    if type(v) ~= "number" or v ~= v or issecret(v) then return false end
+    local ok, res = pcall(Track, SetElementSize, gid, which, v)
+    if not ok then NS.Error("element size", res); return false end
+    return res == true
+end
+
 -- U.ElementInfo(gid) -> nil for an unknown id, else
 --   { key = "NCDM_<gid>", label, getFrame() -> frame or nil, getSize() -> w, h, isHidden() -> bool,
 --     load() -> point, relTo ("UIParent" or a name / "group:<id>"), relPoint, x, y,
---     save(point, relPoint, x, y), clear(), apply() }   (save / clear / apply return early in combat)
+--     save(point, relPoint, x, y), clear(), apply(),
+--     setWidth(w), setHeight(h) }   (all but the readers return early in combat; sizes: see above)
 function U.ElementInfo(gid)
     local g = Grp(gid)
     if not g then return nil end
@@ -981,6 +1071,8 @@ function U.ElementInfo(gid)
             local rec = U.extra[gid]
             if rec then rec.apply() else NS.Display.ApplyPositions() end
         end,
+        setWidth = function(w) return SetElementAxis(gid, "w", w) end,
+        setHeight = function(h) return SetElementAxis(gid, "h", h) end,
     }
 end
 

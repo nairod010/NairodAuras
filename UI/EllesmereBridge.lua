@@ -10,6 +10,9 @@
 --     UI/UIKit.lua (UI.Skin: button, edit box, scroll bar) and UI/Options/Window.lua (S.Shell). nil = our own look, untouched
 --   * (E7b) our groups and extras as movers in its Unlock Mode (MakeUnlockElement, RegisterUnlockElements, a mode listener,
 --     NotifyElementResized), registered once at PLAYER_LOGIN unless optUI.euiUnlock == false; saves go through our own setters
+--     (T-744) setWidth / setHeight are passed too (the cog's Width / Height box and width matches). Size owner rule: a size set from
+--     EllesmereUI's Unlock Mode wins. It turns off our own "match width" for that group and an extra's "follow the main icon row"
+--     (done in Core/Position.lua); height has no match on our side. Not in combat; errors go to NS.Error.
 --   * (E3) our slim section in its options panel: RegisterPlugin("NairodCDM") with one module and one page "Main", the main
 --     switches and an "Open NairodCDM" button; rows from EllesmereUI.Widgets only, setters are core setters, refused in combat
 --     and during the search pre-build; /ncdm still opens OUR window
@@ -355,6 +358,28 @@ local function QueueResized()
     C_Timer.After(0.3, NotifyResized)
 end
 
+-- (T-744) EllesmereUI's optional setWidth(key, w) / setHeight(key, h) (PLUGINS_API.md ~650-670): the cog's Width / Height box and the
+-- width matches set our frame's size; w may be nil (put the stored size back). The adapter (Core/Position.lua U.ElementInfo) has
+-- setWidth(w) / setHeight(h): the total size in UIParent units or nil, true when a size changed, refused in combat. Here: not in
+-- combat, a secret or odd value is refused, an error is caught and goes to NS.Error once per kind. After a change our own relayout
+-- has run, so the coalesced resize notice is queued (EllesmereUI ignores it while it applies its own match; it is only tidy).
+local sizeErr = {}
+local function SetSize(gid, field, v)
+    if InCombatLockdown() then return end
+    if v ~= nil and not Plain(v) then return end
+    local info = Info(gid)
+    if not (info and type(info[field]) == "function") then return end
+    local ok, changed = pcall(info[field], v)
+    if not ok then
+        if NS.Error and not sizeErr[field] then
+            sizeErr[field] = true
+            NS.Error("EllesmereUI " .. field, changed)
+        end
+        return
+    end
+    if changed then QueueResized() end
+end
+
 local moversDone = false
 local function RegisterMovers()
     if moversDone then return end
@@ -395,6 +420,9 @@ local function RegisterMovers()
                 loadPos = LoadPos,
                 clearPos = function() local f = Info(gid); if f then f.clear() end end,
                 applyPos = function() local f = Info(gid); if f then f.apply() end end,
+                -- (T-744) only when the adapter has them, so a build without the Position half still loads
+                setWidth = type(info.setWidth) == "function" and function(_, w) SetSize(gid, "setWidth", w) end or nil,
+                setHeight = type(info.setHeight) == "function" and function(_, h) SetSize(gid, "setHeight", h) end or nil,
                 noInitHook = true, noSpecLayout = true,
                 elementOptions = type(modKey) == "string" and { module = modKey, page = "Main" } or nil,
             })
