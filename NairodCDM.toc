@@ -34,6 +34,7 @@ Sources\Container\Stage.lua
 Sources\Container\Apply.lua
 Sources\Container\Overlays.lua
 Sources\Container\Gates.lua
+Sources\Container\EuiHosts.lua
 Sources\Container\PreCreate.lua
 Sources\Cooldowns.lua
 Sources\Totems.lua
