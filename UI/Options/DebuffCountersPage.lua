@@ -460,10 +460,9 @@ local function BuildPage()
             r.ty = UI.Slider(r, oLo, oHi, 1, function() local e = At(i); return e and e.textY or 0 end,
                 function(v) Set(i, "textY", v) end, 110)
             r.ty:SetPoint("TOPLEFT", 376, -94)
-            r.resetText = Btn("Reset text", 492, 70, function()
+            r.resetText = Btn("Reset text", 536, 80, function()      -- (top line, after Remove: the Text Y value box is below it)
                 for _, key in ipairs({ "font", "textAnchor", "textX", "textY" }) do Set(i, key, nil) end
             end)
-            r.resetText:SetPoint("TOPLEFT", 492, -94)
             r:Hide()
             rows[i] = r
         end
