@@ -57,7 +57,9 @@ local function BuildStyleSection(f)
     -- T-308: with a default style set, a spec with no bars yet is set up with it by itself (a small message
     -- with Undo / Change...), instead of asking first
     f:Row("Set up new specs with this style automatically", Toggle(function() return NS.acct.styleAutoBuild ~= false end,
-        function(v) NS.Set(NS.acct, "styleAutoBuild", v and nil or false, "none") end), function() return S.HasDefault() end, nil,
+        function(v)
+            if v == true then NS.Set(NS.acct, "styleAutoBuild", nil, "none") else NS.Set(NS.acct, "styleAutoBuild", false, "none") end
+        end), function() return S.HasDefault() end, nil,
         { help = "A spec you open that has no bars yet is set up with your default style by itself, with a message to undo it." })
 
     f:Row("Use it for new groups (when saved)", Toggle(function() return makeDefault end, function(v) makeDefault = v == true end), nil, nil,
@@ -245,11 +247,81 @@ local function BuildGeneralPage()
         if type(NS.db.kick) ~= "table" then NS.Set(NS.db, "kick", {}, "none") end
         NS.Set(NS.db.kick, k, v, "none")
     end
-    f:Section("Kick voice (focus)")
-    f:Row("Say a word when your focus starts casting and your interrupt is ready", Toggle(
+    -- (T-809) the alert: output nil/"voice" | "sound" | "both"; sound { kind = "file" | "kit", value, name }; channel nil = "Master".
+    -- The engine's NS.Kick.PlaySound(sound, channel) plays it (the Preview button too).
+    local CUSTOM, DEFAULT_SOUND = "Custom file", "Raid warning"
+    local function KickGet(k) return NS.db and type(NS.db.kick) == "table" and NS.db.kick[k] or nil end
+    local function Output() local o = KickGet("output"); return (o == "sound" or o == "both") and o or "voice" end
+    local function Sounding() return Output() ~= "voice" end
+    local function Channel() local c = KickGet("channel"); return (c == "SFX" or c == "Dialog") and c or "Master" end
+    local function SoundName()
+        local s = KickGet("sound")
+        return type(s) == "table" and type(s.name) == "string" and s.name or DEFAULT_SOUND
+    end
+    local function IsCustom() return SoundName() == CUSTOM end
+    -- the sound to play now: the saved one, else the default kit
+    local function CurrentSound()
+        local s = KickGet("sound")
+        if type(s) == "table" and s.value ~= nil and s.value ~= "" then return s end
+        for _, e in ipairs(NS.Media.Sounds()) do
+            if e[1] == DEFAULT_SOUND then return { kind = e[2], value = e[3], name = e[1] } end
+        end
+    end
+    f:Section("Kick alert (focus or target)")
+    f:Row("Alert when your focus (or target) starts a cast you can interrupt", Toggle(
         function() return NS.db ~= nil and type(NS.db.kick) == "table" and NS.db.kick.enabled == true end,
         function(v) KickSet("enabled", v == true) end), nil, true,
-        { help = "It speaks for any focus cast, because the game hides whether a cast can be interrupted. It uses the game's own text-to-speech voice, speed and volume (Options > Accessibility > Text to Speech). It stays quiet while your interrupt is on cooldown, out of range or not usable. Type /ncdm kick to see why it stayed quiet." })
+        { default = true, help = "Follows your focus, or your target when you have no focus. The voice says the word only for casts your interrupt can stop. A sound plays for every focus (or target) cast, because the game hides from addons whether a cast can be interrupted. Both need your interrupt to be ready and in range. The voice is the game's own text-to-speech (speed and volume in Options > Accessibility > Text to Speech). It stays quiet while your interrupt is on cooldown, out of range or not usable. Type /ncdm kick to see why it stayed quiet." })
+    f:Row("Alert", Drop(function()
+        return { { "Voice", "voice" }, { "Sound", "sound" }, { "Both", "both" } }
+    end, Output, function(v)
+        -- the Sound row shows the default sound while none is saved: save it now so the engine plays what is shown
+        if (v == "sound" or v == "both") and type(KickGet("sound")) ~= "table" then
+            local s = CurrentSound()
+            if s then KickSet("sound", { kind = s.kind, value = s.value, name = s.name }) end
+        end
+        KickSet("output", (v == "sound" or v == "both") and v or nil)
+    end), nil, nil,
+        { default = "voice", help = "Voice: says the word only when your focus (or target) starts a cast you can interrupt. Sound: plays on every focus (or target) cast while your interrupt is ready and in range (the game hides from addons whether a cast can be interrupted, so a sound can't skip the ones you can't). Both: the two together. With your focus (or target) casting, type /ncdm kick chaintest to hear the check once." })
+    f:Row("Sound", Drop(function()
+        local items = {}
+        for _, e in ipairs(NS.Media.Sounds()) do items[#items + 1] = { e[1], e[1] } end
+        items[#items + 1] = { CUSTOM .. "...", CUSTOM }
+        return items
+    end, SoundName, function(v)
+        if v == CUSTOM then
+            local s = KickGet("sound")
+            KickSet("sound", { kind = "file", value = type(s) == "table" and s.kind == "file" and s.value or "", name = CUSTOM })
+            return
+        end
+        for _, e in ipairs(NS.Media.Sounds()) do
+            if e[1] == v then KickSet("sound", { kind = e[2], value = e[3], name = e[1] }) return end
+        end
+    end, 200), Sounding, nil,
+        { help = "The built-in sounds are the game's own. Sounds from SharedMedia addons (LibSharedMedia) are listed too. A new sound file only shows up after the game is restarted." })
+    f:Row("Custom sound file", function(cell)
+        return UI.Edit(cell, 260, function()
+            local s = KickGet("sound")
+            return IsCustom() and type(s) == "table" and type(s.value) == "string" and s.value or ""
+        end, function(v)
+            v = type(v) == "string" and v:gsub("^%s+", ""):gsub("%s+$", "") or ""
+            KickSet("sound", { kind = "file", value = v:sub(1, 240), name = CUSTOM })
+        end)
+    end, function() return Sounding() and IsCustom() end, nil,
+        { help = "A path inside the WoW folder, for example Interface\\AddOns\\SharedMedia_MyMedia\\sound\\kick.ogg (an .ogg or .mp3 file). The file must be in an addon folder, and the game must be restarted after you add a new file." })
+    f:Row("Sound channel", Drop(function()
+        return { { "Master", "Master" }, { "SFX", "SFX" }, { "Dialog", "Dialog" } }
+    end, Channel, function(v) KickSet("channel", (v == "SFX" or v == "Dialog") and v or nil) end), Sounding, nil,
+        { default = "Master", help = "Which volume slider the sound follows (Options > Sound). Master plays even when the sound effects volume is low." })
+    f:Row("Preview", function(cell)
+        return UI.Button(cell, "Preview", 80, 22, function()
+            local ok, played = false, nil
+            if NS.Kick and NS.Kick.PlaySound then
+                ok, played = pcall(NS.Kick.PlaySound, CurrentSound(), Channel())
+            end
+            if not ok or not played then NS.Print("The sound could not be played. Check the file path and restart the game after adding a file.") end
+        end)
+    end, function() return NS.Kick ~= nil and Sounding() end)
     f:Row("Word to say", function(cell)
         return UI.Edit(cell, 200, function()
             local t = NS.db and type(NS.db.kick) == "table" and NS.db.kick.text
@@ -258,35 +330,42 @@ local function BuildGeneralPage()
             v = type(v) == "string" and v:gsub("^%s+", ""):gsub("%s+$", "") or ""
             KickSet("text", v ~= "" and v:sub(1, 60) or nil)      -- empty = the default word "Kick"
         end)
-    end, nil, nil, { help = "Up to 60 characters. Empty puts back \"Kick\"." })
+    end, function() return Output() ~= "sound" end, nil, { help = "Up to 60 characters. Empty puts back \"Kick\". Not used when the alert is Sound only." })
+    f:Row("Hide the extra number after the word (Windows)", Toggle(
+        function() return KickGet("digitMode") ~= "plain" end,
+        function(v) KickSet("digitMode", v ~= true and "plain" or nil) end),
+        function() return Output() ~= "sound" end, true,
+        { default = true, help = "The game says the word through a trick that adds a number after it. On Windows this hides the number. If you hear odd words or symbols instead, turn this off: you'll hear the word followed by a number." })
     f:Row("Try it", function(cell)
         return UI.Button(cell, "Test", 80, 22, function()
             if NS.Kick and NS.Kick.Command then NS.Kick.Command("test") end
         end)
     end, function() return NS.Kick ~= nil end)
-    -- (T-798) the focus cast icon (Render/KickIcon.lua): NS.db.kick.icon { enabled (nil = on), size, pos }
-    local function IconSet(k, v)
-        if not NS.db then return end
-        if type(NS.db.kick) ~= "table" then NS.Set(NS.db, "kick", {}, "none") end
-        if type(NS.db.kick.icon) ~= "table" then NS.Set(NS.db.kick, "icon", {}, "none") end
-        NS.Set(NS.db.kick.icon, k, v, "none")
-        if NS.KickIcon then NS.KickIcon.Sync() end
-    end
-    f:Row("Show the focus cast icon (shield = can't be interrupted)", Toggle(
-        function() return not NS.KickIcon or NS.KickIcon.Enabled() end,
-        function(v) IconSet("enabled", v == true) end), function() return NS.KickIcon ~= nil end, true,
-        { help = "A small icon while your focus casts or channels. The shield is drawn by the game only on casts that can't be interrupted. Move it in unlock mode (/ncdm unlock)." })
-    f:Row("Focus cast icon size", Slider(NS.KickIcon and NS.KickIcon.SIZE_MIN or 16, NS.KickIcon and NS.KickIcon.SIZE_MAX or 128, 1,
-        function() return NS.KickIcon and NS.KickIcon.Size() or 36 end,
-        function(v) IconSet("size", v) end), function() return NS.KickIcon ~= nil and NS.KickIcon.Enabled() end, nil,
-        { default = 36 })
     f:Note(function()
         if not NS.Kick or not NS.Kick.Interrupt then return "Kick voice not loaded." end
         local ok, id, name = pcall(NS.Kick.Interrupt)
         if not ok then NS.Error("options", "Kick voice note: " .. tostring(id)) return "Kick voice not loaded." end
-        if id then return "Interrupt found: " .. tostring(name or id) end
+        if id then
+            -- the unit the alert follows, when the engine says (NS.Kick.Unit: a plain "focus" / "target" string or a function)
+            local u = NS.Kick.Unit
+            if type(u) == "function" then
+                local okU, v = pcall(u)
+                u = okU and v or nil
+            end
+            local unitText = (u == "focus" or u == "target") and (" (following your " .. u .. ")") or ""
+            return "Interrupt found: " .. tostring(name or id) .. unitText
+        end
         return "No interrupt known for this character (the voice stays quiet)."
     end, 20)
+    -- (T-816) Blizzard's own Combat Audio Alert for interruptible casts: only said when it is on; we never change it
+    f:Note(function()
+        if not NS.Kick or type(NS.Kick.BlizzardTargetAlertOn) ~= "function" then return "" end
+        local okB, on = pcall(NS.Kick.BlizzardTargetAlertOn)
+        if okB and on == true then
+            return "Blizzard's own Combat Audio Alert for interruptible casts is on: on your target you may hear both. Turn one off (Options > Accessibility > Combat Audio Alerts)."
+        end
+        return ""
+    end, 34)
     -- (T-805) the Doom counter (Render/DebuffCountFrame.lua, engine Features/DebuffCount.lua): NS.db.debuffCount
     local DF = NS.DoomFrame
     local function DoomSet(k, v)
@@ -400,8 +479,8 @@ local function BuildGeneralPage()
     end, nil, nil, { help = "Takes a file you added back out of the pickers. The file itself isn't deleted." })
     f:Section("Commands")
     f:Note(function()
-        return "/ncdm  this window   ·   /ncdm unlock | lock   ·   /ncdm reset  group positions   ·   /ncdm debug  what each aura is doing   ·   /ncdm kick  why the kick voice stayed quiet   ·   /ncdm kick test  speak the word once"
-    end, 44)
+        return "/ncdm  this window   ·   /ncdm unlock | lock   ·   /ncdm reset  group positions   ·   /ncdm debug  what each aura is doing   ·   /ncdm kick  why the kick voice stayed quiet   ·   /ncdm kick test  speak the word once   ·   /ncdm kick chaintest  hear the interrupt check once (focus or target casting)"
+    end, 58)
     f:Finish()
 end
 

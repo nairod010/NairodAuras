@@ -21,9 +21,8 @@ S.news = {
         date = "",
         new = {
             "One click: \"Add Bloodlust group\" shows an icon whenever any Bloodlust, Heroism, Time Warp, Primal Rage, Fury of the Aspects or drums buff is on you.",
-            "Kick voice: says \"Kick\" (or your own word) when your focus starts casting and your interrupt is ready. Settings on the General page.",
+            "Kick alert: says \"Kick\" (or your own word) only when your focus (or your target when you have no focus) starts a cast you can interrupt and your interrupt is ready; or plays a sound you pick (game sounds or your SharedMedia sounds) on every focus (or target) cast while your interrupt is ready.",
             "Doom counter (Demonology): a Doom icon with the number of enemies in combat above it, and one mark for each enemy carrying your Doom. Settings on the General page.",
-            "Focus cast icon: shows what your focus is casting, with a shield when the cast can't be interrupted. Move it in unlock mode.",
         },
     },
     {
