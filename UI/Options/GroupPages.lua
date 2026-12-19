@@ -942,6 +942,14 @@ local function BuildTextGroupPage()
         function() return NS.db.cdRateText ~= false end,
         function(v) NS.Set(NS.db, "cdRateText", v, "cdrate") end), nil, nil,
         { help = "Shows the time the way the action buttons do when something speeds up your cooldowns. Applies to every group of the profile." })
+    f:Section("Custom text")
+    f:Row("Text between name and time", function(cell)
+        local ed = StyleSet("textCustom")
+        return UI.Edit(cell, 220, function() return Style().textCustom or "" end, function(v)
+            if (v or "") ~= (Style().textCustom or "") then ed(v or "") end
+        end)
+    end, nil, nil, { default = "", help = "Shown on every line of the group, between the spell name and the time. A spell can have its own (the spell's page). Empty: nothing." })
+    f:Row("Custom text color", Swatch(StyleGet("textCustomColor"), StyleSet("textCustomColor"), true), nil, nil, { default = Def("textCustomColor") })
     f:Finish()
 
     UI.refreshers[#UI.refreshers + 1] = function()

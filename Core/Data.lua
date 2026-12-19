@@ -25,7 +25,8 @@ local function db() return NS.db end
 -- textWithin: show a line only in its last N seconds (0 = the whole cooldown).
 do
     local TEXT_STYLE = { textAlign = "LEFT", textOrder = "NAME_TIME", textReady = false,
-        textNameColor = { 1, 1, 1, 1 }, textTimeColor = { 1, 0.82, 0, 1 }, textWithin = 0 }
+        textNameColor = { 1, 1, 1, 1 }, textTimeColor = { 1, 0.82, 0, 1 }, textWithin = 0,
+        textCustom = "", textCustomColor = { 1, 1, 1, 1 } }
     local ds = NS.DEFAULTS and NS.DEFAULTS.style
     if ds then
         for k, v in pairs(TEXT_STYLE) do
@@ -1237,6 +1238,14 @@ end
 function NS.HasBar(entry, tag, group)
     for _, b in ipairs(NS.BarList(tag)) do
         if SameBar(b, entry) and (group == nil or NS.GroupOf(b, tag) == group) then return true end
+    end
+    return false
+end
+
+-- (T-758) true when a bar or icon group (not a text group: a text group is only another view of the cooldown) holds the entry
+function NS.HasPlainBar(entry, tag)
+    for _, gid in ipairs(NS.GroupIDs(tag)) do
+        if NS.StyleOf(gid).display ~= "text" and NS.HasBar(entry, tag, gid) then return true end
     end
     return false
 end
