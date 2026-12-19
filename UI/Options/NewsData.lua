@@ -39,6 +39,9 @@ S.news = {
             "After combat the window comes back on the page, group and tab you had open.",
             "Groups and their settings are on one screen: the group tree sits in a column at the left of the group pages.",
         },
-        fixed = {},
+        fixed = {
+            "The stack count on icons is drawn at exactly the size you set; it was quietly capped small.",
+            "\"Match width\" now covers the frame it is anchored to exactly, to the pixel (icon rows, aura rows, shared rows, columns, bars).",
+        },
     },
 }
