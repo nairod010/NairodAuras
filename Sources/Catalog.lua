@@ -867,7 +867,10 @@ function NS.LustMainID()
     return 2825
 end
 
--- (T-800) Debuffs the player puts on enemies, counted per enemy by Features/DebuffCount.lua, keyed by spec ID.
+-- (T-835) SUGGESTIONS only since the debuff counters tab: this list no longer drives the engine. The counters a player has are
+-- saved per spec tag in NS.db.debuffCounters (Features/DebuffCount.lua K.List); Doom is seeded there by the v16 migration
+-- (Core/Data.lua, same ids as below). The options page offers the entry of the current spec as a "suggested" row.
+-- (T-800) Debuffs the player puts on enemies, keyed by spec ID (not the spec tag the saved counters use).
 -- icon = the file ID of the entry's icon; spellIDs = every aura ID that counts as the debuff (the engine-side filter takes any).
 -- Demonology (266) Doom: 460551 is the talent / passive (Demonbolt spending a Demonic Core inflicts Doom, 20 s, Hand of Gul'dan
 -- shortens it by 3 s), 460553 is the "Doom" curse shown with 20 s on the enemy (most likely the debuff), 603 is the old Doom spell.

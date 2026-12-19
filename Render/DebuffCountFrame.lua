@@ -1,354 +1,468 @@
--- DebuffCountFrame: the Doom counter on screen: the spec's icon with "Doomed / in combat" (e.g. 3/5) above it (T-805, T-826).
+-- DebuffCountFrame: the debuff counters on screen: one frame per slot, the debuff's icon with "applied / in combat" (e.g. 3/5)
+-- above it (T-805, T-826, T-837; design _scratch\debuff-counters-design.md §4).
 -- Owner: Stylist (Bars & options UI). Load: core, after Features\DebuffCount.lua (the engine, NS.DebuffCount).
 -- Must not: read an enemy's aura or a secret size / position, use a secret value, call a protected function, show / hide /
 --   move / resize / re-parent anything that touches the game's aura containers in combat, write saved settings except
---   through NS.Set.
+--   through the engine's K.SetField.
 --
--- The number "Doomed" is never read. The engine chains one game-drawn aura container per nameplate (one is a cell long when its
--- enemy carries your Doom, nothing otherwise) and the game lays the chain out, so the far end of the chain sits count * cell
+-- A slot is the position of an ENABLED entry in the current spec's list (K.SlotEntry(slot)); slot k has its own frame frames[k]
+-- and its own chain of game aura containers (K.Attach(k, ...), K.ChainEnd(k)). The frame belongs to the slot, not to the entry:
+-- when the list changes, the frame takes the new entry's icon, sizes and place.
+--
+-- The number "applied" is never read. The engine chains one game-drawn aura container per nameplate (one is a cell long when its
+-- enemy carries your debuff, nothing otherwise) and the game lays the chain out, so the far end of the chain sits count * cell
 -- above where it starts. Here that chain (the "mark host", alpha 0: the marks are invisible) is only a ruler:
 --   * a clip window (SetClipsChildren) sits where the chain starts, one cell tall;
 --   * inside it a strip (created with DisableUntrustedLayoutScriptsTemplate, because it is anchored to a game container) hangs
 --     from the chain's far end; the digits "0".."20" are plain FontStrings one cell apart, going down from the strip's bottom,
---     so the window shows exactly the digit for the number of Doomed enemies (see the brief, section 2d);
---   * a plain "/N" FontString beside it shows the enemies in combat (the engine's plain count).
--- The strip and window are NOT children of the mark host (alpha 0 would hide them); they are children of root.
+--     so the window shows exactly the digit for the number of enemies that carry the debuff (the odometer);
+--   * a plain "/N" FontString beside it shows the enemies in combat (the engine's one plain count, the same on every counter).
+-- The strip and window are NOT children of the mark host (alpha 0 would hide them); they are children of the slot's root.
 -- In combat (container.alpha-gate, lessons.stylist.container-ancestors-alpha-only): only "/N":SetText and root:SetAlpha run.
--- Everything else (build, layout, place, attach, anchoring the strip) runs out of combat and only when something changed.
--- If anchoring the strip to the chain's end is refused, or the chain is not ready, the frame falls back to the plain enemies-in-
--- combat number alone (F.state says which: "strip", "fallback: ..." or "pending").
--- Unlock mode: registered as "doom:counter"; only root is measured or moved (the strip's place is secret and never read).
--- Settings: NS.db.debuffCount = { enabled, iconSize (36), numberSize (18), pos }. Defaults are added at file load below
--- (merged by Core at ADDON_LOADED; a new key needs no migration), read with nil guards, written with NS.Set. An old saved
--- markSize is simply unused.
-local _, NS = ...
+-- Everything else (build, layout, place, attach, anchoring the strip, hiding an unused slot) runs out of combat and only when
+-- something changed. While a slot's chain is not complete the window shows "–" (a plain FontString in the digit's place). If
+-- anchoring the strip is refused, the frame shows the plain enemies-in-combat number alone.
+-- Unlock mode: one record per saved entry, id "debuffcount:<uid>", registered at ADDON_LOADED for every entry of every spec in the
+-- profile (EllesmereUI registers its movers once at login) and again whenever the lists change. shown() = the uid is an enabled
+-- entry of the current spec. Only a slot's root is measured or moved (the strip's place is secret and never read).
+-- Settings: the entries (NS.db.debuffCounters, see the engine): enabled, icon, iconSize, numberSize, pos; all written through
+-- K.SetField. Nothing is saved by this file.
+local ADDON, NS = ...
 
 local F = {}
-NS.DoomFrame = F
+NS.DebuffCounterFrames = F
 
 local issecret = issecretvalue or function() return false end
 local DC = NS.DebuffCount
 
-local DEFAULT_ICON = 136122          -- the Doom spell icon, for the unlock preview on a spec without an entry
-local SIZES = {                      -- key -> { default, min, max }
-    iconSize = { 36, 16, 96 },
-    numberSize = { 18, 8, 48 },
-}
-F.SIZES = SIZES
+local SIZES = (DC and DC.SIZES) or { iconSize = { 36, 16, 96 }, numberSize = { 18, 8, 48 } }     -- key -> { default, min, max }
+local FALLBACK_ICON = 134400             -- the question mark, when a spell's picture is not known
+local TOP_GAP = 2                        -- between the icon and the number line
+local DASH = "\226\128\147"              -- "–" (en dash, UTF-8): the digit's place while the chain is not complete
 
-NS.DEFAULTS.debuffCount = NS.DEFAULTS.debuffCount or {}
-local D = NS.DEFAULTS.debuffCount
-for k, v in pairs(SIZES) do D[k] = v[1] end
-D.pos = { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = 0, y = -120 }
-
-local ID = "doom:counter"
-local TOP_GAP = 2                    -- between the icon and the number line
-
-F.state = "pending"                  -- what the number line is built from: "strip", "pending" or "fallback: <why>"
-
-local function Cfg()
-    local c = NS.db and NS.db.debuffCount
-    return type(c) == "table" and c or nil
+-- true in combat, and in the PLAYER_REGEN_DISABLED frame where InCombatLockdown() is still false (the engine's own flag)
+local function Locked()
+    return (DC and DC.Locked and DC.Locked()) or InCombatLockdown()
 end
 
-function F.Size(key)
+local maxSlot = 0                        -- the highest slot a frame was made for (a failed build can leave a hole below it)
+local frames = {}                        -- frames[slot] = { root, icon, number, previewNum, markHost, window, strip, digits, ... }
+local preview = false                    -- unlock mode is open: every counter shows a sample
+
+----------------------------------------------------------------------------
+-- The entry's numbers
+----------------------------------------------------------------------------
+
+local function Size(entry, key)
     local def = SIZES[key]
-    local c = Cfg()
-    local v = c and c[key]
+    local v = entry and entry[key]
     if type(v) ~= "number" or issecret(v) then return def[1] end
     return math.max(def[2], math.min(def[3], v))
 end
 
-local function Enabled()
-    local c = Cfg()
-    return not (c and c.enabled == false)
-end
-F.Enabled = Enabled
+local function Cell(entry) return Size(entry, "numberSize") + 2 end
+local function DigitWidth(entry) return math.ceil(Size(entry, "numberSize") * 2) end      -- (room for "19+")
 
-local function SpecEntry()
-    if not NS.DEBUFF_COUNT then return nil end
-    local ok, idx = pcall(GetSpecialization)
-    if not ok or type(idx) ~= "number" or issecret(idx) then return nil end
-    local ok2, id = pcall(_G.GetSpecializationInfo, idx)
-    if not ok2 or type(id) ~= "number" or issecret(id) then return nil end
-    return NS.DEBUFF_COUNT[id]
-end
-F.HasEntry = function() return SpecEntry() ~= nil end
-
--- the digit cell: the number's size plus a little room; the width holds "20"
-local function Cell() return F.Size("numberSize") + 2 end
-local function DigitWidth() return math.ceil(F.Size("numberSize") * 1.4) end
-
-----------------------------------------------------------------------------
--- The frame
-----------------------------------------------------------------------------
-
-local root, icon, number, previewNum, markHost, window, strip
-local digits = {}
-local stripOK = false                -- the strip hangs from the chain's end (set out of combat only)
-local stripFailed = false            -- anchoring was refused: stay on the fallback
-local tries = 0
-local preview = false
-local attachedCell, attachedHost    -- what the engine was last given (out of combat)
-
--- a FontString with its font set at once: SetText on a FontString with no font raises "Font not set"
-local function NewText(parent)
-    local fs = parent:CreateFontString(nil, "OVERLAY")
-    NS.Media.SetFont(fs, nil, F.Size("numberSize"), "OUTLINE")
-    return fs
+-- the place of a slot whose entry has none: CENTER, each slot a row lower
+local function DefaultPos(slot, entry)
+    return { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = 0,
+        y = -120 - ((slot or 1) - 1) * (Size(entry, "iconSize") + 8) }
 end
 
--- Built in one piece: everything is made into locals and the upvalues are set only when the whole build worked, so an error
--- leaves nothing half-made (the next call builds again). A failed build hides what it made and goes to NS.Error.
-local function MakeFrames()
-    local r = CreateFrame("Frame", nil, UIParent)
-    local ok, err = pcall(function()
-        r:SetFrameStrata("MEDIUM")
-        r:SetClampedToScreen(true)
-        local edge = r:CreateTexture(nil, "BACKGROUND")      -- the black 1 px edge, like the addon's icons
-        local ic = r:CreateTexture(nil, "ARTWORK")
-        ic:SetPoint("BOTTOMLEFT", 1, 1)
-        ic:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-        r.edge = edge
-        edge:SetColorTexture(0, 0, 0, 1)
-        -- the plain "/N" (or the whole number on the fallback)
-        local num = NewText(r)
-        -- the sample number the unlock preview shows in the window's place
-        local prev = NewText(r)
-        -- the chain's ruler: invisible, children of root, the engine puts the game's containers under it
-        local host = CreateFrame("Frame", nil, r)
-        host:SetAlpha(0)
-        -- the clip window and the strip: children of root, never of the mark host
-        local win = CreateFrame("Frame", nil, r)
-        win:SetClipsChildren(true)
-        local st = CreateFrame("Frame", nil, win, "DisableUntrustedLayoutScriptsTemplate")
-        local ds = {}
-        for k = 0, (DC and DC.CAP) or 20 do
-            local fs = NewText(st)
-            fs:SetText(tostring(k))
-            ds[k] = fs
-        end
-        r:Hide()
-        -- all made: now the upvalues
-        icon, number, previewNum, markHost, window, strip, digits = ic, num, prev, host, win, st, ds
-    end)
-    if not ok then
-        r:Hide()
-        NS.Error("doom counter build", tostring(err))
-        return nil
-    end
-    return r
+local function PosOf(slot, entry)
+    local p = entry and entry.pos
+    if type(p) == "table" and not issecret(p) then return p end
+    return DefaultPos(slot, entry)
 end
-
-local function Build()
-    if root then return end
-    root = MakeFrames()          -- (nil on an error: the next call tries again)
-end
-
-local function Layout()
-    if not root then return end
-    local s, n = F.Size("iconSize"), F.Size("numberSize")
-    local c, w = Cell(), DigitWidth()
-    root:SetSize(s, s + c + TOP_GAP)
-    root.edge:ClearAllPoints()
-    root.edge:SetPoint("BOTTOMLEFT")
-    root.edge:SetSize(s, s)
-    icon:SetSize(s - 2, s - 2)
-    -- the number line sits above the icon: [window w] / N, the slash at the icon's centre
-    window:ClearAllPoints()
-    window:SetPoint("BOTTOMRIGHT", root, "BOTTOM", 0, s + TOP_GAP)
-    window:SetSize(w, c)
-    NS.Media.SetFont(number, nil, n, "OUTLINE")
-    number:ClearAllPoints()
-    number:SetPoint("BOTTOMLEFT", root, "BOTTOM", 0, s + TOP_GAP)
-    number:SetHeight(c)
-    number:SetJustifyH("LEFT")
-    number:SetJustifyV("MIDDLE")
-    NS.Media.SetFont(previewNum, nil, n, "OUTLINE")
-    previewNum:ClearAllPoints()
-    previewNum:SetPoint("BOTTOMRIGHT", root, "BOTTOM", 0, s + TOP_GAP)
-    previewNum:SetSize(w, c)
-    previewNum:SetJustifyH("RIGHT")
-    previewNum:SetJustifyV("MIDDLE")
-    -- the chain starts at the window's bottom (its first container sits on this frame's BOTTOMLEFT)
-    markHost:ClearAllPoints()
-    markHost:SetPoint("BOTTOMLEFT", window, "BOTTOMLEFT")
-    markHost:SetSize(c, c)
-    strip:SetSize(w, c)
-    for k, fs in pairs(digits) do
-        NS.Media.SetFont(fs, nil, n, "OUTLINE")
-        fs:SetSize(w, c)
-        fs:SetJustifyH("RIGHT")
-        fs:SetJustifyV("MIDDLE")
-        fs:ClearAllPoints()
-        fs:SetPoint("BOTTOMRIGHT", strip, "BOTTOMRIGHT", 0, -k * c)      -- digit k: bottom = strip bottom - k cells
-    end
-end
-
-local function Place()
-    if not root then return end
-    local c = Cfg()
-    local pos = c and c.pos
-    if type(pos) ~= "table" then pos = D.pos end
-    NS.Unlock.ApplyPos(root, pos)
-end
-
--- hand the chain to the engine: out of combat only (it refuses in combat)
-local function AttachMarks()
-    if not (DC and DC.Attach) or not markHost then return end
-    if InCombatLockdown() then return end      -- (the end of combat syncs again and the check below finds it)
-    local cell = Cell()
-    if attachedCell == cell and attachedHost == markHost then return end
-    local ok, err = pcall(DC.Attach, markHost, { size = cell, gap = 0, grow = "UP" })
-    if not ok then NS.Error("doom counter attach", tostring(err)) return end
-    attachedCell, attachedHost = cell, markHost
-    stripOK = false                             -- (the cell changed: hang the strip again)
-end
-
--- hang the strip from the chain's far end: its BOTTOM-left at the end's TOP-left, one unit down (the end's top edge is the
--- host's bottom + count * cell + 1, so the strip's bottom = host bottom + count * cell). Out of combat only.
-local function HangStrip()
-    if stripOK or stripFailed or InCombatLockdown() then return end
-    if not (DC and DC.ChainEnd) or attachedHost ~= markHost then F.state = "pending" return end
-    local endBox = DC.ChainEnd()
-    if not endBox then F.state = "pending" return end
-    local ok, err = pcall(function()
-        strip:ClearAllPoints()
-        strip:SetPoint("BOTTOMLEFT", endBox, "TOPLEFT", 0, -1)
-    end)
-    if not ok then
-        stripFailed = true
-        F.state = "fallback: anchor refused"
-        NS.Error("doom counter strip", tostring(err))
-        strip:ClearAllPoints()
-        return
-    end
-    stripOK = true
-    F.state = "strip"
-end
-
-local sig                        -- the last size / icon / place root was set up for (out of combat)
-local lastSamples, lastSplit    -- the last preview / number-line mode applied (out of combat)
 
 local function PosSig(pos)
     return table.concat({ tostring(pos.point), tostring(pos.relTo), tostring(pos.relPoint), tostring(pos.x), tostring(pos.y) }, ":")
 end
 
-local retry
-local function Retry()
-    -- the chain may not be made yet (the engine builds it a little after login): try again out of combat a few times
-    if stripOK or stripFailed or retry or tries >= 10 then return end
-    tries = tries + 1
-    retry = true
+-- the picture: the entry's own, else the first spell's (asked out of combat only, accepted when plain), cached on the frame
+local function IconOf(f, entry)
+    if type(entry.icon) == "number" then return entry.icon end
+    local id = entry.spellIDs and entry.spellIDs[1]
+    if f and f.texID == id and f.tex then return f.tex end
+    if id and C_Spell and C_Spell.GetSpellTexture and not Locked() then
+        local ok, t = pcall(C_Spell.GetSpellTexture, id)
+        if ok and not issecret(t) and (type(t) == "number" or type(t) == "string") then
+            if f then f.tex, f.texID = t, id end
+            return t
+        end
+    end
+    return FALLBACK_ICON
+end
+
+----------------------------------------------------------------------------
+-- A slot's frame
+----------------------------------------------------------------------------
+
+-- a FontString with its font set at once: SetText on a FontString with no font raises "Font not set"
+local function NewText(parent, size)
+    local fs = parent:CreateFontString(nil, "OVERLAY")
+    NS.Media.SetFont(fs, nil, size, "OUTLINE")
+    return fs
+end
+
+-- Built in one piece: everything is made into locals and the table is returned only when the whole build worked, so an error
+-- leaves nothing half-made (the next call builds again). A failed build hides what it made and goes to NS.Error.
+local function MakeFrames(slot)
+    local r = CreateFrame("Frame", nil, UIParent)
+    local f
+    local ok, err = pcall(function()
+        r:SetFrameStrata("MEDIUM")
+        r:SetClampedToScreen(true)
+        local edge = r:CreateTexture(nil, "BACKGROUND")      -- the black 1 px edge, like the addon's icons
+        edge:SetColorTexture(0, 0, 0, 1)
+        local ic = r:CreateTexture(nil, "ARTWORK")
+        ic:SetPoint("BOTTOMLEFT", 1, 1)
+        ic:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        local size = SIZES.numberSize[1]
+        local num = NewText(r, size)                         -- the plain "/N" (or the whole number on the fallback)
+        local prev = NewText(r, size)                        -- the sample or the dash shown in the window's place
+        local host = CreateFrame("Frame", nil, r)            -- the chain's ruler: invisible, the engine puts the containers under it
+        host:SetAlpha(0)
+        local win = CreateFrame("Frame", nil, r)             -- the clip window and the strip: children of root, never of the host
+        win:SetClipsChildren(true)
+        local st = CreateFrame("Frame", nil, win, "DisableUntrustedLayoutScriptsTemplate")
+        local ds = {}
+        for k = 0, (DC and DC.CAP) or 20 do
+            local fs = NewText(st, size)
+            fs:SetText(tostring(k))
+            ds[k] = fs
+        end
+        r:Hide()
+        f = { slot = slot, root = r, edge = edge, icon = ic, number = num, previewNum = prev, markHost = host, window = win,
+            strip = st, digits = ds, state = "pending" }
+    end)
+    if not ok then
+        r:Hide()
+        NS.Error("debuff counter build", tostring(err))
+        return nil
+    end
+    return f
+end
+
+local function Ensure(slot)
+    local f = frames[slot]
+    if f then return f end
+    f = MakeFrames(slot)          -- (nil on an error: the next call tries again)
+    frames[slot] = f
+    if f and slot > maxSlot then maxSlot = slot end
+    return f
+end
+
+-- sizes, edges and the parts' places for this entry (out of combat)
+local function Layout(f, entry)
+    local s, n = Size(entry, "iconSize"), Size(entry, "numberSize")
+    local c, w = Cell(entry), DigitWidth(entry)
+    local cap = DC and DC.Cap and DC.Cap() or 20
+    local maxCap = DC and DC.CAP or 20
+    f.root:SetSize(s, s + c + TOP_GAP)
+    f.edge:ClearAllPoints()
+    f.edge:SetPoint("BOTTOMLEFT")
+    f.edge:SetSize(s, s)
+    f.icon:SetSize(s - 2, s - 2)
+    -- the number line sits above the icon: [window w] / N, the slash at the icon's centre
+    f.window:ClearAllPoints()
+    f.window:SetPoint("BOTTOMRIGHT", f.root, "BOTTOM", 0, s + TOP_GAP)
+    f.window:SetSize(w, c)
+    NS.Media.SetFont(f.number, nil, n, "OUTLINE")
+    f.number:ClearAllPoints()
+    f.number:SetPoint("BOTTOMLEFT", f.root, "BOTTOM", 0, s + TOP_GAP)
+    f.number:SetHeight(c)
+    f.number:SetJustifyH("LEFT")
+    f.number:SetJustifyV("MIDDLE")
+    NS.Media.SetFont(f.previewNum, nil, n, "OUTLINE")
+    f.previewNum:ClearAllPoints()
+    f.previewNum:SetPoint("BOTTOMRIGHT", f.root, "BOTTOM", 0, s + TOP_GAP)
+    f.previewNum:SetSize(w, c)
+    f.previewNum:SetJustifyH("RIGHT")
+    f.previewNum:SetJustifyV("MIDDLE")
+    -- the chain starts at the window's bottom (its first container sits on this frame's BOTTOMLEFT)
+    f.markHost:ClearAllPoints()
+    f.markHost:SetPoint("BOTTOMLEFT", f.window, "BOTTOMLEFT")
+    f.markHost:SetSize(c, c)
+    f.strip:SetSize(w, c)
+    for k, fs in pairs(f.digits) do
+        NS.Media.SetFont(fs, nil, n, "OUTLINE")
+        -- with a cap under the maximum the chain can't tell the cap from more: its digit reads "N+"
+        fs:SetText((k == cap and cap < maxCap) and (k .. "+") or tostring(k))
+        fs:SetSize(w, c)
+        fs:SetJustifyH("RIGHT")
+        fs:SetJustifyV("MIDDLE")
+        fs:ClearAllPoints()
+        fs:SetPoint("BOTTOMRIGHT", f.strip, "BOTTOMRIGHT", 0, -k * c)      -- digit k: bottom = strip bottom - k cells
+    end
+    f.mode = nil                 -- (the number goes to its place again)
+end
+
+local function Place(f, slot, entry)
+    NS.Unlock.ApplyPos(f.root, PosOf(slot, entry))
+end
+
+-- hand the slot's chain to the engine: out of combat only (it refuses in combat)
+local function AttachMarks(f, slot, entry)
+    if not (DC and DC.Attach) or Locked() then return end
+    local cell = Cell(entry)
+    if f.attachedCell == cell and f.attachedHost == f.markHost then return end
+    local ok, res = pcall(DC.Attach, slot, f.markHost, { size = cell, gap = 0, grow = "UP" })
+    if not ok then NS.Error("debuff counter attach", tostring(res)) return end
+    if res ~= true then return end               -- (not now: the next sync asks again)
+    f.attachedCell, f.attachedHost = cell, f.markHost
+    f.stripOK = false                            -- (the cell changed: hang the strip again)
+end
+
+-- hang the strip from the chain's far end: its BOTTOM-left at the end's TOP-left, one unit down (the end's top edge is the
+-- host's bottom + count * cell + 1, so the strip's bottom = host bottom + count * cell). Out of combat only.
+local function HangStrip(f, slot)
+    if f.stripFailed or Locked() then return end
+    local endBox = DC and DC.ChainEnd and DC.ChainEnd(slot)
+    if f.stripOK and endBox == f.endBox then return end
+    f.stripOK = false
+    if not endBox or f.attachedHost ~= f.markHost then f.state = "pending" return end
+    local ok, err = pcall(function()
+        f.strip:ClearAllPoints()
+        f.strip:SetPoint("BOTTOMLEFT", endBox, "TOPLEFT", 0, -1)
+    end)
+    if not ok then
+        f.stripFailed = true
+        f.state = "fallback: anchor refused"
+        NS.Error("debuff counter strip", tostring(err))
+        f.strip:ClearAllPoints()
+        return
+    end
+    f.stripOK, f.endBox = true, endBox
+    f.state = "strip"
+end
+
+-- the chain may not be made yet (the engine builds it a little after login, one container per frame): try again out of combat
+local function Retry(f)
+    if f.stripOK or f.stripFailed or f.retry or (f.tries or 0) >= 30 then return end
+    f.tries = (f.tries or 0) + 1
+    f.retry = true
     C_Timer.After(1, function()
-        retry = false
-        if not InCombatLockdown() then F.Sync() end
+        f.retry = false
+        if not Locked() then F.Sync() end
     end)
 end
 
--- the one place that decides what the frame shows. In combat only number:SetText and root:SetAlpha run (`combat` is passed by the
+-- what the window holds: "strip" (the digits), "dash" (the chain is not ready), "sample" (unlock preview), "plain" (fallback)
+local function ApplyMode(f, mode, entry)
+    if f.mode == mode then return end
+    f.mode = mode
+    f.previewNum:SetShown(mode == "dash" or mode == "sample")
+    if mode == "sample" then f.previewNum:SetText("3") elseif mode == "dash" then f.previewNum:SetText(DASH) end
+    f.window:SetShown(mode == "strip")
+    local s = Size(entry, "iconSize")
+    f.number:ClearAllPoints()
+    if mode == "plain" then
+        f.number:SetPoint("BOTTOM", f.root, "BOTTOM", 0, s + TOP_GAP)
+    else
+        f.number:SetPoint("BOTTOMLEFT", f.root, "BOTTOM", 0, s + TOP_GAP)
+    end
+end
+
+-- the one place a slot's frame is decided. In combat only number:SetText and root:SetAlpha run (`combat` is passed by the
 -- PLAYER_REGEN_DISABLED handler, where InCombatLockdown() is still false).
-function F.Sync(combat)
-    if not NS.db or not DC then return end
-    combat = combat or InCombatLockdown()
-    local entry = SpecEntry()
-    local on = Enabled()
-    local shown = on and (entry ~= nil or preview)
-    local live = entry ~= nil and on and (combat or (DC.Count() or 0) > 0)
+local function SyncSlot(slot, entry, combat)
+    local f = frames[slot]
+    local live = entry ~= nil and (combat or (DC.Count() or 0) > 0)
     if not combat then
         -- out of combat: set up, show or hide
-        if not shown then
-            if root then root:Hide() end
+        if not entry then
+            if f and f.root:IsShown() then f.root:Hide() end
             return
         end
-        Build()
-        if not root then return end                  -- (the build failed and was reported: try again at the next sync)
-        local c = Cfg()
-        local pos = c and type(c.pos) == "table" and c.pos or D.pos
-        local tex = (entry and entry.icon) or DEFAULT_ICON
-        local now = table.concat({ F.Size("iconSize"), F.Size("numberSize"), tostring(tex), PosSig(pos) }, "|")
-        if now ~= sig then
-            lastSamples, lastSplit = nil, nil       -- (Layout puts the number at its split place again)
-            Layout()
-            Place()
-            icon:SetTexture(tex)
-            sig = now                                -- (only after it all worked: an error retries at the next sync)
+        f = Ensure(slot)
+        if not f then return end                     -- (the build failed and was reported: try again at the next sync)
+        f.uid = entry.uid
+        local tex = IconOf(f, entry)
+        local pos = PosOf(slot, entry)
+        local now = table.concat({ Size(entry, "iconSize"), Size(entry, "numberSize"), tostring(tex), PosSig(pos),
+            DC.Cap and DC.Cap() or 20 }, "|")
+        if now ~= f.sig then
+            Layout(f, entry)
+            Place(f, slot, entry)
+            f.icon:SetTexture(tex)
+            f.sig = now                              -- (only after it all worked: an error retries at the next sync)
         end
-        if not root:IsShown() then root:Show() end
-        if entry then
-            AttachMarks()
-            HangStrip()
-            Retry()
-        end
-        -- the preview shows a sample number in the window's place (the strip has no chain to hang from there)
+        if not f.root:IsShown() then f.root:Show() end
+        AttachMarks(f, slot, entry)
+        HangStrip(f, slot)
+        Retry(f)
         local samples = preview and not live
-        local split = stripOK or samples            -- "[window] /N" or, on the fallback, the plain number centred
-        if samples ~= lastSamples or split ~= lastSplit then
-            lastSamples, lastSplit = samples, split
-            previewNum:SetShown(samples)
-            window:SetShown(not samples)
-            if samples then previewNum:SetText("3") end
-            local s = F.Size("iconSize")
-            number:ClearAllPoints()
-            if split then
-                number:SetPoint("BOTTOMLEFT", root, "BOTTOM", 0, s + TOP_GAP)
-            else
-                number:SetPoint("BOTTOM", root, "BOTTOM", 0, s + TOP_GAP)
-            end
-        end
-    elseif not root or not root:IsShown() then
-        return                    -- (never set up: nothing to change in combat)
+        ApplyMode(f, samples and "sample" or (f.stripOK and "strip") or (f.stripFailed and "plain") or "dash", entry)
+    elseif not f or not f.root:IsShown() then
+        return                                       -- (never set up, or hidden: nothing to change in combat)
+    elseif not entry then
+        f.root:SetAlpha(0)                           -- (an unused slot: hidden for good after the fight)
+        return
     end
     local n = DC.Count()
     n = type(n) == "number" and n or 0
     if preview and not live then n = 5 end
     -- the plain "/N" (or the whole number alone while the strip is not in place)
-    number:SetText(stripOK and ("/" .. n) or (preview and not live and ("/" .. n)) or tostring(n))
-    root:SetAlpha((live or (preview and on)) and 1 or 0)
+    f.number:SetText(f.mode == "plain" and tostring(n) or ("/" .. n))
+    f.root:SetAlpha((live or preview) and 1 or 0)
 end
 
-local function SetPreview(on)
+----------------------------------------------------------------------------
+-- Unlock records: one per saved entry
+----------------------------------------------------------------------------
+
+local records = {}                   -- uid -> true, once registered
+
+local function SlotOf(uid)
+    if not DC then return nil end
+    for k = 1, DC.Slots() do
+        local e = DC.SlotEntry(k)
+        if e and e.uid == uid then return k, e end
+    end
+    return nil
+end
+
+local function NameOf(entry)
+    local id = entry and entry.spellIDs and entry.spellIDs[1] or nil
+    if id and C_Spell and C_Spell.GetSpellName then
+        local ok, name = pcall(C_Spell.GetSpellName, id)
+        if ok and type(name) == "string" and not issecret(name) and name ~= "" then return "Debuff counter: " .. name end
+    end
+    return "Debuff counter"
+end
+
+local SetPreview
+
+local function Register(uid, raw)
+    if records[uid] then return end
+    records[uid] = true
+    local id = "debuffcount:" .. uid
+    NS.Unlock.Register(id, {
+        name = NameOf(raw),
+        anchor = function()
+            local slot, e = SlotOf(uid)
+            if not slot then return nil end
+            if Locked() then return frames[slot] and frames[slot].root end      -- (never set up in combat)
+            local f = Ensure(slot)
+            if not f then return nil end
+            if not f.sig then                             -- (not synced yet: sized and placed here, once)
+                Layout(f, e)
+                Place(f, slot, e)
+            end
+            return f.root
+        end,
+        pos = function()
+            local slot, e = SlotOf(uid)
+            if not slot or not e then return nil end
+            if type(e.pos) ~= "table" then
+                -- unlock moves the table it is given in place: the default place becomes the entry's own at once
+                local d = DefaultPos(slot, e)
+                if not Locked() then
+                    DC.SetField(uid, "pos", d)
+                    local _, e2 = SlotOf(uid)
+                    if e2 and type(e2.pos) == "table" then return e2.pos end
+                end
+                return d
+            end
+            return e.pos
+        end,
+        setPos = function(p)
+            if type(p) == "table" then DC.SetField(uid, "pos", p) end
+        end,
+        defaultPos = function()
+            local slot, e = SlotOf(uid)
+            return DefaultPos(slot or 1, e)
+        end,
+        extent = function()
+            local _, e = SlotOf(uid)
+            local s = Size(e, "iconSize")
+            return s, s + Cell(e) + TOP_GAP, "CENTER"
+        end,
+        -- (asked when unlock mode opens and refreshes: the previews follow it)
+        shown = function()
+            SetPreview(NS.Unlock.active == true)
+            return SlotOf(uid) ~= nil
+        end,
+        apply = function() F.Sync() end,
+        options = function() NS.OpenOptions("debuffcounters") end,
+    })
+end
+
+-- every saved entry of every spec of this profile (and the ones added since): a record each
+local function RegisterAll()
+    local m = NS.db and NS.db.debuffCounters
+    if type(m) ~= "table" or issecret(m) or not (NS.Unlock and NS.Unlock.Register) then return end
+    for _, list in pairs(m) do
+        if type(list) == "table" and not issecret(list) then
+            for _, raw in ipairs(list) do
+                local uid = type(raw) == "table" and raw.uid
+                if type(uid) == "string" and not issecret(uid) and uid:sub(1, 2) == "dc" and not uid:find("^dcx") then
+                    Register(uid, raw)
+                end
+            end
+        end
+    end
+end
+F.RegisterAll = RegisterAll
+
+----------------------------------------------------------------------------
+-- Sync, the preview, the hooks
+----------------------------------------------------------------------------
+
+function F.Sync(combat)
+    if not NS.db or not DC then return end
+    combat = combat or Locked()
+    if not combat then RegisterAll() end
+    local slots = DC.Slots() or 0
+    for slot = 1, math.max(slots, maxSlot) do
+        SyncSlot(slot, slot <= slots and DC.SlotEntry(slot) or nil, combat)
+    end
+end
+
+-- for /ncdm dc: "strip", "pending" or "fallback: <why>"
+function F.State(slot)
+    local f = frames[slot]
+    return f and f.state or "pending"
+end
+
+SetPreview = function(on)
     on = on == true
     if preview == on then return end
     preview = on
     F.Sync()
 end
 
-----------------------------------------------------------------------------
--- Hooks
-----------------------------------------------------------------------------
-
 if DC and DC.OnChange then DC.OnChange(function() F.Sync() end) end
+-- the slots were rebuilt (login, spec, an entry or the cap changed): the engine tells us, out of combat
+if DC and DC.OnRefresh then DC.OnRefresh(function() F.Sync() end) end
 
-NS.On("profileChanged", function() attachedCell = nil; stripOK = false; stripFailed = false; tries = 0; F.Sync() end)
+-- a profile switch or an import: the chains are attached again, the places read again
+NS.On("profileChanged", function()
+    for _, f in pairs(frames) do
+        f.attachedCell, f.stripOK, f.stripFailed, f.tries, f.sig = nil, false, false, 0, nil
+    end
+    F.Sync()
+end)
+-- an entry added, removed, moved or changed (the engine writes through NS.Edit / NS.Set: a flush follows)
+NS.On("settingsChanged", function() F.Sync() end)
 NS.On("refresh", function() SetPreview(NS.Unlock and NS.Unlock.active == true) end)
 if NS.Unlock and NS.Unlock.OnExit then NS.Unlock.OnExit(function() SetPreview(false) end) end
 
 local ev = CreateFrame("Frame")
-for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_SPECIALIZATION_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
+for _, e in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_SPECIALIZATION_CHANGED", "PLAYER_REGEN_DISABLED",
+    "PLAYER_REGEN_ENABLED" }) do
     ev:RegisterEvent(e)
 end
-ev:SetScript("OnEvent", function(_, event) F.Sync(event == "PLAYER_REGEN_DISABLED") end)
-
--- unlock mode: dragged and saved like the cast bar. The record's place is NS.db.debuffCount.pos. Only root is measured.
-NS.Unlock.Register(ID, {
-    name = "Doom counter",
-    anchor = function()
-        if not InCombatLockdown() then Build(); Layout() end      -- (unlock mode is out of combat; never move it in combat)
-        return root
-    end,
-    pos = function() local c = Cfg(); return c and c.pos end,
-    setPos = function(p)
-        local c = Cfg()
-        if c then NS.Set(c, "pos", p, "none") end
-    end,
-    defaultPos = function() return NS.CopyTable(D.pos) end,
-    extent = function() local s = F.Size("iconSize"); return s, s + Cell() + TOP_GAP, "CENTER" end,
-    -- (asked when unlock mode opens and refreshes: the preview follows it)
-    shown = function()
-        SetPreview(NS.Unlock.active == true)
-        return Enabled()
-    end,
-    apply = function() F.Sync() end,
-    options = function() NS.OpenOptions("general") end,
-})
+ev:SetScript("OnEvent", function(_, event, arg1)
+    if event == "ADDON_LOADED" then
+        -- the profile is loaded now (Core's handler ran first): the records exist before EllesmereUI registers its movers at login
+        if arg1 == ADDON then
+            ev:UnregisterEvent("ADDON_LOADED")
+            local ok, err = pcall(RegisterAll)
+            if not ok then NS.Error("debuff counter records", tostring(err)) end
+        end
+        return
+    end
+    F.Sync(event == "PLAYER_REGEN_DISABLED")
+end)

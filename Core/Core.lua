@@ -312,7 +312,7 @@ NS.previewWanted = false
 -- Groups (each with its own position and look) are shared by every spec; the bar list is per spec, because the
 -- Tracked Bars (and their cooldown IDs) are. Each bar names the group it sits in.
 NS.DEFAULTS = {
-    version = 15,
+    version = 16,
     -- T-153: the specs (tostring of the key) whose stack was laid out again with the room for
     -- the icon stack counts (Layouts.lua CatchUpStackRoom)
     roomSpecs = {},

@@ -134,6 +134,7 @@ local function Areas()
         { id = "general", label = "General", items = {
             { id = "behaviour", label = "Behaviour", page = "general", sign = "gear",
                 isOn = function() return NS.db and NS.db.hideBlizzard == true end },
+            { id = "debuffcounters", label = "Debuff counters", page = "debuffcounters", sign = "gear" },
             { id = "diag", label = "Diagnostics", page = "diag", sign = "gear" } } },
     }
     if EUILoaded() then
@@ -196,7 +197,7 @@ end
 ----------------------------------------------------------------------------
 
 local PAGE_NAMES = { bars = "Bar groups", icons = "Icon groups", resources = "Resource groups", text = "Text groups", power = "Resources", castbars = "Cast bars",
-    aura = "Aura", add = "Add aura", profiles = "Profiles", general = "General", styledesigner = "Style designer", home = "Home",
+    aura = "Aura", add = "Add aura", profiles = "Profiles", general = "General", debuffcounters = "Debuff counters", styledesigner = "Style designer", home = "Home",
     news = "What's new", window = "This window", diag = "Diagnostics", eui = "EllesmereUI" }
 local TAB_NAMES = { layout = "Layout", appearance = "Appearance", text = "Text", effects = "Effects", general = "General", load = "Load",
     stacks = "Stacks & effects", look = "Look", bars = "Bars", icons = "Icons", pandemic = "Pandemic", procs = "Procs" }
