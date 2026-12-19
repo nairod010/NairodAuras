@@ -21,7 +21,7 @@ local FORM_W = MAIN_W - 40 - 30
 -- (T-697) the group and aura pages carry the group / aura tree as a column of their own on the left
 local TREE_W = 230
 local FORM_W_TREE = MAIN_W - TREE_W - 40 - 30
-local TREE_PAGES = { bars = true, icons = true, resources = true, aura = true }
+local TREE_PAGES = { bars = true, icons = true, resources = true, text = true, aura = true }
 local PREVIEW_H = 130
 
 O.selected = nil        -- the aura being edited (index in the spec's list)
@@ -55,14 +55,14 @@ local function Style() return NS.StyleOf(CurrentGroup()) end
 -- What the Bar groups / Icon groups pages change: the selected group, or
 -- (O.editAll) every group of the spec shown that way.
 O.editAll = false
-local GROUP_PAGES = { bars = true, icons = true, resources = true }
+local GROUP_PAGES = { bars = true, icons = true, resources = true, text = true }
 local function IsGroupPage(id) return GROUP_PAGES[id] == true end
 local function KindOf(gid)
     -- no group (a spec without any): no kind. NS.StyleOf(nil) is a fallback
     -- style, which would pass for a Bar group.
     if not gid then return nil end
     local d = NS.StyleOf(gid).display
-    return (d == "icons" or d == "resources") and d or "bars"
+    return (d == "icons" or d == "resources" or d == "text") and d or "bars"
 end
 local function GroupsOfKind(kind)
     local out = {}
@@ -244,7 +244,7 @@ end
 
 -- the search index must list every setting: build whatever is still missing,
 -- then put the entries back in page order (the order the pages used to be built in)
-local PAGE_RANK = { castbars = 1, bars = 2, icons = 3, resources = 4, power = 5, aura = 6, add = 7, profiles = 8, general = 9,
+local PAGE_RANK = { castbars = 1, bars = 2, icons = 3, text = 3, resources = 4, power = 5, aura = 6, add = 7, profiles = 8, general = 9,
     styledesigner = 10 }
 local function EnsureAllPages()
     if next(builders) == nil then return end
@@ -293,6 +293,8 @@ function O.GoTo(page, tab, target)
         O.groupTab = tab or O.groupTab
     elseif page == "resources" then
         O.resTab = tab or O.resTab
+    elseif page == "text" then
+        O.textTab = tab or O.textTab
     elseif page == "castbars" then
         O.castTab = tab or O.castTab
     elseif page == "aura" then
@@ -319,6 +321,8 @@ local PICK = {
         border = { "appearance", "Border" }, fill = { "appearance", "Border" }, edge = { "layout", "Group" } },
     resources = { time = { "text", "Font" }, name = { "text", "Name" }, stacks = { "text", "Stack count" },
         border = { "appearance", "Border" }, fill = { "appearance", "Textures" }, edge = { "layout", "Group" } },
+    text = { time = { "text", "Name and time" }, name = { "text", "Name and time" }, border = { "appearance", "Colors" },
+        fill = { "appearance", "Colors" }, edge = { "layout", "Group" } },
 }
 -- a piece of a preview was clicked: piece = "body" | "time" | "name" | "stacks" | "border" | "fill" | "edge",
 -- gid the previewed group, cfg the aura (nil for the group's edge), index its place in NS.BarList(Spec()).
@@ -345,7 +349,7 @@ end
 function O.PreviewMenu(hit, gid, cfg, index)
     if not (hit and cfg and index and gid and NS.HasGroup(gid, Spec())) then return end
     local kind = KindOf(gid) or "bars"
-    local resources = kind == "resources"
+    local resources = kind == "resources" or kind == "text"     -- (T-757: a text line has no pandemic or proc-glow tab either)
     local auraSource = cfg.source == "target" or cfg.source == "player" or cfg.source == "selfdebuff"
     -- an aura-page target: select the aura first, then jump (the page refreshes for it)
     local function ToAura(tab, target)
@@ -569,6 +573,7 @@ end
 
 local function BarsOnly() return Style().display == "bars" end
 local function IconsOnly() return Style().display == "icons" end
+local function TextOnly() return Style().display == "text" end
 
 -- one look (glow or pandemic), the same rows for both.
 -- T() -> the look table (may be nil: rows show defaults, changes are ignored);
@@ -622,4 +627,5 @@ S.ResolvePage, S.EnsurePage, S.EnsureAllPages, S.PAGE_RANK = ResolvePage, Ensure
 S.NewPage, S.CtrlWheel, S.FormIn, S.RefreshTabs, S.TabbedPage = NewPage, CtrlWheel, FormIn, RefreshTabs, TabbedPage
 S.Toggle, S.Slider, S.Drop, S.Swatch = Toggle, Slider, Drop, Swatch
 S.LOOKS, S.LookRows, S.OwnLookRows, S.BarsOnly, S.IconsOnly = LOOKS, LookRows, OwnLookRows, BarsOnly, IconsOnly
+S.TextOnly = TextOnly
 S.Matching, S.OUTLINES = Matching, OUTLINES

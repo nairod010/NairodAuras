@@ -513,10 +513,12 @@ G.QuietUndo = QuietUndo
 
 -- What the Welcome screens and the build read of the player's OTHER specs (moved here
 -- unchanged from UI/Welcome.lua; Welcome still has its own copies until its step 2).
--- The display of a style: "icons", "bars", or nil for the resource bars.
+-- The display of a style: "icons", "bars", or nil for the resource bars and (T-754) the cooldown text lines,
+-- so a text group's look is never copied into a new bar group.
 local function DisplayOf(style)
     local d = style and style.display
-    return d == "icons" and "icons" or (d ~= "resources" and "bars" or nil)
+    if d == "resources" or d == "text" then return nil end
+    return d == "icons" and "icons" or "bars"
 end
 G.DisplayOf = DisplayOf
 

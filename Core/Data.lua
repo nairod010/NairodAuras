@@ -19,6 +19,30 @@ if NS.LoadMark then NS.LoadMark("loaded: Core.lua") end    -- (T-505) per-file l
 
 local function db() return NS.db end
 
+-- (cooldown text, T-754) the "text" display's own style keys, filled into NS.DEFAULTS.style here (Core.lua has no room
+-- left). Merge (Prepare / NS.DataInit / NewGroup) then fills them into every group's style; only display "text" reads them.
+-- textAlign "LEFT"|"CENTER"|"RIGHT"; textOrder "NAME_TIME"|"TIME_NAME"; textReady: keep a line while ready;
+-- textWithin: show a line only in its last N seconds (0 = the whole cooldown).
+do
+    local TEXT_STYLE = { textAlign = "LEFT", textOrder = "NAME_TIME", textReady = false,
+        textNameColor = { 1, 1, 1, 1 }, textTimeColor = { 1, 0.82, 0, 1 }, textWithin = 0 }
+    local ds = NS.DEFAULTS and NS.DEFAULTS.style
+    if ds then
+        for k, v in pairs(TEXT_STYLE) do
+            if ds[k] == nil then ds[k] = v end
+        end
+    end
+end
+
+-- (cooldown text) a text group shows cooldowns and items only (auras need the game's bar / icon container in combat).
+-- The one rule for "does this group's kind show this entry": the load rule (Render/BarsBuild.lua o.loaded and
+-- D.LoadChanged), the guide's AnyVisibleGroup and the options notes all ask it. Settings only.
+local TEXT_SOURCES = { cooldown = true, item = true }
+function NS.KindTakes(gid, cfg)
+    local g = gid and db().groups[gid]
+    return not (g and g.style and g.style.display == "text") or (cfg ~= nil and TEXT_SOURCES[cfg.source] == true)
+end
+
 ----------------------------------------------------------------------------
 -- Specs
 ----------------------------------------------------------------------------
@@ -1025,17 +1049,19 @@ function NS.AddGroup(name, copyFrom, tag, plain, display)
 end
 
 -- (T-361) The options' one way to make a group by hand ("+ New group", "+ Make a ... group", "Debuffs on
--- me"). kind: "bars" | "icons" | "resources" (nil: "bars"); copyFrom: a group to copy the look from (its
+-- me"). kind: "bars" | "icons" | "resources" | "text" (nil: "bars"); copyFrom: a group to copy the look from (its
 -- sizes and display are kept as they are). With nothing to copy the new group starts from the default
 -- style (My style: its sizes are this screen's already) or else the plain defaults scaled to this screen
 -- (NS.Looks.ScaleStyle), gets display = kind, and a resource group gets its own height / spacing and the
 -- name "Resources". The bars are rebuilt once, after the style is set (a spec that is not the current one
 -- has nothing to rebuild), so the caller can select the group at once. Returns the new group's id,
 -- or nil when making it failed (logged in NS.Error; callers select nothing then).
+-- (T-754) kind "text": the cooldown text lines, named "Cooldowns", from the plain defaults: lines 18 high and 200 wide
+-- (this screen's sizes), 2 apart, icon on, whole seconds ("12"), lines only while cooling down (hideIdle + collapse).
 local function MakeHeld(tag, kind, copyFrom)
-    local resources = kind == "resources"
+    local resources, text = kind == "resources", kind == "text"
     local src = copyFrom and db().groups[copyFrom]
-    local gid, styled = NS.AddGroup(resources and "Resources" or nil, copyFrom, tag, resources, kind)
+    local gid, styled = NS.AddGroup(resources and "Resources" or text and "Cooldowns" or nil, copyFrom, tag, resources or text, kind)
     if not src then
         local ok, err = pcall(function()
             local st = db().groups[gid].style
@@ -1043,6 +1069,10 @@ local function MakeHeld(tag, kind, copyFrom)
             st.display = kind
             if resources then
                 st.height, st.spacing, st.pipGap = NS.Looks.Scaled(12, NS.Looks.ScreenFactor(), "height"), 6, 2
+            elseif text then
+                local k = NS.Looks.ScreenFactor()
+                st.height, st.width, st.spacing = NS.Looks.Scaled(18, k, "height"), NS.Looks.Scaled(200, k, "width"), 2
+                st.showIcon, st.hideIdle, st.collapse, st.timeFormat = true, true, true, "dec0"
             end
         end)
         if not ok then NS.Error("newgroup", err) end      -- (the group exists: it keeps the style it has)

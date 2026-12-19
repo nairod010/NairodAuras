@@ -56,8 +56,25 @@ local function BuildAuraPage()
         return UI.Toggle(cell, function() local c = Sel(); return c and c.enabled end,
             function(v) local c = Sel(); if c then NS.Set(c, "enabled", v, "rebuild") end end)
     end, HasSel)
+    -- (T-757) a text group takes cooldowns and items only (NS.KindTakes): the group list leaves out the groups that refuse this
+    -- aura, except the one it is in now (the box still names it)
+    local function AuraGroupItems()
+        local c = Sel()
+        local out = {}
+        for _, it in ipairs(GroupItems()) do
+            if not (c and NS.KindTakes) or NS.KindTakes(it[2], c) or it[2] == NS.GroupOf(c, Spec()) then out[#out + 1] = it end
+        end
+        return out
+    end
+    f:Note(function()
+        local c = Sel()
+        if not (c and NS.KindTakes) then return "" end
+        local gid = NS.GroupOf(c, Spec())
+        if NS.KindTakes(gid, c) then return "" end
+        return "|cffffd100Not shown:|r this aura's group shows its entries as text, which only cooldowns and items can use. Pick a bar or icon group below."
+    end, 34)
     f:Row("Group", function(cell)
-        return UI.Dropdown(cell, 160, GroupItems, function() local c = Sel(); return c and NS.GroupOf(c, Spec()) end,
+        return UI.Dropdown(cell, 160, AuraGroupItems, function() local c = Sel(); return c and NS.GroupOf(c, Spec()) end,
             function(v)
                 local c = Sel()
                 if c and c.group ~= v then

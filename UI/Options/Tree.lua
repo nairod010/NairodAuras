@@ -187,6 +187,9 @@ local function MakeRow(i)
         GameTooltip:AddLine(cfg.name or "?")
         GameTooltip:AddLine(SOURCE_TEXT[cfg.source] or cfg.source, 0.6, 0.8, 1)
         if NS.IsShared(cfg) then GameTooltip:AddLine("All specs: changes (and deleting it) apply to every spec.", 0.5, 0.8, 1, true) end
+        if NS.KindTakes and not NS.KindTakes(e.gid, cfg) then
+            GameTooltip:AddLine("Not shown: text groups show cooldowns and items only.", 1, 0.82, 0.2, true)
+        end
         GameTooltip:AddLine("Drag to reorder, or onto another group.", 0.6, 0.6, 0.6, true)
         GameTooltip:Show()
     end)
@@ -239,7 +242,9 @@ local function RefreshTree()
             r.icon:Show()
             r.icon:SetPoint("LEFT", r, "LEFT", 34, 0)
             r.icon:SetTexture(cfg.icon or 134400)
-            local loaded = cfg.enabled and (not NS.IsCurrentSpec(tag) or NS.Talents.Pass(cfg))
+            -- (T-757) an entry its group's kind does not take (an aura in a text group) is dimmed like an unloaded one; the tooltip says why
+            local takes = NS.KindTakes == nil or NS.KindTakes(e.gid, cfg)
+            local loaded = cfg.enabled and takes and (not NS.IsCurrentSpec(tag) or NS.Talents.Pass(cfg))
             r.icon:SetDesaturated(not loaded)
             r.del:Show()
             r.text:SetPoint("LEFT", r.icon, "RIGHT", 7, 0)

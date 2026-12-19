@@ -89,7 +89,8 @@ end
 -- `active`? The one rule D.Layout shows bars by, and Bar:SetActive asks the same to see whether a flip of
 -- `active` can change anything (T-388).
 local function IdleShow(o, s, active)
-    return o.loaded and (D.preview or active or o.alwaysShow or not s.hideIdle) and true or false
+    -- (T-756) a text line is only there while it is active (cooling, or ready with textReady), whatever hideIdle says
+    return o.loaded and (D.preview or active or o.alwaysShow or not (s.hideIdle or s.display == "text")) and true or false
 end
 
 function Bar:SetActive(on)
@@ -930,8 +931,13 @@ function Bar:FeedReady()
     self:Grey(false)
     -- an icon simply lights up; a bar spells it out
     if self.textBound then self:UnbindText() end
-    self.time:SetText((Icons(self) or self.hideOwnCooldown) and "" or "Ready")
-    self:SetActive(true)
+    -- (T-756) a text line shows only while its spell cools down: ready, it is inactive (so a group that hides idle bars closes it up),
+    -- and says "Ready" only when the group keeps ready spells (textReady)
+    local s = S(self)
+    local text = s.display == "text"
+    local keep = not text or s.textReady == true
+    self.time:SetText(((Icons(self) or self.hideOwnCooldown) or not keep) and "" or "Ready")
+    self:SetActive(keep)
     self.spark:Hide()
 end
 

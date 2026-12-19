@@ -43,6 +43,7 @@ Sources\Talents.lua
 # Render
 Render\Bars.lua
 Render\BarsBuild.lua
+Render\BarsText.lua
 # Standalone bars
 Features\Resources.lua
 Features\Res_DominionBar.lua
