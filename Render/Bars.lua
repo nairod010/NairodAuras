@@ -1164,8 +1164,6 @@ function D.PlaceText(fs, region, entry)
     end
 end
 
-local function Layout(kind) return NS.db.textLayout[kind] end
-
 -- the group's own fill colour (class colour or the style's), shared by every bar of it
 local function GroupFill(s)
     if s.classColor then

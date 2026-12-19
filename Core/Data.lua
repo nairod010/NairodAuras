@@ -435,6 +435,34 @@ function NS.StackSize(s, display)
     if display == "icons" then return s.iconStackSize or s.stackSize end
     return s.stackSize
 end
+-- (T-776) The name text's own size: nameSize (bars) / iconNameSize (icons); never set = the time font size, as before.
+function NS.NameSizeKey(display) return display == "icons" and "iconNameSize" or "nameSize" end
+-- follow (optional): the time size drawn when it is not NS.FontSize (an icon group's NS.TimerSize), which the name follows
+function NS.NameSize(s, display, follow)
+    display = display or s.display
+    if display == "icons" then return s.iconNameSize or follow or NS.FontSize(s, "icons") end
+    return s.nameSize or s.fontSize
+end
+
+-- (T-776) Where a group's texts sit: its own layout (s.textLayout, switched on per group on the Text tab) or the profile's
+-- shared one (NS.db.textLayout[kind]), kind "bars" | "icons". The one reader every drawer and preview asks. A partial own
+-- table is safe: a missing entry (name / time / stacks) comes from the shared layout (a copy, never written back).
+local TL_KEYS = { "name", "time", "stacks" }
+function NS.TextLayoutFor(s, kind)
+    local shared = NS.db and NS.db.textLayout and NS.db.textLayout[kind]
+    local own = type(s) == "table" and type(s.textLayout) == "table" and s.textLayout[kind]
+    if type(own) ~= "table" then return shared end
+    local complete = true
+    for _, k in ipairs(TL_KEYS) do
+        if type(own[k]) ~= "table" or type(own[k].pos) ~= "string" then complete = false break end
+    end
+    if complete or type(shared) ~= "table" then return own end
+    local out = {}
+    for _, k in ipairs(TL_KEYS) do
+        if type(own[k]) == "table" and type(own[k].pos) == "string" then out[k] = own[k] else out[k] = shared[k] end
+    end
+    return out
+end
 -- (T-664) The time text of an icon group: its own size (iconFontSize), or, with iconTimerAuto, a share of the
 -- icon's height (iconTimerPct, default 40 %), whole units clamped 8..40. ih: the icon height when the caller
 -- has it (else the style's own is read). The stack text keeps iconStackSize. Every drawer of an icon timer
@@ -744,7 +772,13 @@ local INSIDE = { ABOVE = "TOP", ABOVELEFT = "TOPLEFT", ABOVERIGHT = "TOPRIGHT" }
 -- layout (optional, T-288): a text layout table to read instead of the profile's (the style designer's
 -- preview draws a style's own); nil = the profile's, as always
 function NS.StackEntry(gid, layout)
-    local tl = (layout or (NS.db and NS.db.textLayout)) and (layout or NS.db.textLayout).icons
+    local tl
+    if layout then
+        tl = layout.icons
+    else
+        local g = type(gid) == "string" and NS.db and NS.db.groups and NS.db.groups[gid]
+        tl = NS.TextLayoutFor(g and g.style, "icons")          -- (T-776: the group's own layout, else the shared one)
+    end
     local e = tl and tl.stacks
     if type(e) ~= "table" then e = NS.DEFAULTS.textLayout.icons.stacks end
     local pos = type(e.pos) == "string" and e.pos or "CENTER"
@@ -782,7 +816,7 @@ end
 -- Returns the time size and the stack size.
 function NS.IconTextSizes(s, gid, ih, layout)
     local fsz, ssz = NS.TimerSize(s, ih), NS.StackSize(s, "icons")
-    local tl = (layout or (NS.db and NS.db.textLayout)) and (layout or NS.db.textLayout).icons
+    local tl = layout and layout.icons or NS.TextLayoutFor(s, "icons")      -- (T-776: s's own layout, else the shared one)
     local e = tl and tl.stacks
     if type(e) ~= "table" or type(e.pos) ~= "string" or e.pos:sub(1, 5) ~= "ABOVE" or s.showStacks == false then
         return fsz, ssz

@@ -56,7 +56,7 @@ S.PathGet, S.PathSet = PathGet, PathSet
 -- zoom, colours, offsets, places, icons per row.
 ----------------------------------------------------------------------------
 
-local SCALED = { iconSize = true, iconWidth = true, iconHeight = true, iconFontSize = true,
+local SCALED = { iconSize = true, iconWidth = true, iconHeight = true, iconFontSize = true, iconNameSize = true, textCustomSize = true,
     iconStackSize = true, fontSize = true, stackSize = true, width = true, height = true,
     nameSize = true, timerSize = true, ["power.height"] = true, ["class.height"] = true }
 S.SCALED = SCALED
@@ -71,7 +71,7 @@ function S.ScreenFactor()
 end
 
 -- the options sliders' largest values: a scaled size stays inside them
-local MAXV = { iconSize = 128, iconWidth = 128, iconHeight = 128, iconFontSize = 32, iconStackSize = 32,
+local MAXV = { iconSize = 128, iconWidth = 128, iconHeight = 128, iconFontSize = 32, iconStackSize = 32, iconNameSize = 32, textCustomSize = 32,
     fontSize = 32, stackSize = 32, width = 600, height = 60, nameSize = 32, timerSize = 32,
     ["power.height"] = 60, ["class.height"] = 60 }
 

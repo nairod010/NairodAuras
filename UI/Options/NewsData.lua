@@ -30,6 +30,7 @@ S.news = {
             "Too narrow? The line wraps like a sentence onto a second row (below or above), or the name is shortened: your choice.",
             "Text lines can appear only in the last seconds of a cooldown (\"Only show in the last seconds\").",
             "A cooldown can be in a text group and in a bar or icon group at the same time.",
+            "Every group can have its own text positions, and the name, time and stack text each have their own size.",
             "With EllesmereUI: its Unlock Mode can resize our groups, and our aura glow and pandemic look show on its Cooldown Manager icons.",
         },
         changed = {
