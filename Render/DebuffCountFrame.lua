@@ -63,10 +63,40 @@ end
 local function Cell(entry) return Size(entry, "numberSize") + 2 end
 local function DigitWidth(entry) return math.ceil(Size(entry, "numberSize") * 2) end      -- (room for "19+")
 
--- the place of a slot whose entry has none: CENTER, each slot a row lower
+-- where the number block sits against the icon (T-844): the entry's textAnchor when it is a known one, else the default
+local ANCHORS = {}
+for _, a in ipairs((DC and DC.TEXT and DC.TEXT.anchors) or { "TOP", "BOTTOM", "LEFT", "RIGHT", "CENTER" }) do ANCHORS[a] = true end
+local DEFAULT_ANCHOR = (DC and DC.TEXT and DC.TEXT.defaultAnchor) or "TOP"
+
+local function AnchorOf(entry)
+    local a = entry and entry.textAnchor
+    if type(a) == "string" and not issecret(a) and ANCHORS[a] then return a end
+    return DEFAULT_ANCHOR
+end
+
+local function Offset(entry, key)
+    local v = entry and entry[key]
+    if type(v) ~= "number" or issecret(v) then return 0 end
+    return v
+end
+
+-- The root is the box of the icon plus the number block on the chosen side (the text offsets are not counted). With the default
+-- TOP it is as high as before (icon + gap + one cell), so a saved place does not move. The block is [window][/N], each as wide
+-- as DigitWidth, so the slash sits at its middle.
+local function Geo(entry)
+    local s, c = Size(entry, "iconSize"), Cell(entry)
+    local bw = 2 * DigitWidth(entry)
+    local a = AnchorOf(entry)
+    if a == "LEFT" or a == "RIGHT" then return bw + TOP_GAP + s, math.max(s, c) end
+    if a == "CENTER" then return math.max(s, bw), math.max(s, c) end
+    return math.max(s, bw), s + TOP_GAP + c
+end
+
+-- the place of a slot whose entry has none: CENTER, each slot a row lower (by its own box, so the defaults do not overlap)
 local function DefaultPos(slot, entry)
+    local _, h = Geo(entry)
     return { point = "CENTER", relTo = "UIParent", relPoint = "CENTER", x = 0,
-        y = -120 - ((slot or 1) - 1) * (Size(entry, "iconSize") + 8) }
+        y = -120 - ((slot or 1) - 1) * (h + 8) }
 end
 
 local function PosOf(slot, entry)
@@ -116,9 +146,10 @@ local function MakeFrames(slot)
         local edge = r:CreateTexture(nil, "BACKGROUND")      -- the black 1 px edge, like the addon's icons
         edge:SetColorTexture(0, 0, 0, 1)
         local ic = r:CreateTexture(nil, "ARTWORK")
-        ic:SetPoint("BOTTOMLEFT", 1, 1)
+        ic:SetPoint("CENTER", edge, "CENTER")
         ic:SetTexCoord(0.07, 0.93, 0.07, 0.93)
         local size = SIZES.numberSize[1]
+        local holder = CreateFrame("Frame", nil, r)          -- the number block's box: [window][/N]; NOT a child of the mark host
         local num = NewText(r, size)                         -- the plain "/N" (or the whole number on the fallback)
         local prev = NewText(r, size)                        -- the sample or the dash shown in the window's place
         local host = CreateFrame("Frame", nil, r)            -- the chain's ruler: invisible, the engine puts the containers under it
@@ -133,7 +164,7 @@ local function MakeFrames(slot)
             ds[k] = fs
         end
         r:Hide()
-        f = { slot = slot, root = r, edge = edge, icon = ic, number = num, previewNum = prev, markHost = host, window = win,
+        f = { slot = slot, root = r, edge = edge, icon = ic, holder = holder, number = num, previewNum = prev, markHost = host, window = win,
             strip = st, digits = ds, state = "pending" }
     end)
     if not ok then
@@ -159,24 +190,43 @@ local function Layout(f, entry)
     local c, w = Cell(entry), DigitWidth(entry)
     local cap = DC and DC.Cap and DC.Cap() or 20
     local maxCap = DC and DC.CAP or 20
-    f.root:SetSize(s, s + c + TOP_GAP)
+    local font = entry and entry.font
+    local a, tx, ty = AnchorOf(entry), Offset(entry, "textX"), Offset(entry, "textY")
+    local rw, rh = Geo(entry)
+    f.root:SetSize(rw, rh)
+    f.w, f.c = w, c
+    -- the icon on the side away from the text, the number block against it, then the offsets
     f.edge:ClearAllPoints()
-    f.edge:SetPoint("BOTTOMLEFT")
     f.edge:SetSize(s, s)
+    f.holder:ClearAllPoints()
+    f.holder:SetSize(2 * w, c)
+    if a == "TOP" then
+        f.edge:SetPoint("BOTTOM", f.root, "BOTTOM")
+        f.holder:SetPoint("BOTTOM", f.edge, "TOP", tx, TOP_GAP + ty)
+    elseif a == "BOTTOM" then
+        f.edge:SetPoint("TOP", f.root, "TOP")
+        f.holder:SetPoint("TOP", f.edge, "BOTTOM", tx, -TOP_GAP + ty)
+    elseif a == "LEFT" then
+        f.edge:SetPoint("RIGHT", f.root, "RIGHT")
+        f.holder:SetPoint("RIGHT", f.edge, "LEFT", -TOP_GAP + tx, ty)
+    elseif a == "RIGHT" then
+        f.edge:SetPoint("LEFT", f.root, "LEFT")
+        f.holder:SetPoint("LEFT", f.edge, "RIGHT", TOP_GAP + tx, ty)
+    else
+        f.edge:SetPoint("CENTER", f.root, "CENTER")
+        f.holder:SetPoint("CENTER", f.edge, "CENTER", tx, ty)
+    end
     f.icon:SetSize(s - 2, s - 2)
-    -- the number line sits above the icon: [window w] / N, the slash at the icon's centre
+    -- the number block: [window w] [/N w], the slash at the holder's middle
     f.window:ClearAllPoints()
-    f.window:SetPoint("BOTTOMRIGHT", f.root, "BOTTOM", 0, s + TOP_GAP)
+    f.window:SetPoint("BOTTOMLEFT", f.holder, "BOTTOMLEFT")
     f.window:SetSize(w, c)
-    NS.Media.SetFont(f.number, nil, n, "OUTLINE")
-    f.number:ClearAllPoints()
-    f.number:SetPoint("BOTTOMLEFT", f.root, "BOTTOM", 0, s + TOP_GAP)
-    f.number:SetHeight(c)
-    f.number:SetJustifyH("LEFT")
+    NS.Media.SetFont(f.number, font, n, "OUTLINE")
+    f.number:SetSize(w, c)
     f.number:SetJustifyV("MIDDLE")
-    NS.Media.SetFont(f.previewNum, nil, n, "OUTLINE")
+    NS.Media.SetFont(f.previewNum, font, n, "OUTLINE")
     f.previewNum:ClearAllPoints()
-    f.previewNum:SetPoint("BOTTOMRIGHT", f.root, "BOTTOM", 0, s + TOP_GAP)
+    f.previewNum:SetPoint("BOTTOMLEFT", f.holder, "BOTTOMLEFT")
     f.previewNum:SetSize(w, c)
     f.previewNum:SetJustifyH("RIGHT")
     f.previewNum:SetJustifyV("MIDDLE")
@@ -186,7 +236,7 @@ local function Layout(f, entry)
     f.markHost:SetSize(c, c)
     f.strip:SetSize(w, c)
     for k, fs in pairs(f.digits) do
-        NS.Media.SetFont(fs, nil, n, "OUTLINE")
+        NS.Media.SetFont(fs, font, n, "OUTLINE")
         -- with a cap under the maximum the chain can't tell the cap from more: its digit reads "N+"
         fs:SetText((k == cap and cap < maxCap) and (k .. "+") or tostring(k))
         fs:SetSize(w, c)
@@ -249,18 +299,20 @@ local function Retry(f)
 end
 
 -- what the window holds: "strip" (the digits), "dash" (the chain is not ready), "sample" (unlock preview), "plain" (fallback)
-local function ApplyMode(f, mode, entry)
+local function ApplyMode(f, mode)
     if f.mode == mode then return end
     f.mode = mode
     f.previewNum:SetShown(mode == "dash" or mode == "sample")
     if mode == "sample" then f.previewNum:SetText("3") elseif mode == "dash" then f.previewNum:SetText(DASH) end
     f.window:SetShown(mode == "strip")
-    local s = Size(entry, "iconSize")
     f.number:ClearAllPoints()
     if mode == "plain" then
-        f.number:SetPoint("BOTTOM", f.root, "BOTTOM", 0, s + TOP_GAP)
+        -- the whole number alone, in the middle of the block
+        f.number:SetPoint("CENTER", f.holder, "CENTER")
+        f.number:SetJustifyH("CENTER")
     else
-        f.number:SetPoint("BOTTOMLEFT", f.root, "BOTTOM", 0, s + TOP_GAP)
+        f.number:SetPoint("BOTTOMLEFT", f.holder, "BOTTOMLEFT", f.w or 0, 0)
+        f.number:SetJustifyH("LEFT")
     end
 end
 
@@ -281,7 +333,7 @@ local function SyncSlot(slot, entry, combat)
         local tex = IconOf(f, entry)
         local pos = PosOf(slot, entry)
         local now = table.concat({ Size(entry, "iconSize"), Size(entry, "numberSize"), tostring(tex), PosSig(pos),
-            DC.Cap and DC.Cap() or 20 }, "|")
+            DC.Cap and DC.Cap() or 20, tostring(entry.font), AnchorOf(entry), Offset(entry, "textX"), Offset(entry, "textY") }, "|")
         if now ~= f.sig then
             Layout(f, entry)
             Place(f, slot, entry)
@@ -293,7 +345,7 @@ local function SyncSlot(slot, entry, combat)
         HangStrip(f, slot)
         Retry(f)
         local samples = preview and not live
-        ApplyMode(f, samples and "sample" or (f.stripOK and "strip") or (f.stripFailed and "plain") or "dash", entry)
+        ApplyMode(f, samples and "sample" or (f.stripOK and "strip") or (f.stripFailed and "plain") or "dash")
     elseif not f or not f.root:IsShown() then
         return                                       -- (never set up, or hidden: nothing to change in combat)
     elseif not entry then
@@ -376,8 +428,8 @@ local function Register(uid, raw)
         end,
         extent = function()
             local _, e = SlotOf(uid)
-            local s = Size(e, "iconSize")
-            return s, s + Cell(e) + TOP_GAP, "CENTER"
+            local w, h = Geo(e)
+            return w, h, "CENTER"
         end,
         -- (asked when unlock mode opens and refreshes: the previews follow it)
         shown = function()
