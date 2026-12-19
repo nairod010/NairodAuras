@@ -27,6 +27,7 @@ S.news = {
             "This \"What's new\" page. A dot by its link in the sidebar tells you when there is something you haven't seen.",
             "Cooldown text: show a group as text lines, each with the spell's icon, name and the time until it's ready.",
             "Text lines can show your own words between the name and the time, set per group, or per spell to override it.",
+            "Too narrow? The line wraps like a sentence onto a second row (below or above), or the name is shortened: your choice.",
             "Text lines can appear only in the last seconds of a cooldown (\"Only show in the last seconds\").",
             "A cooldown can be in a text group and in a bar or icon group at the same time.",
             "With EllesmereUI: its Unlock Mode can resize our groups, and our aura glow and pandemic look show on its Cooldown Manager icons.",
