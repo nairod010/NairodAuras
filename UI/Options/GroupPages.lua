@@ -710,7 +710,9 @@ local function BuildDisplayPage(kind)
         local st = Style()
         return NS.NameSize(st, kind, kind == "icons" and NS.TimerSize(st) or nil)
     end, StyleSet(NS.NameSizeKey(kind))), nil, nil,
-        { help = "The size of the name text. Leave it equal to the time size for one size for both." })
+        { help = "The size of the name text. Leave it equal to the time size for one size for both.",
+          isSet = function() return Style()[NS.NameSizeKey(kind)] ~= nil end,
+          reset = function() StyleSet(NS.NameSizeKey(kind))(nil) end, unsetText = "Reset: the name follows the time size" })
     if kind == "icons" then
         f:Row("Time size follows the icon", Toggle(StyleGet("iconTimerAuto"), StyleSet("iconTimerAuto")), nil, nil,
             { default = Def("iconTimerAuto"), help = "The time text is sized as a share of the icon height, so it grows and shrinks with the icon." })
@@ -975,7 +977,9 @@ local function BuildTextGroupPage()
     f:Row("Time font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), "bars") end, StyleSet("fontSize")), nil, nil,
         { default = DefScaled("fontSize"), help = "The size of the time text. The name follows it until you give the name its own size." })
     f:Row("Name font size", Slider(6, 32, 1, function() return NS.NameSize(Style(), "bars") end, StyleSet("nameSize")), nil, nil,
-        { help = "The size of the name text. Leave it equal to the time size for one size for both." })
+        { help = "The size of the name text. Leave it equal to the time size for one size for both.",
+          isSet = function() return Style().nameSize ~= nil end,
+          reset = function() StyleSet("nameSize")(nil) end, unsetText = "Reset: the name follows the time size" })
     f:Section("Name and time")
     f:Row("Show name", Toggle(StyleGet("showName"), StyleSet("showName")), nil, nil, { default = Def("showName") })
     f:Row("Show time", Toggle(StyleGet("showTime"), StyleSet("showTime")), nil, nil, { default = Def("showTime") })
@@ -997,7 +1001,9 @@ local function BuildTextGroupPage()
     end, StyleGet("textOverflow"), StyleSet("textOverflow"), 190), nil, nil,
         { default = Def("textOverflow"), help = "Too narrow for the name, your text and the time: the line wraps like a sentence onto a second row. Every line of the group then becomes two rows high." })
     f:Row("Custom text size", Slider(6, 32, 1, function() return Style().textCustomSize or NS.NameSize(Style(), "bars") end,
-        StyleSet("textCustomSize")), nil, nil, { help = "The size of your text between the name and the time. Leave it equal to the name size for the same size." })
+        StyleSet("textCustomSize")), nil, nil, { help = "The size of your text between the name and the time. Leave it equal to the name size for the same size.",
+          isSet = function() return Style().textCustomSize ~= nil end,
+          reset = function() StyleSet("textCustomSize")(nil) end, unsetText = "Reset: the text follows the name size" })
     f:Row("Custom text color", Swatch(StyleGet("textCustomColor"), StyleSet("textCustomColor"), true), nil, nil, { default = Def("textCustomColor") })
     f:Section("When lines show")
     f:Row("Only show in the last seconds", Slider(0, 60, 1, StyleGet("textWithin"), StyleSet("textWithin")), nil, nil,

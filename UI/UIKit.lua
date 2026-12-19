@@ -1043,7 +1043,10 @@ function Form:Row(label, build, enabled, full, opts)
     local fs = UI.Text(cell, type(label) == "function" and "" or label, 12, C.text)
     fs:SetPoint("LEFT", 12, 0)
     local widget = build(cell, w)
-    local hasDef = o.default ~= nil
+    -- (T-779) opts.isSet = fn, opts.reset = fn: a row whose unset state (nil) is its default: the changed mark follows
+    -- isSet(), the reset x runs reset(); opts.unsetText = the tooltip words
+    local hasDef = o.default ~= nil or (o.isSet ~= nil and o.reset ~= nil)
+    if not hasDef then o.isSet = nil end
     local mark, reset, help
     if widget then
         widget:SetPoint("RIGHT", cell, "RIGHT", hasDef and -30 or -10, 0)
@@ -1107,6 +1110,7 @@ function Form:Row(label, build, enabled, full, opts)
     local secRow
     if hasDef and widget and sec and sec.rows then
         secRow = { active = false, cell = cell, form = self, apply = function()
+            if o.isSet then o.reset(); return end
             local d = DefaultValue()
             if d ~= nil and widget.set then widget.set(CopyVal(d)) end
         end }
@@ -1118,7 +1122,9 @@ function Form:Row(label, build, enabled, full, opts)
         if on == nil then on = (not enabled or enabled()) and Form.SecOn(sec) end
         on = on and true or false       -- (an enabled() may answer any truthy value)
         local cur = widget.get and widget.get()
-        if hasDef and widget.get then
+        if o.isSet then
+            changed = o.isSet() and true or false      -- (no default value: "changed" = the key is set)
+        elseif hasDef and widget.get then
             local d = DefaultValue()
             if type(d) == "boolean" then cur = cur == true end
             changed = d ~= nil and not SameVal(cur, d)
@@ -1140,6 +1146,7 @@ function Form:Row(label, build, enabled, full, opts)
     if widget then widget.changed = function() Update(); UI.EvalReload() end end
     if reset then
         reset:SetScript("OnClick", function()
+            if o.isSet then o.reset(); UI.RefreshAll(); return end
             local d = DefaultValue()
             if d == nil or not widget.set then return end
             widget.set(CopyVal(d))
@@ -1147,7 +1154,7 @@ function Form:Row(label, build, enabled, full, opts)
         end)
         reset:SetScript("OnEnter", function()
             reset.tint(C.accent)
-            Tip(reset, "Reset to default: " .. ShowVal(widget, DefaultValue(), o.unit))
+            Tip(reset, o.isSet and (o.unsetText or "Reset") or ("Reset to default: " .. ShowVal(widget, DefaultValue(), o.unit)))
         end)
         -- the label's own tooltip while the value differs
         local hit = CreateFrame("Frame", nil, cell)
@@ -1156,7 +1163,7 @@ function Form:Row(label, build, enabled, full, opts)
         hit:SetHeight(18)
         hit:EnableMouse(true)
         hit:SetScript("OnEnter", function()
-            if changed then Tip(hit, "Default: " .. ShowVal(widget, DefaultValue(), o.unit)) end
+            if changed then Tip(hit, o.isSet and (o.unsetText or "Not set") or ("Default: " .. ShowVal(widget, DefaultValue(), o.unit))) end
         end)
         hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
         if help then help:SetFrameLevel(hit:GetFrameLevel() + 1) end
