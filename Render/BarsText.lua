@@ -264,6 +264,229 @@ function Bar:UpdateTall(s, tall)
     end
 end
 
+----------------------------------------------------------------------------
+-- Flowing wrap (T-769): a line that does not fit on one row wraps like a sentence onto a second row.
+-- Units in display order: the name's words, the custom text's words, the time box (NAME_TIME); the time box, the custom words,
+-- the name's words (TIME_NAME). The time box is one unit (the real o.time, a fixed width), never split. Row 1 (the room after
+-- the icon) is filled greedily; the rest goes on row 2, which has the same width. If row 2 cannot hold the rest, the last text
+-- segment that is too long gets the game's own "..." (a fixed width on a one-line FontString) and the time stays whole.
+-- Only our own plain strings are split, measured and joined: the name, the custom text. Name words and custom words are separate
+-- FontStrings (self.flowFS, at most two per row), so each keeps its own colour; the time is never touched.
+----------------------------------------------------------------------------
+function Bar:HideFlow()
+    local fs = self.flowFS
+    if fs then
+        for i = 1, #fs do
+            fs[i]:SetText("")
+            fs[i]:Hide()
+            fs[i]:ClearAllPoints()
+        end
+    end
+    if self.flowM then
+        self.flowM:SetText("")
+        self.flowM:Hide()
+    end
+end
+
+local function Words(str, into, k)
+    if type(str) ~= "string" or issecret(str) then return end
+    for w in str:gmatch("%S+") do into[#into + 1] = { k = k, w = w } end
+end
+
+-- returns true when the line was placed
+function Bar:PlaceFlow(s, p)
+    local f, gap, px, RW, timeW = self.f, p.gap, p.px, p.RW, p.timeW
+    local showName, showTime = s.showName ~= false, s.showTime ~= false
+    local units = {}
+    local names, mids = {}, {}
+    if showName then Words(p.nameStr, names, "n") end
+    Words(p.midStr, mids, "m")
+    local timeU = showTime and { { k = "t" } } or {}
+    local seq = p.nameIsA and { names, mids, timeU } or { timeU, mids, names }
+    for _, part in ipairs(seq) do
+        for _, u in ipairs(part) do units[#units + 1] = u end
+    end
+    if #units == 0 then return false end
+    -- the measuring FontString: ours, anchored, in the line's font (not the shared hidden one)
+    local M = self.flowM
+    if not M then
+        M = self.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        self.flowM = M
+    end
+    M:ClearAllPoints()
+    M:SetPoint("LEFT", f, "LEFT", 0, 0)
+    M:SetAlpha(0)
+    M:SetWordWrap(false)
+    M:SetMaxLines(1)
+    M:SetWidth(0)
+    SetFontP(M, p.font, p.size, p.outline)
+    M:Show()
+    local cache, failed = {}, false
+    local function Mw(str)
+        local w = cache[str]
+        if w then return w end
+        M:SetText(str)
+        local r = M.GetUnboundedStringWidth and M:GetUnboundedStringWidth() or M:GetStringWidth()
+        if issecret(r) or type(r) ~= "number" or r ~= r or r <= 0 then failed = true return 0 end
+        w = math.ceil(r) + 1
+        cache[str] = w
+        return w
+    end
+    local function SegW(seg)
+        if seg.k == "t" then return timeW end
+        local w = Mw(table.concat(seg.words, " "))
+        if seg.cut and w > seg.limit then return seg.limit end
+        return w
+    end
+    local function RowW(row, upto)
+        local total, n = 0, 0
+        for i = 1, upto or #row do
+            total = total + SegW(row[i])
+            n = n + 1
+        end
+        return total + (n > 1 and (n - 1) * gap or 0)
+    end
+    local function Push(row, u)
+        local last = row[#row]
+        if u.k ~= "t" and last and last.k == u.k and not last.cut then
+            last.words[#last.words + 1] = u.w
+            return true
+        end
+        row[#row + 1] = u.k == "t" and { k = "t" } or { k = u.k, words = { u.w } }
+        return false
+    end
+    local function Undo(row, merged)
+        if merged then
+            local last = row[#row]
+            last.words[#last.words] = nil
+        else
+            row[#row] = nil
+        end
+    end
+    local function TimeAhead(i)
+        for j = i + 1, #units do
+            if units[j].k == "t" then return true end
+        end
+        return false
+    end
+    local rows, r, truncated = { {}, {} }, 1, false
+    for i, u in ipairs(units) do
+        if u.k == "t" or not truncated then
+            local function Lim(rowNo)
+                if rowNo == 2 and u.k ~= "t" and TimeAhead(i) then return RW - timeW - gap end
+                return RW
+            end
+            local merged = Push(rows[r], u)
+            local lim = Lim(r)
+            if RowW(rows[r]) > lim and r == 1 and #rows[1] == 1 and u.k ~= "t" then
+                -- one word wider than the whole row: cut it with "..." on its row, the next words start row 2
+                local seg = rows[1][1]
+                seg.cut, seg.limit = true, math.max(4 * px, lim)
+                r = 2
+            elseif RowW(rows[r]) > lim then
+                Undo(rows[r], merged)
+                if r == 1 then
+                    r = 2
+                    lim = Lim(2)
+                    merged = Push(rows[2], u)
+                    if RowW(rows[2]) <= lim then lim = nil else Undo(rows[2], merged) end
+                end
+                if lim ~= nil and r == 2 then
+                    if u.k == "t" then
+                        Push(rows[2], u)             -- (the time stays whole whatever happens)
+                    else
+                        -- the rest of this kind goes in one segment, as long as the room left: the game cuts it with "..."
+                        truncated = true
+                        local row = rows[2]
+                        local last = row[#row]
+                        local seg
+                        if last and last.k == u.k and not last.cut then
+                            seg = last
+                        else
+                            seg = { k = u.k, words = {} }
+                            row[#row + 1] = seg
+                        end
+                        for j = i, #units do
+                            if units[j].k == u.k then seg.words[#seg.words + 1] = units[j].w end
+                        end
+                        seg.cut = true
+                        local before = RowW(row, #row - 1)
+                        seg.limit = math.max(4 * px, lim - before - (#row > 1 and gap or 0))
+                    end
+                end
+            end
+        end
+    end
+    if failed then
+        self:HideFlow()
+        return false
+    end
+    -- place the rows: the same width as the line's room, in the line's alignment
+    local used = 0
+    self.name:Hide()
+    self.name:ClearAllPoints()
+    self.name:SetPoint("LEFT", f, "LEFT", 0, 0)
+    if self.textMid then self.textMid:Hide() end
+    self.flowFS = self.flowFS or {}
+    local fsList = self.flowFS
+    local ncol = { Color(s.textNameColor, DEF_NAME) }
+    local mcol = { Color(s.textCustomColor, DEF_NAME) }
+    for rowNo = 1, 2 do
+        local row = rows[rowNo]
+        local y = rowNo == 1 and p.yo or -p.yo
+        local total = RowW(row)
+        local x
+        if p.align == "RIGHT" then
+            x = p.W - p.xr - total
+        elseif p.align == "CENTER" then
+            x = p.xl + (RW - total) / 2
+        else
+            x = p.xl
+        end
+        x = NS.SnapPx(math.max(0, x), px)
+        for _, seg in ipairs(row) do
+            local w = SegW(seg)
+            if seg.k == "t" then
+                self.time:ClearAllPoints()
+                self.time:SetPoint("LEFT", f, "LEFT", x, y)
+                self.time:SetWidth(timeW)
+                self.time:SetJustifyH(p.nameIsA and "LEFT" or "RIGHT")
+            else
+                used = used + 1
+                local fs = fsList[used]
+                if not fs then
+                    fs = self.text:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                    fsList[used] = fs
+                end
+                SetFontP(fs, p.font, p.size, p.outline)
+                fs:SetWordWrap(false)
+                fs:SetMaxLines(1)
+                fs:SetJustifyH("LEFT")
+                local col = seg.k == "n" and ncol or mcol
+                fs:SetTextColor(col[1], col[2], col[3], col[4])
+                fs:SetWidth(w)
+                fs:SetText(table.concat(seg.words, " "))
+                fs:ClearAllPoints()
+                fs:SetPoint("LEFT", f, "LEFT", x, y)
+                fs:Show()
+            end
+            x = x + w + gap
+        end
+    end
+    for i = used + 1, #fsList do
+        fsList[i]:SetText("")
+        fsList[i]:Hide()
+        fsList[i]:ClearAllPoints()
+    end
+    M:SetText("")
+    M:Hide()
+    if not showTime then
+        self.time:ClearAllPoints()
+        self.time:SetPoint("LEFT", f, "LEFT", 0, p.yo)
+    end
+    return true
+end
+
 function Bar:FitTextName()
     local t, room = self.tl, self.nameRoom
     if not (t and room) then return end
@@ -272,23 +495,21 @@ function Bar:FitTextName()
     local nameW = room
     local plain = not issecret(w) and type(w) == "number" and w == w and w > 0
     if plain then nameW = math.min(room, math.ceil(w) + 1) end
-    -- (T-767) below / above: the name arrived (or changed) after the layout and the one row would cut it: the custom text
-    -- goes to the second row. Once only: the restyle sees the name from the start, and its main row has the whole room.
-    -- Only when StyleText could not measure the name (t.nameNat nil: it decided from nothing) but could measure the custom text
-    -- and the name is shown. A name StyleText measured was judged there, so the two rules cannot disagree. The restyle is
-    -- deferred one frame and guarded (once per layout record), so nothing recurses.
-    if plain and t.rowMode and t.showName and t.nameNat == nil and t.midNat ~= nil and t.midW > 0 and not t.lateFit
-        and math.ceil(w) + 1 > room then
-        t.lateFit = true
-        self.tlNeed = true
-        self:UpdateTall(t.s, t.tall)
-        if t.tall then
+    -- (T-767 / T-769) below / above: the name's text arrived or changed after the layout (Bind sets it after styling), or could not
+    -- be measured then: lay the line out again from the current plain name. Once per layout record (t.lateFit), deferred one frame
+    -- and never in combat, so nothing recurses; a measured name that is still the one the layout used does nothing.
+    if self.cfg and t.rowMode and t.showName and not t.lateFit then
+        local cur = fs:GetText()
+        local changed = type(cur) == "string" and not issecret(cur) and cur ~= (t.nameStr or "")
+        if changed or (plain and t.nameNat == nil and (self.tlLateN or 0) < 1) then
+            t.lateFit = true
+            self.tlLateN = (self.tlLateN or 0) + 1
             C_Timer.After(0, function()
                 if self.textStyled and self.tl == t and not InCombatLockdown() then self:Style() end
             end)
         end
-        return
     end
+    if t.flow then return end                    -- (T-769) the flow draws the name's words itself; self.name only holds the text
     fs:SetWidth(nameW)
     if t.align == "CENTER" then self:PlaceCenter(t.showName and nameW or 0) end
 end
@@ -371,6 +592,9 @@ function Bar:StyleText(s)
         self.name:SetText(nameStr)
         local nw = self.name.GetUnboundedStringWidth and self.name:GetUnboundedStringWidth() or self.name:GetStringWidth()
         if not issecret(nw) and type(nw) == "number" and nw == nw and nw > 0 then nameNat = math.ceil(nw) + 1 end
+    else
+        nameStr = nil
+        if cfg then self.name:SetText("") end     -- (no stale text of a pooled bar: FitTextName compares the text with nameStr)
     end
     -- the custom text between name and time (T-761): the entry's own when it has one, else the group's. A plain string of ours;
     -- it is measured on its own text only (never with the name or the time), and drawn by its own FontString (self.textMid).
@@ -428,11 +652,17 @@ function Bar:StyleText(s)
                 if tall then extra = true end
             end
         end
-        if extra then midW = 0 end
+        -- (T-769) extra = the line wraps like a sentence onto a second row (Bar:PlaceFlow below); midW stays the shortened
+        -- width as the fallback when the flow cannot be measured
     elseif mid then
         mid:SetText("")
         mid:Hide()
         mid:ClearAllPoints()
+    end
+    -- (T-769) no custom text: a name too long for its row (with the time box) wraps the same way, so all the text shows
+    if midStr == "" and overflow ~= "SHORTEN" and nameNat and s.showName ~= false and nameNat + gap + timeW > RW then
+        need = true
+        if tall then extra = true end
     end
     local midGap = midW > 0 and (midW + gap) or 0   -- (what the mid text takes from the line: its width and one more gap)
     local roomName = math.max(4 * px, RW - timeW - gap - midGap)
@@ -457,8 +687,14 @@ function Bar:StyleText(s)
     self.tl = { W = W, px = px, gap = gap, left = left, showIcon = s.showIcon and true or false,
         isz = s.showIcon and (span - gap) or 0, timeW = timeW, midW = midW, mid = mid, nameIsA = nameIsA,
         showName = s.showName ~= false, showTime = s.showTime ~= false, align = align, yo = yo,
-        s = s, tall = tall, rowMode = overflow ~= "SHORTEN", nameNat = nameNat, midNat = midNat }
-    if align == "LEFT" then
+        s = s, tall = tall, rowMode = overflow ~= "SHORTEN", nameNat = nameNat, midNat = midNat, nameStr = nameStr }
+    local flowed = extra and self:PlaceFlow(s, { W = W, px = px, gap = gap, xl = xl, xr = xr, RW = RW, yo = yo, timeW = timeW,
+        align = align, nameIsA = nameIsA, left = left, font = font, size = size, outline = outline,
+        nameStr = nameStr, midStr = midStr })
+    if not flowed then self:HideFlow() end
+    if flowed then
+        self.tl.flow, self.tl.midW = true, 0
+    elseif align == "LEFT" then
         A:SetPoint("LEFT", f, "LEFT", xl, yo)
         if midW > 0 then
             mid:SetPoint("LEFT", A, "RIGHT", gap, 0)
@@ -488,25 +724,10 @@ function Bar:StyleText(s)
         self.name:SetJustifyH("LEFT")
         if midW > 0 then mid:SetJustifyH("CENTER") end
     end
-    -- (T-767) the custom text on its own row: under or over the main row, in the line's alignment, past the icon
-    if extra then
-        local y2 = -yo
-        mid:SetWidth(RW)
-        if align == "LEFT" then
-            mid:SetPoint("LEFT", f, "LEFT", xl, y2)
-            mid:SetJustifyH("LEFT")
-        elseif align == "RIGHT" then
-            mid:SetPoint("RIGHT", f, "RIGHT", -xr, y2)
-            mid:SetJustifyH("RIGHT")
-        else
-            mid:SetPoint("CENTER", f, "CENTER", NS.SnapPx((xl - xr) / 2, px), y2)
-            mid:SetJustifyH("CENTER")
-        end
-        mid:Show()
-    end
     -- (T-767) the group is two rows high while any of its lines needs a second row (NS.TextTall); a change restyles the group
     -- once (not per frame). A preview bar reads the flag but never sets it.
     self.tlNeed = need
+    if nameNat then self.tlLateN = nil end
     self:UpdateTall(s, tall)
     -- the text could not be measured yet (a font that is not ready): one more style on the next frame, never a loop
     if unknown and not self.tlRetried then
@@ -534,7 +755,9 @@ end
 -- the rest themselves (sizes, textures, text layout, the fill, the stack count).
 function Bar:UnstyleText()
     self.textStyled = nil
-    self.tl, self.tlNeed, self.tlRetried = nil, nil, nil
+    self.tl, self.tlNeed, self.tlRetried, self.tlLateN = nil, nil, nil, nil
+    self:HideFlow()
+    self.name:Show()
     LeaveWithin(self)
     self.withinN, self.withinCurve = nil, nil
     self.nameRoom = nil
