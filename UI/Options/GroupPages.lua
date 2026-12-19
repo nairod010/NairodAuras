@@ -735,7 +735,8 @@ local function BuildDisplayPage(kind)
     f:Row("Show stacks", Toggle(StyleGet("showStacks"), RoomSet("showStacks")), nil, nil,
         { default = Def("showStacks"), help = "Shows the stack count of an aura that stacks." })
     f:Row("Stack font size", Slider(6, 32, 1, function() return NS.StackSize(Style(), kind) end, RoomSet(NS.StackSizeKey(kind))),
-        function() return Style().showStacks end, nil, { default = isBars and DefScaled("stackSize") or nil })
+        function() return Style().showStacks end, nil, { default = isBars and DefScaled("stackSize") or nil,
+            help = "Drawn at exactly this size; a big count can overlap the time." })
     if not isBars then
         f:Row("Big stack number size (0 = auto)", Slider(0, 64, 1, StyleGet("bigStackSize"), StyleSet("bigStackSize")), nil, true,
             { default = Def("bigStackSize"), help = "The size of the large stack number some auras show on their icon. 0 picks half the icon size." })
