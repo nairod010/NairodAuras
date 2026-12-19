@@ -678,12 +678,18 @@ local function SyncOne(gid)
         if rec0.widthFrom() == "essential" then return false end
     end
     local g = Grp(gid)
-    if not (g and g.match and g.match.width) then return false end
+    if not (g and g.match and g.match.width) then
+        if g and g.style then NS.IconExtra[g.style] = nil end
+        return false
+    end
     local w = U.TargetWidth(gid)
     if not w then return false end
+    -- (T-774) the width in whole screen pixels (not whole UI units: a unit is more than a pixel)
+    local pxw = NS.PixelSize(UIParent)
+    local wPx = math.floor(w / pxw + 0.5)
     local rec = U.extra[gid]
     if rec then
-        return rec.setWidth and rec.setWidth(math.max(20, math.min(2000, math.floor(w + 0.5)))) or false
+        return rec.setWidth and rec.setWidth(math.max(20, math.min(2000, wPx * pxw))) or false
     end
     local s = g.style
     if s.display == "icons" then
@@ -695,14 +701,23 @@ local function SyncOne(gid)
         local gp = math.floor((s.iconSpacing or 0) + 0.5)
         local size = FitIconSize(w, n, gp)
         size = math.max(8, math.min(200, size))
+        -- (T-774) the pixels n icons and their gaps leave over (0 .. n - 1) go +1 px each into some of the gaps, so the row
+        -- covers the anchor to the pixel. Runtime only (NS.IconExtra), computed from the anchor width, never saved.
+        local left = wPx - n * math.floor(size / pxw + 0.5) - (n - 1) * gp
+        if n < 2 or left < 1 or left > n - 1 then left = 0 end
+        local old = NS.IconExtra[s]
+        local changed = ((old and old.e) or 0) ~= left or (old ~= nil and old.n ~= n)
+        NS.IconExtra[s] = left > 0 and { e = left, n = n } or nil
         -- the width follows the anchor; a square icon (no height of its own) stays square
         if (s.iconWidth or s.iconSize) ~= size then
             s.iconWidth = size
             if s.iconHeight == nil then s.iconSize = size end
             return true
         end
+        return changed
     else
-        local width = math.max(20, math.min(2000, math.floor(w + 0.5)))
+        NS.IconExtra[s] = nil
+        local width = math.max(20, math.min(2000, wPx * pxw))
         if s.width ~= width then s.width = width; return true end
     end
     return false

@@ -935,7 +935,8 @@ function D.IconCell(s, slot, total, gid)
         local stepX, stepY = iw + gap, ih + gap + NS.StackRoom(s, nil, gid)
         local k, line = slot % per, math.floor(slot / per)
         local right = s.growH ~= "LEFT"
-        local x = (right and 1 or -1) * line * stepX
+        -- (T-774) a matched width: some gaps are one pixel wider, so the columns cover the anchor exactly
+        local x = (right and 1 or -1) * (line * stepX + NS.IconGapSum(s, line, math.ceil((total or per) / per)))
         local h = right and "LEFT" or "RIGHT"
         if s.growV == "CENTER" then
             local inCol = math.min(per, (total or per) - line * per)
@@ -952,12 +953,15 @@ function D.IconCell(s, slot, total, gid)
     local down = s.growV ~= "UP"
     local y = (down and -1 or 1) * row * stepY
     local v = down and "TOP" or "BOTTOM"
+    -- (T-774) a matched width: some gaps are one pixel wider, so the row covers the anchor exactly
+    local across = math.min(per, total or per)
     if s.growH == "CENTER" then
         local inRow = math.min(per, (total or per) - row * per)
-        return col * stepX - NS.SnapPx((inRow - 1) / 2 * stepX, NS.PixelSize(UIParent)), y, v
+        local span = (inRow - 1) * stepX + NS.IconGapSum(s, inRow - 1, across)
+        return col * stepX + NS.IconGapSum(s, col, across) - NS.SnapPx(span / 2, NS.PixelSize(UIParent)), y, v
     end
     local right = s.growH ~= "LEFT"
-    return (right and 1 or -1) * col * stepX, y, v .. (right and "LEFT" or "RIGHT")
+    return (right and 1 or -1) * (col * stepX + NS.IconGapSum(s, col, across)), y, v .. (right and "LEFT" or "RIGHT")
 end
 
 -- Styles a set of bar widgets that isn't one of our Bar objects (the bars
