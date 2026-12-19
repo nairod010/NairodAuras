@@ -312,7 +312,7 @@ local function LayoutSig(gid, i)
         local plan = K.rows[gid]
         -- (T-780) the match-width leftover pixels (runtime, not in the style) change the groups' spacing
         local x = NS.IconExtra[NS.StyleOf(gid)]
-        return GroupSig(gid) .. "|" .. i .. "|" .. (plan and K.RowSig(gid, plan) or "") .. "|" .. (x and (x.e .. "/" .. x.n) or "")
+        return GroupSig(gid) .. "|" .. i .. "|" .. (plan and K.RowSig(gid, plan) or "") .. "|" .. (x and (x.e .. "/" .. x.n .. (plan and ("/" .. plan.nOwn .. "/" .. plan.n.player .. "/" .. plan.n.target) or "")) or "")
     end)
     if not ok then NS.Error("container layout signature", s) end    -- (T-638) a nil still means: restyle every time
     return ok and s or nil
@@ -383,6 +383,24 @@ end
 -- NS.IconLayout / D.IconCell do for our own icons
 -- (T-154: only an aura group has the room: NS.StackRoom of its gid)
 local function GapV(s, gid) return NS.IconGap(s) + NS.StackRoom(s, nil, gid) end
+
+-- (T-782) Match width in a SHARED row (own icons + player buffs + target debuffs in one line). SyncOne's leftover pixels
+-- (NS.IconExtra) are handed out here over the gaps that aura cells carry: the gap after cell k (k = 1 .. n - 1, own icons
+-- first) is the width of that cell, and the gap after the last own icon is the start offset of the first container
+-- (Apply.lua PlaceRow). Our own icons are placed by Render (slot * step) and carry none, so the pixels are spread over
+-- gaps first .. n - 1 only (a gap may then get more than 1 px). Only when SyncOne's n is exactly the configured row
+-- (own + player + target, one line); otherwise 0 and the row is floor-fit as before. Returns UI units. Settings only:
+-- the configured counts of the plan and the stored extra, never a live aura count.
+function K.RowGapExtra(s, plan, k)
+    local x = NS.IconExtra[s]
+    if not (x and plan and plan.n and k >= 1) then return 0 end
+    local n = plan.nOwn + plan.n.player + plan.n.target
+    local first = math.max(plan.nOwn, 1)
+    local m = n - first
+    if x.n ~= n or m < 1 or k < first or k > n - 1 then return 0 end
+    local j = k - first + 1
+    return (math.floor(j * x.e / m) - math.floor((j - 1) * x.e / m)) * NS.PixelSize(UIParent)
+end
 
 -- (T-503) WHICH BUTTONS OF A GROUP CAN EVER CARRY AN AURA. AddAuraGroup makes a batch of 10 buttons up front
 -- (Blizzard_CustomAuraContainer.lua:294-302, FrameCreationBatchSize = 10 at Blizzard_AuraContainerShared.lua:105) and
@@ -500,6 +518,13 @@ local function GroupOptions(gid, unit, i, cfg, kgid)
                 -- last icon (K.Place chains them one unit back)
                 layout.elementWidth = math.max(0, layout.elementWidth + NS.IconGap(s) + 1)
                 layout.elementSpacing = -1
+                if count == 1 then
+                    -- (T-782) the gap after this cell carries its share of the leftover pixels (K.RowGapExtra); the
+                    -- measuring clones get the same options, so the centring measures the same widths
+                    local plan = K.rows[gid]
+                    local pos = (plan.nOwn or 0) + i + (unit == "target" and plan.n.player or 0)
+                    layout.elementWidth = layout.elementWidth + K.RowGapExtra(s, plan, pos)
+                end
             elseif count == 1 then
                 -- (T-780) match width: each icon is a group of its own, so each group's elementSpacing (the gap AFTER its
                 -- icon) can carry the extra pixel(s) SyncOne left over (NS.IconExtra), the same ones our own icons get
@@ -514,6 +539,17 @@ local function GroupOptions(gid, unit, i, cfg, kgid)
         else
             -- columns: the icons of a column are a gap and the room for the count apart
             layout.elementSpacing = GapV(s, gid)
+            -- (T-782) match width: the gap between two columns is the lineSpacing of the group that starts the next
+            -- column (the game wraps there, AnchorUtil.ApplyFlowLayout), so that group carries the column gap's share of
+            -- the leftover pixels (n = the number of columns, as SyncOne). Every group holds one icon here.
+            local x = NS.IconExtra[s]
+            local per = math.max(1, s.perRow or 8)
+            if x and count == 1 and i > 1 and (i - 1) % per == 0 then
+                local c = (i - 1) / per
+                local ex = NS.IconGapSum(s, c, x.n) - NS.IconGapSum(s, c - 1, x.n)
+                layout.lineSpacing = layout.lineSpacing + ex
+                layout.groupLineSpacing = layout.groupLineSpacing + ex
+            end
         end
     else
         -- the same whole-pixel sizes as our own bars (Data.lua)
@@ -581,7 +617,8 @@ local function ApplyFlow(f, s, gid, unit)
         if plan and unit then
             -- one shared row: cells are (icon + gap + 1) wide, one unit taken
             -- back between two; a line of n icons is n * (icon + gap) + 1 long
-            f:SetFlowLayoutMaximumLineSize(K.RowLine(gid, plan, unit) * (iw + NS.IconGap(s)) + 1 + NS.PixelSize(UIParent) / 2)
+            f:SetFlowLayoutMaximumLineSize(K.RowLine(gid, plan, unit) * (iw + NS.IconGap(s)) + 1 + NS.IconGapSum(s, per - 1, per)
+                + NS.PixelSize(UIParent) / 2)
         else
             -- (T-780) a full line also holds the extra pixels the gaps carry (rows only; columns have none here)
             f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * (cols and GapV(s, gid) or NS.IconGap(s))
