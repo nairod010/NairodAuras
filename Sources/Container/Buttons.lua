@@ -310,7 +310,9 @@ local function LayoutSig(gid, i)
     -- (a shared row changes the cells and the line size without any style change)
     local ok, s = pcall(function()
         local plan = K.rows[gid]
-        return GroupSig(gid) .. "|" .. i .. "|" .. (plan and K.RowSig(gid, plan) or "")
+        -- (T-780) the match-width leftover pixels (runtime, not in the style) change the groups' spacing
+        local x = NS.IconExtra[NS.StyleOf(gid)]
+        return GroupSig(gid) .. "|" .. i .. "|" .. (plan and K.RowSig(gid, plan) or "") .. "|" .. (x and (x.e .. "/" .. x.n) or "")
     end)
     if not ok then NS.Error("container layout signature", s) end    -- (T-638) a nil still means: restyle every time
     return ok and s or nil
@@ -498,6 +500,16 @@ local function GroupOptions(gid, unit, i, cfg, kgid)
                 -- last icon (K.Place chains them one unit back)
                 layout.elementWidth = math.max(0, layout.elementWidth + NS.IconGap(s) + 1)
                 layout.elementSpacing = -1
+            elseif count == 1 then
+                -- (T-780) match width: each icon is a group of its own, so each group's elementSpacing (the gap AFTER its
+                -- icon) can carry the extra pixel(s) SyncOne left over (NS.IconExtra), the same ones our own icons get
+                -- (NS.IconGapSum). The game's flow layout then lays out one icon size over a row that covers the anchor to
+                -- the pixel. Settings only (the configured slot and the stored n), never a live aura count.
+                local x = NS.IconExtra[s]
+                if x then
+                    local pos = (i - 1) % math.max(1, s.perRow or 8) + 1
+                    layout.elementSpacing = layout.elementSpacing + NS.IconGapSum(s, pos, x.n) - NS.IconGapSum(s, pos - 1, x.n)
+                end
             end
         else
             -- columns: the icons of a column are a gap and the room for the count apart
@@ -571,8 +583,9 @@ local function ApplyFlow(f, s, gid, unit)
             -- back between two; a line of n icons is n * (icon + gap) + 1 long
             f:SetFlowLayoutMaximumLineSize(K.RowLine(gid, plan, unit) * (iw + NS.IconGap(s)) + 1 + NS.PixelSize(UIParent) / 2)
         else
+            -- (T-780) a full line also holds the extra pixels the gaps carry (rows only; columns have none here)
             f:SetFlowLayoutMaximumLineSize(per * (cols and ih or iw) + (per - 1) * (cols and GapV(s, gid) or NS.IconGap(s))
-                + NS.PixelSize(UIParent) / 2)
+                + (cols and 0 or NS.IconGapSum(s, per - 1, per)) + NS.PixelSize(UIParent) / 2)
         end
     else
         f:SetFlowLayoutMaximumLineSize(nil)
