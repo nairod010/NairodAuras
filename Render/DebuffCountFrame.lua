@@ -61,7 +61,25 @@ local function Size(entry, key)
 end
 
 local function Cell(entry) return Size(entry, "numberSize") + 2 end
-local function DigitWidth(entry) return math.ceil(Size(entry, "numberSize") * 2) end      -- (room for "19+")
+-- The number block is [window][/N]. Each part is only as wide as the widest text it can show, estimated per character
+-- (an outlined digit is about 0.65 of the size wide): the window "20", or "N+" (3 characters) when the cap is under the maximum;
+-- the plain part "/20". Never measured: the digits on the strip are drawn by the game's layout.
+local PER_CHAR, OUTLINE_PAD = 0.7, 4        -- (slack for wide fonts and the outline: a too narrow FontString would cut "20" to "2...")
+local function DigitWidth(entry)
+    local under = DC and DC.Cap and DC.CAP and DC.Cap() < DC.CAP
+    return math.ceil(Size(entry, "numberSize") * PER_CHAR * (under and 3 or 2)) + OUTLINE_PAD
+end
+-- only the unlock box of Left / Right uses this: the "/N" FontString itself has no width and can't be cut
+local function SlashWidth(entry) return math.ceil(Size(entry, "numberSize") * PER_CHAR * 3) + OUTLINE_PAD end
+
+-- the font of a counter: its own, else the shared one (K.Font()), else nil (the addon's default)
+local function FontOf(entry)
+    local v = entry and entry.font
+    if type(v) == "string" and not issecret(v) and v ~= "" then return v end
+    local ok, shared = pcall(function() return DC and DC.Font and DC.Font() end)
+    if ok and type(shared) == "string" and not issecret(shared) and shared ~= "" then return shared end
+    return nil
+end
 
 -- where the number block sits against the icon (T-844): the entry's textAnchor when it is a known one, else the default
 local ANCHORS = {}
@@ -80,16 +98,15 @@ local function Offset(entry, key)
     return v
 end
 
--- The root is the box of the icon plus the number block on the chosen side (the text offsets are not counted). With the default
--- TOP it is as high as before (icon + gap + one cell), so a saved place does not move. The block is [window][/N], each as wide
--- as DigitWidth, so the slash sits at its middle.
+-- The root (and the unlock box) is the icon plus one text line above or below it: icon wide, icon + gap + one cell high (as
+-- before T-844, so a saved place does not move); the number block may hang out sideways. On the icon: the icon only. Left or
+-- right: the icon, the gap and the whole (tight) block. The text offsets are not counted.
 local function Geo(entry)
     local s, c = Size(entry, "iconSize"), Cell(entry)
-    local bw = 2 * DigitWidth(entry)
     local a = AnchorOf(entry)
-    if a == "LEFT" or a == "RIGHT" then return bw + TOP_GAP + s, math.max(s, c) end
-    if a == "CENTER" then return math.max(s, bw), math.max(s, c) end
-    return math.max(s, bw), s + TOP_GAP + c
+    if a == "LEFT" or a == "RIGHT" then return DigitWidth(entry) + SlashWidth(entry) + TOP_GAP + s, math.max(s, c) end
+    if a == "CENTER" then return s, s end
+    return s, s + TOP_GAP + c
 end
 
 -- the place of a slot whose entry has none: CENTER, each slot a row lower (by its own box, so the defaults do not overlap)
@@ -187,25 +204,26 @@ end
 -- sizes, edges and the parts' places for this entry (out of combat)
 local function Layout(f, entry)
     local s, n = Size(entry, "iconSize"), Size(entry, "numberSize")
-    local c, w = Cell(entry), DigitWidth(entry)
+    local c, w, nw = Cell(entry), DigitWidth(entry), SlashWidth(entry)
     local cap = DC and DC.Cap and DC.Cap() or 20
     local maxCap = DC and DC.CAP or 20
-    local font = entry and entry.font
+    local font = FontOf(entry)
     local a, tx, ty = AnchorOf(entry), Offset(entry, "textX"), Offset(entry, "textY")
     local rw, rh = Geo(entry)
     f.root:SetSize(rw, rh)
-    f.w, f.c = w, c
+    f.w, f.c = w, c                -- (f.w is the seam of the block)
     -- the icon on the side away from the text, the number block against it, then the offsets
     f.edge:ClearAllPoints()
     f.edge:SetSize(s, s)
     f.holder:ClearAllPoints()
-    f.holder:SetSize(2 * w, c)
+    f.holder:SetSize(w + nw, c)
+    -- (above, below or on the icon: the slash, at the seam of the block, sits at the icon's middle)
     if a == "TOP" then
         f.edge:SetPoint("BOTTOM", f.root, "BOTTOM")
-        f.holder:SetPoint("BOTTOM", f.edge, "TOP", tx, TOP_GAP + ty)
+        f.holder:SetPoint("BOTTOMLEFT", f.edge, "TOP", -w + tx, TOP_GAP + ty)
     elseif a == "BOTTOM" then
         f.edge:SetPoint("TOP", f.root, "TOP")
-        f.holder:SetPoint("TOP", f.edge, "BOTTOM", tx, -TOP_GAP + ty)
+        f.holder:SetPoint("TOPLEFT", f.edge, "BOTTOM", -w + tx, -TOP_GAP + ty)
     elseif a == "LEFT" then
         f.edge:SetPoint("RIGHT", f.root, "RIGHT")
         f.holder:SetPoint("RIGHT", f.edge, "LEFT", -TOP_GAP + tx, ty)
@@ -214,7 +232,7 @@ local function Layout(f, entry)
         f.holder:SetPoint("LEFT", f.edge, "RIGHT", TOP_GAP + tx, ty)
     else
         f.edge:SetPoint("CENTER", f.root, "CENTER")
-        f.holder:SetPoint("CENTER", f.edge, "CENTER", tx, ty)
+        f.holder:SetPoint("LEFT", f.edge, "CENTER", -w + tx, ty)
     end
     f.icon:SetSize(s - 2, s - 2)
     -- the number block: [window w] [/N w], the slash at the holder's middle
@@ -222,12 +240,15 @@ local function Layout(f, entry)
     f.window:SetPoint("BOTTOMLEFT", f.holder, "BOTTOMLEFT")
     f.window:SetSize(w, c)
     NS.Media.SetFont(f.number, font, n, "OUTLINE")
-    f.number:SetSize(w, c)
+    f.number:SetWidth(0)             -- (no width: it takes the width of its text and can never be cut)
+    f.number:SetHeight(c)
+    f.number:SetWordWrap(false)
     f.number:SetJustifyV("MIDDLE")
     NS.Media.SetFont(f.previewNum, font, n, "OUTLINE")
     f.previewNum:ClearAllPoints()
     f.previewNum:SetPoint("BOTTOMLEFT", f.holder, "BOTTOMLEFT")
     f.previewNum:SetSize(w, c)
+    f.previewNum:SetWordWrap(false)
     f.previewNum:SetJustifyH("RIGHT")
     f.previewNum:SetJustifyV("MIDDLE")
     -- the chain starts at the window's bottom (its first container sits on this frame's BOTTOMLEFT)
@@ -240,6 +261,7 @@ local function Layout(f, entry)
         -- with a cap under the maximum the chain can't tell the cap from more: its digit reads "N+"
         fs:SetText((k == cap and cap < maxCap) and (k .. "+") or tostring(k))
         fs:SetSize(w, c)
+        fs:SetWordWrap(false)
         fs:SetJustifyH("RIGHT")
         fs:SetJustifyV("MIDDLE")
         fs:ClearAllPoints()
@@ -333,7 +355,7 @@ local function SyncSlot(slot, entry, combat)
         local tex = IconOf(f, entry)
         local pos = PosOf(slot, entry)
         local now = table.concat({ Size(entry, "iconSize"), Size(entry, "numberSize"), tostring(tex), PosSig(pos),
-            DC.Cap and DC.Cap() or 20, tostring(entry.font), AnchorOf(entry), Offset(entry, "textX"), Offset(entry, "textY") }, "|")
+            DC.Cap and DC.Cap() or 20, tostring(FontOf(entry)), AnchorOf(entry), Offset(entry, "textX"), Offset(entry, "textY") }, "|")
         if now ~= f.sig then
             Layout(f, entry)
             Place(f, slot, entry)
