@@ -25,6 +25,11 @@ S.news = {
             "A Home page: shortcuts (move groups, add an aura, new group, setup guide), the main switches and a little help.",
             "A \"This window\" page: accent colour, window font and scale, and how the sidebar starts.",
             "This \"What's new\" page. A dot by its link in the sidebar tells you when there is something you haven't seen.",
+            "Cooldown text: show a group as text lines, each with the spell's icon, name and the time until it's ready.",
+            "Text lines can show your own words between the name and the time, set per group, or per spell to override it.",
+            "Text lines can appear only in the last seconds of a cooldown (\"Only show in the last seconds\").",
+            "A cooldown can be in a text group and in a bar or icon group at the same time.",
+            "With EllesmereUI: its Unlock Mode can resize our groups, and our aura glow and pandemic look show on its Cooldown Manager icons.",
         },
         changed = {
             "One setting per row, with a \"?\" help, a mark on what you changed, a small x to reset it, and an R on what needs a /reload.",
