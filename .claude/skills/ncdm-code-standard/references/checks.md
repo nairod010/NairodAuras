@@ -47,7 +47,7 @@ staging branch for the user's test, then master and a tag. The main folder stays
 **R3 The version lives only in the .toc** (`## Version:`), changed only by a release task. Lua reads it with
 C_AddOns.GetAddOnMetadata; no version string is written in Lua.
 - Check: `rg -n "[\"']\d+\.\d+\.\d+[\"']" -g '*.lua'` prints nothing.
-- Baseline: 0 version strings in Lua; .toc 2.0.0.
+- Baseline: 0 version strings in Lua; .toc 0.2.1.0.
 
 **R4 Nothing private or generated is committed:** no luac.out, no _scratch, no SavedVariables, no account names,
 e-mails or account folders (a WTF path without the account folder is fine).
