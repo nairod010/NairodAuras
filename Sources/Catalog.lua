@@ -818,3 +818,51 @@ function C.Highlight(text, pos, color)
     end
     return table.concat(out)
 end
+
+----------------------------------------------------------------------------
+-- (T-791) Bloodlust: the spell IDs of the lust buffs and of the debuffs they leave. Plain constants, nothing is read
+-- from the game here. Source: Scout's brief T-788 (Wowhead / warcraft.wiki.gg; the buff ID is the cast ID).
+-- An aura entry for the "Bloodlust" group is { spellID = NS.LustMainID(), spellIDs = NS.LUST_BUFFS, mineOnly = false }:
+-- the game's container shows whichever of these is on the player (Sources/Container/Buttons.lua GroupOptions), the icon
+-- is the aura's own, so it follows the variant that is up.
+----------------------------------------------------------------------------
+
+-- Buffs on the player, current ones first, then the drums. Ordered (the first is the one the entry is named after).
+NS.LUST_BUFFS = {
+    2825,       -- Bloodlust (Shaman, Horde): 30 % haste, 40 s
+    32182,      -- Heroism (Shaman, Alliance)
+    80353,      -- Time Warp (Mage)
+    264667,     -- Primal Rage (Hunter pet; the buff lands on the whole group)
+    466904,     -- Harrier's Cry (Hunter, the variant without a pet)
+    390386,     -- Fury of the Aspects (Evoker)
+    1243972,    -- Void-touched Drums (Midnight leatherworking): 15 % haste, 40 s
+    444257,     -- Thunderous Drums (The War Within)
+    381301,     -- Feral Hide Drums (Dragonflight)
+    309658,     -- Drums of Deathly Ferocity (Shadowlands)
+    256740,     -- Drums of the Maelstrom (Battle for Azeroth)
+    230935,     -- Drums of the Mountain (Legion)
+    178207,     -- Drums of Fury (Warlords of Draenor)
+    146555,     -- Drums of Rage (Mists of Pandaria; the tooltip says allies above level 50 are not affected)
+    -- Left out on purpose: Ancient Hysteria 90355 and Netherwinds 160452 (hunter pet lusts, removed from the game; Primal
+    -- Rage replaced them).
+}
+
+-- The "lust is on cooldown" debuffs on the player (10 min each). Blizzard marks Sated and Exhaustion as never-secret
+-- (Blizzard_AuraContainerUtil.lua), so the game's container can show them in combat; the others may not be (check
+-- NS.Auras.VisibleInCombat before sending the whole list to the container).
+NS.LUST_DEBUFFS = {
+    57724,      -- Sated (Bloodlust, Primal Rage; the brief could not confirm a separate Harrier's Cry debuff, its tooltip
+                -- reports "Sated")
+    57723,      -- Exhaustion (Heroism, drums)
+    80354,      -- Temporal Displacement (Time Warp)
+    390435,     -- Exhaustion (Fury of the Aspects)
+    264689,     -- Fatigued (Hunter pet, Primal Rage era)
+}
+
+-- The Shaman lust of the player's faction, for the entry's idle icon and name: Bloodlust (Horde) or Heroism (Alliance).
+-- UnitFactionGroup("player") is a plain string; anything else (nil, Neutral) falls back to Bloodlust.
+function NS.LustMainID()
+    local ok, faction = pcall(UnitFactionGroup, "player")
+    if ok and not issecret(faction) and faction == "Alliance" then return 32182 end
+    return 2825
+end

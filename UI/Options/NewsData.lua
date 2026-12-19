@@ -17,6 +17,13 @@ local S = O.Shared
 
 S.news = {
     {
+        version = "0.2.1.1",
+        date = "",
+        new = {
+            "One click: \"Add Bloodlust group\" shows an icon whenever any Bloodlust, Heroism, Time Warp, Primal Rage, Fury of the Aspects or drums buff is on you.",
+        },
+    },
+    {
         version = "0.2.1.0",
         date = "2026-12-19",
         new = {
