@@ -512,13 +512,14 @@ function NS.IconLayout(s, n, gid)
     local L = { per = per, iw = iw, ih = ih, gap = gap, gapV = gapV, sx = iw + gap, sy = ih + gapV, col = NS.IconColumns(s) }
     n = math.max(1, n or 1)
     local inLine, lines = math.min(per, n), math.ceil(n / per)
+    L.n = L.col and lines or inLine                  -- (icons across: what NS.IconGapSum spreads its pixels over)
     if L.col then
-        L.W, L.H = lines * L.sx - gap, inLine * L.sy - gapV
+        L.W, L.H = lines * L.sx - gap + NS.IconGapSum(s, lines - 1, L.n), inLine * L.sy - gapV
         local h = s.growH == "LEFT" and "RIGHT" or "LEFT"
         local v = (s.growV == "UP" and "BOTTOM") or (s.growV == "CENTER" and "") or "TOP"
         L.corner = v .. h
     else
-        L.W, L.H = inLine * L.sx - gap, lines * L.sy - gapV
+        L.W, L.H = inLine * L.sx - gap + NS.IconGapSum(s, inLine - 1, L.n), lines * L.sy - gapV
         local v = s.growV == "UP" and "BOTTOM" or "TOP"
         local h = (s.growH == "LEFT" and "RIGHT") or (s.growH == "CENTER" and "") or "LEFT"
         L.corner = v .. h
@@ -536,7 +537,8 @@ function NS.IconTopLeft(s, L, slot, n)
     -- of the line (so the step between icons stays exact).
     local px = NS.PixelSize(UIParent)
     if L.col then
-        local x = s.growH == "LEFT" and (L.W - L.iw - line * L.sx) or line * L.sx
+        local gs = NS.IconGapSum(s, line, L.n)
+        local x = s.growH == "LEFT" and (L.W - L.iw - line * L.sx - gs) or line * L.sx + gs
         local y
         if s.growV == "CENTER" then y = NS.SnapPx((L.H - (inLine * L.sy - L.gapV)) / 2, px) + k * L.sy
         elseif s.growV == "UP" then y = L.H - L.ih - k * L.sy
@@ -544,9 +546,11 @@ function NS.IconTopLeft(s, L, slot, n)
         return x, y
     end
     local x
-    if s.growH == "CENTER" then x = NS.SnapPx((L.W - (inLine * L.sx - L.gap)) / 2, px) + k * L.sx
-    elseif s.growH == "LEFT" then x = L.W - L.iw - k * L.sx
-    else x = k * L.sx end
+    local gs = NS.IconGapSum(s, k, L.n)
+    if s.growH == "CENTER" then
+        x = NS.SnapPx((L.W - (inLine * L.sx - L.gap + NS.IconGapSum(s, inLine - 1, L.n))) / 2, px) + k * L.sx + gs
+    elseif s.growH == "LEFT" then x = L.W - L.iw - k * L.sx - gs
+    else x = k * L.sx + gs end
     local y = s.growV == "UP" and (L.H - L.ih - line * L.sy) or line * L.sy
     return x, y
 end
@@ -693,6 +697,17 @@ end
 -- the space between icons, in whole screen pixels (may be negative)
 function NS.IconGap(s)
     return math.floor((s.iconSpacing or 0) + 0.5) * NS.PixelSize(UIParent)
+end
+-- (T-774) A row that matches the width of what it hangs from covers it to the pixel: n icons of a whole pixel size leave up to
+-- n - 1 pixels over, which Position.lua SyncOne hands out as +1 px on some of the (n - 1) gaps (the icons keep one size, so
+-- every icon looks the same). Runtime only, never saved: NS.IconExtra[style] = { e = pixels, n = icons across }. The
+-- gaps that get the pixel are spread evenly and stay the same from one refresh to the next. NS.IconGapSum(s, k, n) is
+-- what the first k gaps of a line of n icons add, in UI units (0 when the style has no extra for this n).
+NS.IconExtra = setmetatable({}, { __mode = "k" })
+function NS.IconGapSum(s, k, n)
+    local x = NS.IconExtra[s]
+    if not x or x.n ~= n or n < 2 or k <= 0 then return 0 end
+    return math.floor(math.min(k, n - 1) * x.e / (n - 1)) * NS.PixelSize(UIParent)
 end
 -- T-154: is this icon group one of auras (Buffs and the groups the player made for auras)?
 -- Its stack count may stand ABOVE the icon, with room made for it; every other icon group
