@@ -17,13 +17,50 @@ local NewPage, FormIn, Drop = S.NewPage, S.FormIn, S.Drop
 -- Add aura
 ----------------------------------------------------------------------------
 
+-- (T-758) A text group is a separate view of the same cooldown. Is the entry "taken" for the group it would go into?
+--   * a text group: only when THAT group has it
+--   * a bar or icon group: only when a NON-text group of the spec has it (copies in text groups do not count)
+-- AddOpts: when the spec has the entry somewhere already, NS.AddBar needs opts.again (refuse only when the same group has it).
+-- Both are built from NS.HasBar / NS.HasPlainBar (Core/Data.lua).
+local function IsText(gid) return gid ~= nil and NS.StyleOf(gid).display == "text" end
+-- the source NS.AddBar would give the entry for this kind (only "cooldown" and "item" are told apart: a text group shows those)
+local function SourceFor(e, kind, opts)
+    if opts and (opts.source == "player" or opts.source == "target" or opts.source == "selfdebuff" or opts.source == "cooldown") then
+        return opts.source
+    end
+    if kind == "item" or e.itemID or e.slot then return "item" end
+    if kind == "essential" or kind == "utility" or e.cooldownLike then return "cooldown" end
+    return "aura"
+end
+-- returns true when the entry cannot go into the group: second result "kind" = a text group does not show it (buff, debuff)
+local function Taken(e, gid, kind, opts)
+    local tag = Spec()
+    if not (gid and NS.HasGroup(gid, tag)) then gid = NS.FirstGroup(tag) end     -- (NS.AddBar falls back the same way)
+    if IsText(gid) then
+        if not NS.KindTakes(gid, { source = SourceFor(e, kind, opts) }) then return true, "kind" end
+        return NS.HasBar(e, tag, gid)
+    end
+    return NS.HasPlainBar(e, tag)
+end
+local function AddOpts(e, opts)
+    if not NS.HasBar(e, Spec()) then return opts end
+    local out = {}
+    if opts then for k, v in pairs(opts) do out[k] = v end end
+    out.again = true
+    return out
+end
+
 local function BuildAddPage()
     local p = NewPage("add", "Add an aura", "Type a few letters to find it in your Cooldown Manager. It goes into the group picked below.")
     local f, content = FormIn(p, "add", nil, 10, 20, FORM_W)
     -- stay: Shift-click / Shift-Enter adds and stays here to add more
     local function AddEntry(e, kind, stay, opts)
-        if NS.HasBar(e, Spec()) then NS.Print(e.name .. " is already added") return end
-        NS.AddBar(e, kind, CurrentGroup(), Spec(), opts)
+        local taken, why = Taken(e, CurrentGroup(), kind, opts)
+        if taken then
+            NS.Print(e.name .. (why == "kind" and ": text groups show cooldowns and items only" or " is already added"))
+            return
+        end
+        NS.AddBar(e, kind, CurrentGroup(), Spec(), AddOpts(e, opts))
         if stay then
             NS.Print("added " .. e.name)
             UI.RefreshAll()
@@ -149,7 +186,7 @@ local function BuildAddPage()
     local function Search()
         local q = box.eb:GetText()
         hint:SetShown(q == "")
-        results, why = NS.Catalog.Search(q, function(e) return NS.HasBar(e, Spec()) end)
+        results, why = NS.Catalog.Search(q, function(e) return Taken(e, CurrentGroup()) end)
         offset, cursor = 0, 1
         Paint()
     end
@@ -180,7 +217,7 @@ local function BuildAddPage()
         local keep = cursor
         local q = box.eb:GetText()
         hint:SetShown(q == "")
-        results, why = NS.Catalog.Search(q, function(e) return NS.HasBar(e, Spec()) end)
+        results, why = NS.Catalog.Search(q, function(e) return Taken(e, CurrentGroup()) end)
         cursor = math.min(keep, math.max(1, #results))
         offset = math.min(offset, math.max(0, #results - ROWS))
         Paint()
@@ -222,11 +259,11 @@ local function BuildAddPage()
             return
         end
         local pick = {}
-        for _, e in ipairs(list) do pick[e] = not NS.HasBar(e, Spec()) end
+        for _, e in ipairs(list) do pick[e] = not NS.HasPlainBar(e, Spec()) end
         UI.Menu(owner, function(root)
             root:CreateTitle(name .. (from == "defaults" and "  (the game's defaults for this spec)" or ("  (layout: " .. from .. ")")))
             root:CreateButton("Tick all", function()
-                for _, e in ipairs(list) do if not NS.HasBar(e, Spec()) then pick[e] = true end end
+                for _, e in ipairs(list) do if not NS.HasPlainBar(e, Spec()) then pick[e] = true end end
                 return UI.MenuAnswer.Refresh
             end)
             root:CreateButton("Untick all", function()
@@ -235,7 +272,7 @@ local function BuildAddPage()
             end)
             root:CreateDivider()
             for _, e in ipairs(list) do
-                if NS.HasBar(e, Spec()) then
+                if NS.HasPlainBar(e, Spec()) then
                     root:CreateButton(Icon(e.icon) .. " |cff808080" .. e.name .. "  (already tracked)|r", function()
                         return UI.MenuAnswer.Open
                     end)
@@ -302,11 +339,11 @@ local function BuildAddPage()
                     return
                 end
                 for _, e in ipairs(part) do
-                    if not NS.HasBar(e, Spec()) then fresh[#fresh + 1] = { e, key } end
+                    fresh[#fresh + 1] = { e, key }       -- a text group is its own view: tracked elsewhere doesn't matter
                 end
             end
             if #fresh == 0 then
-                cdmMsg = "|cffff8080Nothing new to add: those cooldowns are all tracked already.|r"
+                cdmMsg = "|cffff8080Nothing to add: the Essential and Utility lists are empty.|r"
                 return
             end
             -- one rebuild at the end, as the lists above do (NS.holdRebuild)
@@ -316,7 +353,7 @@ local function BuildAddPage()
                 local n = 0
                 if id then
                     for _, pair in ipairs(fresh) do
-                        if NS.AddBar(pair[1], pair[2], id, Spec()) then n = n + 1 end
+                        if NS.AddBar(pair[1], pair[2], id, Spec(), { again = true }) then n = n + 1 end
                     end
                 end
                 return id, n
@@ -347,7 +384,7 @@ local function BuildAddPage()
                 root:CreateTitle(kind.title)
                 local any = false
                 for _, e in ipairs(list) do
-                    if not NS.HasBar(e, Spec()) then
+                    if not Taken(e, CurrentGroup(), kind.key) then
                         any = true
                         local tag = kind.cooldown and " |cff80c0ff(cooldown)|r" or (e.harmful and " |cffff8080(debuff)|r" or "")
                         if e.unlearned then tag = tag .. " |cff808080(not learned)|r" end
@@ -361,7 +398,7 @@ local function BuildAddPage()
     f:Row("Every Tracked Bars entry", function(cell)
         return UI.Button(cell, "Add all", 90, 22, function()
             for _, e in ipairs(NS.Catalog.Lists().bars) do
-                if not NS.HasBar(e, Spec()) then NS.AddBar(e, "bars", CurrentGroup(), Spec()) end
+                if not Taken(e, CurrentGroup(), "bars") then NS.AddBar(e, "bars", CurrentGroup(), Spec(), AddOpts(e)) end
             end
             UI.RefreshAll()
         end)

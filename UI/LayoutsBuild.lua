@@ -167,7 +167,7 @@ local function MakeRaw(key, name, chosen, tag, opts)
     end
     Place(id, key, tag, opts, slot)
     for _, e in ipairs(chosen) do
-        if not NS.HasBar(e, tag) and NS.AddBar(e, key, id, tag) then added = added + 1 end
+        if not NS.HasPlainBar(e, tag) and NS.AddBar(e, key, id, tag, NS.HasBar(e, tag) and { again = true } or nil) then added = added + 1 end
     end
     return id, added
 end
@@ -1003,7 +1003,7 @@ function L.Build(keys, tag, opts)
                     for _, e in ipairs(part) do list[#list + 1] = e end
                 end
                 local fresh = {}
-                for _, e in ipairs(list) do if not NS.HasBar(e, tag) then fresh[#fresh + 1] = e end end
+                for _, e in ipairs(list) do if not NS.HasPlainBar(e, tag) then fresh[#fresh + 1] = e end end
                 if #fresh == 0 then
                     res.skipped[#res.skipped + 1] = { key = d.key, name = d.name,
                         reason = #list == 0 and "empty" or "nothing new" }
@@ -1016,7 +1016,7 @@ function L.Build(keys, tag, opts)
                     local joined, added = pcall(function()
                         local n = 0
                         for _, e in ipairs(fresh) do
-                            if not NS.HasBar(e, tag) and NS.AddBar(e, d.key, gid, tag) then n = n + 1 end
+                            if not NS.HasPlainBar(e, tag) and NS.AddBar(e, d.key, gid, tag, NS.HasBar(e, tag) and { again = true } or nil) then n = n + 1 end
                         end
                         return n
                     end)

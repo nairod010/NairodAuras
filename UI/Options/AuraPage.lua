@@ -89,6 +89,17 @@ local function BuildAuraPage()
             if c and c.label ~= v then NS.Set(c, "label", v, "rebuild") end
         end)
     end, HasSel, nil, { help = "The name shown for this aura instead of the spell's name. Leave it empty to use the spell's name." })
+    local function InTextGroup()
+        local c = Sel()
+        return c ~= nil and NS.StyleOf(NS.GroupOf(c, Spec())).display == "text"
+    end
+    f:Row("Own text between name and time", function(cell)
+        return UI.Edit(cell, 160, function() local c = Sel(); return c and c.textCustom or "" end, function(v)
+            local c = Sel()
+            v = (type(v) == "string" and v ~= "") and v or nil
+            if c and c.textCustom ~= v then NS.Set(c, "textCustom", v, "style") end
+        end)
+    end, InTextGroup, nil, { help = "Only for a spell in a text group (greyed otherwise). Empty: use the group's text." })
     f:Row("All specs (shared)", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and NS.IsShared(c) end,
             function(v) if O.selected then NS.SetShared(O.selected, Spec(), v) end end)
