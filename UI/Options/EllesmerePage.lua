@@ -109,6 +109,18 @@ local function BuildEllesmerePage()
         return "NairodCDM draws your resource bars. Turn off EllesmereUI's resource bars in its options, or both will show."
     end, 36)
 
+    -- (A2) our aura glow on the ability icons of its Cooldown Manager: the master switch (optUI.euiIconFx, nil = on); each aura
+    -- opts in on its own page. Applies live: the icon host (NS.EuiFx, Sources/Container/EuiHosts.lua) rescans. Greyed while
+    -- its Cooldown Manager is off (the row is always built; the help says why)
+    f:Section("Cooldown icons")
+    f:Row("Glow on EllesmereUI's cooldown icons", Toggle(function() return Opt().euiIconFx ~= false end, function(v)
+        OptSet("euiIconFx", v == true)
+        if NS.EuiFx and NS.EuiFx.Rescan then NS.EuiFx.Rescan() end
+    end), CdmOn, nil,
+        { alias = "glow pandemic icon cooldown manager essential utility", default = true,
+          help = "Shows our aura glow (and the pandemic look on your DoTs) on the matching ability icon of EllesmereUI's"
+              .. " Cooldown Manager, for the auras you turn it on for. Our own bars keep their glow. Needs its Cooldown Manager on." })
+
     f:Section("Unlock Mode")
     f:Row("Show our groups in EllesmereUI's Unlock Mode", Toggle(function() return Opt().euiUnlock ~= false end,
         function(v) OptSet("euiUnlock", v == true) end), nil, nil,

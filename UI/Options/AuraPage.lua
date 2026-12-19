@@ -438,6 +438,30 @@ local function BuildAuraPage()
         return c.buffSwipe ~= nil and c.buffSwipe.unit == "target" and c.buffSwipe.pandemic == true and InIconGroup()
     end)
 
+    -- (A2) this aura's glow (and the pandemic look on a target debuff) also on the ability's icon in EllesmereUI's Cooldown Manager.
+    -- Built only while EllesmereUI is loaded (fixed for the session, so no empty gap); the row is greyed, not hidden, while its
+    -- Cooldown Manager is off, the master switch (EllesmereUI page, optUI.euiIconFx) is off or the aura is not a buff / debuff.
+    -- cfg.euiFx: true = on, absent = off (never false). "none": no redraw is needed, the icon host rescans (NS.EuiFx.Rescan).
+    if NS.EUI and NS.EUI.present then
+        local function EuiFxAllowed()
+            local ui = NS.acct and NS.acct.optUI
+            return MissingAllowed() and NS.EUI.cdmActive and NS.EUI.cdmActive() == true
+                and not (type(ui) == "table" and ui.euiIconFx == false)
+        end
+        f:Section("On EllesmereUI's icon")
+        f:Row("Also glow on EllesmereUI's icon", function(cell)
+            return UI.Toggle(cell, function() local c = Sel(); return c ~= nil and c.euiFx == true end, function(v)
+                local c = Sel()
+                if not c then return end
+                NS.Set(c, "euiFx", v and true or nil, "none")
+                if NS.EuiFx and NS.EuiFx.Rescan then NS.EuiFx.Rescan() end
+            end)
+        end, EuiFxAllowed, nil, { default = false, alias = "glow pandemic icon cooldown manager essential utility ellesmere",
+            help = "Shows this aura's glow on the ability's icon on EllesmereUI's Essential and Utility bars, not on its buff bars."
+                .. " The pandemic look shows there too for a target debuff with Pandemic on. Greyed while its Cooldown Manager is"
+                .. " off or \"Glow on EllesmereUI's cooldown icons\" is off on the EllesmereUI page." })
+    end
+
     f:Section("Stacks of another aura")
     f:Row("Stacking aura", function(cell)
         return UI.MenuButton(cell, 220, function()

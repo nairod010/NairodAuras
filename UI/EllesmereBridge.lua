@@ -17,6 +17,9 @@
 --     switches and an "Open NairodCDM" button; rows from EllesmereUI.Widgets only, setters are core setters, refused in combat
 --     and during the search pre-build; /ncdm still opens OUR window
 --   * nothing here runs in combat that could be protected; getters are plain reads
+--   * (A2) two functions for the glow on its Cooldown Manager ability icons (Sources/Container/EuiHosts.lua reads them):
+--     NS.EUI.IconsFor(spellID, out) (GetCDMIconsForSpell: the icons now showing an ability; empty in combat or when it is missing)
+--     and NS.EUI.OnCdmChanged(fn) (fn runs when its options panel closed, its Unlock Mode closed, or its CDM module loaded late)
 -- Without EllesmereUI (or with EUI_CLIENT_BLOCKED set) NS.EUI = { present = false } and nothing else in this file runs.
 -- Readers (all at call time; NS.EUI may be { present = false } with no functions, so they test each field first):
 --   present: Sidebar.lua, WindowPage.lua, EllesmerePage.lua, KitCore.lua (Kit.FollowsEUI); accent / fontPath: KitCore.lua;
@@ -66,6 +69,51 @@ local function Call(name, ...)
         return
     end
     return a, b, c
+end
+
+-- (A2) The Cooldown Manager icons now showing an ability (PLUGINS_API.md "GetCDMIconsForSpell"): `out` is wiped and filled
+-- with them, then returned (empty when the call isn't there, in combat, or fails). The function exists only while EllesmereUI's
+-- Cooldown Manager module is loaded. The icons are read-only: callers draw on a frame of their own that is a child of the icon,
+-- keep per-icon state in their own table, and never write a field onto an icon, reparent, hide, move, resize or hook it. Look the
+-- icons up again rather than keeping them. The lookup walks every icon: call it when the tracked spell changes, never per frame.
+-- A failure goes to NS.Error once (a repeated one would only repeat).
+local iconsFailed = false
+function EUI.IconsFor(spellID, out)
+    out = out or {}
+    for i = #out, 1, -1 do out[i] = nil end
+    if type(E.GetCDMIconsForSpell) ~= "function" or InCombatLockdown() then return out end
+    if type(spellID) ~= "number" or (issecretvalue and issecretvalue(spellID)) then return out end
+    local ok, list = pcall(E.GetCDMIconsForSpell, spellID, out)
+    if not ok then
+        if not iconsFailed then
+            iconsFailed = true
+            if NS.Error then NS.Error("EllesmereUI GetCDMIconsForSpell", list) end
+        end
+        for i = #out, 1, -1 do out[i] = nil end
+        return out
+    end
+    if type(list) == "table" and list ~= out then
+        for i = 1, #list do out[i] = list[i] end
+    end
+    return out
+end
+
+-- (A2) fn() is called whenever EllesmereUI may have rebuilt its Cooldown Manager icons: its options panel closed
+-- (RegisterOnHide, PLUGINS_API.md ~694-697: one internal handler, it cannot be unregistered), its Unlock Mode closed (our
+-- "NairodCDM" listener in RegisterMovers) and the late load of its Cooldown Manager module (RunOwed). Also in combat: the
+-- listener decides what to defer. Each fn runs in a pcall; an error goes to NS.Error once per fn.
+local cdmListeners, cdmListenerFailed = {}, {}
+function EUI.OnCdmChanged(fn)
+    if type(fn) == "function" then cdmListeners[#cdmListeners + 1] = fn end
+end
+local function FireCdmChanged()
+    for i, fn in ipairs(cdmListeners) do
+        local ok, err = pcall(fn)
+        if not ok and not cdmListenerFailed[i] then
+            cdmListenerFailed[i] = true
+            if NS.Error then NS.Error("EllesmereUI OnCdmChanged", err) end
+        end
+    end
 end
 
 -- the player's EllesmereUI accent colour (PLUGINS_API.md "Colors": GetAccentColor() -> r, g, b), or nil
@@ -444,6 +492,7 @@ local function RegisterMovers()
             if NS.Unlock.active and not InCombatLockdown() and NS.Display and NS.Display.SetLocked then NS.Display.SetLocked(true) end
         else
             snap = nil
+            FireCdmChanged()                            -- (A2) its icons may have been rebuilt by the session
             if closeAction == "save" and not InCombatLockdown() and NS.Display and NS.Display.ApplyPositions then
                 NS.Display.ApplyPositions()
             end
@@ -488,6 +537,7 @@ local function RunOwed()
     local c, r = pendCdm, pendRes
     pendCdm, pendRes = false, false
     if c then CdmChanged() end
+    if c then FireCdmChanged() end                          -- (A2) its icons exist (or are gone) now
     if r then ResChanged() end
     if c or r then RefreshPanel() end                       -- (E3) the section's greyed rows follow
     if (c or r) and NS.optionsShown then NS.Fire("refresh") end
@@ -518,6 +568,11 @@ ev:SetScript("OnEvent", function(self, event, name)
         self:UnregisterEvent("PLAYER_LOGIN")
         cdm, res = CdmLoaded(), ResLoaded()
         ResolveSkin()                                   -- (E6) its callback may have come before the account was readable
+        -- (A2) its options panel closing may have rebuilt its Cooldown Manager bars (one handler, it cannot be unregistered)
+        if type(E.RegisterOnHide) == "function" then
+            local okH, errH = pcall(E.RegisterOnHide, E, FireCdmChanged)
+            if not okH and NS.Error then NS.Error("EllesmereUI RegisterOnHide", errH) end
+        end
         -- (E7b) the groups and extras exist as data now (LoadStore, Resources.Init and Castbars.Init ran at ADDON_LOADED)
         local okM, errM = pcall(RegisterMovers)
         if not okM and NS.Error then NS.Error("EllesmereUI movers", errM) end
