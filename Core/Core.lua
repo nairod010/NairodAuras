@@ -363,7 +363,7 @@ NS.DEFAULTS = {
         showStacks = true,
         stackSize = 13,
 
-        display = "bars",       -- "bars" | "icons"
+        display = "bars",       -- "bars" | "icons" | "resources" | "text"
         iconSize = 36,
         iconZoom = 7,           -- % cropped off the icon art (on top of the rim trim, Data.lua NS.IconCoords)
         iconSpacing = 4,

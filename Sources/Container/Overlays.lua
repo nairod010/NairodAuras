@@ -227,6 +227,8 @@ end
 -- where the overlay sits: over the icon (or the whole bar)
 local function Over(o, s)
     if s.display == "icons" then return o.icon end
+    -- (cdtext) a text line has no fill (it stays hidden): the icon when shown, else the whole line
+    if s.display == "text" then return (s.showIcon and o.icon) or o.f end
     return (s.showIcon and o.icon) or o.fill
 end
 

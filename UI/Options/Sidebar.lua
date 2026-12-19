@@ -161,6 +161,8 @@ local function BuildSigns(parent)
     end
     for i, w in ipairs({ 16, 12, 8 }) do T("bars", w, 4, 0, -(i - 1) * 6) end
     for i = 0, 3 do T("icons", 7, 7, (i % 2) * 9, -math.floor(i / 2) * 9) end
+    T("text", 12, 3, 2, -1)               -- (T-757) a "T": the sign of a text group
+    T("text", 3, 12, 6.5, -4)
     T("res", 16, 5, 0, -2)
     for i = 0, 2 do T("res", 4, 4, i * 6, -10, 0.7) end
     T("cast", 16, 7, 0, -4, 0.35)
@@ -193,7 +195,7 @@ end
 -- Search: the sidebar filter (item names) and the settings results (UI.index + UI.sections, alias too)
 ----------------------------------------------------------------------------
 
-local PAGE_NAMES = { bars = "Bar groups", icons = "Icon groups", resources = "Resource groups", power = "Resources", castbars = "Cast bars",
+local PAGE_NAMES = { bars = "Bar groups", icons = "Icon groups", resources = "Resource groups", text = "Text groups", power = "Resources", castbars = "Cast bars",
     aura = "Aura", add = "Add aura", profiles = "Profiles", general = "General", styledesigner = "Style designer", home = "Home",
     news = "What's new", window = "This window", diag = "Diagnostics", eui = "EllesmereUI" }
 local TAB_NAMES = { layout = "Layout", appearance = "Appearance", text = "Text", effects = "Effects", general = "General", load = "Load",
@@ -236,6 +238,7 @@ end
 local function OpenEntry(e)
     if e.page == "bars" or e.page == "icons" then O.groupTab = e.tab or O.groupTab
     elseif e.page == "resources" then O.resTab = e.tab or O.resTab
+    elseif e.page == "text" then O.textTab = e.tab or O.textTab
     elseif e.page == "castbars" then O.castTab = e.tab or O.castTab
     elseif e.page == "aura" then
         O.auraTab = e.tab or O.auraTab
@@ -409,7 +412,7 @@ function O.BuildSidebar(parent, width, height)
 
     local function IsSelected(it)
         if it.gid then
-            return (O.page == "bars" or O.page == "icons" or O.page == "resources" or O.page == "aura") and O.group == it.gid
+            return (O.page == "bars" or O.page == "icons" or O.page == "resources" or O.page == "text" or O.page == "aura") and O.group == it.gid
         end
         if not it.page then return false end
         if sb.itemId and (sb.itemId == it.id) then return true end

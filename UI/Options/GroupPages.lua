@@ -2,7 +2,7 @@
 -- Owner: Stylist (UI). Load: part Options, after UI\Options\AddPage.lua.
 -- Must not: write NairodCDMDB except through NS.Set / SetEach / Edit, run protected calls in combat, or let a file outside UI/Options*.lua read O.Shared.
 -- Split from UI/Options.lua (T-577 plan, step 3).
--- It registers its builders in S.pageBuilders.bars / icons / resources; Build copies them into the window's builders.
+-- It registers its builders in S.pageBuilders.bars / icons / resources / text; Build copies them into the window's builders.
 local ADDON, NS = ...
 
 local O = NS.Options
@@ -131,7 +131,8 @@ end
 
 local KIND_TEXT = { bars = { one = "bar group", many = "bar groups", tag = "bars", display = "Bars" },
     icons = { one = "icon group", many = "icon groups", tag = "icons", display = "Icons" },
-    resources = { one = "resource group", many = "resource groups", tag = "resources", display = "Resources" } }
+    resources = { one = "resource group", many = "resource groups", tag = "resources", display = "Resources" },
+    text = { one = "text group", many = "text groups", tag = "text", display = "Text" } }
 
 local function AuraCount(gid)
     local n = 0
@@ -171,7 +172,7 @@ local function EditBar(p, kind)
             out[#out + 1] = { ("%s  |cff8a8f99(%d)|r%s"):format(GroupName(gid), AuraCount(gid), off), gid }
         end
         if #mine > 1 then out[#out + 1] = { ("|cff4fc3f7Every %s (%d)|r"):format(T.one, #mine), "all" } end
-        for _, other in ipairs({ "bars", "icons", "resources" }) do
+        for _, other in ipairs({ "bars", "icons", "resources", "text" }) do
             if other ~= kind then
                 for _, gid in ipairs(GroupsOfKind(other)) do
                     out[#out + 1] = { ("|cff808080%s (%s)|r"):format(GroupName(gid), KIND_TEXT[other].tag), "go:" .. gid }
@@ -270,12 +271,34 @@ local function GroupRows(f, kind)
     f:Row("Load this group", Toggle(function() return NS.GroupEnabled(CurrentGroup()) end,
         function(v) NS.SetGroupEnabled(CurrentGroup(), v) end), OneGroup, nil,
         { help = "Off keeps the group and its auras but loads and shows nothing. Turn it on again any time." })
-    f:Row("Display as", Drop(function() return { { "Bars", "bars" }, { "Icons", "icons" }, { "Resources (stack segments)", "resources" } } end,
-        StyleGet("display"), function(v)
-        StyleSet("display")(v)
+    -- (T-757) "Text" is offered only for a group you made yourself: a Cooldown Manager list group (cdmList) is kept by the Layouts,
+    -- the style slots and the Mirror, which a text kind would break. A group that already is text keeps its entry.
+    f:Row("Display as", Drop(function()
+        local out = { { "Bars", "bars" }, { "Icons", "icons" }, { "Resources (stack segments)", "resources" } }
+        local g = NS.Group(CurrentGroup())
+        if kind == "text" or not (g and g.cdmList) then out[#out + 1] = { "Text (spell and time)", "text" } end
+        return out
+    end, StyleGet("display"), function(v)
+        -- (T-757) switching to or from "text" changes which entries load (NS.KindTakes, Render/BarsBuild.lua o.loaded): the
+        -- "style" hint never rebuilds, so it takes "rebuild"
+        local hint = (v == "text" or Style().display == "text") and "rebuild" or nil
+        StyleSet("display", hint)(v)
         O.editAll = false
         O.ShowPage("group")     -- the group moves to the other page
-    end), nil, nil, { help = "Draws this group's auras as bars, as icons, or as stacked resource segments. The group then moves to that page." })
+    end), nil, nil, { help = "Draws this group's auras as bars, as icons, as stacked resource segments, or (cooldowns and items only) as lines of text. The group then moves to that page. Text is for groups you made yourself, not the Cooldown Manager lists." })
+    if kind == "text" then
+        -- (built only on the text page, where the kind is fixed; an empty note takes no room in a foldable form)
+        f:Note(function()
+            local gid, n = CurrentGroup(), 0
+            if not (gid and NS.KindTakes) then return "" end
+            for _, cfg in ipairs(NS.BarList(Spec())) do
+                if NS.GroupOf(cfg, Spec()) == gid and not NS.KindTakes(gid, cfg) then n = n + 1 end
+            end
+            if n == 0 then return "" end
+            return ("|cffffd100%d %s in this group %s show as text|r (text groups show cooldowns and items only). Move %s to a bar or icon group, or switch this group back."):format(
+                n, n == 1 and "aura" or "auras", n == 1 and "doesn't" or "don't", n == 1 and "it" or "them")
+        end, 34)
+    end
     f:Note(function()
         return NS.GroupEnabled(CurrentGroup()) and "" or "|cffffd100Switched off:|r its auras aren't loaded and it isn't shown. Nothing is deleted."
     end)
@@ -285,6 +308,15 @@ local function GroupRows(f, kind)
         f:Note(function()
             return "Off: the empty segments stay on screen. On: the bar appears with the aura (its slot stays reserved)."
         end, 26)
+    elseif kind == "text" then
+        -- (T-757) a line shows only while its spell cools down; "Ready" lines are opt-in. hideIdle is not a choice here (the
+        -- render treats a text line as hidden when idle); the slot rule stays
+        f:Row("Closed lines give up their slot", Toggle(StyleGet("collapse"), StyleSet("collapse")), nil, nil,
+            { default = true, help = "The lines still showing close the gap, instead of leaving an empty space where a hidden line was." })
+        f:Row("Keep ready spells (show Ready)", Toggle(StyleGet("textReady"), StyleSet("textReady", "rebuild")), nil, nil,
+            { default = Def("textReady"), help = "Off: a line is there only while its spell is cooling down. On: it stays and reads Ready when the spell can be used." })
+        f:Row("Only show in the last seconds", Slider(0, 60, 1, StyleGet("textWithin"), StyleSet("textWithin")), nil, nil,
+            { default = Def("textWithin"), unit = "s", help = "A line appears only when its cooldown has this many seconds left. 0 shows it for the whole cooldown." })
     else
         f:Row("Hide while the aura is down", Toggle(StyleGet("hideIdle"), StyleSet("hideIdle")), nil, nil,
             { default = Def("hideIdle"), help = "Hides the bar or icon while its aura isn't active. It shows again when the aura returns." })
@@ -840,6 +872,85 @@ local function BuildResourceGroupPage()
     EmptyState(p, kind, set)
 end
 
+-- (T-757) Text groups: cooldowns and items as one line each, "icon  name  time left" (Render/BarsText.lua). The geometry reuses the
+-- bar keys (width, height, spacing, grow), worded as lines; the look keys are textAlign / textOrder / textReady / textWithin /
+-- textNameColor / textTimeColor (Core/Data.lua). Rows carry a default so the reset X and the section Reset work.
+local function BuildTextGroupPage()
+    local kind = "text"
+    local p, set = TabbedPage(kind,
+        function()
+            if KindOf(CurrentGroup()) ~= kind then return "Text groups" end
+            if O.editAll then return "Every text group" end
+            return GroupName(CurrentGroup())
+        end,
+        function() return "Cooldowns and items as lines of text: the spell name and the time left, counting down." end,
+        { { "layout", "Layout" }, { "appearance", "Appearance" }, { "text", "Text" } },
+        "textTab", 46)
+    O.textTab = O.textTab or "layout"
+    set.editBar = EditBar(p, kind)
+    local H = set.holders
+    -- a new text group starts at these (Core/Data.lua NS.NewGroup: 18 high, 200 wide on this screen's scale, 2 apart, whole seconds)
+    local function TextDefScaled(key, base)
+        return function()
+            local Sc = NS.Scale
+            if Sc and Sc.Scaled and Sc.ScreenFactor then return Sc.Scaled(base, Sc.ScreenFactor(), key) end
+            return base
+        end
+    end
+
+    local f = FormIn(H.layout, kind, "layout", 6, 20, FORM_W)
+    GroupRows(f, kind)
+    f:Section("Line size and growth")
+    f:Row("Line width", Slider(60, 600, 1, StyleGet("width"), StyleSet("width")), function() return not Matching() end, nil,
+        { default = TextDefScaled("width", 200), help = "Line width in pixels. Greyed while the group takes its width from the frame it is anchored to." })
+    f:Row("Line height", Slider(6, 60, 1, StyleGet("height"), StyleSet("height")), nil, nil, { default = TextDefScaled("height", 18) })
+    f:Row("Spacing between lines", Slider(-5, 30, 1, StyleGet("spacing"), StyleSet("spacing")), nil, nil,
+        { default = 2, help = "The gap in pixels between one line and the next. A negative number makes them overlap." })
+    f:Row("Lines grow", Drop(function() return NS.GROW_V end, StyleGet("grow"), StyleSet("grow")), nil, nil, { default = Def("grow") })
+    f:Section("Line content")
+    f:Row("Name and time order", Drop(function() return { { "Name, then time", "NAME_TIME" }, { "Time, then name", "TIME_NAME" } } end,
+        StyleGet("textOrder"), StyleSet("textOrder"), 170), nil, nil, { default = Def("textOrder") })
+    f:Row("Alignment", Drop(function() return { { "Left", "LEFT" }, { "Center", "CENTER" }, { "Right", "RIGHT" } } end,
+        StyleGet("textAlign"), StyleSet("textAlign")), nil, nil,
+        { default = Def("textAlign"), help = "Where the name and time sit in the line. Center puts the two side by side around the middle." })
+    f:Finish()
+
+    f = FormIn(H.appearance, kind, "appearance", 6, 20, FORM_W)
+    f:Section("Icon")
+    f:Row("Show icon", Toggle(StyleGet("showIcon"), StyleSet("showIcon")), nil, nil, { default = true })
+    f:Row("Icon side", Drop(function() return { { "Left", "LEFT" }, { "Right", "RIGHT" } } end, StyleGet("iconSide"), StyleSet("iconSide")),
+        function() return Style().showIcon end, nil, { default = Def("iconSide") })
+    f:Section("Colors")
+    f:Row("Name color", Swatch(StyleGet("textNameColor"), StyleSet("textNameColor"), true), nil, nil, { default = Def("textNameColor") })
+    f:Row("Time color", Swatch(StyleGet("textTimeColor"), StyleSet("textTimeColor"), true), nil, nil, { default = Def("textTimeColor") })
+    f:Finish()
+
+    f = FormIn(H.text, kind, "text", 6, 20, FORM_W)
+    f:Section("Font")
+    f:Row("Font", function(cell)
+        return UI.MediaPicker(cell, 300, "font", StyleGet("font"), StyleSet("font"))
+    end, nil, true, { default = Def("font") })
+    f:Row("Outline", Drop(OUTLINES, StyleGet("outline"), StyleSet("outline")), nil, nil, { default = Def("outline") })
+    f:Row("Font size", Slider(6, 32, 1, function() return NS.FontSize(Style(), "bars") end, StyleSet("fontSize")), nil, nil,
+        { default = DefScaled("fontSize"), help = "The size of the name and time text." })
+    f:Section("Name and time")
+    f:Row("Show name", Toggle(StyleGet("showName"), StyleSet("showName")), nil, nil, { default = Def("showName") })
+    f:Row("Show time", Toggle(StyleGet("showTime"), StyleSet("showTime")), nil, nil, { default = Def("showTime") })
+    f:Row("Time format", Drop(TIME_FORMATS, StyleGet("timeFormat"), StyleSet("timeFormat"), 200), nil, nil,
+        { default = "dec0", help = "How the time left is written, for example 4, 4.3 or 0:04." })
+    f:Row("Cooldown time follows the cooldown rate (like action buttons)", Toggle(
+        function() return NS.db.cdRateText ~= false end,
+        function(v) NS.Set(NS.db, "cdRateText", v, "cdrate") end), nil, nil,
+        { help = "Shows the time the way the action buttons do when something speeds up your cooldowns. Applies to every group of the profile." })
+    f:Finish()
+
+    UI.refreshers[#UI.refreshers + 1] = function()
+        if p:IsShown() and KindOf(CurrentGroup()) == kind then set.preview:Show(CurrentGroup(), Spec(), nil) end
+    end
+    EmptyState(p, kind, set)
+end
+
 S.pageBuilders.bars = function() BuildDisplayPage("bars") end
 S.pageBuilders.icons = function() BuildDisplayPage("icons") end
 S.pageBuilders.resources = BuildResourceGroupPage
+S.pageBuilders.text = BuildTextGroupPage

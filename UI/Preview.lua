@@ -438,7 +438,7 @@ function Panel:SyncHits(o, s)
             if not on and self.hoverHit == h then self:Unhover(h) end
         end
     end
-    Set(H.fill, s.display ~= "icons" and o.fill:IsShown() == true)
+    Set(H.fill, s.display ~= "icons" and s.display ~= "text" and o.fill:IsShown() == true)
     Set(H.name, o.name:IsShown() and o.name:GetAlpha() > 0 and (o.name:GetText() or "") ~= "")
     Set(H.time, o.time:IsShown() and o.time:GetAlpha() > 0 and (o.time:GetText() or "") ~= "")
     Set(H.stacks, o.stk:IsShown() and o.stk:GetAlpha() > 0 and (o.stk:GetText() or "") ~= "")
@@ -732,7 +732,7 @@ function Panel:TextKind()
     local s = self.style or NS.StyleOf(self.gid)
     local d = s and s.display
     if d == "icons" then return "icons" end
-    if d == "resources" then return nil end
+    if d == "resources" or d == "text" then return nil end     -- (T-757: a text line's texts are placed by its own order and alignment)
     return "bars"
 end
 
@@ -959,7 +959,8 @@ function Panel:Show(gid, tag, selected, display, single)
         list = {}
         for k = #index, 1, -1 do index[k] = nil end
         for at, cfg in ipairs(NS.BarList(tag)) do
-            if NS.GroupOf(cfg, tag) == gid and (not only or cfg == only) then
+            -- (T-757) only what the group's kind shows: a text group draws cooldowns and items, not auras (NS.KindTakes)
+            if NS.GroupOf(cfg, tag) == gid and (not only or cfg == only) and (NS.KindTakes == nil or NS.KindTakes(gid, cfg)) then
                 list[#list + 1] = cfg
                 index[#list] = at         -- the place in the spec's list (a click on the aura goes there)
             end

@@ -37,7 +37,7 @@ local function BuildAddPage()
     ------------------------------------------------------------------------
     f:Section("Where")
     f:Row("Into group", Drop(GroupItems, CurrentGroup, function(v) O.group = v end, 200), nil, nil,
-        { help = "The group the next aura you add goes into. Pick it before you add." })
+        { help = "The group the next aura you add goes into. Pick it before you add. A text group shows cooldowns and items only: a buff or debuff added to it is kept but not shown." })
     f:Section("Find an aura")
     local ROWS, RH = 9, 30
     local HL = "4fc2f7"   -- the accent colour, for matched letters
@@ -288,6 +288,47 @@ local function BuildAddPage()
             end
             UI.RefreshAll()
         end, nil, 160 },
+        -- (T-757) a text group: every Essential and Utility cooldown not tracked yet as one line each (spell name and time left)
+        { "Essential + Utility as cooldown text", function()
+            if InCombatLockdown() then
+                cdmMsg = "|cffff8080Make the group out of combat.|r"
+                return
+            end
+            local fresh = {}
+            for _, key in ipairs({ "essential", "utility" }) do
+                local part, reason = NS.Layouts.Entries(key)
+                if not part then
+                    cdmMsg = "|cffff8080Can't read the Cooldown Manager right now (" .. (reason or "?") .. ").|r"
+                    return
+                end
+                for _, e in ipairs(part) do
+                    if not NS.HasBar(e, Spec()) then fresh[#fresh + 1] = { e, key } end
+                end
+            end
+            if #fresh == 0 then
+                cdmMsg = "|cffff8080Nothing new to add: those cooldowns are all tracked already.|r"
+                return
+            end
+            -- one rebuild at the end, as the lists above do (NS.holdRebuild)
+            NS.holdRebuild = true
+            local ok, gid, added = pcall(function()
+                local id = NS.NewGroup(Spec(), "text")
+                local n = 0
+                if id then
+                    for _, pair in ipairs(fresh) do
+                        if NS.AddBar(pair[1], pair[2], id, Spec()) then n = n + 1 end
+                    end
+                end
+                return id, n
+            end)
+            NS.holdRebuild = nil
+            NS.Display.Rebuild()                 -- (also after an error: the group may already have been made while the rebuild was held)
+            if not ok then geterrorhandler()(gid) return end
+            if gid then
+                cdmMsg = ("|cff55ff55New text group: %d cooldowns added. Each shows while it cools down.|r"):format(added)
+                O.SelectGroup(gid)
+            end
+        end, nil, 250 },
     })
     f:Note(function() return cdmMsg end, 20)
 

@@ -550,7 +550,9 @@ end
 local function AnyVisibleGroup()
     local tag = NS.SpecKey()
     for _, b in ipairs(NS.SpecData(tag).bars) do
-        if b.enabled and NS.IsLiveGroup(NS.GroupOf(b, tag)) then
+        -- (T-757) the group's kind must take the entry too (a text group shows cooldowns and items only: NS.KindTakes)
+        local gid = NS.GroupOf(b, tag)
+        if b.enabled and NS.IsLiveGroup(gid) and (NS.KindTakes == nil or NS.KindTakes(gid, b)) then
             local pass = true
             if NS.Talents and NS.Talents.Pass then
                 local ok, p = pcall(NS.Talents.Pass, b)
@@ -612,8 +614,8 @@ local function OwnStyle()
             -- (the groups of the resource bars are not the player's own bars or icons)
         elseif st.display == "icons" then
             if not icons then icons, iconsKind = st, NS.Group(gid).cdmList end
-        elseif st.display ~= "resources" then
-            bars = bars or st
+        elseif st.display ~= "resources" and st.display ~= "text" then
+            bars = bars or st                    -- (T-757: a text group's look is not "the bars look")
         end
     end
     local fromOther = false

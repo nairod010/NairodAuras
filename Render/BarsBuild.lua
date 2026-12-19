@@ -10,6 +10,15 @@ local Bar = D.Bar
 local CreateBar, GroupFill, IdleShow, S, TimeFmt = BS.CreateBar, BS.GroupFill, BS.IdleShow, BS.S, BS.TimeFmt
 local WHITE, issecret = BS.WHITE, BS.issecret
 
+-- (T-756) The one load rule: is this entry's bar loaded (enabled, its talent condition met, its group live, and its group's kind
+-- takes it: a text group shows cooldowns and items only, NS.KindTakes in Core/Data.lua)? Used by the build (o.loaded) and by
+-- D.LoadChanged, which must agree, or a talent check would see "loaded changed" for ever and ask for a rebuild each time.
+-- Settings only: no secret is read. NS.KindTakes may not be there yet (an older Data.lua): then every kind takes everything.
+local function LoadedFor(cfg)
+    local gid = NS.GroupOf(cfg)
+    return cfg.enabled and NS.Talents.Pass(cfg) and NS.IsLiveGroup(gid) and (NS.KindTakes == nil or NS.KindTakes(gid, cfg)) or false
+end
+
 -- (T-508) What a group's style gives every bar of it, worked out once per group per rebuild (RebuildBody turns
 -- lookOn on around its bind loop; the group's style cannot change meanwhile) instead of once per bar: sizes,
 -- media paths, text layout, icon geometry. Outside a rebuild (restyle, preview, options) nothing is kept:
@@ -313,6 +322,12 @@ end
 
 function Bar:StyleNow()
     local s, f, cfg = S(self), self.f, self.cfg
+    -- (T-756) a text group draws its lines in Render/BarsText.lua; a pooled bar that was a text line first gets its changes back
+    if s.display == "text" then
+        self:StyleText(s)
+        return
+    end
+    if self.textStyled then self:UnstyleText() end
     if s.display == "resources" then
         self:StyleResource(s)
         return
@@ -1314,7 +1329,7 @@ local function RebuildBody()
         o.freshStyled = xpcall(o.Bind, geterrorhandler(), o, cfg) or nil
         local tL = bt and debugprofilestop()
         -- enabled, and its talent condition (if any) met
-        o.loaded = cfg.enabled and NS.Talents.Pass(cfg) and NS.IsLiveGroup(NS.GroupOf(cfg)) or false
+        o.loaded = LoadedFor(cfg)
         local tS = bt and debugprofilestop()
         if bt then bt.load = bt.load + (tS - tL) end
         if o.loaded and o.resource then
@@ -1530,7 +1545,7 @@ end
 function D.LoadChanged()
     for _, o in ipairs(D.objs) do
         local c = o.cfg
-        if c and c.talent and (c.enabled and NS.Talents.Pass(c) and NS.IsLiveGroup(NS.GroupOf(c)) or false) ~= o.loaded then return true end
+        if c and c.talent and LoadedFor(c) ~= o.loaded then return true end
         if c and o.loaded and o.resource and o.pipCount and (c.maxRule or c.charges) and NS.MaxStacks(c) ~= o.pipCount then return true end
     end
     return false
