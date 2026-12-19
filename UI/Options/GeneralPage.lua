@@ -11,7 +11,7 @@ local UI = NS.UI
 
 local FORM_W = S.FORM_W
 local Spec, Confirm, CtrlWheel, NewPage, FormIn = S.Spec, S.Confirm, S.CtrlWheel, S.NewPage, S.FormIn
-local Toggle, Drop = S.Toggle, S.Drop
+local Toggle, Drop, Slider = S.Toggle, S.Drop, S.Slider
 
 -- "My style" (T-270): the account's saved styles (UI/Styles.lua, NS.Styles). Which style new groups
 -- start from, save this spec's setup as a style, and apply / undo / delete one. Out of combat only.
@@ -239,6 +239,54 @@ local function BuildGeneralPage()
     f:Note(function()
         return "Hiding sets Blizzard's Tracked Bars to opacity 0; they stay where they are."
     end, 30)
+    -- (T-797) the kick voice (Features/Kick.lua): settings live in NS.db.kick { enabled, text }; the engine's defaults are on
+    local function KickSet(k, v)
+        if not NS.db then return end
+        if type(NS.db.kick) ~= "table" then NS.Set(NS.db, "kick", {}, "none") end
+        NS.Set(NS.db.kick, k, v, "none")
+    end
+    f:Section("Kick voice (focus)")
+    f:Row("Say a word when your focus starts casting and your interrupt is ready", Toggle(
+        function() return NS.db ~= nil and type(NS.db.kick) == "table" and NS.db.kick.enabled == true end,
+        function(v) KickSet("enabled", v == true) end), nil, true,
+        { help = "It speaks for any focus cast, because the game hides whether a cast can be interrupted. It uses the game's own text-to-speech voice, speed and volume (Options > Accessibility > Text to Speech). It stays quiet while your interrupt is on cooldown, out of range or not usable. Type /ncdm kick to see why it stayed quiet." })
+    f:Row("Word to say", function(cell)
+        return UI.Edit(cell, 200, function()
+            local t = NS.db and type(NS.db.kick) == "table" and NS.db.kick.text
+            return type(t) == "string" and t ~= "" and t or "Kick"
+        end, function(v)
+            v = type(v) == "string" and v:gsub("^%s+", ""):gsub("%s+$", "") or ""
+            KickSet("text", v ~= "" and v:sub(1, 60) or nil)      -- empty = the default word "Kick"
+        end)
+    end, nil, nil, { help = "Up to 60 characters. Empty puts back \"Kick\"." })
+    f:Row("Try it", function(cell)
+        return UI.Button(cell, "Test", 80, 22, function()
+            if NS.Kick and NS.Kick.Command then NS.Kick.Command("test") end
+        end)
+    end, function() return NS.Kick ~= nil end)
+    -- (T-798) the focus cast icon (Render/KickIcon.lua): NS.db.kick.icon { enabled (nil = on), size, pos }
+    local function IconSet(k, v)
+        if not NS.db then return end
+        if type(NS.db.kick) ~= "table" then NS.Set(NS.db, "kick", {}, "none") end
+        if type(NS.db.kick.icon) ~= "table" then NS.Set(NS.db.kick, "icon", {}, "none") end
+        NS.Set(NS.db.kick.icon, k, v, "none")
+        if NS.KickIcon then NS.KickIcon.Sync() end
+    end
+    f:Row("Show the focus cast icon (shield = can't be interrupted)", Toggle(
+        function() return not NS.KickIcon or NS.KickIcon.Enabled() end,
+        function(v) IconSet("enabled", v == true) end), function() return NS.KickIcon ~= nil end, true,
+        { help = "A small icon while your focus casts or channels. The shield is drawn by the game only on casts that can't be interrupted. Move it in unlock mode (/ncdm unlock)." })
+    f:Row("Focus cast icon size", Slider(NS.KickIcon and NS.KickIcon.SIZE_MIN or 16, NS.KickIcon and NS.KickIcon.SIZE_MAX or 128, 1,
+        function() return NS.KickIcon and NS.KickIcon.Size() or 36 end,
+        function(v) IconSet("size", v) end), function() return NS.KickIcon ~= nil and NS.KickIcon.Enabled() end, nil,
+        { default = 36 })
+    f:Note(function()
+        if not NS.Kick or not NS.Kick.Interrupt then return "Kick voice not loaded." end
+        local ok, id, name = pcall(NS.Kick.Interrupt)
+        if not ok then NS.Error("options", "Kick voice note: " .. tostring(id)) return "Kick voice not loaded." end
+        if id then return "Interrupt found: " .. tostring(name or id) end
+        return "No interrupt known for this character (the voice stays quiet)."
+    end, 20)
     -- (T-699) the accent colour, window font and scale moved to the "This window" page (UI/Options/WindowPage.lua)
     f:Section("Guide and minimap")
     f:Row("Welcome guide", function(cell)
@@ -322,8 +370,8 @@ local function BuildGeneralPage()
     end, nil, nil, { help = "Takes a file you added back out of the pickers. The file itself isn't deleted." })
     f:Section("Commands")
     f:Note(function()
-        return "/ncdm  this window   ·   /ncdm unlock | lock   ·   /ncdm reset  group positions   ·   /ncdm debug  what each aura is doing"
-    end, 30)
+        return "/ncdm  this window   ·   /ncdm unlock | lock   ·   /ncdm reset  group positions   ·   /ncdm debug  what each aura is doing   ·   /ncdm kick  why the kick voice stayed quiet   ·   /ncdm kick test  speak the word once"
+    end, 44)
     f:Finish()
 end
 

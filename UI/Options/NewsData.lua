@@ -17,6 +17,13 @@ local S = O.Shared
 
 S.news = {
     {
+        version = "0.2.1.1",
+        date = "",
+        new = {
+            "Kick voice: says \"Kick\" (or your own word) when your focus starts casting and your interrupt is ready. Settings on the General page.",
+        },
+    },
+    {
         version = "0.2.1.0",
         date = "2026-12-19",
         new = {
