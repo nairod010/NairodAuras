@@ -95,6 +95,9 @@ local function PlaceRow(gid, slot, shown, plan, s)
     local gap = NS.IconGap(s)
     local step = (NS.IconDims(s)) + gap
     local ownW = slot * step                    -- our own icons, plain numbers
+    -- (T-782) match width: the gap after the last own icon carries its share of the leftover pixels (the others sit in
+    -- the aura cells, Buttons.lua K.RowGapExtra). Only when the own icons are the ones the plan counted. Plain numbers.
+    if slot >= 1 and slot == plan.nOwn then ownW = ownW + K.RowGapExtra(s, plan, slot) end
     local chain = rowChain
     wipe(chain)
     for _, unit in ipairs(K.UNITS) do
