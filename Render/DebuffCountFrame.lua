@@ -155,7 +155,16 @@ end
 -- Built in one piece: everything is made into locals and the table is returned only when the whole build worked, so an error
 -- leaves nothing half-made (the next call builds again). A failed build hides what it made and goes to NS.Error.
 local function MakeFrames(slot)
-    local r = CreateFrame("Frame", nil, UIParent)
+    -- (T-854) a root that may be anchored onto a bar (SetAllPoints) needs the template too: the bar can hang from a point the
+    -- game's containers compute, and a frame anchored to one must have it. Plain root when the template is refused: no attach.
+    local r
+    local canAttach = true
+    local okT, made = pcall(CreateFrame, "Frame", nil, UIParent, "DisableUntrustedLayoutScriptsTemplate")
+    if okT and made then
+        r = made
+    else
+        r, canAttach = CreateFrame("Frame", nil, UIParent), false
+    end
     local f
     local ok, err = pcall(function()
         r:SetFrameStrata("MEDIUM")
@@ -182,7 +191,7 @@ local function MakeFrames(slot)
         end
         r:Hide()
         f = { slot = slot, root = r, edge = edge, icon = ic, holder = holder, number = num, previewNum = prev, markHost = host, window = win,
-            strip = st, digits = ds, state = "pending" }
+            strip = st, digits = ds, state = "pending", canAttach = canAttach, baseLevel = r:GetFrameLevel() }
     end)
     if not ok then
         r:Hide()
@@ -201,6 +210,94 @@ local function Ensure(slot)
     return f
 end
 
+----------------------------------------------------------------------------
+-- Shown on a bar or icon (T-854, _scratch\debuff-counter-attach-design.md)
+----------------------------------------------------------------------------
+-- entry.attach = { gid, spell } names one of our own displays (NS.Display.CounterTarget). When it resolves, the root takes that
+-- display's box (anchored, NOT parented: a hidden parent would hide the game's containers under it and they would stop counting),
+-- the edge and icon are hidden, and the number block sits against the root as against the icon. Resolving, anchoring, strata and
+-- level run out of combat only. In combat the only writers are number:SetText and ApplyAlpha.
+
+-- the one writer of root:SetAlpha (SyncSlot, the show / hide hooks and the rebuild listener)
+local function ApplyAlpha(f)
+    local on = (f.live or f.preview) and (not f.attached or f.barVisible) and not f.blank
+    f.root:SetAlpha(on and 1 or 0)
+end
+
+local byFrame = setmetatable({}, { __mode = "k" })      -- a bar frame -> the slot it drives
+local hooked = setmetatable({}, { __mode = "k" })       -- a bar frame -> its show / hide hooks are installed (once)
+
+-- our own bar frame shown or hidden (also its group's): only the plain flag and the alpha. IsVisible, not IsShown: a hidden
+-- parent fires OnHide while IsShown stays true. A secret answer counts as not visible.
+local function BarFlip(self)
+    local slot = byFrame[self]
+    local f = slot and frames[slot]
+    if not (f and f.attachObj and f.attachObj.f == self) then return end       -- (a frame that now belongs to another counter)
+    local v = self:IsVisible()
+    f.barVisible = (not issecret(v)) and v == true
+    ApplyAlpha(f)
+end
+
+local function InstallHooks(bf)
+    if hooked[bf] then return end
+    hooked[bf] = true
+    local ok, err = pcall(function()
+        bf:HookScript("OnShow", BarFlip)
+        bf:HookScript("OnHide", BarFlip)
+    end)
+    if not ok then NS.Error("debuff counter hooks", tostring(err)) end
+end
+
+local function HasSpell(entry, spell)
+    for _, id in ipairs(entry.spellIDs or {}) do if id == spell then return true end end
+    return false
+end
+
+-- Find the display again and take its box, or go back to the own icon. Out of combat only (the caller checks). Re-copies the
+-- strata and level every time (a group's strata can change through a rebuild) and re-reads the visibility.
+local function ResolveAttach(f, slot, entry)
+    local key = entry.attach
+    local D = NS.Display
+    local o
+    if f.canAttach and type(key) == "table" and type(key.gid) == "string" and type(key.spell) == "number"
+        and HasSpell(entry, key.spell) and D and D.CounterTarget then
+        local okT, res = pcall(D.CounterTarget, key.gid, key.spell)
+        if okT and type(res) == "table" and res.f then o = res elseif not okT then NS.Error("debuff counter target", tostring(res)) end
+    end
+    local oldFrame = f.attachObj and f.attachObj.f
+    if o then
+        if oldFrame and oldFrame ~= o.f and byFrame[oldFrame] == slot then byFrame[oldFrame] = nil end
+        local ok, err = pcall(function()
+            if oldFrame ~= o.f or not f.attached then
+                f.root:SetClampedToScreen(false)
+                f.root:ClearAllPoints()
+                f.root:SetAllPoints(o.f)
+            end
+            f.root:SetFrameStrata(o.f:GetFrameStrata())
+            f.root:SetFrameLevel(o.f:GetFrameLevel() + 6)
+        end)
+        if ok then
+            f.attachObj, f.attachCfg, f.attached = o, o.cfg, true
+            byFrame[o.f] = slot
+            InstallHooks(o.f)
+            local v = o.f:IsVisible()
+            f.barVisible = (not issecret(v)) and v == true
+            f.blank = false
+            return
+        end
+        NS.Error("debuff counter attach to bar", tostring(err))
+    end
+    -- own icon (nothing resolved, or the anchor was refused)
+    if oldFrame and byFrame[oldFrame] == slot then byFrame[oldFrame] = nil end
+    local was = f.attached
+    f.attachObj, f.attachCfg, f.attached, f.barVisible, f.blank = nil, nil, false, false, false
+    if was then
+        f.root:SetClampedToScreen(true)
+        f.root:SetFrameStrata("MEDIUM")
+        f.root:SetFrameLevel(f.baseLevel or 1)
+    end
+end
+
 -- sizes, edges and the parts' places for this entry (out of combat)
 local function Layout(f, entry)
     local s, n = Size(entry, "iconSize"), Size(entry, "numberSize")
@@ -210,8 +307,16 @@ local function Layout(f, entry)
     local font = FontOf(entry)
     local a, tx, ty = AnchorOf(entry), Offset(entry, "textX"), Offset(entry, "textY")
     local rw, rh = Geo(entry)
-    f.root:SetSize(rw, rh)
+    local on = f.attached == true     -- shown on a bar: the root has the bar's box (SetAllPoints), no own size, edge and icon hidden
+    if not on then f.root:SetSize(rw, rh) end
+    f.edge:SetShown(not on)
+    f.icon:SetShown(not on)
+    local ref = on and f.root or f.edge
     f.w, f.c = w, c                -- (f.w is the seam of the block)
+    -- Why "3/5" looked spaced: the digit is right-justified, so its box edge is exactly the seam, but the ink stops short of
+    -- the box by the digit's right side bearing plus the outline, and the "/" starts after its own left bearing. Nothing adds a
+    -- space to the text. The "/N" text is pulled left over the seam by that much (the window, the strip and the digits stay).
+    f.pull = math.max(1, math.floor(n * 0.12 + 0.5))
     -- the icon on the side away from the text, the number block against it, then the offsets
     f.edge:ClearAllPoints()
     f.edge:SetSize(s, s)
@@ -220,19 +325,19 @@ local function Layout(f, entry)
     -- (above, below or on the icon: the slash, at the seam of the block, sits at the icon's middle)
     if a == "TOP" then
         f.edge:SetPoint("BOTTOM", f.root, "BOTTOM")
-        f.holder:SetPoint("BOTTOMLEFT", f.edge, "TOP", -w + tx, TOP_GAP + ty)
+        f.holder:SetPoint("BOTTOMLEFT", ref, "TOP", -w + tx, TOP_GAP + ty)
     elseif a == "BOTTOM" then
         f.edge:SetPoint("TOP", f.root, "TOP")
-        f.holder:SetPoint("TOPLEFT", f.edge, "BOTTOM", -w + tx, -TOP_GAP + ty)
+        f.holder:SetPoint("TOPLEFT", ref, "BOTTOM", -w + tx, -TOP_GAP + ty)
     elseif a == "LEFT" then
         f.edge:SetPoint("RIGHT", f.root, "RIGHT")
-        f.holder:SetPoint("RIGHT", f.edge, "LEFT", -TOP_GAP + tx, ty)
+        f.holder:SetPoint("RIGHT", ref, "LEFT", -TOP_GAP + tx, ty)
     elseif a == "RIGHT" then
         f.edge:SetPoint("LEFT", f.root, "LEFT")
-        f.holder:SetPoint("LEFT", f.edge, "RIGHT", TOP_GAP + tx, ty)
+        f.holder:SetPoint("LEFT", ref, "RIGHT", TOP_GAP + tx, ty)
     else
         f.edge:SetPoint("CENTER", f.root, "CENTER")
-        f.holder:SetPoint("LEFT", f.edge, "CENTER", -w + tx, ty)
+        f.holder:SetPoint("LEFT", ref, "CENTER", -w + tx, ty)
     end
     f.icon:SetSize(s - 2, s - 2)
     -- the number block: [window w] [/N w], the slash at the holder's middle
@@ -333,7 +438,7 @@ local function ApplyMode(f, mode)
         f.number:SetPoint("CENTER", f.holder, "CENTER")
         f.number:SetJustifyH("CENTER")
     else
-        f.number:SetPoint("BOTTOMLEFT", f.holder, "BOTTOMLEFT", f.w or 0, 0)
+        f.number:SetPoint("BOTTOMLEFT", f.holder, "BOTTOMLEFT", (f.w or 0) - (f.pull or 0), 0)
         f.number:SetJustifyH("LEFT")
     end
 end
@@ -352,13 +457,15 @@ local function SyncSlot(slot, entry, combat)
         f = Ensure(slot)
         if not f then return end                     -- (the build failed and was reported: try again at the next sync)
         f.uid = entry.uid
+        ResolveAttach(f, slot, entry)                -- (the display it sits on, or the own icon; the saved pos is never touched)
         local tex = IconOf(f, entry)
         local pos = PosOf(slot, entry)
         local now = table.concat({ Size(entry, "iconSize"), Size(entry, "numberSize"), tostring(tex), PosSig(pos),
-            DC.Cap and DC.Cap() or 20, tostring(FontOf(entry)), AnchorOf(entry), Offset(entry, "textX"), Offset(entry, "textY") }, "|")
+            DC.Cap and DC.Cap() or 20, tostring(FontOf(entry)), AnchorOf(entry), Offset(entry, "textX"), Offset(entry, "textY"),
+            f.attached and "bar" or "icon" }, "|")
         if now ~= f.sig then
             Layout(f, entry)
-            Place(f, slot, entry)
+            if not f.attached then Place(f, slot, entry) end
             f.icon:SetTexture(tex)
             f.sig = now                              -- (only after it all worked: an error retries at the next sync)
         end
@@ -374,12 +481,13 @@ local function SyncSlot(slot, entry, combat)
         f.root:SetAlpha(0)                           -- (an unused slot: hidden for good after the fight)
         return
     end
+    f.live, f.preview = live, preview == true
     local n = DC.Count()
     n = type(n) == "number" and n or 0
     if preview and not live then n = 5 end
     -- the plain "/N" (or the whole number alone while the strip is not in place)
     f.number:SetText(f.mode == "plain" and tostring(n) or ("/" .. n))
-    f.root:SetAlpha((live or preview) and 1 or 0)
+    ApplyAlpha(f)
 end
 
 ----------------------------------------------------------------------------
@@ -422,7 +530,7 @@ local function Register(uid, raw)
             if not f then return nil end
             if not f.sig then                             -- (not synced yet: sized and placed here, once)
                 Layout(f, e)
-                Place(f, slot, e)
+                if not f.attached then Place(f, slot, e) end
             end
             return f.root
         end,
@@ -456,7 +564,10 @@ local function Register(uid, raw)
         -- (asked when unlock mode opens and refreshes: the previews follow it)
         shown = function()
             SetPreview(NS.Unlock.active == true)
-            return SlotOf(uid) ~= nil
+            local slot = SlotOf(uid)
+            if not slot then return false end
+            local f = frames[slot]
+            return not (f and f.attached)          -- (on a bar: no box of its own, it moves with its group)
         end,
         apply = function() F.Sync() end,
         options = function() NS.OpenOptions("debuffcounters") end,
@@ -494,6 +605,18 @@ function F.Sync(combat)
     end
 end
 
+-- true while this entry's counter sits on a bar or icon (the options page greys the icon size then)
+function F.IsAttached(uid)
+    for slot = 1, DC and DC.Slots() or 0 do
+        local e = DC.SlotEntry(slot)
+        if e and e.uid == uid then
+            local f = frames[slot]
+            return f ~= nil and f.attached == true
+        end
+    end
+    return false
+end
+
 -- for /ncdm dc: "strip", "pending" or "fallback: <why>"
 function F.State(slot)
     local f = frames[slot]
@@ -521,6 +644,18 @@ end)
 -- an entry added, removed, moved or changed (the engine writes through NS.Edit / NS.Set: a flush follows)
 NS.On("settingsChanged", function() F.Sync() end)
 NS.On("refresh", function() SetPreview(NS.Unlock and NS.Unlock.active == true) end)
+-- the bars were rebuilt (Render/BarsBuild.lua RebuildBody): out of combat find the displays again. In combat nothing may be
+-- anchored: a counter whose bar now carries another config (a pooled frame bound again) is blanked until the fight ends; only
+-- the out-of-combat re-resolve (PLAYER_REGEN_ENABLED -> F.Sync) clears the flag.
+NS.On("displayRebuilt", function()
+    if not Locked() then F.Sync() return end
+    for _, f in pairs(frames) do
+        if f.attached and f.attachObj and f.attachObj.cfg ~= f.attachCfg then
+            f.blank = true
+            ApplyAlpha(f)
+        end
+    end
+end)
 if NS.Unlock and NS.Unlock.OnExit then NS.Unlock.OnExit(function() SetPreview(false) end) end
 
 local ev = CreateFrame("Frame")

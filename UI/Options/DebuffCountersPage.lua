@@ -17,7 +17,7 @@ local NewPage, FormIn, Slider = S.NewPage, S.FormIn, S.Slider
 
 local MAX_ENTRIES, SOFT_LIMIT = 10, 5
 local RESULT_ROWS, RESULT_H = 8, 24
-local ROW_H = 126
+local ROW_H = 156
 
 local function K() return NS.DebuffCount end
 local function Can(name) local k = K(); return k ~= nil and type(k[name]) == "function" end
@@ -84,6 +84,53 @@ local function FontItems(first)
         for _, n in ipairs(NS.Media.List("font")) do out[#out + 1] = { n, n } end
         return out
     end
+end
+
+-- "Show on" (T-854): our own displays that track this counter's debuff (NS.Display.CounterTargets, out of combat only). The saved
+-- key is "<gid>|<spell>". A saved key that no longer resolves reads "Own icon (bar not found)" and is kept until another is picked.
+local function ShowLocked()
+    local k = K()
+    return (k and k.Locked and k.Locked()) or InCombatLockdown()
+end
+local function ShowTargets(e)
+    local D = NS.Display
+    if not (e and D and D.CounterTargets) or ShowLocked() then return {} end
+    local ok, list = Try("show-on targets", D.CounterTargets, e.spellIDs or {})
+    return ok and type(list) == "table" and list or {}
+end
+local function AttachKey(e)
+    local a = e and e.attach
+    if type(a) == "table" and type(a.gid) == "string" and type(a.spell) == "number" then return a.gid .. "|" .. a.spell end
+    return nil
+end
+local function ShowItems(e)
+    local out = { { "Own icon", "" } }
+    if not e then return out end
+    local saved, found = AttachKey(e), false
+    if ShowLocked() then
+        -- (no lookup in combat: the saved choice stays as it is)
+        if saved then out[#out + 1] = { "Shown on a bar or icon", saved } end
+        return out
+    end
+    for _, t in ipairs(ShowTargets(e)) do
+        local key = t.gid .. "|" .. t.spell
+        if key == saved then found = true end
+        out[#out + 1] = { ("%s - %s in %s"):format(tostring(t.label), tostring(t.kind or "bar"), tostring(t.group or t.gid)), key }
+    end
+    if saved and not found then out[#out + 1] = { "Own icon (bar not found)", "notfound" } end
+    return out
+end
+local function ShowValue(e)
+    local saved = AttachKey(e)
+    if not saved then return "" end
+    for _, it in ipairs(ShowItems(e)) do
+        if it[2] == saved then return saved end
+    end
+    return "notfound"
+end
+local function AttachedOnBar(e)
+    local F2 = NS.DebuffCounterFrames
+    return e ~= nil and F2 ~= nil and type(F2.IsAttached) == "function" and F2.IsAttached(e.uid) == true
 end
 
 local function SpellName(id)
@@ -463,6 +510,21 @@ local function BuildPage()
             r.resetText = Btn("Reset text", 536, 80, function()      -- (top line, after Remove: the Text Y value box is below it)
                 for _, key in ipairs({ "font", "textAnchor", "textX", "textY" }) do Set(i, key, nil) end
             end)
+            -- (T-854) show the count on a bar or icon that already tracks this debuff, instead of an icon of its own
+            r.showLab = UI.Text(r, "Show on", 12, C.dim)
+            r.showLab:SetPoint("TOPLEFT", 36, -126)
+            r.show = UI.Dropdown(r, 330, function() return ShowItems(At(i)) end,
+                function() return ShowValue(At(i)) end,
+                function(v)
+                    if v == "" then Set(i, "attach", nil)
+                    elseif v ~= "notfound" and v ~= "current" then
+                        local gid, spell = v:match("^(.-)|(%d+)$")
+                        if gid and spell then Set(i, "attach", { gid = gid, spell = tonumber(spell) }) end
+                    end
+                end)
+            r.show:SetPoint("TOPLEFT", 100, -123)
+            r.showNote = UI.Text(r, "", 12, C.dim)
+            r.showNote:SetPoint("TOPLEFT", 440, -126)
             r:Hide()
             rows[i] = r
         end
@@ -482,6 +544,13 @@ local function BuildPage()
                 r.anchor:Refresh()
                 r.tx:Refresh()
                 r.ty:Refresh()
+                local items = ShowItems(e)
+                r.showLab:SetShown(#items > 1)
+                r.show:SetShown(#items > 1)
+                if #items > 1 then r.show:Refresh() end
+                local onBar = AttachedOnBar(e)
+                r.s1:Enable(not onBar)
+                r.showNote:SetText(onBar and "Icon size is not used while shown on a bar." or "")
                 r.up:Enable(i > 1)
                 r.down:Enable(i < #list)
             end

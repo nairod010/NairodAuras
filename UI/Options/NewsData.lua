@@ -22,7 +22,7 @@ S.news = {
         new = {
             "One click: \"Add Bloodlust group\" shows an icon whenever any Bloodlust, Heroism, Time Warp, Primal Rage, Fury of the Aspects or drums buff is on you.",
             "Kick alert: says \"Kick\" (or your own word) only when your focus (or your target when you have no focus) starts a cast you can interrupt and your interrupt is ready; or plays a sound you pick (game sounds or your SharedMedia sounds) on every focus (or target) cast while your interrupt is ready.",
-            "Debuff counters: a new page where you add your own debuffs (Doom is there for Demonology); each shows how many enemies carry it out of those in combat, e.g. 3/5.",
+            "Debuff counters: a new page where you add your own debuffs (Doom is there for Demonology); each shows how many enemies carry it out of those in combat, e.g. 3/5. A counter can sit on a bar or icon that already tracks the same debuff (\"Show on\").",
         },
     },
     {

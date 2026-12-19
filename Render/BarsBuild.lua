@@ -1251,6 +1251,66 @@ local function AllVisibleInCombat(cfg)
     return true
 end
 
+-- (T-854) What a debuff counter (Render/DebuffCountFrame.lua) can sit on: our own live displays of the current spec. Out of combat
+-- only (the same lock as the counters: the engine's flag or InCombatLockdown). A display drawn by the game's aura containers
+-- (viaContainer) is not offered: which button holds which aura is secret data in combat. A display is matched by its plain
+-- config only: cfg.spellIDs / cfg.spellID, and cfg.buffSwipe.ids when that swipe watches my debuff on the target.
+local function CounterLocked()
+    local K = NS.DebuffCount
+    return (K and K.Locked and K.Locked()) or InCombatLockdown()
+end
+
+local function CounterEligible(o)
+    return o.loaded and not o.viaContainer and not o.resource and not o.preview and o.f ~= nil and type(o.cfg) == "table"
+end
+
+local function CounterIDs(cfg)
+    local set = {}
+    local ids = cfg.spellIDs
+    if type(ids) ~= "table" then ids = { cfg.spellID } end
+    for _, id in ipairs(ids) do if type(id) == "number" then set[id] = true end end
+    local bs = cfg.buffSwipe
+    if type(bs) == "table" and bs.unit == "target" and type(bs.ids) == "table" then
+        for _, id in ipairs(bs.ids) do if type(id) == "number" then set[id] = true end end
+    end
+    return set
+end
+
+-- -> { { gid, spell, label }, ... } for the counter's spell IDs ({} while locked)
+function D.CounterTargets(spellIDs)
+    local out = {}
+    if CounterLocked() or type(spellIDs) ~= "table" then return out end
+    local seen = {}
+    for _, o in ipairs(D.objs) do
+        if o.gid and CounterEligible(o) then
+            local set = CounterIDs(o.cfg)
+            for _, id in ipairs(spellIDs) do
+                local key = tostring(o.gid) .. ":" .. tostring(id)
+                if set[id] and not seen[key] then
+                    seen[key] = true
+                    local style = NS.StyleOf(o.gid)
+                    local g = NS.Group(o.gid)
+                    local label = o.cfg.label or o.cfg.name
+                    if type(label) ~= "string" then label = "Spell " .. tostring(id) end
+                    out[#out + 1] = { gid = o.gid, spell = id, label = label,
+                        kind = (style and style.display == "icons") and "icon" or "bar", group = g and g.name or tostring(o.gid) }
+                    break
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- -> the first eligible display of group `gid` that tracks `spell`, else nil (nil while locked)
+function D.CounterTarget(gid, spell)
+    if CounterLocked() or gid == nil or type(spell) ~= "number" then return nil end
+    for _, o in ipairs(D.objs) do
+        if o.gid == gid and CounterEligible(o) and CounterIDs(o.cfg)[spell] then return o end
+    end
+    return nil
+end
+
 local function RebuildBody()
     for _, o in ipairs(D.objs) do
         o:Release()
@@ -1438,6 +1498,7 @@ local function RebuildBody()
     NS.Items.UpdateAll()
     D.UpdatePreview()
     Mark("sources")
+    NS.Fire("displayRebuilt")            -- (T-854) the bars are bound and styled: the debuff counters re-find their display
 end
 
 -- Ends a hold. The outermost one runs what was marked: one layout (a light one
