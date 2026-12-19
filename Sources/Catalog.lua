@@ -866,3 +866,13 @@ function NS.LustMainID()
     if ok and not issecret(faction) and faction == "Alliance" then return 32182 end
     return 2825
 end
+
+-- (T-800) Debuffs the player puts on enemies, counted per enemy by Features/DebuffCount.lua, keyed by spec ID.
+-- icon = the file ID of the entry's icon; spellIDs = every aura ID that counts as the debuff (the engine-side filter takes any).
+-- Demonology (266) Doom: 460551 is the talent / passive (Demonbolt spending a Demonic Core inflicts Doom, 20 s, Hand of Gul'dan
+-- shortens it by 3 s), 460553 is the "Doom" curse shown with 20 s on the enemy (most likely the debuff), 603 is the old Doom spell.
+-- Sources: nether.wowhead.com tooltip service (live data) for 460551 / 460553 / 603, the Wowhead spell pages for 603 and 460551,
+-- Icy Veins and Method Demonology guides, warcraft.wiki.gg. NOT yet confirmed on the 12.2 PTR: the user checks with /ncdm doom.
+NS.DEBUFF_COUNT = {
+    [266] = { icon = 136122, spellIDs = { 460553, 603, 460551 } },
+}

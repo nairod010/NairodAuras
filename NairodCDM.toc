@@ -55,6 +55,8 @@ Features\Res_Runes.lua
 Features\Res_Salvo.lua
 Features\Castbars.lua
 Features\Kick.lua
+Features\DebuffCount.lua
+Render\DebuffCountFrame.lua
 # Data the options and the core share (no frames)
 UI\Looks.lua
 UI\Styles.lua

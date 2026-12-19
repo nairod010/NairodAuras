@@ -261,7 +261,12 @@ end
 
 -- candidates for Doom's spell / debuff id: 603 is the Wowhead spell page (Live, PTR 12.1.7, 12.2.0: Shadow, 20 s,
 -- curse, the cast and the debuff share it); 460551 was suggested by the lead and is only checked by name
+-- (T-801) the list of the catalog (NS.DEBUFF_COUNT, Sources\Catalog.lua) when it is there, else these two
 local DOOM_IDS = { 603, 460551 }
+do
+    local e = NS.DEBUFF_COUNT and NS.DEBUFF_COUNT[266]
+    if type(e) == "table" and type(e.spellIDs) == "table" and #e.spellIDs > 0 then DOOM_IDS = e.spellIDs end
+end
 
 local function IsDemonology()
     local gs, gi = Fn("GetSpecialization"), Fn("GetSpecializationInfo")
@@ -302,6 +307,12 @@ local function Doom(units)
     end
     local AU = G.C_UnitAuras
     if type(AU) ~= "table" then Out("C_UnitAuras missing") return end
+    local inCombat = false
+    local icf = Fn("InCombatLockdown")
+    if icf then
+        local okC, vC = pcall(icf)
+        inCombat = okC and Plain(vC) and vC == true
+    end
     if #units == 0 then Out("no enemy plates to look at: stand near 2-3 enemies with Doom applied") return end
     for i = 1, math.min(3, #units) do
         local u = units[i]
@@ -326,7 +337,10 @@ local function Doom(units)
                 end
             end
         end
-        if type(AU.GetAuraSlots) == "function" then
+        if inCombat then
+            -- (T-801) the game refuses enemy aura reads in combat and prints "Lua Taint" for each: not even tried
+            Out("aura slots: skipped in combat (the game blocks reading enemy auras then)")
+        elseif type(AU.GetAuraSlots) == "function" then
             local label = "GetAuraSlots(" .. u .. ', "HARMFUL|PLAYER")'
             local n, r = Pack(pcall(AU.GetAuraSlots, u, "HARMFUL|PLAYER"))
             if not r[1] then
@@ -340,7 +354,7 @@ local function Doom(units)
             Out("C_UnitAuras.GetAuraSlots: missing")
         end
         -- the debuff's real id, only while the game lets us read the names (out of combat)
-        if type(AU.GetAuraDataByIndex) == "function" and next(names) ~= nil then
+        if not inCombat and type(AU.GetAuraDataByIndex) == "function" and next(names) ~= nil then
             local seen = false
             for k = 1, 40 do
                 local ok, aura = pcall(AU.GetAuraDataByIndex, u, k, "HARMFUL|PLAYER")
