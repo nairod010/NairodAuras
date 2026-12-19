@@ -614,7 +614,9 @@ local function BuildAuraPage()
     end
     f:Row("Show the debuff's time", function(cell)
         return UI.Toggle(cell, function() local c = Sel(); return c and c.buffSwipe and c.buffSwipe.showTime ~= false end,
-            function(v) SetSwipeField("showTime", (not v) and false or nil) end)
+            function(v)
+                if v then SetSwipeField("showTime", nil) else SetSwipeField("showTime", false) end
+            end)
     end, function() return SwipeOn() and OnTarget() end, nil, {
         -- (the getter reads nil while there is no gold swipe: that is the row's value then, so no reset mark on a disabled row)
         default = function() local c = Sel(); return c ~= nil and c.buffSwipe ~= nil end })
