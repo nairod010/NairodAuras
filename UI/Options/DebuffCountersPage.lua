@@ -17,7 +17,7 @@ local NewPage, FormIn, Slider = S.NewPage, S.FormIn, S.Slider
 
 local MAX_ENTRIES, SOFT_LIMIT = 10, 5
 local RESULT_ROWS, RESULT_H = 8, 24
-local ROW_H = 58
+local ROW_H = 126
 
 local function K() return NS.DebuffCount end
 local function Can(name) local k = K(); return k ~= nil and type(k[name]) == "function" end
@@ -57,6 +57,30 @@ local function Range(key, lo, hi)
     local r = type(sizes) == "table" and type(sizes[key]) == "table" and sizes[key]
     if r and type(r[2]) == "number" and type(r[3]) == "number" then return r[2], r[3] end
     return lo, hi
+end
+
+-- the text's place and font choices (T-844); the list and range come from the engine's K.TEXT
+local ANCHOR_NAMES = { TOP = "Above", BOTTOM = "Below", LEFT = "Left", RIGHT = "Right", CENTER = "On the icon" }
+local function TextInfo() local k = K(); return k and type(k.TEXT) == "table" and k.TEXT or nil end
+local function DefaultAnchor() local t = TextInfo(); return t and t.defaultAnchor or "TOP" end
+local function TextOffsetRange()
+    local t = TextInfo()
+    local o = t and type(t.offset) == "table" and t.offset
+    if o and type(o[2]) == "number" and type(o[3]) == "number" then return o[2], o[3] end
+    return -60, 60
+end
+local function AnchorItems()
+    local t = TextInfo()
+    local out = {}
+    for _, a in ipairs(t and t.anchors or { "TOP", "BOTTOM", "LEFT", "RIGHT", "CENTER" }) do
+        out[#out + 1] = { ANCHOR_NAMES[a] or a, a }
+    end
+    return out
+end
+local function FontItems()
+    local out = { { "Default font", "" } }
+    for _, n in ipairs(NS.Media.List("font")) do out[#out + 1] = { n, n } end
+    return out
 end
 
 local function SpellName(id)
@@ -178,8 +202,36 @@ local function BuildPage()
             return
         end
         local found = NS.Catalog.Search(text, function(e) return e.spellID ~= nil and Added(e.spellID) end)
+        -- one row per spell: the Manager lists a spell once per category (cooldown, tracked bar...). Of two rows for the
+        -- same spell the one that is a debuff (harmful, or DebuffOf gives ids) is kept, in the first row's place.
+        local function Resolves(row)
+            local e = row.entry or row
+            if e.harmful == true then return true end
+            local okD, d = Try("debuff lookup", NS.Catalog.DebuffOf, e)
+            return okD and type(d) == "table" and type(d.ids) == "table" and #d.ids > 0
+        end
         results = {}
-        for i = 1, math.min(RESULT_ROWS, #(found or {})) do results[i] = found[i] end
+        local at, good = {}, {}
+        for _, row in ipairs(found or {}) do
+            local e = row.entry or row
+            -- keyed by name: the same debuff can have different IDs in different categories (Doom: 603 / 460551 / 460553)
+            local key
+            if type(e.name) == "string" and not (issecretvalue and issecretvalue(e.name)) and e.name:match("%S") then
+                key = (e.name:lower():gsub("^%s+", ""):gsub("%s+$", ""))
+            elseif e.spellID then
+                key = "id:" .. e.spellID
+            end
+            local i = key and at[key]
+            if not i then
+                if #results < RESULT_ROWS then          -- (later rows still checked: they may be a better copy of a kept one)
+                    results[#results + 1] = row
+                    if key then at[key] = #results end
+                end
+            elseif not good[i] then
+                if good[i] == nil then good[i] = Resolves(results[i]) end
+                if not good[i] and Resolves(row) then results[i], good[i] = row, true end
+            end
+        end
         PaintResults()
         if #results == 0 then Say("No match in your Cooldown Manager. Type a spell ID to add any spell.") end
     end
@@ -311,6 +363,7 @@ local function BuildPage()
         end
         local sLo, sHi = Range("iconSize", 16, 96)
         local nLo, nHi = Range("numberSize", 8, 48)
+        local oLo, oHi = TextOffsetRange()
         for i = 1, MAX_ENTRIES do
             local r = CreateFrame("Frame", nil, fr)
             r:SetSize(w, ROW_H - 4)
@@ -363,11 +416,38 @@ local function BuildPage()
             r.s1 = UI.Slider(r, sLo, sHi, 1, function() local e = At(i); return e and e.iconSize or Default("iconSize", 36) end,
                 function(v) Set(i, "iconSize", v) end, 110)
             r.s1:SetPoint("TOPLEFT", 100, -34)
-            local lab2 = UI.Text(r, "Number size", 12, C.dim)
+            local lab2 = UI.Text(r, "Text size", 12, C.dim)
             lab2:SetPoint("TOPLEFT", 300, -36)
             r.s2 = UI.Slider(r, nLo, nHi, 1, function() local e = At(i); return e and e.numberSize or Default("numberSize", 18) end,
                 function(v) Set(i, "numberSize", v) end, 110)
             r.s2:SetPoint("TOPLEFT", 376, -34)
+            -- the text's font and place (T-844): saved per counter through K.SetField; nil = the default
+            local lab3 = UI.Text(r, "Font", 12, C.dim)
+            lab3:SetPoint("TOPLEFT", 36, -66)
+            r.font = UI.Dropdown(r, 170, FontItems,
+                function() local e = At(i); return e and e.font or "" end,
+                function(v) if v == "" then Set(i, "font", nil) else Set(i, "font", v) end end)
+            r.font:SetPoint("TOPLEFT", 100, -63)
+            local lab4 = UI.Text(r, "Text position", 12, C.dim)
+            lab4:SetPoint("TOPLEFT", 300, -66)
+            r.anchor = UI.Dropdown(r, 110, AnchorItems,
+                function() local e = At(i); return e and e.textAnchor or DefaultAnchor() end,
+                function(v) Set(i, "textAnchor", v) end)
+            r.anchor:SetPoint("TOPLEFT", 376, -63)
+            local lab5 = UI.Text(r, "Text X", 12, C.dim)
+            lab5:SetPoint("TOPLEFT", 36, -96)
+            r.tx = UI.Slider(r, oLo, oHi, 1, function() local e = At(i); return e and e.textX or 0 end,
+                function(v) Set(i, "textX", v) end, 110)
+            r.tx:SetPoint("TOPLEFT", 100, -94)
+            local lab6 = UI.Text(r, "Text Y", 12, C.dim)
+            lab6:SetPoint("TOPLEFT", 300, -96)
+            r.ty = UI.Slider(r, oLo, oHi, 1, function() local e = At(i); return e and e.textY or 0 end,
+                function(v) Set(i, "textY", v) end, 110)
+            r.ty:SetPoint("TOPLEFT", 376, -94)
+            r.resetText = Btn("Reset text", 492, 70, function()
+                for _, key in ipairs({ "font", "textAnchor", "textX", "textY" }) do Set(i, key, nil) end
+            end)
+            r.resetText:SetPoint("TOPLEFT", 492, -94)
             r:Hide()
             rows[i] = r
         end
@@ -383,6 +463,10 @@ local function BuildPage()
                 r.on:Refresh()
                 r.s1:Refresh()
                 r.s2:Refresh()
+                r.font:Refresh()
+                r.anchor:Refresh()
+                r.tx:Refresh()
+                r.ty:Refresh()
                 r.up:Enable(i > 1)
                 r.down:Enable(i < #list)
             end

@@ -29,7 +29,9 @@
 -- above it, a larger one builds them.
 --
 -- Saved data (profile; the keys have defaults below, the entries never do): NS.db.debuffCounters[NS.SpecKey()] = { entry, ... }
--- with entry = { uid "dc<n>", spellIDs {n..}, icon, enabled, iconSize, numberSize, pos, showTotal } (migrated from the old
+-- with entry = { uid "dc<n>", spellIDs {n..}, icon, enabled, iconSize, numberSize, pos, showTotal, font, textAnchor, textX, textY }
+-- (the last four, T-842: the number's font name, its place against the icon "TOP" (default) | "BOTTOM" | "LEFT" | "RIGHT" | "CENTER",
+-- and an offset of -60..60 px; all optional, see K.TEXT) (migrated from the old
 -- debuffCount by Core\Data.lua, v16). NS.SpecKey is the spec TAG ("92" = Demonology), never a specID. K.List sanitises what an
 -- import carries (plain positive integer ids, sizes clamped to K.SIZES, a valid pos, a unique "dc" uid) and caches it; a missing
 -- or duplicate uid is written back out of combat in Refresh (until then the entry carries a provisional "dcx<n>" uid).
@@ -174,6 +176,26 @@ local function Clamp(key, v)
     return math.max(s[2], math.min(s[3], v))
 end
 
+-- the number's text (T-842): font = a media font name (nil = the addon's default font), textAnchor = where it sits against the icon,
+-- textX / textY = an offset in whole pixels. Every field is optional: nil means the default, so nothing is migrated.
+K.TEXT = { anchors = { "TOP", "BOTTOM", "LEFT", "RIGHT", "CENTER" }, defaultAnchor = "TOP", offset = { 0, -60, 60 } }
+local ANCHOR = {}
+for _, a in ipairs(K.TEXT.anchors) do ANCHOR[a] = true end
+
+local function CleanFont(v)
+    if type(v) == "string" and not issecret(v) and #v >= 1 and #v <= 64 then return v end
+end
+
+local function CleanAnchor(v)
+    if type(v) == "string" and not issecret(v) and ANCHOR[v] then return v end
+end
+
+local function CleanOffset(v)
+    v = Num(v)
+    if not v then return nil end
+    return math.max(K.TEXT.offset[2], math.min(K.TEXT.offset[3], math.floor(v + 0.5)))
+end
+
 local function CleanPos(pos)
     if type(pos) ~= "table" or issecret(pos) then return nil end
     if type(pos.point) ~= "string" or issecret(pos.point) or not (Num(pos.x) and Num(pos.y)) then return nil end
@@ -203,6 +225,8 @@ local function Sanitise(raw, used, idx)
     e.numberSize = Clamp("numberSize", raw.numberSize)
     e.pos = CleanPos(raw.pos)
     if raw.showTotal == true or raw.showTotal == false then e.showTotal = raw.showTotal end
+    e.font, e.textAnchor, e.textX, e.textY = CleanFont(raw.font), CleanAnchor(raw.textAnchor), CleanOffset(raw.textX),
+        CleanOffset(raw.textY)
     if ValidUID(raw.uid, used) then
         e.uid = raw.uid
     else
@@ -714,9 +738,16 @@ function K.Move(uid, dir)
     return true
 end
 
-local FIELDS = { enabled = true, iconSize = true, numberSize = true, pos = true, icon = true }
+local FIELDS = { enabled = true, iconSize = true, numberSize = true, pos = true, icon = true,
+    font = true, textAnchor = true, textX = true, textY = true }
 
--- key: enabled | iconSize | numberSize | pos | icon; a nil value resets a size, the position or the icon to its default
+-- keys that change only how a frame LOOKS or where it stands: no chain, no assignment, no filter depends on them, so they skip
+-- Refresh (FixUIDs / Assign / UpdateAllAuras / recount) and only tell the frames (K.OnRefresh listeners) to re-sync. The sizes
+-- stay on the full path: the cell (and so the chain's anchors) depends on numberSize, the frames re-attach on that signal.
+local LOOKS = { font = true, textAnchor = true, textX = true, textY = true, pos = true, icon = true }
+
+-- key: enabled | iconSize | numberSize | pos | icon | font | textAnchor | textX | textY; a nil value resets the field to its
+-- default
 function K.SetField(uid, key, value)
     if not FIELDS[key] then return false, "bad key" end
     local e = K.Entry(uid)
@@ -735,6 +766,21 @@ function K.SetField(uid, key, value)
             v = CleanPos(value)
             if not v then return false, "bad value" end
         end
+    elseif key == "font" then
+        if value ~= nil then
+            v = CleanFont(value)
+            if not v then return false, "bad value" end
+        end
+    elseif key == "textAnchor" then
+        if value ~= nil then
+            v = CleanAnchor(value)
+            if not v then return false, "bad value" end
+        end
+    elseif key == "textX" or key == "textY" then
+        if value ~= nil then
+            v = CleanOffset(value)
+            if not v then return false, "bad value" end
+        end
     else
         if value ~= nil then
             v = CleanID(value)
@@ -744,7 +790,11 @@ function K.SetField(uid, key, value)
     local ok, why = NS.Set(e.raw, key, v, "none")
     if not ok then return false, why end
     Dirty()
-    Refresh()
+    if LOOKS[key] then
+        if Locked() then owed = true else FireRefresh() end     -- an owed Refresh tells the frames after the fight
+    else
+        Refresh()
+    end
     return true
 end
 
